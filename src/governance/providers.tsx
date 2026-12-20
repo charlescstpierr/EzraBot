@@ -29,6 +29,7 @@ import {
 } from "../api";
 import type { Port } from "../port";
 import { SourceBadge, VaultNotice } from "./config-kit";
+import { DecisionCard } from "./decision-model";
 
 const LABELS: Record<ApiEngineKind, string> = {
   openai: "OpenAI",
@@ -152,6 +153,7 @@ export function Providers({ port }: { port: Port }) {
               onView={setView}
             />
           ))}
+          <DecisionCard entry={view.decision} onView={setView} />
         </div>
       )}
     </>

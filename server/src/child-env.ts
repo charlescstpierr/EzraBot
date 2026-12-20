@@ -2,7 +2,7 @@ import { isIP } from 'node:net';
 import { z } from 'zod';
 import { MODEL_ID, type ApiEngineKind } from './protocol.js';
 
-const PROVIDER_VARIABLE = /^(COMPOSIO_|HONCHO_|EZRABOT_(TELEGRAM|SLACK)_|EZRABOT_SECRET_BRIDGE$|DBUS_SESSION_BUS_ADDRESS$|GNOME_KEYRING_|NODE_CHANNEL_|MINO_WEB_SEARCH$|BRAVE_API_KEY$|TAVILY_API_KEY$|OPENAI_API_KEY$|ANTHROPIC_API_KEY$|GEMINI_API_KEY$|XAI_API_KEY$|MINO_(OPENAI|ANTHROPIC|GEMINI|LOCAL|XAI|COMPATIBLE)_BASE_URL$|MINO_(LOCAL|COMPATIBLE)_(API_KEY|MODEL)$|MINO_XAI_OAUTH_(URL|CLIENT_ID)$)/i;
+const PROVIDER_VARIABLE = /^(COMPOSIO_|HONCHO_|EZRABOT_(TELEGRAM|SLACK)_|EZRABOT_SECRET_BRIDGE$|DBUS_SESSION_BUS_ADDRESS$|GNOME_KEYRING_|NODE_CHANNEL_|MINO_WEB_SEARCH$|BRAVE_API_KEY$|TAVILY_API_KEY$|OPENAI_API_KEY$|ANTHROPIC_API_KEY$|GEMINI_API_KEY$|XAI_API_KEY$|MINO_(OPENAI|ANTHROPIC|GEMINI|LOCAL|XAI|COMPATIBLE)_BASE_URL$|MINO_(LOCAL|COMPATIBLE)_(API_KEY|MODEL)$|MINO_DECISION_(BASE_URL|API_KEY|MODEL)$|MINO_XAI_OAUTH_(URL|CLIENT_ID)$)/i;
 
 export function childEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return Object.fromEntries(Object.entries(env).filter(([name]) => !PROVIDER_VARIABLE.test(name)));
@@ -145,6 +145,29 @@ function compatibleConfig(env: NodeJS.ProcessEnv): ApiProviderConfig | null {
     return null;
   }
   return compatibleProviderConfig({ url, ...(key ? { key } : {}), ...(model ? { model } : {}) });
+}
+
+/** The decision model: a service that speaks OpenRouter's Decisions API and picks one item in a closed list. Never a chat engine. */
+export type DecisionConfig = { baseUrl: string; apiKey: string; model: string };
+const DECISION_ENV_NAMES: LocalFieldNames = { url: 'MINO_DECISION_BASE_URL', key: 'MINO_DECISION_API_KEY', model: 'MINO_DECISION_MODEL' };
+
+/**
+ * Reads `MINO_DECISION_BASE_URL`, `MINO_DECISION_API_KEY` and `MINO_DECISION_MODEL`, then removes them.
+ * Null when none is given. The three go together: without a key or a model, no call is possible.
+ */
+export function takeDecisionConfig(env: NodeJS.ProcessEnv): DecisionConfig | null {
+  const url = env.MINO_DECISION_BASE_URL?.trim();
+  const key = env.MINO_DECISION_API_KEY?.trim();
+  const model = env.MINO_DECISION_MODEL?.trim();
+  delete env.MINO_DECISION_BASE_URL;
+  delete env.MINO_DECISION_API_KEY;
+  delete env.MINO_DECISION_MODEL;
+  if (!url && !key && !model) return null;
+  if (!url || !key || !model) {
+    throw new ApiProviderConfigError('MINO_DECISION_BASE_URL, MINO_DECISION_API_KEY et MINO_DECISION_MODEL vont ensemble : donnez les trois, ou aucune.');
+  }
+  const config = compatibleProviderConfig({ url, key, model }, DECISION_ENV_NAMES);
+  return { baseUrl: config.baseUrl, apiKey: key, model };
 }
 
 /** Where the xAI sign-in goes, and the OAuth client it names. */

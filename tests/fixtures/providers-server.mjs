@@ -36,11 +36,40 @@ process.on("exit", () => {
 });
 
 let ollamaUp = true;
+// A Decisions request is the decision model's « Vérifier »: it always picks `b`, as Gemini Decision 2 does.
+let decisionRequests = 0;
+const decisionAnswer = (req, res) => {
+  req.resume();
+  req.on("end", () => {
+    decisionRequests += 1;
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(
+      JSON.stringify({
+        model: "google/gemini-decision-2-20261215",
+        answers: {
+          cible: {
+            type: "choice",
+            choice: "b",
+            probabilities: {
+              a: 0.00091,
+              b: 0.99725,
+              c: 0.00077,
+              aucun: 0.00107,
+            },
+            confidence: 0.99725,
+          },
+        },
+      }),
+    );
+  });
+};
 const ollama = createServer((req, res) => {
   if (!ollamaUp) {
     res.writeHead(503).end();
     return;
   }
+  if (req.method === "POST" && req.url === "/v1/decisions")
+    return decisionAnswer(req, res);
   res.writeHead(req.url === "/v1/models" ? 200 : 404, {
     "content-type": "application/json",
   });
@@ -200,9 +229,15 @@ const pc = createHttpServer({
   providerConfig: providers,
   xaiOAuth,
 });
-// `/qa/key-in-files` names the files of the data folder that contain `key`; `/qa/ollama?up=0|1` stops or starts the fake Ollama.
+// `/qa/key-in-files` names the files of the data folder that contain `key`; `/qa/ollama?up=0|1` stops or starts the fake Ollama;
+// `/qa/decision` counts the decision requests the fake Ollama received.
 const server = createServer((req, res) => {
   const url = new URL(req.url ?? "/", `http://127.0.0.1:${port}`);
+  if (url.pathname === "/qa/decision") {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ requests: decisionRequests }));
+    return;
+  }
   if (url.pathname === "/qa/xai") {
     xaiApproved = url.searchParams.get("approve") === "1";
     res.writeHead(204).end();

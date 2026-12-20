@@ -6,16 +6,21 @@ import type { Admission } from './admission.js';
 import { createApiEngine } from './api-engine.js';
 import {
   API_PROVIDER_ENV, ApiProviderConfigError, compatibleProviderConfig, localProviderConfig, XAI_OAUTH_DEFAULTS,
-  type ApiProviderConfig, type ApiProviders, type KeyedProviderKind, type LocalFieldNames, type XaiOAuthConfig,
+  type ApiProviderConfig, type ApiProviders, type DecisionConfig, type KeyedProviderKind, type LocalFieldNames, type XaiOAuthConfig,
 } from './child-env.js';
+import {
+  createDecisionModel, DECISION_CHECK_ANSWER, DECISION_CHECK_REQUEST, type DecisionHost, type DecisionModel, type DecisionSettings,
+} from './decision-model.js';
 import type { Engine } from './engine.js';
 import type { EngineRouter } from './engine-pool.js';
 import { bindKey, KEY_BINDING, matchesKeyBinding, parseXaiOAuthSecret, type ProviderKeyStore, type VaultSlot, type XaiOAuthSecret } from './provider-key.js';
 import { xaiTokenSource, type XaiOAuthHost, type XaiTokenSource } from './provider-oauth.js';
 import { API_ENGINE_KINDS, MODEL_ID, type ApiEngineKind } from './protocol.js';
 import {
-  COMPATIBLE_PRESET_IDS, COMPATIBLE_PRESETS, presetAddress, presetOf, ProviderConfigInputSchema, ProviderRefreshSchema, ProviderRemoveSchema,
-  type CompatiblePresetId, type ProviderConfigInput, type ProviderConfigSource, type ProviderConfigView, type ProviderDesk, type ProviderDeskReply,
+  COMPATIBLE_PRESET_IDS, COMPATIBLE_PRESETS, DECISION_DEFAULT_MODEL, DECISION_PRESET_IDS, DecisionInputSchema, presetAddress, presetOf,
+  ProviderConfigInputSchema, ProviderRefreshSchema, ProviderRemoveSchema,
+  type BedrockRegion, type CompatiblePresetId, type DecisionCheckReply, type DecisionInput, type DecisionPresetId, type DecisionView,
+  type ProviderConfigInput, type ProviderConfigSource, type ProviderConfigView, type ProviderDesk, type ProviderDeskReply,
   type ProvidersConfigView, type RefreshableProvider,
 } from './provider-config-protocol.js';
 import { PROVIDER_KEY_PATTERN } from './tools-protocol.js';
@@ -24,6 +29,10 @@ import { PROVIDER_KEY_PATTERN } from './tools-protocol.js';
  * The AI providers the PC page configures while the server runs: OpenAI, Anthropic, Gemini and xAI by their key
  * (xAI also by its sign-in), the local Ollama or vLLM server by its loopback address, and an OpenAI-compatible gateway
  * (OpenRouter, TrustedRouter, Privatemode AI, Amazon Bedrock, LiteLLM or another) by its preset or address.
+ *
+ * The decision model is a slot of its own: a service that speaks OpenRouter's Decisions API, its key and its model, that
+ * later browser tools ask to pick one item in a closed list. It is never a chat engine and never reaches a router or the
+ * admission registry.
  *
  * Keys and the xAI sign-in live only in the encrypted OS keyring of the desktop app (over its private IPC channel) or,
  * without it, in this process's memory for the session. They never reach a file in clear, `process.env`, a child process,
@@ -38,12 +47,16 @@ export const PROVIDER_LABELS: Record<ApiEngineKind, string> = {
 
 /** The two providers reached at an address of the person's choosing: a key is optional, the address is kept in `providers.json`. */
 type ServerKind = 'local' | 'compatible';
-const SERVER_FIELDS: Record<ServerKind, LocalFieldNames> = {
+/** The entries of `providers.json`: the two servers, and the decision model, whose key is required. */
+type SettingsKind = ServerKind | 'decision';
+const SERVER_FIELDS: Record<SettingsKind, LocalFieldNames> = {
   local: { url: 'L’adresse du serveur local', key: 'La clé du serveur local', model: 'Le modèle local' },
   compatible: { url: 'L’adresse de la passerelle', key: 'La clé de la passerelle', model: 'Le modèle de la passerelle' },
+  decision: { url: 'L’adresse du modèle de décision', key: 'La clé du modèle de décision', model: 'Le modèle de décision' },
 };
-const serverConfig = (kind: ServerKind, given: { url: string; key?: string; model?: string }) =>
-  (kind === 'local' ? localProviderConfig(given, SERVER_FIELDS.local) : compatibleProviderConfig(given, SERVER_FIELDS.compatible));
+const serverConfig = (kind: SettingsKind, given: { url: string; key?: string; model?: string }) =>
+  (kind === 'local' ? localProviderConfig(given, SERVER_FIELDS.local) : compatibleProviderConfig(given, SERVER_FIELDS[kind]));
+const DECISION_LABEL = 'Le modèle de décision';
 
 export const PROVIDERS_FILE = 'providers.json';
 const MAX_FILE_BYTES = 16 * 1024;
@@ -55,11 +68,21 @@ const SERVER_ENTRY = {
 };
 /** A kept key is always bound to the address it was saved for. */
 const bound = (entry: { keyed: boolean; keyBinding?: string | undefined }) => !entry.keyed || Boolean(entry.keyBinding);
+/** Each entry is read on its own: one bad entry (a hand edit, another build) is dropped and the others stay. */
+const SETTINGS_ENTRIES = {
+  local: z.strictObject(SERVER_ENTRY).refine(bound),
+  compatible: z.strictObject({ ...SERVER_ENTRY, preset: z.enum(COMPATIBLE_PRESET_IDS) }).refine(bound),
+  decision: z.strictObject({
+    ...SERVER_ENTRY, model: z.string().regex(MODEL_ID), preset: z.enum(DECISION_PRESET_IDS), screenshots: z.boolean(),
+  }).refine(bound),
+} as const;
 const SettingsFileSchema = z.strictObject({
-  local: z.strictObject(SERVER_ENTRY).refine(bound).optional(),
-  compatible: z.strictObject({ ...SERVER_ENTRY, preset: z.enum(COMPATIBLE_PRESET_IDS) }).refine(bound).optional(),
+  local: SETTINGS_ENTRIES.local.optional(),
+  compatible: SETTINGS_ENTRIES.compatible.optional(),
+  decision: SETTINGS_ENTRIES.decision.optional(),
 });
 type SettingsFile = z.infer<typeof SettingsFileSchema>;
+const SETTINGS_KINDS = Object.keys(SETTINGS_ENTRIES) as SettingsKind[];
 
 type Active = {
   config: ApiProviderConfig;
@@ -70,12 +93,15 @@ type Active = {
   /** The gateway only. */
   preset?: CompatiblePresetId;
 };
+type DecisionActive = { settings: DecisionSettings; source: Exclude<ProviderConfigSource, 'env'>; preset: DecisionPresetId };
 
 export type ProviderDeskOptions = {
   dataDir: string;
   keyStore: ProviderKeyStore;
   /** Providers set by the environment at start-up. Shown as `env`; the page cannot change or remove them. */
   fromEnv: ApiProviders;
+  /** The decision model set by the environment at start-up, the same way. */
+  decisionFromEnv?: DecisionConfig | null;
   /** Where the xAI sign-in renews its token. */
   xaiOAuth?: XaiOAuthConfig;
   /** Turns a provider on with its settings, or off with null, in every engine router and in the admission registry. */
@@ -137,12 +163,16 @@ function statOrNull(path: string) {
   }
 }
 
-export function createProviderDesk(options: ProviderDeskOptions): ProviderDesk & { xai: XaiOAuthHost } {
+export function createProviderDesk(options: ProviderDeskOptions): ProviderDesk & { xai: XaiOAuthHost; decision: DecisionHost } {
   const { dataDir, keyStore, fromEnv } = options;
+  const decisionEnv: DecisionSettings | null = options.decisionFromEnv ? { ...options.decisionFromEnv, screenshots: false } : null;
   const oauthBase = (options.xaiOAuth ?? XAI_OAUTH_DEFAULTS).oauthBase;
   const log = options.log ?? (() => {});
   const file = join(dataDir, PROVIDERS_FILE);
   const active = new Map<ApiEngineKind, Active>();
+  /** The decision model saved from the page, and the client callers get. Replaced at once by a save or a removal. */
+  let decision: DecisionActive | null = null;
+  let decisionModel: DecisionModel | null = decisionEnv ? createDecisionModel(decisionEnv) : null;
   /** The token source of the xAI sign-in that is on, if any. Retired as soon as another one or a key replaces it. */
   let xaiTokens: XaiTokenSource | null = null;
   /** Bound by `createXaiOAuthDesk` so direct xAI saves/removals cancel pending OAuth polls and clear stale OAuth status. */
@@ -162,9 +192,17 @@ export function createProviderDesk(options: ProviderDeskOptions): ProviderDesk &
       if (!found.isFile() || found.size > MAX_FILE_BYTES) throw new Error('not a small regular file');
       const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW);
       try {
-        const parsed = SettingsFileSchema.safeParse(JSON.parse(readFileSync(fd, 'utf8')));
-        if (!parsed.success) throw new Error('unexpected content');
-        return parsed.data;
+        const raw: unknown = JSON.parse(readFileSync(fd, 'utf8'));
+        if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw new Error('unexpected content');
+        const read: Record<string, unknown> = {};
+        for (const kind of SETTINGS_KINDS) {
+          const value = (raw as Record<string, unknown>)[kind];
+          if (value === undefined) continue;
+          const parsed = SETTINGS_ENTRIES[kind].safeParse(value);
+          if (parsed.success) read[kind] = parsed.data;
+          else log({ event: 'providers', action: 'settings-read', entry: kind, ok: false });
+        }
+        return SettingsFileSchema.parse(read);
       } finally {
         closeSync(fd);
       }
@@ -177,11 +215,14 @@ export function createProviderDesk(options: ProviderDeskOptions): ProviderDesk &
   /** Written whole, 0600, through a temporary file renamed over the old one. Refuses any content that holds a key. */
   function writeSettings(settings: SettingsFile, pending = ''): void {
     const text = JSON.stringify(SettingsFileSchema.parse(settings), null, 2) + '\n';
-    const keys = [pending, ...[...active.values()].map(({ config }) => config.apiKey), ...Object.values(fromEnv).map(config => config.apiKey)];
+    const keys = [
+      pending, ...[...active.values()].map(({ config }) => config.apiKey), ...Object.values(fromEnv).map(config => config.apiKey),
+      decision?.settings.apiKey, decisionEnv?.apiKey,
+    ];
     if (keys.some(key => key && text.includes(key))) throw new Error('providers.json would contain a key');
     const found = statOrNull(file);
     if (found && !found.isFile()) throw new Error('providers.json is not a regular file');
-    if (!settings.local && !settings.compatible) {
+    if (!settings.local && !settings.compatible && !settings.decision) {
       if (found) unlinkSync(file);
       return;
     }
@@ -221,9 +262,23 @@ export function createProviderDesk(options: ProviderDeskOptions): ProviderDesk &
     return { ...address, preset, ...(preset === 'bedrock' && inferred.region ? { region: inferred.region } : {}) };
   }
 
+  /** The decision model as the page sees it: its preset, address, model and capture choice. Never its key. */
+  function decisionView(): DecisionView {
+    const settings = decisionEnv ?? decision?.settings;
+    if (!settings) return { configured: false, source: null, persistent: false, screenshots: false };
+    const inferred = settings.baseUrl === COMPATIBLE_PRESETS.openrouter.baseUrl ? 'openrouter' : 'custom';
+    const preset = decision && !decisionEnv ? decision.preset : inferred;
+    const source = decisionEnv ? 'env' : decision?.source ?? null;
+    return {
+      configured: true, source, persistent: source !== 'session',
+      preset, baseUrl: settings.baseUrl, model: settings.model, screenshots: settings.screenshots,
+    };
+  }
+
   function view(): ProvidersConfigView {
     return {
       vaultPersistent: keyStore.persistent,
+      decision: decisionView(),
       providers: API_ENGINE_KINDS.map((provider): ProviderConfigView => {
         const env = fromEnv[provider];
         const saved = env ? undefined : active.get(provider);
@@ -237,10 +292,11 @@ export function createProviderDesk(options: ProviderDeskOptions): ProviderDesk &
 
   const ok = (): ProviderDeskReply => ({ status: 200, body: { ok: true, ...view() } });
 
+  const setByEnv = (label: string) =>
+    new Refused(409, `${label} est réglé par une variable d’environnement du serveur. Changez-la à cet endroit, puis redémarrez EzraBot. Rien n’a été modifié.`);
+
   function refuseEnv(kind: ApiEngineKind): void {
-    if (fromEnv[kind]) {
-      throw new Refused(409, `${PROVIDER_LABELS[kind]} est réglé par une variable d’environnement du serveur. Changez-la à cet endroit, puis redémarrez EzraBot. Rien n’a été modifié.`);
-    }
+    if (fromEnv[kind]) throw setByEnv(PROVIDER_LABELS[kind]);
   }
 
   /** Persists the secret in the keyring, or in session memory when the keyring is unavailable. */
@@ -338,7 +394,7 @@ export function createProviderDesk(options: ProviderDeskOptions): ProviderDesk &
     if (kind === 'xai') resetXaiOAuth();
   }
 
-  function restoreSettings(previous: SettingsFile, kind: ServerKind): void {
+  function restoreSettings(previous: SettingsFile, kind: SettingsKind): void {
     try {
       writeSettings(previous);
       log({ event: 'providers', action: 'rollback', provider: kind, ok: true });
@@ -347,11 +403,14 @@ export function createProviderDesk(options: ProviderDeskOptions): ProviderDesk &
     }
   }
 
-  const unsaved = (kind: ServerKind) => new Refused(503, kind === 'local'
-    ? 'Les réglages du serveur local n’ont pas pu être enregistrés. Rien n’a été activé.'
-    : 'Les réglages de la passerelle n’ont pas pu être enregistrés. Rien n’a été activé.');
+  const UNSAVED: Record<SettingsKind, string> = {
+    local: 'Les réglages du serveur local n’ont pas pu être enregistrés. Rien n’a été activé.',
+    compatible: 'Les réglages de la passerelle n’ont pas pu être enregistrés. Rien n’a été activé.',
+    decision: 'Les réglages du modèle de décision n’ont pas pu être enregistrés. Rien n’a été activé.',
+  };
+  const unsaved = (kind: SettingsKind) => new Refused(503, UNSAVED[kind]);
 
-  function writeSettingsOrRefuse(kind: ServerKind, settings: SettingsFile, pending = ''): void {
+  function writeSettingsOrRefuse(kind: SettingsKind, settings: SettingsFile, pending = ''): void {
     try {
       writeSettings(settings, pending);
     } catch {
@@ -360,42 +419,45 @@ export function createProviderDesk(options: ProviderDeskOptions): ProviderDesk &
   }
 
   /**
-   * Saves the local server or the gateway: its address and model in `providers.json`, its optional key in the keyring.
-   * A kept key is bound to its address by a salted hash, and every failure rolls `providers.json` back, so a restart
-   * never pairs an address with a key saved for another one.
+   * What `saveSettings` keeps: the entry of `kind` in `providers.json` and its key in the keyring. `reuse`: the source of
+   * the key already kept for this exact address, when no new key was typed. `commit` turns the setting on.
    */
-  async function saveServer(kind: ServerKind, config: ApiProviderConfig, key: string | undefined, preset?: CompatiblePresetId, reuseExistingKey = false): Promise<void> {
+  type Saving<K extends SettingsKind> = {
+    kind: K;
+    baseUrl: string;
+    key: string | undefined;
+    reuse: Active['source'] | null;
+    entry(keyBinding: string | undefined): NonNullable<SettingsFile[K]>;
+    commit(source: Active['source']): Promise<void>;
+  };
+
+  /**
+   * Saves the local server, the gateway or the decision model: its address and model in `providers.json`, its key in the
+   * keyring. A kept key is bound to its address by a salted hash, and every failure rolls `providers.json` back, so a
+   * restart never pairs an address with a key saved for another one.
+   */
+  async function saveSettings<K extends SettingsKind>(saving: Saving<K>): Promise<void> {
+    const { kind, key } = saving;
     const previous = readSettings();
     const withEntry = (keyBinding?: string | null): SettingsFile => {
       const next: SettingsFile = { ...previous };
-      if (keyBinding === null) {
-        delete next[kind];
-        return next;
-      }
-      const entry = { baseUrl: config.baseUrl, ...(config.model ? { model: config.model } : {}), keyed: Boolean(keyBinding), ...(keyBinding ? { keyBinding } : {}) };
-      if (kind === 'compatible') next.compatible = { ...entry, preset: preset ?? 'custom' };
-      else next.local = entry;
+      if (keyBinding === null) delete next[kind];
+      else next[kind] = saving.entry(keyBinding);
       return next;
     };
-    const done = (source: Active['source']) => {
-      active.set(kind, { config, source, persistent: source !== 'session', ...(preset ? { preset } : {}) });
-    };
-    if (reuseExistingKey && key) {
-      const previousActive = active.get(kind);
-      if (previousActive?.source === 'vault') {
-        const binding = previous[kind]?.keyBinding ?? bindKey(key, config.baseUrl);
+    if (saving.reuse && key) {
+      if (saving.reuse === 'vault') {
+        const binding = previous[kind]?.keyBinding ?? bindKey(key, saving.baseUrl);
         writeSettingsOrRefuse(kind, withEntry(binding), key);
         try {
-          await options.apply(kind, config);
+          await saving.commit('vault');
         } catch (error) {
           restoreSettings(previous, kind);
           throw error;
         }
-        done('vault');
         return;
       }
-      await options.apply(kind, config);
-      done('session');
+      await saving.commit('session');
       return;
     }
     if (!key) {
@@ -406,13 +468,12 @@ export function createProviderDesk(options: ProviderDeskOptions): ProviderDesk &
         restoreSettings(previous, kind);
         throw error;
       }
-      await options.apply(kind, config);
-      done('settings');
+      await saving.commit('settings');
       return;
     }
     await keyStore.load(kind);
     const hadVault = keyStore.persistent;
-    const binding = bindKey(key, config.baseUrl);
+    const binding = bindKey(key, saving.baseUrl);
     writeSettingsOrRefuse(kind, withEntry(hadVault ? binding : null), key);
     let source: 'vault' | 'session';
     try {
@@ -433,11 +494,27 @@ export function createProviderDesk(options: ProviderDeskOptions): ProviderDesk &
         throw unsaved(kind);
       }
     }
-    await options.apply(kind, config);
-    done(source);
+    await saving.commit(source);
   }
 
-  function checked(kind: ServerKind, given: { url: string; key?: string | undefined; model?: string | undefined }): ApiProviderConfig {
+  /** Saves the local server or the gateway, then turns its engine on in every router. */
+  function saveServer(
+    kind: ServerKind, config: ApiProviderConfig, key: string | undefined, preset?: CompatiblePresetId, reuse: Active['source'] | null = null,
+  ): Promise<void> {
+    return saveSettings({
+      kind, baseUrl: config.baseUrl, key, reuse,
+      entry: keyBinding => {
+        const entry = { baseUrl: config.baseUrl, ...(config.model ? { model: config.model } : {}), keyed: Boolean(keyBinding), ...(keyBinding ? { keyBinding } : {}) };
+        return kind === 'compatible' ? { ...entry, preset: preset ?? 'custom' } : entry;
+      },
+      commit: async source => {
+        await options.apply(kind, config);
+        active.set(kind, { config, source, persistent: source !== 'session', ...(preset ? { preset } : {}) });
+      },
+    });
+  }
+
+  function checked(kind: SettingsKind, given: { url: string; key?: string | undefined; model?: string | undefined }): ApiProviderConfig {
     const { url, key, model } = given;
     try {
       return serverConfig(kind, { url, ...(key ? { key } : {}), ...(model ? { model } : {}) });
@@ -447,7 +524,7 @@ export function createProviderDesk(options: ProviderDeskOptions): ProviderDesk &
     }
   }
 
-  function checkedKey(kind: ServerKind, raw: string | undefined): string | undefined {
+  function checkedKey(kind: SettingsKind, raw: string | undefined): string | undefined {
     const key = raw?.trim();
     if (key && !PROVIDER_KEY_PATTERN.test(key)) throw new Refused(422, `${SERVER_FIELDS[kind].key} doit compter de 8 à 256 caractères visibles, sans espace.`);
     return key || undefined;
@@ -459,8 +536,8 @@ export function createProviderDesk(options: ProviderDeskOptions): ProviderDesk &
     await saveServer('local', config, checkedKey('local', key));
   }
 
-  /** A locked preset connects to its own address (Bedrock's, in the chosen Region). Its default model fills an empty one. */
-  async function saveCompatible(input: Extract<ProviderConfigInput, { provider: 'compatible' }>): Promise<void> {
+  /** A locked preset connects to its own address (Bedrock's, in the chosen Region). Any other address is refused. */
+  function presetUrl(input: { preset: CompatiblePresetId; region?: BedrockRegion | undefined; baseUrl?: string | undefined }): string {
     const preset = COMPATIBLE_PRESETS[input.preset];
     if (input.region && !preset.regions) throw new Refused(422, `${preset.label} ne se règle pas par région.`);
     const locked = presetAddress(input.preset, input.region);
@@ -468,19 +545,56 @@ export function createProviderDesk(options: ProviderDeskOptions): ProviderDesk &
     if (locked && given && given !== locked) throw new Refused(422, `L’adresse de ${preset.label} est fixe : ${locked}. Choisissez « Personnalisé » pour une autre adresse.`);
     const url = locked ?? given;
     if (!url) throw new Refused(422, `Indiquez l’adresse de ${preset.label}, par exemple ${preset.baseUrl || 'https://passerelle.example/v1'}.`);
+    return url;
+  }
+
+  /** Its default model fills an empty one. */
+  async function saveCompatible(input: Extract<ProviderConfigInput, { provider: 'compatible' }>): Promise<void> {
+    const preset = COMPATIBLE_PRESETS[input.preset];
+    const url = presetUrl(input);
     const typedKey = checkedKey('compatible', input.apiKey);
     const model = input.model?.trim() || preset.defaultModel;
     const baseConfig = checked('compatible', { url, ...(typedKey ? { key: typedKey } : {}), model });
     // Updating the model or preset on the exact same gateway address keeps the saved key instead of wiping it.
-    const previousActive = active.get('compatible');
-    const reuseExistingKey = !typedKey && Boolean(previousActive?.config.apiKey) && previousActive?.config.baseUrl === baseConfig.baseUrl;
-    const effectiveKey = reuseExistingKey ? previousActive!.config.apiKey : typedKey;
-    const config = reuseExistingKey ? checked('compatible', { url, key: effectiveKey, model }) : baseConfig;
-    await saveServer('compatible', config, effectiveKey, input.preset, reuseExistingKey);
+    const previous = active.get('compatible');
+    const kept = !typedKey && previous?.config.apiKey && previous.config.baseUrl === baseConfig.baseUrl ? previous : null;
+    const effectiveKey = kept ? kept.config.apiKey : typedKey;
+    const config = kept ? checked('compatible', { url, key: kept.config.apiKey, model }) : baseConfig;
+    await saveServer('compatible', config, effectiveKey, input.preset, kept?.source ?? null);
     if (!config.model) await options.probe?.('compatible');
   }
 
-  async function removeServer(kind: ServerKind): Promise<void> {
+  /**
+   * Saves the decision model. It needs a key: an empty key keeps only the key already saved for the same address.
+   * It reaches no router: callers read it through `decision.current()`, which changes once the save is kept.
+   */
+  async function saveDecision(input: DecisionInput): Promise<void> {
+    if (input.preset === 'custom' && !input.baseUrl?.trim()) {
+      throw new Refused(422, 'Indiquez l’adresse du service, par exemple https://proxy.example/api/v1.');
+    }
+    const url = presetUrl(input);
+    const typedKey = checkedKey('decision', input.apiKey);
+    const model = input.model.trim();
+    if (!model) throw new Refused(422, `Indiquez le modèle de décision, par exemple ${DECISION_DEFAULT_MODEL}.`);
+    const { baseUrl } = checked('decision', { url, model });
+    const kept = !typedKey && decision?.settings.baseUrl === baseUrl ? decision : null;
+    const apiKey = typedKey ?? kept?.settings.apiKey;
+    if (!apiKey) throw new Refused(422, 'Collez la clé du modèle de décision. Sans clé, rien n’est envoyé.');
+    const settings: DecisionSettings = { baseUrl, apiKey, model, screenshots: input.screenshots };
+    await saveSettings({
+      kind: 'decision', baseUrl, key: apiKey, reuse: kept?.source ?? null,
+      entry: keyBinding => ({
+        preset: input.preset, baseUrl, model, keyed: Boolean(keyBinding), ...(keyBinding ? { keyBinding } : {}), screenshots: input.screenshots,
+      }),
+      commit: source => {
+        decision = { settings, source, preset: input.preset };
+        decisionModel = createDecisionModel(settings);
+        return Promise.resolve();
+      },
+    });
+  }
+
+  async function removeServer(kind: SettingsKind): Promise<void> {
     const previous = readSettings();
     const next: SettingsFile = { ...previous };
     delete next[kind];
@@ -506,6 +620,27 @@ export function createProviderDesk(options: ProviderDeskOptions): ProviderDesk &
     const preset = kind === 'compatible' ? settings.compatible?.preset : undefined;
     active.set(kind, { config, source: loadedKey ? 'vault' : 'settings', persistent: true, ...(preset ? { preset } : {}) });
     return true;
+  }
+
+  /** The decision model comes back only with the key saved for its exact address. Makes no network call. */
+  async function restoreDecision(saved: SettingsFile['decision']): Promise<void> {
+    if (decisionEnv || !saved?.keyed) return;
+    try {
+      // A preset with a fixed address comes back only with that address: the card never names one host while calls go to another.
+      if (saved.preset !== 'custom' && saved.baseUrl !== presetAddress(saved.preset, undefined)) {
+        log({ event: 'providers', action: 'restore', provider: 'decision', ok: false });
+        return;
+      }
+      const apiKey = await keyStore.load('decision');
+      if (!apiKey || !matchesKeyBinding(apiKey, saved.baseUrl, saved.keyBinding)) return;
+      const { baseUrl } = serverConfig('decision', { url: saved.baseUrl, key: apiKey, model: saved.model });
+      const settings: DecisionSettings = { baseUrl, apiKey, model: saved.model, screenshots: saved.screenshots };
+      decision = { settings, source: 'vault', preset: saved.preset };
+      decisionModel = createDecisionModel(settings);
+      log({ event: 'providers', action: 'restore', provider: 'decision', ok: true });
+    } catch {
+      log({ event: 'providers', action: 'restore', provider: 'decision', ok: false });
+    }
   }
 
   /** xAI comes back from its single `xai` slot, as either a sign-in or an API key. Makes no network call. */
@@ -617,8 +752,14 @@ export function createProviderDesk(options: ProviderDeskOptions): ProviderDesk &
     },
   };
 
+  const decisionHost: DecisionHost = { current: () => decisionModel };
+  const refuseDecisionEnv = () => {
+    if (decisionEnv) throw setByEnv(DECISION_LABEL);
+  };
+
   return {
     xai,
+    decision: decisionHost,
     restore: () => serial(async () => {
       const settings = readSettings();
       const candidates = API_ENGINE_KINDS.filter(kind => !fromEnv[kind]);
@@ -643,6 +784,7 @@ export function createProviderDesk(options: ProviderDeskOptions): ProviderDesk &
         }
       }
       if (restored.length) log({ event: 'providers', action: 'restore', restored });
+      await restoreDecision(settings.decision);
       return restored;
     }),
     view,
@@ -685,6 +827,37 @@ export function createProviderDesk(options: ProviderDeskOptions): ProviderDesk &
         // Network probing runs outside `serial()` so an OAuth token refresh triggered by `/models` can persist without deadlocking the queue.
         await options.probe?.(kind);
       });
+    },
+    saveDecision: body => serial(() => {
+      const parsed = DecisionInputSchema.safeParse(body);
+      if (!parsed.success) return Promise.resolve(invalid());
+      return guarded('decision-save', async () => {
+        refuseDecisionEnv();
+        await saveDecision(parsed.data);
+        log({ event: 'providers', action: 'save', provider: 'decision', ok: true, source: decision?.source });
+      });
+    }),
+    removeDecision: () => serial(() => guarded('decision-remove', async () => {
+      refuseDecisionEnv();
+      await removeServer('decision');
+      decision = null;
+      decisionModel = null;
+      log({ event: 'providers', action: 'remove', provider: 'decision', ok: true });
+    })),
+    // Outside `serial()`: a slow service never holds a save back. The model is read once, so a removal meanwhile changes nothing here.
+    checkDecision: async (): Promise<DecisionCheckReply> => {
+      const model = decisionModel;
+      if (!model) {
+        log({ event: 'providers', action: 'decision-check', ok: false, status: 409 });
+        return { status: 409, body: { ok: false, message: 'Le modèle de décision n’est pas réglé : aucune clé. Rien n’a été envoyé.' } };
+      }
+      const outcome = await model.choose(DECISION_CHECK_REQUEST);
+      const failure = outcome.kind === 'failed' ? outcome.reason : null;
+      log({ event: 'providers', action: 'decision-check', ok: !failure, ms: outcome.ms, ...(failure ? { failure } : {}) });
+      const correct = outcome.kind === 'chosen' && outcome.ref === DECISION_CHECK_ANSWER;
+      const confidence = outcome.kind === 'chosen' ? outcome.confidence : null;
+      const served = outcome.kind === 'failed' ? null : outcome.model;
+      return { status: 200, body: { ok: true, ms: outcome.ms, model: served, valid: !failure, correct, confidence, failure } };
     },
   };
 }

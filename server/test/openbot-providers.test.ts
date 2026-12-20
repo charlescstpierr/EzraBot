@@ -23,6 +23,8 @@ import { costUsdMicros } from '../src/usage-ledger.js';
 import { png } from './fixtures/documents.js';
 import { sse } from './fixtures/fake-provider.js';
 
+/** The decision model of a stand-in desk: off. */
+const DECISION_OFF = { configured: false, source: null, persistent: false, screenshots: false };
 const REPLY = JSON.stringify({ reply: 'Bonjour depuis la passerelle', deliverable: null });
 const { turn } = composeContext({
   bot: { name: 'Nova', title: 'test', instructions: '', replyStyle: 'concise', contextSize: 'short' },
@@ -346,11 +348,11 @@ function fakeHost(locked = false) {
     locked: () => locked,
     connect: async secret => {
       connected.push(secret);
-      return { status: 200, body: { ok: true, vaultPersistent: true, providers: [] } };
+      return { status: 200, body: { ok: true, vaultPersistent: true, providers: [], decision: DECISION_OFF } };
     },
     disconnect: async () => {
       disconnects += 1;
-      return { status: 200, body: { ok: true, vaultPersistent: true, providers: [] } };
+      return { status: 200, body: { ok: true, vaultPersistent: true, providers: [], decision: DECISION_OFF } };
     },
   };
   return { host, connected, disconnects: () => disconnects };
@@ -692,9 +694,9 @@ test('switching xAI between API key and OAuth is one atomic slot write: failures
         connect: async () => {
           enteredConnect?.();
           await new Promise<void>(resolve => { releaseConnect = resolve; });
-          return { status: 200, body: { ok: true, vaultPersistent: false, providers: [] } };
+          return { status: 200, body: { ok: true, vaultPersistent: false, providers: [], decision: DECISION_OFF } };
         },
-        disconnect: async () => ({ status: 200, body: { ok: true, vaultPersistent: false, providers: [] } }),
+        disconnect: async () => ({ status: 200, body: { ok: true, vaultPersistent: false, providers: [], decision: DECISION_OFF } }),
       },
       pollUnitMs: 2,
     });
@@ -1191,11 +1193,11 @@ test('a late xAI disconnect never clobbers a newer pending OAuth start', async (
     config: { oauthBase: oauth.origin, clientId: 'c' },
     host: {
       locked: () => false,
-      connect: async () => ({ status: 200, body: { ok: true, vaultPersistent: true, providers: [] } }),
+      connect: async () => ({ status: 200, body: { ok: true, vaultPersistent: true, providers: [], decision: DECISION_OFF } }),
       disconnect: async () => {
         enteredDisconnect?.();
         await new Promise<void>(resolve => { gate.release = resolve; });
-        return { status: 200, body: { ok: true, vaultPersistent: true, providers: [] } };
+        return { status: 200, body: { ok: true, vaultPersistent: true, providers: [], decision: DECISION_OFF } };
       },
     },
     pollUnitMs: 5,

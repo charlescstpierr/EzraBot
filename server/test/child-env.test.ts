@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createAgentEngine } from '../src/agent-engine.js';
-import { ApiProviderConfigError, childEnv, takeApiProviderConfig, takeProviderKey } from '../src/child-env.js';
+import { ApiProviderConfigError, childEnv, takeApiProviderConfig, takeDecisionConfig, takeProviderKey } from '../src/child-env.js';
 import { createCodexEngine } from '../src/engine.js';
 
 const SYNTHETIC_KEY = 'synthetic-test-key-not-a-secret';
@@ -66,6 +66,27 @@ test('the direct API keys and base URLs are read once, checked, and removed from
     assert.throws(() => takeApiProviderConfig(given), ApiProviderConfigError, JSON.stringify(bad));
     assert.deepEqual(given, {}, 'a refused value is removed too');
   }
+});
+
+test('the decision model variables go together, are checked, removed from the server environment and never reach a child', () => {
+  const names = { MINO_DECISION_BASE_URL: 'https://openrouter.ai/api/v1/', MINO_DECISION_API_KEY: ` ${SYNTHETIC_KEY} `, MINO_DECISION_MODEL: 'google/gemini-decision-2' };
+  assert.deepEqual(childEnv({ PATH: '/bin', ...names, mino_decision_model: 'x' }), { PATH: '/bin' });
+  const env: NodeJS.ProcessEnv = { ...names, PATH: '/bin' };
+  assert.deepEqual(takeDecisionConfig(env), { baseUrl: 'https://openrouter.ai/api/v1', apiKey: SYNTHETIC_KEY, model: 'google/gemini-decision-2' });
+  assert.deepEqual(env, { PATH: '/bin' });
+  assert.equal(takeDecisionConfig({ PATH: '/bin' }), null);
+  for (const given of [
+    { MINO_DECISION_API_KEY: SYNTHETIC_KEY },
+    { MINO_DECISION_BASE_URL: 'https://openrouter.ai/api/v1', MINO_DECISION_MODEL: 'a/b' },
+    { ...names, MINO_DECISION_BASE_URL: 'http://decision.example/v1' },
+    { ...names, MINO_DECISION_BASE_URL: 'http://localhost:4000/v1' },
+    { ...names, MINO_DECISION_MODEL: 'modèle avec espace' },
+  ]) {
+    const partial: NodeJS.ProcessEnv = { ...given };
+    assert.throws(() => takeDecisionConfig(partial), ApiProviderConfigError, JSON.stringify(given));
+    assert.deepEqual(partial, {}, 'removed even when refused');
+  }
+  assert.deepEqual(takeDecisionConfig({ ...names, MINO_DECISION_BASE_URL: 'http://127.0.0.1:4000/v1' })?.baseUrl, 'http://127.0.0.1:4000/v1', 'http on a literal loopback IP');
 });
 
 test('the provider key is read once, trimmed, and removed from the server environment', () => {

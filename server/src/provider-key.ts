@@ -4,7 +4,7 @@ import type { DesktopIpcRequest } from './desktop-bridge.js';
 import { PROVIDER_KEY_PATTERN, type ProviderKeySource } from './tools-protocol.js';
 
 /** The named secrets of the desktop vault. A request without a slot names the Composio key. */
-export const VAULT_SLOTS = ['composio', 'openai', 'anthropic', 'gemini', 'local', 'honcho', 'telegram', 'slack-app', 'slack-bot', 'brave', 'tavily', 'xai', 'compatible'] as const;
+export const VAULT_SLOTS = ['composio', 'openai', 'anthropic', 'gemini', 'local', 'honcho', 'telegram', 'slack-app', 'slack-bot', 'brave', 'tavily', 'xai', 'compatible', 'decision'] as const;
 export type VaultSlot = (typeof VAULT_SLOTS)[number];
 
 const invalidKey = (slot: VaultSlot) => new RangeError(slot === 'composio' ? 'Clé Composio invalide.' : 'Clé API invalide.');

@@ -96,6 +96,12 @@ async function serve(page: Page, s: Settings) {
       json: {
         ok: true,
         vaultPersistent: true,
+        decision: {
+          configured: false,
+          source: null,
+          persistent: false,
+          screenshots: false,
+        },
         providers: (
           [
             "openai",

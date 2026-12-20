@@ -23,7 +23,9 @@ import { createAgentWorker } from './agent-worker.js';
 import { MissionsLockedError, openMissions } from './missions.js';
 import { missionOrigins } from './routines.js';
 import { buildMissionChatContext } from './mission-context.js';
-import { ApiProviderConfigError, HonchoConfigError, takeApiProviderConfig, takeHonchoConfig, takeProviderKey, takeXaiOAuthConfig } from './child-env.js';
+import {
+  ApiProviderConfigError, HonchoConfigError, takeApiProviderConfig, takeDecisionConfig, takeHonchoConfig, takeProviderKey, takeXaiOAuthConfig,
+} from './child-env.js';
 import { withMemoryCapabilities } from './memory-ledger.js';
 import { createMemoryDesk } from './memory-desk.js';
 import type { IpcChannel } from './provider-key.js';
@@ -65,6 +67,14 @@ const envProviderKey = takeProviderKey(process.env);
 const apiProviders = (() => {
   try {
     return takeApiProviderConfig(process.env);
+  } catch (error) {
+    if (error instanceof ApiProviderConfigError) fail(error.message);
+    throw error;
+  }
+})();
+const decisionFromEnv = (() => {
+  try {
+    return takeDecisionConfig(process.env);
   } catch (error) {
     if (error instanceof ApiProviderConfigError) fail(error.message);
     throw error;
@@ -262,7 +272,7 @@ if (modeChannel && desktopMode) {
   process.once('disconnect', () => desktopMode.end('link'));
 }
 const providerDesk = createProviderDesk({
-  dataDir, keyStore, fromEnv: apiProviders, xaiOAuth: xaiOAuthConfig, log,
+  dataDir, keyStore, fromEnv: apiProviders, decisionFromEnv, xaiOAuth: xaiOAuthConfig, log,
   ...providerSwitch({ routers: [engine, docEngine], admission: store.admission }),
   onChange: () => store.touch(),
 });

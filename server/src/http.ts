@@ -670,6 +670,19 @@ export function createHttpServer(options: HttpOptions): Server {
         : path === '/api/providers/config/remove' ? await desk.remove(body) : await desk.refresh(body);
       return sendJson(res, reply.status, reply.body);
     }
+    if (path === '/api/providers/config/decision' || path === '/api/providers/config/decision/remove' || path === '/api/providers/config/decision/check') {
+      if (req.method !== 'POST') throw new HttpRefusal(405, 'Méthode refusée.');
+      requireLocalPost(req);
+      const desk = options.providerConfig;
+      if (!desk) throw new HttpRefusal(503, 'La configuration des fournisseurs IA n’est pas disponible sur ce serveur.');
+      const body = await readJson(req);
+      if (path === '/api/providers/config/decision/check') {
+        const checked = await desk.checkDecision();
+        return sendJson(res, checked.status, checked.body);
+      }
+      const reply = path === '/api/providers/config/decision' ? await desk.saveDecision(body) : await desk.removeDecision();
+      return sendJson(res, reply.status, reply.body);
+    }
     if (path.startsWith('/api/providers/oauth/xai/')) {
       const action = path.slice('/api/providers/oauth/xai/'.length);
       const method = action === 'status' ? 'GET' : action === 'start' || action === 'cancel' || action === 'disconnect' ? 'POST' : null;
