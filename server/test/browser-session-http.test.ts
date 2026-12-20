@@ -435,13 +435,13 @@ test('POST /:id/approval answers the agent step shown on the page; the session v
     const waiting = askClick(registry, 's1', '#ok');
     const shown = await stream.next('session', data => data.approval !== null && data.approval !== undefined);
     const approval = shown.approval as BrowserSessionApproval;
-    assert.deepEqual([approval.action, approval.detail, approval.target], ['click', 'Cliquer sur le bouton « Valider »', SHOWN_TARGET],
+    assert.deepEqual([approval.action, approval.detail, approval.target], ['click', 'Cliquer sur le bouton « Valider ». But du Bot : « tester le geste »', SHOWN_TARGET],
       'the PC shows the node the click is bound to, by its role, name, row and zone');
     // The panel also reads the pending step from the list, without a schema, when no stream is open on the session.
     const listed = (await (await http.call('GET', '/api/browser-sessions')).json() as { sessions: BrowserSessionView[] }).sessions;
     const pending = listed.find(session => session.id === 's1')?.approval;
     assert.deepEqual([Object.keys(pending ?? {}).sort(), pending?.id, pending?.action, pending?.detail, pending?.target],
-      [APPROVAL_FIELDS, approval.id, 'click', 'Cliquer sur le bouton « Valider »', SHOWN_TARGET]);
+      [APPROVAL_FIELDS, approval.id, 'click', 'Cliquer sur le bouton « Valider ». But du Bot : « tester le geste »', SHOWN_TARGET]);
     assert(Number.isFinite(pending?.requestedAt));
     // A write that answers with the session while the step waits carries it whole: waking an open session changes nothing else.
     const woke = await body(await http.call('POST', '/api/browser-sessions/s1/resume'));

@@ -131,12 +131,12 @@ test('a takeover during an agent action blocks new actions at once, waits for th
   await opened(registry);
   const before = registry.info('s1')!.generation;
 
-  const running = approvedGesture(registry, 's1', { action: 'click', hint: { x: 5, y: 5 } });
+  const running = approvedGesture(registry, 's1', { action: 'click', intent: 'tester le geste', hint: { x: 5, y: 5 } });
   await until(() => fake.count('click') === 1);
-  const queued = approvedGesture(registry, 's1', { action: 'click', hint: { x: 6, y: 6 } });
+  const queued = approvedGesture(registry, 's1', { action: 'click', intent: 'tester le geste', hint: { x: 6, y: 6 } });
   const taking = registry.requestTakeover('s1', { controllerId: 'alice' });
   assert.equal(registry.info('s1')?.mode, 'pausing_agent', 'the claim lands before any wait');
-  assert.equal(code(await approvedGesture(registry, 's1', { action: 'click', hint: { x: 7, y: 7 } })), 'takeover_pending');
+  assert.equal(code(await approvedGesture(registry, 's1', { action: 'click', intent: 'tester le geste', hint: { x: 7, y: 7 } })), 'takeover_pending');
   assert.equal(code(await registry.navigate('s1', 'https://example.com/b')), 'takeover_pending');
   assert.equal(code(await registry.suspend('s1')), 'busy');
   assert.equal(await settled(taking), false, 'no lease while the agent action is still running');
@@ -151,7 +151,7 @@ test('a takeover during an agent action blocks new actions at once, waits for th
   assert.ok(lease.value.generation > before);
   assert.match(lease.value.leaseId, /^[0-9a-f-]{36}$/);
   assert.equal(fake.count('click'), 1, 'only the action already running reached the page');
-  assert.equal(code(await approvedGesture(registry, 's1', { action: 'click', hint: { x: 8, y: 8 } })), 'human_control');
+  assert.equal(code(await approvedGesture(registry, 's1', { action: 'click', intent: 'tester le geste', hint: { x: 8, y: 8 } })), 'human_control');
   assert.equal(code(await registry.suspend('s1')), 'busy', 'a session under human control never freezes');
   assert.equal(fake.count('pause'), 0);
 });
@@ -174,13 +174,13 @@ test('a slow pause times out and a failed or uncertain pause is refused; each le
   const held = fakeDriver({ hold: new Promise(resolve => { release = resolve; }) });
   const busy = registryOver(held, { pauseTimeoutMs: 30 });
   await opened(busy);
-  const clicking = approvedGesture(busy, 's1', { action: 'click', hint: { x: 1, y: 1 } });
+  const clicking = approvedGesture(busy, 's1', { action: 'click', intent: 'tester le geste', hint: { x: 1, y: 1 } });
   await until(() => held.count('click') === 1);
   assert.equal(code(await busy.requestTakeover('s1', { controllerId: 'alice' })), 'pause_timeout', 'an agent action that outlasts the timeout refuses control');
   assert.equal(busy.info('s1')?.mode, 'observing');
   release();
   assert.equal(code(await clicking), 'ok');
-  assert.equal(code(await approvedGesture(busy, 's1', { action: 'click', hint: { x: 2, y: 2 } })), 'ok', 'the agent works again after a refused takeover');
+  assert.equal(code(await approvedGesture(busy, 's1', { action: 'click', intent: 'tester le geste', hint: { x: 2, y: 2 } })), 'ok', 'the agent works again after a refused takeover');
   assert.deepEqual(fake.inputs(), []);
   assert.deepEqual(held.inputs(), []);
 });
@@ -292,7 +292,7 @@ test('a controller that disconnects its stream, or a revoke, returns the session
     const old = await http.call('POST', '/s1/input', { kind: 'text', text: 'x', leaseId: second.lease!.leaseId, generation: second.lease!.generation });
     assert.equal(old.status, 403);
     assert.equal((await body(old)).code, 'observe_only');
-    assert.equal(code(await approvedGesture(registry, 's1', { action: 'click', hint: { x: 1, y: 1 } })), 'ok', 'the agent acts again once the session is back to observing');
+    assert.equal(code(await approvedGesture(registry, 's1', { action: 'click', intent: 'tester le geste', hint: { x: 1, y: 1 } })), 'ok', 'the agent acts again once the session is back to observing');
     assert.deepEqual(fake.inputs(), []);
     watcher.close();
   } finally {
@@ -306,7 +306,7 @@ test('an agent click with an unknown outcome is recorded once and never replayed
   const http = await serve(registry);
   try {
     await opened(registry);
-    assert.equal(code(await approvedGesture(registry, 's1', { action: 'click', hint: { x: 3, y: 3 } })), 'timeout');
+    assert.equal(code(await approvedGesture(registry, 's1', { action: 'click', intent: 'tester le geste', hint: { x: 3, y: 3 } })), 'timeout');
     const taken = await body(await http.call('POST', '/s1/takeover', { controllerId: 'alice' }));
     const { leaseId, generation } = taken.lease!;
     assert.equal((await http.call('POST', '/s1/input', { kind: 'text', text: 'saisi à la main', leaseId, generation })).status, 200);
@@ -487,7 +487,9 @@ function slowCdpPodman(label: string, held = 1, role = 'button', ignored = false
         'Page.createIsolatedWorld': { executionContextId: 1 }, 'Runtime.evaluate': { result: { type: 'object', subtype: 'node', objectId: 'n1' } },
         'DOM.describeNode': { node: { backendNodeId: 7 } }, 'DOM.resolveNode': { object: { objectId: 'n2' } },
         'Accessibility.getPartialAXTree': { nodes: [{ ignored, backendDOMNodeId, role: { value: role }, name: { value: 'Valider' } }] },
-        'Runtime.callFunctionOn': { result: { value: { print: '[]', context: 'Commande 42', box: [0, 0, 10, 10] } } },
+        'Runtime.callFunctionOn': {
+          result: { value: { print: '[]', context: 'Commande 42', box: [0, 0, 10, 10], facts: { visibleText: 'Valider', ariaLabel: '', href: '', pageHost: '', nearby: [] } } },
+        },
         gesture: { result: { value: { sent: true } } },
       };
       let buffered = '';
@@ -519,7 +521,7 @@ test('an agent gesture whose node check times out never sends the gesture, even 
       allowDataUrlsForTest: true,
     });
     assert.ok((await registry.open('s1', 'data:text/html,x')).ok);
-    const result = action === 'click' ? await approvedGesture(registry, 's1', { action: 'click', hint: { x: 10, y: 10 } }) : await approvedGesture(registry, 's1', { action: 'type', hint: { selector: '#field' }, text: 'agent' });
+    const result = action === 'click' ? await approvedGesture(registry, 's1', { action: 'click', intent: 'tester le geste', hint: { x: 10, y: 10 } }) : await approvedGesture(registry, 's1', { action: 'type', intent: 'tester le geste', hint: { selector: '#field' }, text: 'agent' });
     assert.equal(code(result), 'timeout');
     const lease = await registry.requestTakeover('s1', { controllerId: 'alice' });
     assert.ok(lease.ok, 'the person gets the session while the check is still unanswered');
@@ -541,7 +543,7 @@ test('an agent gesture whose command times out is recorded uncertain, sent once,
       allowDataUrlsForTest: true,
     });
     assert.ok((await registry.open('s1', 'data:text/html,x')).ok);
-    const result = action === 'click' ? await approvedGesture(registry, 's1', { action: 'click', hint: { selector: '#ok' } }) : await approvedGesture(registry, 's1', { action: 'type', hint: { selector: '#field' }, text: 'agent' });
+    const result = action === 'click' ? await approvedGesture(registry, 's1', { action: 'click', intent: 'tester le geste', hint: { selector: '#ok' } }) : await approvedGesture(registry, 's1', { action: 'type', intent: 'tester le geste', hint: { selector: '#field' }, text: 'agent' });
     assert.equal(code(result), 'timeout');
     const lease = await registry.requestTakeover('s1', { controllerId: 'alice' });
     assert.ok(lease.ok);
@@ -832,7 +834,7 @@ test('an ignored, incompatible or unrelated accessibility node cannot prompt for
     });
     try {
       assert.ok((await registry.open('s1', 'data:text/html,x')).ok);
-      const result = await registry.inspect('s1', { action: 'click', hint: { selector: '#go' } });
+      const result = await registry.inspect('s1', { action: 'click', intent: 'tester le geste', hint: { selector: '#go' } });
       assert.equal(code(result), 'bad_target');
       assert.equal(registry.info('s1')?.approval, null);
       assert.equal(fake.seen.includes('gesture'), false);

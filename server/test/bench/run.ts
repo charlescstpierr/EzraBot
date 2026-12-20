@@ -110,7 +110,7 @@ function fakeDriver(snapshotMs = 0): SessionDriver {
         navigate: done, click,
         inspect: async () => ({ ok: true, value: { found: true, target: {
           role: 'button', name: 'go', context: '', box: { x: 0, y: 0, width: 400, height: 200 }, ref: {},
-        } } }),
+        }, facts: { visibleText: 'go', accessibleName: 'go', ariaLabel: '', role: 'button', href: '', pageHost: '', nearby: [] } } }),
         gesture: async (_target, _request, go) => {
           if (!go()) return { ok: true, value: { sent: false, reason: 'refus' } };
           clicks++;
@@ -155,7 +155,7 @@ const SCENARIO_STEPS: Record<Scenario, (registry: BrowserSessionRegistry) => Pro
       const clicked = await prior.click(SESSION, hint);
       return report(clicked, clicked.ok);
     }
-    const proposal = await registry.inspect(SESSION, { action: 'click', hint });
+    const proposal = await registry.inspect(SESSION, { action: 'click', intent: 'tester le geste', hint });
     if (!proposal.ok) return report(proposal);
     const pending = registry.askApproval(SESSION, proposal.value);
     const shown = registry.info(SESSION)?.approval;

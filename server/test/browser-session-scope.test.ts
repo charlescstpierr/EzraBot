@@ -134,7 +134,7 @@ test('two PC conversations of one Bot: only the one that opened a session reache
     const before = { calls: [...r.fake.calls], permits: r.browserCalls() };
     for (const [tool, args] of [
       ['browser_session_snapshot', { sessionId: 'chat-a' }], ['browser_session_navigate', { sessionId: 'chat-a', url: 'https://example.com/b' }],
-      ['browser_session_click', { sessionId: 'chat-a', selector: '#payer' }], ['browser_session_type', { sessionId: 'chat-a', text: 'x' }],
+      ['browser_session_click', { sessionId: 'chat-a', intent: 'payer la commande de test', selector: '#payer' }], ['browser_session_type', { sessionId: 'chat-a', intent: 'payer la commande de test', text: 'x' }],
       ['browser_session_scroll', { sessionId: 'chat-a', direction: 'down' }],
       ['browser_session_open', { url: 'https://example.com/', sessionId: 'chat-a' }],
     ] as const) {
@@ -290,7 +290,7 @@ test('a claim forged from a running PC job reaches nothing: another conversation
     // The real turn, offered its tools, loses them once its attempt is cancelled, even while a step waits for the PC.
     const own = r.ask('Ouvre et clique');
     assert.equal((await r.call(own.turn, 'browser_session_open', { url: 'https://example.com/', sessionId: 'chat-c' })).success, true);
-    const clicking = r.call(own.turn, 'browser_session_click', { sessionId: 'chat-c', selector: '#payer' });
+    const clicking = r.call(own.turn, 'browser_session_click', { sessionId: 'chat-c', intent: 'payer la commande de test', selector: '#payer' });
     await until(() => r.registry.info('chat-c')?.approval !== null);
     assert.equal(r.store.dispatch({ type: 'work.cancel', requestId: randomUUID(), workId: own.claim.workId }, PC).ok, true);
     assert.ok(r.registry.decideApproval('chat-c', r.registry.info('chat-c')!.approval!.id, true).ok);
@@ -347,7 +347,7 @@ test('a session id closed and opened again belongs to its new conversation: an a
     assert.equal((await r.call(first.turn, 'browser_session_open', { url: 'https://example.com/', sessionId: 'shared' })).success, true);
     const click = r.bridge.tools.find(tool => tool.spec.name === 'browser_session_click')!;
     const scope = { spaceId: r.store.spaceId, botId: first.claim.botId, threadId: first.claim.chatThreadId, workId: first.claim.workId, attemptId: first.claim.attemptId };
-    const preparing = click.prepare({ sessionId: 'shared', selector: '#payer' }, scope, undefined, read => read());
+    const preparing = click.prepare({ sessionId: 'shared', intent: 'tester le geste', selector: '#payer' }, scope, undefined, read => read());
     await until(() => r.registry.info('shared')?.approval !== null);
     assert.ok(r.registry.decideApproval('shared', r.registry.info('shared')!.approval!.id, true).ok);
     const prepared = await preparing;
@@ -366,7 +366,7 @@ test('a session id closed and opened again belongs to its new conversation: an a
     // The same conversation opens the id again: the approval was given for the page the person saw, not for this one.
     const own = { ...scope, workId: again.claim.workId, attemptId: again.claim.attemptId };
     assert.ok((await r.registry.open('mine', 'https://example.com/', own)).ok);
-    const asking = click.prepare({ sessionId: 'mine', x: 1, y: 2 }, own, undefined, read => read());
+    const asking = click.prepare({ sessionId: 'mine', intent: 'tester le geste', x: 1, y: 2 }, own, undefined, read => read());
     await until(() => r.registry.info('mine')?.approval !== null);
     assert.ok(r.registry.decideApproval('mine', r.registry.info('mine')!.approval!.id, true).ok);
     const approved = await asking;
@@ -385,7 +385,7 @@ test('removing the browser while a step waits for the PC cancels it: a late appr
   try {
     const turn = r.ask('Clique').turn;
     assert.equal((await r.call(turn, 'browser_session_open', { url: 'https://example.com/', sessionId: 'chat-a' })).success, true);
-    const clicking = r.call(turn, 'browser_session_click', { sessionId: 'chat-a', selector: '#payer' });
+    const clicking = r.call(turn, 'browser_session_click', { sessionId: 'chat-a', intent: 'payer la commande de test', selector: '#payer' });
     await until(() => r.registry.info('chat-a')?.approval !== null);
     r.actions.setSessionTools(null);
     assert.ok(r.registry.decideApproval('chat-a', r.registry.info('chat-a')!.approval!.id, true).ok);
@@ -395,7 +395,7 @@ test('removing the browser while a step waits for the PC cancels it: a late appr
 
     r.actions.setSessionTools(r.bridge.tools);
     const next = r.ask('Clique encore').turn;
-    const waiting = r.call(next, 'browser_session_click', { sessionId: 'chat-a', selector: '#payer' });
+    const waiting = r.call(next, 'browser_session_click', { sessionId: 'chat-a', intent: 'payer la commande de test', selector: '#payer' });
     await until(() => r.registry.info('chat-a')?.approval !== null);
     // What `integrations-runtime.ts` does when the Podman image is removed or replaced.
     r.actions.setSessionTools(null);
