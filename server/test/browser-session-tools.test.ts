@@ -2120,6 +2120,73 @@ for (const mode of ['open', 'closed'] as const) {
   });
 }
 
+const WRAPPED_NAME = 'Joindre les renseignements généraux du gouvernement';
+/**
+ * A footer link the page cuts on two lines, as on quebec.ca (#375): a long first line, a short second one, and tall lines. The middle
+ * of its whole box falls between the two lines, on the list item that holds it.
+ */
+const WRAPPED = `<ul style="margin:0;padding:0;list-style:none"><li style="width:330px;line-height:48px">
+<a id="joindre" href="#joindre" onclick="out('joindre');return false">${WRAPPED_NAME}</a></li></ul>`;
+const JOINDRE = { intent: 'joindre les renseignements généraux', target: 'le lien des renseignements généraux du gouvernement' };
+
+/** Clicks the point a listing gave for the wrapped link: once approved, the click lands on the link. */
+async function clickAt(registry: BrowserSessionRegistry, d: ReturnType<typeof desk>, id: string, point: Record<string, unknown>) {
+  const { reply, asked } = await approveShown(registry, id, d.call('browser_session_click', { sessionId: id, intent: JOINDRE.intent, x: point.x, y: point.y }));
+  assert.equal(asked, true, reply.text);
+  assert.equal(reply.success, true, reply.text);
+  assert.match(await pageText(registry, id), /effet=joindre/, 'the listed point is on one of the lines of the link');
+}
+
+test('a link cut on two lines below the view is revealed, the PC is asked, and the approved click lands on it (#375)', { skip }, async () => {
+  const decision = fakeDecision(byLabel('renseignements généraux'));
+  await onTarget(page(`<div style="height:2000px">Haut de page</div>${WRAPPED}<div style="height:2000px"></div>`), async ({ registry, d, id }) => {
+    const { reply, asked } = await approveShown(registry, id, d.call('browser_session_click_target', { ...JOINDRE, sessionId: id }));
+    assert.equal(asked, true, reply.text);
+    assert.equal(reply.success, true, reply.text);
+    assert.match(await pageText(registry, id), /effet=joindre/);
+    const navigated = await d.call('browser_session_navigate', { sessionId: id, url: 'https://example.com/' });
+    assert.notEqual(navigated.text, BLOCKED_NAVIGATION, 'the approved click leaves the turn free to navigate');
+  }, decision.host);
+});
+
+test('a link cut on two lines in view takes a click by selector, and one by a point on one of its lines (#375)', { skip }, async () => {
+  await onTarget(page(WRAPPED), async ({ registry, d, id }) => {
+    const { reply, asked } = await approveShown(registry, id, d.call('browser_session_click', { sessionId: id, intent: JOINDRE.intent, selector: '#joindre' }));
+    assert.equal(asked, true, reply.text);
+    assert.equal(reply.success, true, reply.text);
+    assert.match(await pageText(registry, id), /effet=joindre/);
+  });
+  // The first line starts at the top left of the page; the middle of the whole box is lower, between the lines.
+  await onTarget(page(WRAPPED), async ({ registry, d, id }) => { await clickAt(registry, d, id, { x: 20, y: 24 }); });
+});
+
+test('a link cut on two lines is listed with a point on one of its lines: in view to the decision model, and after a scroll (#375)', { skip }, async () => {
+  const decision = fakeDecision(() => ({ kind: 'abstained', model: 'fake', ms: 1 }));
+  await onTarget(page(WRAPPED), async ({ registry, d, id }) => {
+    const { survey } = surveyOf(await d.call('browser_session_click_target', { ...JOINDRE, sessionId: id }));
+    const listed = survey.targets.find(target => target.name === WRAPPED_NAME);
+    assert.equal(listed?.inView, true, `the listing offers the link in view: ${JSON.stringify(listed)}`);
+    await clickAt(registry, d, id, listed!);
+  }, decision.host);
+  await onTarget(page(`<div style="height:1000px">Haut de page</div>${WRAPPED}<div style="height:2000px"></div>`), async ({ registry, d, id }) => {
+    const down = await approveShown(registry, id, d.call('browser_session_scroll', { sessionId: id, direction: 'down' }));
+    assert.equal(down.reply.success, true, down.reply.text);
+    const listed = scrollView(down.reply).targets.find(target => target.name === WRAPPED_NAME);
+    assert.ok(listed, `the scroll lists the link it brought into view: ${down.reply.text}`);
+    await clickAt(registry, d, id, listed);
+  });
+});
+
+test('a link cut on two lines whose two lines a fixed layer covers is still refused as covered, before the PC is asked', { skip }, async () => {
+  const layer = '<div style="position:fixed;top:0;left:0;width:400px;height:120px;background:#fff">Bandeau</div>';
+  await onTarget(page(`${WRAPPED}${layer}`), async ({ registry, d, id }) => {
+    const { reply, asked } = await approveShown(registry, id, d.call('browser_session_click', { sessionId: id, intent: JOINDRE.intent, selector: '#joindre' }));
+    assert.equal(asked, false, 'the PC is never asked');
+    assert.equal(reply.text, 'Refus (clic) : L’élément est couvert par un autre élément. Rien n’a été demandé au PC.');
+    assert.match(await pageText(registry, id), /effet=aucun/);
+  });
+});
+
 test('a link or button that Chromium does not report as a button or a link is never offered to the decision model', { skip }, async () => {
   const decision = fakeDecision(() => ({ kind: 'abstained', model: 'fake', ms: 1 }));
   const body = `<div role="tablist"><a href="#horaires" role="tab">Onglet Horaires</a></div><div role="menu"><button role="menuitem">Menu Réserver</button></div>
