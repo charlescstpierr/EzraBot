@@ -10,6 +10,7 @@ import {
 import { DECISION_LIMITS, type DecisionFailure, type DecisionHost } from './decision-model.js';
 import type { ToolReply, ToolSpec } from './engine.js';
 import { externalData } from './mcp-client.js';
+import { capture, secondOpinion } from './second-opinion.js';
 
 /** The desk's audited `browser.read` around the inspection a gesture makes before it asks the PC. A refusal reads nothing. */
 export type Inspection = <T>(read: () => Promise<SessionResult<T>>) => Promise<SessionResult<T>>;
@@ -207,6 +208,7 @@ const spent = (result: Extract<SessionResult, { ok: false }>, what: string): Bui
  */
 export function createBrowserSessionTools(options: { registry: BrowserSessionRegistry; decision?: DecisionHost }): BrowserSessionTools {
   const { registry, decision } = options;
+  const vetted = secondOpinion(decision, registry);
   /** The bridge steps running on each session, from the approval wait to the page's answer. */
   const running = new Map<string, Set<Promise<unknown>>>();
 
@@ -265,7 +267,7 @@ export function createBrowserSessionTools(options: { registry: BrowserSessionReg
   async function propose(
     sessionId: string, session: AgentSession, request: GestureRequest, signal: AbortSignal | undefined, inspect: Inspection, what: string, done: string,
   ): Promise<SessionPrepared> {
-    const proposal = await track(sessionId, inspect(() => session.inspect(request, signal)));
+    const proposal = await track(sessionId, inspect(async () => vetted(sessionId, await session.inspect(request, signal), request, signal)));
     return proposal.ok ? approve(sessionId, session, proposal.value, signal, what, done) : refused(`Refus (${what}) : ${proposal.message}`);
   }
 
@@ -287,16 +289,10 @@ export function createBrowserSessionTools(options: { registry: BrowserSessionReg
     };
   }
 
-  /** The live frame for a decision model that may see it, within the image limit. */
-  function capture(sessionId: string, screenshots: boolean) {
-    const frame = screenshots ? registry.frame(sessionId) : null;
-    return frame && frame.png.byteLength <= DECISION_LIMITS.imageBytes ? { image: { mime: 'image/png' as const, bytes: frame.png } } : {};
-  }
-
   /**
    * Under the desk's one inspection: reads the buttons and links of the whole page, asks the decision model which one `ask.target`
    * describes, brings it into view if it is not, then binds the click to its point, refused there if the page address, the
-   * element's place among the buttons and links or its name changed since the list.
+   * element's place among the buttons and links or its name changed since the list. The decision model's second opinion comes last.
    */
   async function pick(
     sessionId: string, session: AgentSession, ask: z.infer<typeof ClickTargetArgs>, signal: AbortSignal | undefined,
@@ -311,7 +307,7 @@ export function createBrowserSessionTools(options: { registry: BrowserSessionReg
     const refs = choicesOf(list.targets);
     const choices = [...refs].map(([ref, { label }]) => ({ ref, label }));
     const outcome = await model.choose({
-      question: question(ask.target, list.truncated), choices, ...capture(sessionId, model.screenshots), ...(signal ? { signal } : {}),
+      question: question(ask.target, list.truncated), choices, ...capture(registry, sessionId, model.screenshots), ...(signal ? { signal } : {}),
     });
     if (outcome.kind !== 'chosen') return unchosen(sessionId, list, outcome.kind === 'failed' ? outcome.reason : 'abstained');
     const shared = refs.get(outcome.ref);
@@ -322,7 +318,8 @@ export function createBrowserSessionTools(options: { registry: BrowserSessionReg
     const point = chosen.inView ? { ok: true as const, value: { x: chosen.x, y: chosen.y } } : await session.reveal({ ...expect, intent: ask.intent }, signal);
     if (!point.ok) return { ...point, untouched: !REFUSED_REVEAL.has(point.code) };
     const hint = { ...point.value, expect };
-    const proposal = await session.inspect({ action: 'click', hint, intent: ask.intent }, signal);
+    const click: GestureRequest = { action: 'click', hint, intent: ask.intent };
+    const proposal = await vetted(sessionId, await session.inspect(click, signal), click, signal);
     if (!proposal.ok) return { ...proposal, untouched: false };
     const confidence = outcome.confidence.toFixed(2).replace('.', ',');
     const done = `Clic approuvé sur le PC et fait dans « ${sessionId} ». `

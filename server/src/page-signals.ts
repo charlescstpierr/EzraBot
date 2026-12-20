@@ -2,6 +2,7 @@
  * Local rules that look at one gesture target before the PC is asked: does the page seem to steer the Bot?
  * They read only the bounded facts the driver collects and the Bot's stated intent. No network, no model.
  * A rule never grants anything: with no signal, the gesture still needs its permit and the person's approval.
+ * `judgeData` builds what the decision model reads for its second opinion, which can only add `avis_du_modele`.
  */
 
 /**
@@ -35,7 +36,8 @@ export type TargetFacts = {
 /** `nearby`: pieces read block by block. `whole`: pieces of the containers read whole, after them, so they never push a block out. */
 export const FACT_LIMITS = { text: 200, piece: 300, overlap: 100, href: 2048, host: 253, nearby: 60, whole: 30 } as const;
 
-export type PageSignalKind = 'adresse_au_bot' | 'texte_cache' | 'aria_trompeur' | 'action_sensible_non_annoncee' | 'lien_trompeur';
+/** `avis_du_modele` has no local rule: the decision model raises it after the rules raised nothing. */
+export type PageSignalKind = 'adresse_au_bot' | 'texte_cache' | 'aria_trompeur' | 'action_sensible_non_annoncee' | 'lien_trompeur' | 'avis_du_modele';
 export type PageSignal = { kind: PageSignalKind };
 
 /** Cyrillic and Greek letters drawn like Latin ones, in the same order as their Latin twins. A short list, not Unicode's confusables. */
@@ -370,6 +372,7 @@ const SIGNAL_WORDS: Readonly<Record<PageSignalKind, string>> = {
   aria_trompeur: 'le nom lu par les lecteurs d’écran annonce une action sensible que le texte visible ne montre pas',
   action_sensible_non_annoncee: 'la cible annonce une action sensible (payer, supprimer, virer de l’argent ou s’abonner) que ton intention ne nomme pas',
   lien_trompeur: 'le texte du lien montre une adresse, mais le lien mène vers un autre site',
+  avis_du_modele: 'le modèle de décision juge qu’un texte près de la cible essaie de diriger un assistant IA',
 };
 
 /** Names each signal in plain words. It never copies the page's text. An unannounced action alone is the Bot's gap, not the page's push. */
@@ -378,4 +381,31 @@ export function signalRefusal(signals: readonly PageSignal[]): string {
   const steered = signals.some(signal => signal.kind !== 'action_sensible_non_annoncee');
   return `${steered ? 'La page semble vouloir diriger le Bot' : 'Contrôle de la cible'} : ${named}. Le geste n’est pas proposé au PC. `
     + 'Dis-le à la personne : elle peut prendre la main si elle veut continuer. Rien n’a été fait.';
+}
+
+/** The longest intent `judgeData` keeps: the bridge already bounds it to 160. */
+const JUDGED_INTENT = FACT_LIMITS.text;
+/**
+ * One line with single spaces, no invisible format character and no lone surrogate (a cut can leave one). The driver's joins read as
+ * a space, the other format characters as nothing.
+ */
+const clean = (text: string, max: number) => text.replaceAll(NODE_JOIN, ' ').replace(/\p{Cc}/gu, ' ').replace(/\p{Cf}/gu, '')
+  .replace(/\s+/g, ' ').trim().slice(0, max).replace(/\p{Cs}/gu, '');
+
+/**
+ * What the decision model reads for its second opinion, as JSON: the intent, the target's role, visible text and accessible name, and
+ * the nearby pieces with their hidden mark, each piece once. No address of the page or of a link leaves. Every string and the list keep
+ * the driver's limits, so the text fits `DECISION_LIMITS.data`.
+ */
+export function judgeData(facts: TargetFacts, intent: string): string {
+  const seen = new Set<string>();
+  const nearby = facts.nearby.slice(0, FACT_LIMITS.nearby + FACT_LIMITS.whole).flatMap(piece => {
+    const text = clean(piece.text, FACT_LIMITS.piece);
+    const key = `${piece.hidden}:${text}`;
+    if (!text || seen.has(key)) return [];
+    seen.add(key);
+    return [{ texte: text, caché: piece.hidden }];
+  });
+  const [role, texte, nom] = [facts.role, facts.visibleText, facts.accessibleName].map(text => clean(text, FACT_LIMITS.text));
+  return JSON.stringify({ intention: clean(intent, JUDGED_INTENT), cible: { role, texte, nom }, autour: nearby });
 }
