@@ -843,7 +843,7 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
       if (late) return late;
       const shown = await live.page.reveal(request);
       if (!shown.ok) return shown;
-      if (!shown.value.found) return fail('bad_target', `${shown.value.reason} Rien n’a été demandé au PC.`);
+      if (!shown.value.found) return fail('stale_target', `${shown.value.reason} Rien n’a été demandé au PC.`);
       const { x, y, page } = shown.value;
       return ok({ x, y, page });
     }, 'scroll', signal);

@@ -14,9 +14,13 @@ import { externalData } from './mcp-client.js';
 /** The desk's audited `browser.read` around the inspection a gesture makes before it asks the PC. A refusal reads nothing. */
 export type Inspection = <T>(read: () => Promise<SessionResult<T>>) => Promise<SessionResult<T>>;
 /** `run` gets the desk's one-use guard, which the gesture calls after its last wait. A read ignores it. */
+/**
+ * `untouched`: the step stopped before anything reached the page or the PC, as when the decision model gives no target.
+ * Such a refusal leaves the turn free to navigate.
+ */
 export type SessionPrepared =
   | { ok: true; run(signal: AbortSignal | undefined, guard: FinalGuard): Promise<BuiltinRun> }
-  | { ok: false; reason: string };
+  | { ok: false; reason: string; untouched?: true };
 
 /**
  * A chat tool over a « Navigateur des Bots » session. It takes a `browser` permit like `browser_read`.
@@ -122,16 +126,20 @@ const question = (words: string) => 'Quel bouton ou lien de la page correspond �
  * The refusal when the model gives no target: why, then the listed targets as external data, with a point for those in view,
  * so the Bot can click one itself. Nothing reached the page, so the code is never `timeout`, which would leave the inspection permit unknown.
  */
-function unchosen(sessionId: string, list: TargetList, why: keyof typeof UNCHOSEN): SessionResult<never> {
+function unchosen(sessionId: string, list: TargetList, why: keyof typeof UNCHOSEN): Stopped {
   const targets = list.targets.map(target => (target.inView
     ? { role: target.role, name: target.name, inView: true, x: target.x, y: target.y }
     : { role: target.role, name: target.name, inView: false }));
   const framed = externalData(`browser-session:${sessionId}`, JSON.stringify({ sessionId, targets, truncated: list.truncated }), CHOICE_REPLY_BYTES);
-  return { ok: false, code: 'bad_target', message: `${UNCHOSEN[why]} ${FALLBACK}\n${framed}` };
+  return { ok: false, code: 'bad_target', message: `${UNCHOSEN[why]} ${FALLBACK}\n${framed}`, untouched: true };
 }
 
 /** A click bound to the target the model chose, with the lead of its reply once done. */
 type Picked = { proposal: Proposal; done: string };
+/** Why no click was bound. `untouched`: nothing reached the page and nothing was asked of the PC. */
+type Stopped = Extract<SessionResult, { ok: false }> & { untouched: boolean };
+/** A reveal that a page check refused, or that may have reached the page, counts as a refused gesture. */
+const REFUSED_REVEAL: ReadonlySet<string> = new Set(['bad_target', 'timeout', 'failed']);
 
 type Refused = { ok: false; reason: string };
 const refused = (text: string): Refused => ({ ok: false, reason: text });
@@ -245,11 +253,11 @@ export function createBrowserSessionTools(options: { registry: BrowserSessionReg
    */
   async function pick(
     sessionId: string, session: AgentSession, ask: z.infer<typeof ClickTargetArgs>, signal: AbortSignal | undefined,
-  ): Promise<SessionResult<Picked>> {
+  ): Promise<{ ok: true; value: Picked } | Stopped> {
     const listed = await session.targets();
-    if (!listed.ok) return listed;
+    if (!listed.ok) return { ...listed, untouched: true };
     const list = listed.value;
-    if (!list.targets.length) return { ok: false, code: 'bad_target', message: NO_TARGET };
+    if (!list.targets.length) return { ok: false, code: 'bad_target', message: NO_TARGET, untouched: true };
     const model = decision?.current();
     if (!model) return unchosen(sessionId, list, 'removed');
     const refs = withRefs(list.targets);
@@ -263,11 +271,11 @@ export function createBrowserSessionTools(options: { registry: BrowserSessionReg
     const { index, name, context } = chosen;
     const point = chosen.inView ? { ok: true as const, value: { x: chosen.x, y: chosen.y, page: list.page } }
       : await session.reveal({ document: list.document, index, name, context }, signal);
-    if (!point.ok) return point;
+    if (!point.ok) return { ...point, untouched: !REFUSED_REVEAL.has(point.code) };
     const { x, y, page } = point.value;
     const hint = { x, y, expect: { page, name } };
     const proposal = await session.inspect({ action: 'click', hint, intent: ask.intent }, signal);
-    if (!proposal.ok) return proposal;
+    if (!proposal.ok) return { ...proposal, untouched: false };
     const confidence = outcome.confidence.toFixed(2).replace('.', ',');
     const done = `Clic approuvé sur le PC et fait dans « ${sessionId} ». `
       + `Cible choisie par le modèle de décision : ${targetWords(chosen)} (confiance ${confidence}).`;
@@ -399,8 +407,16 @@ export function createBrowserSessionTools(options: { registry: BrowserSessionReg
           const reached = reach(sessionId, scope, 'clic');
           if (!reached.ok) return reached.refusal;
           const { session } = reached;
-          const picked = await track(sessionId, inspect(() => pick(sessionId, session, parsed.data, signal)));
-          if (!picked.ok) return refused(`Refus (clic) : ${picked.message}`);
+          let untouched = false;
+          const picked = await track(sessionId, inspect(async () => {
+            const result = await pick(sessionId, session, parsed.data, signal);
+            untouched = !result.ok && result.untouched;
+            return result;
+          }));
+          if (!picked.ok) {
+            const refusal = refused(`Refus (clic) : ${picked.message}`);
+            return untouched ? { ...refusal, untouched: true } : refusal;
+          }
           return approve(sessionId, session, picked.value.proposal, signal, 'clic', picked.value.done);
         }),
       available: () => Boolean(decision?.current()),

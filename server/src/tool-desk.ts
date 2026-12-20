@@ -676,8 +676,9 @@ export function createActionDesk(options: {
    * A « Navigateur des Bots » step of a PC chat turn, in the conversation of its claim. The store matches the whole claim
    * before the step and again after `prepare`, which may wait minutes for the PC: a claim it does not match reaches nothing.
    */
+  /** `untouched` hears of a refusal that reached neither the page nor the PC. */
   async function callSession(
-    source: ReadSource, tool: SessionTool, claim: Claim, call: ToolCall, signal: AbortSignal | undefined, takeRead: () => boolean,
+    source: ReadSource, tool: SessionTool, claim: Claim, call: ToolCall, signal: AbortSignal | undefined, takeRead: () => boolean, untouched?: () => void,
   ): Promise<ToolReply> {
     const refusal = (): ToolReply | null => {
       if (stopping) return { success: false, text: 'Action refusée : Mino s’arrête. Rien n’a été fait.' };
@@ -701,7 +702,10 @@ export function createActionDesk(options: {
     const prepared = await tool.prepare(call.arguments, scope, signal, inspect);
     const late = refusal();
     if (late) return late;
-    if (!prepared.ok) return readBuiltin(source, tool, prepared, signal);
+    if (!prepared.ok) {
+      if (prepared.untouched) untouched?.();
+      return readBuiltin(source, tool, prepared, signal);
+    }
     let guarded = false;
     const guard = () => {
       if (guarded) return false;
@@ -756,14 +760,15 @@ export function createActionDesk(options: {
           }
           if (!session.mutating) return callSession(source, session, claim, call, signal, takeRead);
           pendingGestures++;
-          let succeeded = false;
+          // A gesture that failed or was refused blocks the navigation of the turn, unless it stopped before the page and the PC.
+          let blocks = true;
           try {
-            const result = await callSession(source, session, claim, call, signal, takeRead);
-            succeeded = result.success;
+            const result = await callSession(source, session, claim, call, signal, takeRead, () => { blocks = false; });
+            if (result.success) blocks = false;
             return result;
           } finally {
             pendingGestures--;
-            if (!succeeded) navigationBlocked = true;
+            if (blocks) navigationBlocked = true;
           }
         }
         const native = natives.find(read => read.spec.name === call.tool);

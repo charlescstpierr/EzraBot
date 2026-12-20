@@ -804,6 +804,52 @@ test('an abstention, each failure and a model removed mid-turn refuse the click:
     'a decision timeout leaves no permit unknown: nothing reached the page');
 });
 
+test('a click_target that stops before any PC card leaves the turn free to navigate; a click the PC refuses still blocks it', async () => {
+  let next: DecisionOutcome = { kind: 'abstained', model: 'fake', ms: 1 };
+  const decision = fakeDecision(request => (next.kind === 'chosen' ? byLabel('7 h 02')(request) : next));
+  const page: { targets: TargetList } = { targets: LISTED };
+  const fake = fakeDriver(page);
+  const { registry, bridge } = wired(fake, {}, decision.host);
+  const d = desk(registry, bridge);
+  // Each case runs in a turn of its own: a turn has five reads.
+  const turn = () => {
+    const tools = d.actions.forClaim(d.claim);
+    assert(tools);
+    const call = (tool: string, args: unknown) => tools.call({ callId: randomUUID(), tool, arguments: args }, new AbortController().signal);
+    return { call, navigates: async () => (await call('browser_session_navigate', { sessionId: 's1', url: 'https://example.com/b' })).success };
+  };
+  try {
+    await d.openOnPc('s1');
+    const stops: readonly (readonly [string, DecisionOutcome, TargetList])[] = [
+      ['an abstention', { kind: 'abstained', model: 'fake', ms: 1 }, LISTED],
+      ['a decision timeout', { kind: 'failed', reason: 'timeout', ms: 2000 }, LISTED],
+      ['a decision failure', { kind: 'failed', reason: 'http', ms: 3 }, LISTED],
+      ['a page with no target', { kind: 'abstained', model: 'fake', ms: 1 }, { ...LISTED, targets: [] }],
+      ['a reveal refused because the target changed', { kind: 'chosen', ref: '', confidence: 0.93, model: 'fake', ms: 1 }, BELOW],
+    ];
+    for (const [what, outcome, targets] of stops) {
+      next = outcome;
+      page.targets = targets;
+      const { call, navigates } = turn();
+      const reply = await call('browser_session_click_target', CLICK_TARGET);
+      assert.equal(reply.success, false, what);
+      assert.equal(await navigates(), true, `${what} asked nothing of the PC: the turn may still navigate`);
+    }
+    next = { kind: 'chosen', ref: '', confidence: 0.93, model: 'fake', ms: 1 };
+    page.targets = LISTED;
+    const { call, navigates } = turn();
+    const clicking = call('browser_session_click_target', CLICK_TARGET);
+    await until(() => registry.info('s1')?.approval != null);
+    registry.decideApproval('s1', registry.info('s1')!.approval!.id, false);
+    assert.equal((await clicking).success, false);
+    assert.equal(await navigates(), false, 'a click the person refused on the PC still blocks the navigation of this turn');
+    assert.deepEqual(fake.acted(), []);
+  } finally {
+    await d.close();
+    await registry.closeAll();
+  }
+});
+
 test('a page with no button or link refuses before the model is asked', async () => {
   const decision = fakeDecision(byLabel('7 h 02'));
   const fake = fakeDriver();
