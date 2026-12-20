@@ -42,7 +42,12 @@ async function run(): Promise<void> {
     if (channel === 'share:view' && (args[0] as { kind: string }).kind === 'frame') seen.sends++;
     send(channel, ...args);
   };
-  await until(() => seen.ready > 0);
+  if (scenario === 'person-closes-loading') {
+    // The person closes the window before its page has loaded: the load is cut short, which is no failure.
+    window.close();
+  } else {
+    await until(() => seen.ready > 0);
+  }
   if (stranger) {
     // The preview's renderer is held busy: whatever main hears meanwhile comes from the stranger.
     void window.webContents.executeJavaScript('const t = Date.now(); while (Date.now() - t < 800) {}');
@@ -85,7 +90,11 @@ async function run(): Promise<void> {
     await until(() => seen.stops.length > 0);
   } else if (scenario === 'person-closes') {
     window.close();
-    await until(() => seen.stops.length > 0);
+  }
+  if (scenario === 'person-closes' || scenario === 'person-closes-loading') {
+    // Every event of the closing has landed once the window is gone.
+    await until(() => window.isDestroyed());
+    await sleep(100);
   } else if (scenario === 'main-closes') {
     preview.close();
     await sleep(300);
