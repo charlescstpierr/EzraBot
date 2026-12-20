@@ -5,7 +5,7 @@ import {
   type Page,
 } from "@playwright/test";
 import type { PcView, ToolProposalView } from "../server/src/tools-protocol";
-import { botPage } from "./fixtures/bot-page";
+import { botPage, openBotSettings } from "./fixtures/bot-page";
 
 // Every name, memory, routine and approval here is synthetic.
 const QA = "http://127.0.0.1:4399";
@@ -244,4 +244,73 @@ test("fermée par la croix, la page rend le focus à la mascotte du fil qui l’
   await panel.getByRole("button", { name: "Fermer la page du Bot" }).click();
   await expect(panel).toHaveCount(0);
   await expect(header).toBeFocused();
+});
+
+test("à côté de la page d’un autre Bot, le menu suit le fil affiché, pas le Bot actif", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto("/");
+  const active = (await page
+    .locator(".ez-chat-head-bot")
+    .getAttribute("title"))!;
+  await page.locator(".menu-label", { hasText: "Bots" }).click();
+  const other = page
+    .getByRole("list", { name: "Bots" })
+    .getByRole("button")
+    .filter({ hasNotText: active })
+    .first();
+  const name = (await other.getAttribute("aria-label"))!;
+  await other.click();
+  await expect(botPage(page, name)).toBeVisible();
+  await expect(page.locator(".ez-chat-head-name")).toHaveText(name);
+  await expect(page.locator(".menu-bot")).toHaveAccessibleName(
+    `Page de ${name}`,
+  );
+});
+
+test("au téléphone, la page ouverte depuis le menu rend le focus à ☰, comme un dialogue ouvert du menu", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  const name = (await page.locator(".ez-chat-head-bot").getAttribute("title"))!;
+  const menu = page.getByRole("button", { name: "Ouvrir le menu" });
+  await menu.click();
+  const fromMenu = page.getByRole("button", {
+    name: `Page de ${name}`,
+    exact: true,
+  });
+  await fromMenu.focus();
+  await page.keyboard.press("Enter");
+  const panel = botPage(page, name);
+  await expect(panel).toBeVisible();
+  await panel.getByRole("button", { name: "Fermer la page du Bot" }).click();
+  await expect(panel).toHaveCount(0);
+  // The focus never falls on the page itself: the line of the closed menu is hidden, so ☰ takes it.
+  await expect(menu).toBeFocused();
+});
+
+test("la recherche ouverte par-dessus la page du Bot garde le brouillon de ses réglages", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto("/");
+  const mascot = page.locator(".ez-chat-head-bot");
+  const name = (await mascot.getAttribute("title"))!;
+  await mascot.click();
+  await openBotSettings(page, name);
+  const nickname = botPage(page, name).getByLabel("Son petit nom", {
+    exact: true,
+  });
+  await nickname.fill("Brouillon gardé");
+  await page
+    .locator("main > header")
+    .getByRole("button", { name: "Rechercher", exact: true })
+    .click();
+  await expect(
+    page.getByRole("textbox", { name: "Rechercher", exact: true }),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(nickname).toHaveValue("Brouillon gardé");
 });

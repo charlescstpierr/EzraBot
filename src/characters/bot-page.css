@@ -1,9 +1,13 @@
 /* The page of a Bot, in the style of Muse: a panel at the right of the thread on a PC, a page that rises over the
    thread on a phone. Colours come from the --ez-* tokens only. */
 /* The panel slides in from outside the window: clipped here, it never makes the page scroll sideways. */
-.route-stack:has(.ez-botpage) {
+.route-stack:has(> .ez-botpage-slot:not([hidden]) .ez-botpage) {
   flex-direction: row;
   overflow: clip;
+}
+/* Lays out nothing of its own; hidden under a dialog, as the other pages are. */
+.ez-botpage-slot:not([hidden]) {
+  display: contents;
 }
 .ez-botpage {
   --ez-botpage-shadow: 0 6px 24px
@@ -40,7 +44,7 @@
   }
 }
 @media (max-width: 700px) {
-  .route-stack:has(.ez-botpage) {
+  .route-stack:has(> .ez-botpage-slot:not([hidden]) .ez-botpage) {
     flex-direction: column;
   }
   .ez-botpage {
@@ -52,12 +56,12 @@
     animation-name: ez-botpage-from-below;
     animation-duration: 0.34s;
   }
-  .route-stack:has(.ez-botpage) > .route-view {
+  .route-stack:has(> .ez-botpage-slot:not([hidden]) .ez-botpage) > .route-view {
     animation: ez-botpage-cover 0s linear 0.34s forwards;
   }
 }
 @media (max-width: 700px) and (prefers-reduced-motion: reduce) {
-  .route-stack:has(.ez-botpage) > .route-view {
+  .route-stack:has(> .ez-botpage-slot:not([hidden]) .ez-botpage) > .route-view {
     visibility: hidden;
   }
 }

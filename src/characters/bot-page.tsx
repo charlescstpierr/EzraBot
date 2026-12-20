@@ -111,13 +111,12 @@ function useClose(port: Port, botId: string) {
   return () => {
     port.go({ page: "chat", botId });
     setTimeout(() => {
-      const back =
-        opener instanceof HTMLElement &&
-        opener !== document.body &&
-        opener.isConnected
-          ? opener
-          : document.querySelector<HTMLElement>(".ez-chat-head-bot");
-      back?.focus({ preventScroll: true });
+      const mascot = document.querySelector<HTMLElement>(".ez-chat-head-bot");
+      if (opener instanceof HTMLElement && opener !== document.body)
+        opener.focus({ preventScroll: true });
+      // The opener may be gone, or sit in the closed phone menu, laid out but hidden: then the mascot takes it.
+      if (document.activeElement !== opener)
+        mascot?.focus({ preventScroll: true });
     });
   };
 }

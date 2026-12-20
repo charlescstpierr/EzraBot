@@ -135,6 +135,13 @@ function BotPageSlot({
     </PageBoundary>
   );
 }
+/** The thread on screen: the chat itself, or the thread beside the page of its Bot, so that thread stays on screen. */
+function chatRouteOf(route: Route): Extract<Route, { page: "chat" }> | null {
+  if (route.page === "chat") return route;
+  if (route.page === "characters" && route.botId)
+    return { page: "chat", botId: route.botId };
+  return null;
+}
 type Panel = "search" | "attach" | "settings" | "computer" | "access";
 const PANEL_TITLES: Record<Panel, string> = {
   search: "Recherche",
@@ -842,7 +849,7 @@ function App() {
       (route.page === "chat"
         ? route.botId
         : route.page === "characters"
-          ? route.botId
+          ? (route.botId ?? view.activeBotId)
           : view.activeBotId),
   );
   const actionable = useMemo(
@@ -850,11 +857,7 @@ function App() {
     [view, agents],
   );
   const section = dialog ? null : sectionOf(route.page);
-  /** The page of a Bot opens beside its thread, so that thread stays on screen. */
-  let chatRoute: Extract<Route, { page: "chat" }> | null = null;
-  if (route.page === "chat") chatRoute = route;
-  else if (route.page === "characters" && route.botId)
-    chatRoute = { page: "chat", botId: route.botId };
+  const chatRoute = chatRouteOf(route);
   // Over a thread, or the page of its Bot beside it, the Bot shows once: as the mascot that floats at the top of
   // the thread (src/chat/header.tsx). The bar then has no title.
   const onThread = !dialog && Boolean(selectedBot) && chatRoute !== null;
@@ -864,13 +867,17 @@ function App() {
     : "Préférences";
   const panelTitle =
     dialog && (touring && dialog === "settings" ? "Bienvenue" : PANEL_TITLES[dialog]);
-  /** The Bot of the menu and of « Fil »: the one of the chat shown, else the last one spoken to. */
+  /** The Bot of the menu and of « Fil »: the one of the thread shown (also beside its page), else the last one spoken to. */
   const menuBot = view?.bots.find(
-    (b) => b.id === (route.page === "chat" ? route.botId : view.activeBotId),
+    (b) => b.id === (chatRoute ? chatRoute.botId : view.activeBotId),
   );
   const threadKey = (botId: string) =>
     view ? `mimobot:${view.spaceId}:${botId}:thread` : null;
-  const chatBotId = route.page === "chat" ? route.botId : null;
+  // From the route itself, not from `chatRoute`: the compiler keeps `showThread` memoized on a string.
+  const chatBotId =
+    (route.page === "chat" || route.page === "characters") && route.botId
+      ? route.botId
+      : null;
   /** The thread the chat shows: as it last reported, else as stored for its next opening. */
   function threadShown(botId: string) {
     if (chatThread?.botId === botId) return chatThread.threadId;
@@ -1315,10 +1322,13 @@ function App() {
           </div>
         )}
         </div>
-        <BotPageSlot
-          port={port}
-          route={!dialog && route.page === "characters" ? route : undefined}
-        />
+        {/* Under a dialog the page stays mounted, as the other pages do: a draft in its editor survives the search. */}
+        <div className="ez-botpage-slot" hidden={open} inert={open}>
+          <BotPageSlot
+            port={port}
+            route={route.page === "characters" ? route : undefined}
+          />
+        </div>
         {dialog && (
           <div className="app-page" key={dialog}>
             <section
