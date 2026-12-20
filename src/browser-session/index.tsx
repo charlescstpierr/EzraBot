@@ -181,7 +181,8 @@ function createListReader(options: ListReaderOptions) {
   };
 }
 
-function useBrowserSessionList({
+/** Reads the browser sessions of the PC, again on each signal or every few seconds without the live stream. */
+export function useBrowserSessionList({
   csrfToken,
   baseUrl,
   unavailableBases,

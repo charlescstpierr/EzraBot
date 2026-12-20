@@ -3,6 +3,7 @@ import { mkdirSync } from "node:fs";
 import { expect, type APIRequestContext, type Page } from "@playwright/test";
 import type { PcView } from "../server/src/tools-protocol";
 import { qaReady, qaServerTest, qaStorageWith } from "./fixtures/pc-login";
+import { chooseBotSettings } from "./fixtures/bot-page";
 
 // The QA server on 4389 starts without a Composio key. Its fake key manager accepts one synthetic key,
 // keeps it in session RAM only (never writing a plaintext file to disk) and connects synthetic accounts only.
@@ -303,10 +304,7 @@ test("clé tapée dans la page : refus, activation à chaud, service géré, lec
     .getByRole("button", { name: "Fermer" })
     .click();
   await page.getByRole("button", { name: "Bots", exact: true }).click();
-  await page
-    .getByRole("list", { name: "Bots", exact: true })
-    .getByRole("button", { name: "Nova" })
-    .click();
+  await chooseBotSettings(page, "Nova");
   const rights = page.getByRole("region", { name: "Services connectés" });
   await rights
     .getByLabel("Compte à utiliser")
@@ -372,10 +370,8 @@ test("clé tapée dans la page : refus, activation à chaud, service géré, lec
   expect(grantPayloads.at(-1)?.grantScope).toBe("known");
 
   // Mino already has 1 Gmail grant, so opening Slack shows remaining quota max 19.
-  await page
-    .getByRole("list", { name: "Bots", exact: true })
-    .getByRole("button", { name: "Mino" })
-    .click();
+  await page.getByRole("button", { name: "Bots", exact: true }).click();
+  await chooseBotSettings(page, "Mino");
   await rights
     .getByLabel("Compte à utiliser")
     .selectOption({ label: "Slack (synthétique) · slack" });

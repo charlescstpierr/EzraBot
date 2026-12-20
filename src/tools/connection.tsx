@@ -148,7 +148,11 @@ export function ConnectionCard({
           type="button"
           className="outline"
           onClick={() =>
-            port.go({ page: "characters", botId: connection.botId })
+            port.go({
+              page: "characters",
+              botId: connection.botId,
+              settings: true,
+            })
           }
         >
           Voir les droits de {bot}

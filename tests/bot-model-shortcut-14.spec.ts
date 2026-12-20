@@ -34,6 +34,16 @@ async function openCreate(page: Page, request: APIRequestContext) {
 const settings = (page: Page) =>
   page.getByRole("heading", { name: /^Réglages de / });
 
+/** The page of the Bot opens first; its pencil opens the settings. */
+async function openSettings(page: Page) {
+  await page
+    .getByRole("button", {
+      name: /^Modifier la forme, la couleur et les réglages de /,
+    })
+    .click();
+  await expect(settings(page)).toBeVisible();
+}
+
 const created: string[] = [];
 test.afterEach(async ({ request }) => {
   for (const name of created.splice(0)) {
@@ -55,17 +65,19 @@ test.afterEach(async ({ request }) => {
   }
 });
 
-test("le nom du Bot dans l’en-tête du chat ouvre ses réglages, à la souris et au clavier", async ({
+test("le nom du Bot dans l’en-tête du chat ouvre sa page et ses réglages, à la souris et au clavier", async ({
   page,
 }) => {
   await page.goto(FAKE_ENGINE_QA);
   const header = page.getByRole("button", {
-    name: /^Ouvrir les réglages (et le modèle )?de /,
+    name: /^Ouvrir la page de /,
   });
   const name = (await header.getAttribute("title")) ?? "";
   expect(name).not.toBe("");
   await header.click();
-  await expect(settings(page)).toBeVisible();
+  const botPage = page.getByRole("complementary", { name: `Page de ${name}` });
+  await expect(botPage).toBeVisible();
+  await openSettings(page);
   await expect(page.getByLabel("Son petit nom", { exact: true })).toHaveValue(
     name,
   );
@@ -73,9 +85,12 @@ test("le nom du Bot dans l’en-tête du chat ouvre ses réglages, à la souris 
     page.getByRole("region", { name: "Moteur de réponse" }),
   ).toBeVisible();
 
-  await page.getByRole("button", { name: "Ouvrir son fil" }).click();
+  await page.getByRole("button", { name: "Fermer la page du Bot" }).click();
+  await expect(botPage).toHaveCount(0);
   await header.focus();
   await page.keyboard.press("Enter");
+  await expect(botPage).toBeVisible();
+  await openSettings(page);
   await expect(page.getByLabel("Son petit nom", { exact: true })).toHaveValue(
     name,
   );
@@ -94,7 +109,7 @@ test("un Bot créé avec un modèle choisi garde ce modèle après un rechargeme
     .getByRole("combobox", { name: "Modèle", exact: true })
     .selectOption(FAKE_MODEL.id);
   await page.getByRole("button", { name: "Créer le Bot", exact: true }).click();
-  await expect(settings(page)).toBeVisible();
+  await openSettings(page);
 
   const engine = page.getByRole("region", { name: "Moteur de réponse" });
   await expect(page.getByLabel("Son petit nom", { exact: true })).toHaveValue(
@@ -115,10 +130,11 @@ test("un Bot créé avec un modèle choisi garde ce modèle après un rechargeme
     .getByRole("button", { name, exact: true })
     .click();
   const header = page.getByRole("button", {
-    name: `Ouvrir les réglages de ${name} (modèle ${FAKE_MODEL.name})`,
+    name: `Ouvrir la page de ${name} (modèle ${FAKE_MODEL.name})`,
   });
   await expect(header).toContainText(FAKE_MODEL.name);
   await header.click();
+  await openSettings(page);
   await expect(
     engine.getByRole("combobox", { name: "Modèle", exact: true }),
   ).toHaveValue(FAKE_MODEL.id);
@@ -137,7 +153,7 @@ test("un Bot créé sans changer le modèle n’envoie que bot.create", async ({
     page.getByRole("combobox", { name: "Modèle", exact: true }),
   ).toHaveValue("");
   await page.getByRole("button", { name: "Créer le Bot", exact: true }).click();
-  await expect(settings(page)).toBeVisible();
+  await openSettings(page);
 
   await expect(page.getByLabel("Son petit nom", { exact: true })).toHaveValue(
     name,
@@ -174,7 +190,7 @@ test("un modèle refusé après la création ouvre le Bot créé et affiche le r
     .getByRole("combobox", { name: "Modèle", exact: true })
     .selectOption(FAKE_MODEL.id);
   await page.getByRole("button", { name: "Créer le Bot", exact: true }).click();
-  await expect(settings(page)).toBeVisible();
+  await openSettings(page);
 
   await expect(page.getByLabel("Son petit nom", { exact: true })).toHaveValue(
     name,
@@ -205,7 +221,7 @@ test("un modèle enregistré dont la réponse se perd ouvre le Bot créé, dit q
     .getByRole("combobox", { name: "Modèle", exact: true })
     .selectOption(FAKE_MODEL.id);
   await page.getByRole("button", { name: "Créer le Bot", exact: true }).click();
-  await expect(settings(page)).toBeVisible();
+  await openSettings(page);
   // A cut connection opens the created Bot and says the result is uncertain.
   await expect(page.getByLabel("Son petit nom", { exact: true })).toHaveValue(
     name,
@@ -314,9 +330,10 @@ test("un modèle venu de la vue qui refuse l’effort et la vitesse choisis reme
     .click();
   await page
     .getByRole("button", {
-      name: `Ouvrir les réglages et le modèle de ${name}`,
+      name: `Ouvrir la page de ${name}`,
     })
     .click();
+  await openSettings(page);
   const engine = page.getByRole("region", { name: "Moteur de réponse" });
   const model = engine.getByRole("combobox", { name: "Modèle", exact: true });
   const effort = engine.getByRole("combobox", { name: "Effort", exact: true });

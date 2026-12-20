@@ -191,7 +191,9 @@ export function PreferencesModalContent({
               icon={<SlidersHorizontal size={18} />}
               label={`Personnaliser ${selectedBot.name}`}
               sub="Nom, rôle et moteur"
-              onClick={() => go({ page: "characters", botId: selectedBot.id })}
+              onClick={() =>
+                go({ page: "characters", botId: selectedBot.id, settings: true })
+              }
             />
           )}
           <PrefRow

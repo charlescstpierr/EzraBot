@@ -7,6 +7,7 @@ import {
 } from "@playwright/test";
 import type { Command } from "../server/src/protocol";
 import type { PcView, ToolsReplyOf } from "../server/src/tools-protocol";
+import { chooseBotSettings } from "./fixtures/bot-page";
 
 // Real isolated store, worker and HTTP server. The provider and the App Server are fakes started by scripts/test-server.mjs:
 // every account, action, address and result on these pages is synthetic.
@@ -155,10 +156,7 @@ test("parcours complet : relier un compte, donner un droit, proposer, approuver 
   await preferences.getByRole("button", { name: "Fermer" }).click();
 
   await page.getByRole("button", { name: "Bots", exact: true }).click();
-  await page
-    .getByRole("list", { name: "Bots", exact: true })
-    .getByRole("button", { name: "Nova" })
-    .click();
+  await chooseBotSettings(page, "Nova");
   const rights = page.getByRole("region", { name: "Services connectés" });
   await expect(rights).toContainText("Nova n’a aucun droit pour le moment.");
   await rights
@@ -191,7 +189,7 @@ test("parcours complet : relier un compte, donner un droit, proposer, approuver 
   });
 
   await page
-    .getByRole("button", { name: "Ouvrir son fil", exact: true })
+    .getByRole("button", { name: "Fermer la page du Bot", exact: true })
     .click();
   await expect(
     page.getByRole("checkbox", { name: /Utiliser les services connectés/ }),
@@ -671,6 +669,7 @@ test("sans clé Composio, les préférences et la page du Bot l’indiquent, et 
     .getByRole("button", { name: "Fermer" })
     .click();
   await page.getByRole("button", { name: "Bots", exact: true }).click();
+  await chooseBotSettings(page, "Mino");
   await expect(
     page.getByRole("region", { name: "Services connectés" }),
   ).toContainText("Aucune clé Composio n’est configurée sur ce serveur.");

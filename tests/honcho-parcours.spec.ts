@@ -6,6 +6,7 @@ import {
   type Page,
 } from "@playwright/test";
 import type { PcView } from "../server/src/tools-protocol";
+import { chooseBotSettings } from "./fixtures/bot-page";
 
 
 const HONCHO = "http://127.0.0.1:4397";
@@ -81,10 +82,7 @@ async function newCharacter(request: APIRequestContext, name: string) {
 async function openCharacter(page: Page, name: string) {
   await page.goto(HONCHO);
   await page.getByRole("button", { name: "Bots", exact: true }).click();
-  await page
-    .getByRole("list", { name: "Bots", exact: true })
-    .getByRole("button", { name, exact: true })
-    .click();
+  await chooseBotSettings(page, name);
 }
 
 async function openThread(page: Page, name: string) {

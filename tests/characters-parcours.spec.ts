@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import { botPage, chooseBotSettings } from "./fixtures/bot-page";
 
 const botList = (page: Page) =>
   page.getByRole("list", { name: "Bots", exact: true });
@@ -16,7 +17,7 @@ for (const viewport of [
   { width: 390, height: 844 },
   { width: 320, height: 740 },
 ]) {
-  test(`au clavier, une ligne choisit un Bot et son bouton ouvre son fil vide sans rien envoyer (${viewport.width} px)`, async ({
+  test(`au clavier, une ligne ouvre la page du Bot à côté de son fil, sans rien envoyer (${viewport.width} px)`, async ({
     page,
   }) => {
     const sent: string[] = [];
@@ -30,52 +31,47 @@ for (const viewport of [
     await page.setViewportSize(viewport);
     await page.goto("/");
     await openBots(page, viewport.width);
-    const list = botList(page);
-    await list.getByRole("button", { name: "Mino", exact: true }).click();
-    const pixel = list.getByRole("button", { name: "Pixel", exact: true });
+    const pixel = botList(page).getByRole("button", {
+      name: "Pixel",
+      exact: true,
+    });
     await expect(pixel).toHaveAccessibleDescription(
       "votre regard design · Moteur : par défaut du serveur",
     );
-    await expect(pixel).not.toHaveAttribute("aria-current", "true");
 
-    const position = () =>
-      pixel.evaluate((el) => el.getBoundingClientRect().top);
-    const before = await position();
     await pixel.focus();
     await page.keyboard.press("Enter");
-    await expect(pixel).toHaveAttribute("aria-current", "true");
-    await expect(pixel).toBeFocused();
-    expect(await position()).toBeCloseTo(before, 0);
-    expect(
-      await page
-        .locator(".app-page")
-        .evaluate((el) => el.scrollWidth <= el.clientWidth),
-    ).toBe(true);
-    await expect(list.locator('[aria-current="true"]')).toHaveCount(1);
-    await expect(page.getByRole("heading", { level: 2 })).toHaveText(
-      "Réglages de Pixel",
-    );
-    const open = page.getByRole("button", { name: "Ouvrir son fil" });
-    await expect(open).toHaveCount(1);
+    const panel = botPage(page, "Pixel");
+    await expect(panel).toBeVisible();
+    await expect(
+      panel.getByRole("button", { name: "Fermer la page du Bot" }),
+    ).toBeFocused();
+    await expect(panel.getByRole("heading", { level: 2 })).toHaveText("Pixel");
+    await expect(page.locator(".ez-chat-head-name")).toHaveText("Pixel");
+    await expect(page.locator(".ez-chat-scroll > :not(.ez-chat-browser)")).toHaveCount(0);
     expect(
       await page.evaluate(
         () => document.documentElement.scrollWidth <= innerWidth,
       ),
     ).toBe(true);
+    // On a PC the thread stays beside the page; on a phone the page covers it.
+    await expect(
+      page.getByRole("textbox", { name: "Message", exact: true }),
+    ).toBeVisible({ visible: viewport.width > 700 });
 
-    await page.keyboard.press("Tab");
-    await expect(open).toBeFocused();
-    await page.keyboard.press("Enter");
+    await page.keyboard.press("Escape");
+    await expect(panel).toHaveCount(0);
     await expect(page.locator(".ez-chat-head-name")).toHaveText("Pixel");
-    await expect(page.locator(".ez-chat-scroll > :not(.ez-chat-browser)")).toHaveCount(0);
+    await expect(
+      page.getByRole("textbox", { name: "Message", exact: true }),
+    ).toBeVisible();
     expect(sent.filter((type) => type !== "bot.select")).toEqual([]);
     // The specs after this one start on Mino, as on a fresh server.
-    await botList(page).waitFor({ state: "detached" });
     await openBots(page, viewport.width);
     await botList(page)
       .getByRole("button", { name: "Mino", exact: true })
       .click();
-    await page.getByRole("button", { name: "Ouvrir son fil" }).click();
+    await page.getByRole("button", { name: "Fermer la page du Bot" }).click();
     await expect(page.locator(".ez-chat-head-name")).toHaveText("Mino");
   });
 }
@@ -100,9 +96,7 @@ test("Nouveau Bot est choisi dans la liste et ouvre la création sans phrase d�
   await expect(
     page.getByRole("group", { name: "Partir d’un modèle" }),
   ).toBeVisible();
-  await expect(
-    page.getByRole("button", { name: "Ouvrir son fil" }),
-  ).toHaveCount(0);
+  await expect(page.getByRole("complementary", { name: /^Page de / })).toHaveCount(0);
 });
 
 test("les souvenirs concurrents restent distincts et la suppression purge les brouillons", async ({
@@ -119,20 +113,13 @@ test("les souvenirs concurrents restent distincts et la suppression purge les br
     .getByRole("combobox", { name: "Sa forme", exact: true })
     .selectOption("radish");
   await page.getByRole("button", { name: "Créer le Bot", exact: true }).click();
-  await expect(
-    page.getByRole("button", { name: "Ouvrir son fil", exact: true }),
-  ).toBeVisible();
-  await page
-    .getByRole("button", { name: "Ouvrir son fil", exact: true })
-    .click();
+  await expect(botPage(page, name)).toBeVisible();
+  await page.getByRole("button", { name: "Fermer la page du Bot" }).click();
   await page
     .getByRole("textbox", { name: "Message", exact: true })
     .fill("Brouillon privé synthétique à effacer");
   await page.getByRole("button", { name: "Bots", exact: true }).click();
-  await page
-    .getByRole("list", { name: "Bots", exact: true })
-    .getByRole("button", { name, exact: true })
-    .click();
+  await chooseBotSettings(page, name);
   await page
     .getByLabel("Un souvenir à garder", { exact: true })
     .fill("Valeur initiale");
@@ -145,10 +132,7 @@ test("les souvenirs concurrents restent distincts et la suppression purge les br
   const other = await context.newPage();
   await other.goto("/");
   await other.getByRole("button", { name: "Bots", exact: true }).click();
-  await other
-    .getByRole("list", { name: "Bots", exact: true })
-    .getByRole("button", { name, exact: true })
-    .click();
+  await chooseBotSettings(other, name);
   await page
     .getByRole("button", { name: "Modifier le souvenir", exact: true })
     .click();
@@ -210,11 +194,10 @@ test("les souvenirs concurrents restent distincts et la suppression purge les br
       exact: true,
     })
     .click();
-  await expect(
-    page
-      .getByRole("list", { name: "Bots", exact: true })
-      .getByRole("button", { name, exact: true }),
-  ).toHaveCount(0);
+  await expect(botPage(page, name)).toHaveCount(0);
+  await expect(page.locator(".ez-chat-head-name")).not.toHaveText(name);
+  // The other tab goes back to the list of the Bots, which no longer shows it.
+  await expect(botPage(other, name)).toHaveCount(0);
   await expect(
     other
       .getByRole("list", { name: "Bots", exact: true })

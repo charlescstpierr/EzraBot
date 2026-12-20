@@ -34,7 +34,7 @@ import "../ui/item.css";
 
 const BUSY_RETRIES = 3;
 const BUSY_RETRY_MS = 200;
-const MODE_LABELS: Record<BrowserSessionMode, string> = {
+export const MODE_LABELS: Record<BrowserSessionMode, string> = {
   observing: "Observation",
   pausing_agent: "Pause du Bot…",
   control: "Contrôle humain",

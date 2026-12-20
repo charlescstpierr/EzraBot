@@ -55,7 +55,12 @@ export type Route =
   | { page: "document"; workId: string; versionId?: string }
   | { page: "missions"; missionId?: string }
   | { page: "projects" }
-  | { page: "characters"; botId?: string }
+  | {
+      page: "characters";
+      botId?: string;
+      /** Opens the settings of the Bot in its page, for a link that leads to its engine, rights or memory. */
+      settings?: true;
+    }
   | { page: "carnet" }
   | { page: "routines"; routineId?: string }
   | { page: "events"; subscriptionId?: string }

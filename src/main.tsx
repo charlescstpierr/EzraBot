@@ -107,6 +107,7 @@ const DocumentPanel = secondaryPage("DocumentPanel");
 const MissionPanel = secondaryPage("MissionPanel");
 const ProjectsPage = secondaryPage("ProjectsPage");
 const CharactersPage = secondaryPage("CharactersPage");
+const BotPagePanel = secondaryPage("BotPagePanel");
 const ResultsPage = secondaryPage("ResultsPage");
 const NeedsYouPage = secondaryPage("NeedsYouPage");
 const RoutinesPage = secondaryPage("RoutinesPage");
@@ -117,6 +118,23 @@ const BrowserSessionPanel = secondaryPage("BrowserSessionPanel");
 const PreferencesModalContent = secondaryPage("PreferencesModalContent");
 const AccessOverview = secondaryPage("AccessOverview");
 const loading = <div className="empty">Chargement…</div>;
+/** The page of a Bot, beside its thread on a PC and over it on a phone. */
+function BotPageSlot({
+  port,
+  route,
+}: {
+  port: Port | null;
+  route?: Extract<Route, { page: "characters" }>;
+}) {
+  if (!port || !route?.botId) return null;
+  return (
+    <PageBoundary resetKey={route.botId}>
+      <Suspense fallback={null}>
+        <BotPagePanel port={port} botId={route.botId} settings={route.settings} />
+      </Suspense>
+    </PageBoundary>
+  );
+}
 type Panel = "search" | "attach" | "settings" | "computer" | "access";
 const PANEL_TITLES: Record<Panel, string> = {
   search: "Recherche",
@@ -827,13 +845,19 @@ function App() {
           ? route.botId
           : view.activeBotId),
   );
-  // Over a thread the Bot shows once, as the mascot that floats at its top (src/chat/header.tsx).
-  const onThread = !dialog && Boolean(selectedBot) && route.page === "chat";
   const actionable = useMemo(
     () => (view ? buildNeedsYou(view, agents).actionableCount : 0),
     [view, agents],
   );
   const section = dialog ? null : sectionOf(route.page);
+  /** The page of a Bot opens beside its thread, so that thread stays on screen. */
+  let chatRoute: Extract<Route, { page: "chat" }> | null = null;
+  if (route.page === "chat") chatRoute = route;
+  else if (route.page === "characters" && route.botId)
+    chatRoute = { page: "chat", botId: route.botId };
+  // Over a thread, or the page of its Bot beside it, the Bot shows once: as the mascot that floats at the top of
+  // the thread (src/chat/header.tsx). The bar then has no title.
+  const onThread = !dialog && Boolean(selectedBot) && chatRoute !== null;
   const settingsOpen = dialog === "settings" || dialog === "computer";
   const settingsName = profileName
     ? `Préférences, profil de ${profileName}`
@@ -891,8 +915,7 @@ function App() {
     else if (id === "results") go({ page: "results" });
     else if (id === "projects") go({ page: "projects" });
     else if (id === "routines") go({ page: "routines" });
-    else if (id === "characters")
-      go({ page: "characters", botId: view?.activeBotId || undefined });
+    else if (id === "characters") go({ page: "characters" });
     else go({ page: "carnet" });
   }
   function openHome() {
@@ -1208,7 +1231,7 @@ function App() {
               local.
             </p>
           </div>
-        ) : route.page === "chat" ? (
+        ) : chatRoute ? (
           book &&
           slots && (
             <ChatPage
@@ -1216,13 +1239,13 @@ function App() {
               onThread={showThread}
               largeText={largeText.on}
               port={port}
-              botId={route.botId}
-              focusMessageId={route.messageId}
+              botId={chatRoute.botId}
+              focusMessageId={chatRoute.messageId}
               overlayOpen={open && dialog !== "attach"}
               source={
-                route.source &&
-                sourceChoice(port, route.botId, route.source, () =>
-                  go({ page: "chat", botId: route.botId }),
+                chatRoute.source &&
+                sourceChoice(port, chatRoute.botId, chatRoute.source, () =>
+                  go({ page: "chat", botId: chatRoute.botId }),
                 )
               }
               drafts={drafts}
@@ -1288,11 +1311,7 @@ function App() {
                   <MissionList port={port} />
                 )
               ) : route.page === "characters" ? (
-                <CharactersPage
-                  port={port}
-                  botId={route.botId}
-                  showPageError={setError}
-                />
+                <CharactersPage port={port} showPageError={setError} />
               ) : (
                 <CarnetPage port={port} />
               )}
@@ -1301,6 +1320,10 @@ function App() {
           </div>
         )}
         </div>
+        <BotPageSlot
+          port={port}
+          route={!dialog && route.page === "characters" ? route : undefined}
+        />
         {dialog && (
           <div className="app-page" key={dialog}>
             <section
