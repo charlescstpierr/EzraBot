@@ -87,13 +87,18 @@ export type PageTarget = ApprovalTarget & { ref: unknown };
 export type Inspected = { found: true; target: PageTarget; facts: TargetFacts | null } | { found: false; reason: string };
 export type VisibleTarget = { role: 'button' | 'link'; name: string; x: number; y: number };
 /**
- * One button or link of the whole page. `context`: the text of its row, cut short. `index`: its place among the page's buttons
+ * One button or link of the whole page. `row`: the smallest text around it that tells it from the others of its name.
+ * `zone`: the landmark of the page that holds it, such as the menu or the footer. `heading`: the heading or labelled section
+ * before it. `href`: a link's address, so two links to one place count as one. `index`: its place among the page's buttons
  * and links in document order. `x, y`: its point, only when a click there would reach it now.
  */
-export type ChoiceTarget = { role: VisibleTarget['role']; name: string; context: string; index: number }
+export type ChoiceTarget = { role: VisibleTarget['role']; name: string; row: string; zone: string; heading: string; href: string | null; index: number }
   & ({ inView: true; x: number; y: number } | { inView: false });
-/** The buttons and links of the whole main document, read in one pass, and the address of the page they were read on. */
-export type TargetList = { url: string; targets: ChoiceTarget[]; truncated: boolean };
+/**
+ * The buttons and links of the whole main document, read in one pass: those in view first, then the others in page order.
+ * `url`: the address of the page they were read on, null when it is too long to bind a click to.
+ */
+export type TargetList = { url: string | null; targets: ChoiceTarget[]; truncated: boolean };
 /** The target's point once in view. */
 export type RevealedPoint = { x: number; y: number };
 /** `refused`: the page check could not pass, as when the page broke the reading of what surrounds the target. */
@@ -1016,14 +1021,21 @@ const ScrollSent = z.union([
 ]);
 const ScrollReply = z.object({ result: z.object({ value: ScrollSent }) });
 const CHOICE_MAX = DECISION_LIMITS.maxChoices;
-const CHOICE_CONTEXT_MAX = 200;
+const ROW_MAX = 200;
+const ZONE_LABEL_MAX = 40;
+const HEADING_MAX = 80;
+/** A longer link address is left out: such a link is never taken for another one. */
+const HREF_MAX = 2_048;
 /** The longest page address a choice is bound to. */
 const URL_MAX = 8_192;
-const Listing = Shown.pick({ role: true, name: true }).extend({ context: z.string().max(CHOICE_CONTEXT_MAX), index: Position });
+const Listing = Shown.pick({ role: true, name: true }).extend({
+  row: z.string().max(ROW_MAX), zone: z.string().max(ZONE_LABEL_MAX + 20), heading: z.string().max(HEADING_MAX),
+  href: z.string().max(HREF_MAX).nullable(), index: Position,
+});
 const Listed = z.object({
   result: z.object({
     value: z.object({
-      url: z.string().min(1).max(URL_MAX),
+      url: z.string().min(1).max(URL_MAX).nullable(),
       targets: z.array(z.discriminatedUnion('inView', [
         Listing.extend({ inView: z.literal(true), x: Position, y: Position }),
         Listing.extend({ inView: z.literal(false) }),
@@ -1326,11 +1338,80 @@ const facts = el => ({
   nearby: nearbyOf(el),
 });`;
 
+/** What tells a listed target apart for the decision model: its row, its landmark and the heading before it. */
+const CHOICE_WORDS = String.raw`
+const ROW_DEPTH = 6;
+const HEADING_TRIES = 20;
+const textOf = node => (node.innerText ?? '').replace(/\s+/g, ' ').trim();
+/** The containers of a target up to ROW_DEPTH, smallest first. None holds another of its peers, or, with no peer, another button or link. */
+const containers = (el, peers) => {
+  const found = [];
+  for (let node = el.parentElement; node && node !== document.body && found.length < ROW_DEPTH; node = node.parentElement) {
+    if (peers.length > 1 ? peers.some(peer => peer !== el && node.contains(peer)) : node.querySelectorAll(BUTTONS_AND_LINKS).length > 1) break;
+    found.push(node);
+  }
+  return found;
+};
+/** For the targets of one name, the row of each: the smallest text around it that no other of them has around it, else the largest. */
+const rowsOf = (peers, name) => {
+  const chains = peers.map(el => [...new Set(containers(el, peers).map(textOf))].filter(text => text !== name));
+  const count = new Map();
+  for (const text of chains.flat()) count.set(text, (count.get(text) ?? 0) + 1);
+  return new Map(peers.map((el, at) => [el, (chains[at].find(text => count.get(text) === 1) ?? chains[at].at(-1) ?? '').slice(0, ${ROW_MAX})]));
+};
+const LANDMARKS = [
+  ['nav, [role=navigation]', 'menu'], ['main, [role=main]', 'contenu'], ['header, [role=banner]', 'en-tête'], ['footer, [role=contentinfo]', 'pied de page'],
+];
+/** The nearest landmark that holds the target, and its words with its label. A header or footer inside a section is none. */
+const landmarkOf = el => {
+  for (let node = el.parentElement; node; node = node.parentElement) {
+    const kind = LANDMARKS.find(([selector]) => node.matches(selector));
+    if (!kind || (node.matches('header:not([role]), footer:not([role])') && node.parentElement?.closest('article, aside, main, nav, section'))) continue;
+    const label = (node.getAttribute('aria-label') ?? '').replace(/\s+/g, ' ').trim().slice(0, ${ZONE_LABEL_MAX});
+    return { node, words: label ? kind[1] + ' « ' + label + ' »' : kind[1] };
+  }
+  return { node: null, words: '' };
+};
+const HEADINGS = 'h1, h2, h3, h4, h5, h6, [role=heading]';
+const REGIONS = 'section, aside, article, form, [role=region], [role=group]';
+const regionLabel = node => {
+  const named = (node.getAttribute('aria-labelledby') ?? '').split(/\s+/).filter(Boolean).map(id => document.getElementById(id)?.innerText ?? '').join(' ');
+  return (node.getAttribute('aria-label') || named).replace(/\s+/g, ' ').trim();
+};
+/** The nearest shown heading before the target inside its landmark, unless a labelled section that holds the target starts after it. */
+const headingOf = (el, landmark, headings) => {
+  let low = 0;
+  let high = headings.length;
+  while (low < high) {
+    const mid = (low + high) >> 1;
+    if (headings[mid].compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) low = mid + 1;
+    else high = mid;
+  }
+  let heading = null;
+  for (let at = low - 1; at >= Math.max(0, low - HEADING_TRIES) && !heading; at -= 1) {
+    const node = headings[at];
+    if (landmark && !landmark.contains(node)) break;
+    if (!node.contains(el) && node.checkVisibility() && textOf(node)) heading = node;
+  }
+  for (let region = el.parentElement?.closest(REGIONS); region && !(heading && region.contains(heading)); region = region.parentElement?.closest(REGIONS)) {
+    const label = regionLabel(region);
+    if (label) return label.slice(0, ${HEADING_MAX});
+  }
+  return heading ? textOf(heading).slice(0, ${HEADING_MAX}) : '';
+};`;
+
+/** For a chosen target, the PC card shows the row that told it apart from the others of its name. */
 const PRINT_TARGET = `function (action, hint) {
 ${TARGET_CHECKS}
 ${TARGET_FACTS}
+${CHOICE_WORDS}
 if (problem(this, action, hint)) return null;
-return { print: print(this), context: context(this), box: zone(this), facts: facts(this) };
+const chosenRow = () => {
+  const name = shownName(this);
+  const peers = [...document.querySelectorAll(BUTTONS_AND_LINKS)].filter(el => el === this || (shownName(el) === name && choosable(el)));
+  return rowsOf(peers, name).get(this);
+};
+return { print: print(this), context: (hint.expect && chosenRow()) || context(this), box: zone(this), facts: facts(this) };
 }`;
 
 const GESTURE = `function (expected, action, text, hint) {
@@ -1398,26 +1479,40 @@ return { sent: true, scrolled: { from, to, max, ...visible(y => (to > from ? y >
 }`;
 
 /**
- * The buttons and links of the whole page that a click could accept, in document order, with their row and their place among
- * BUTTONS_AND_LINKS. A target gets its point only when a click there reaches it now. Then the prints of the page they were read on.
+ * The buttons and links of the whole page that a click could accept: those a click reaches now, with their point, then the others,
+ * each group in page order, with their place among BUTTONS_AND_LINKS. Then the address of the page they were read on.
  */
 const CHOICES = `(() => {
 ${TARGET_CHECKS}
-const targets = [];
-const listed = truncated => ({ url: location.href, targets, truncated });
+${CHOICE_WORDS}
 const all = document.querySelectorAll(BUTTONS_AND_LINKS);
+const reached = [];
+const others = [];
+const peers = new Map();
 for (let index = 0; index < all.length; index += 1) {
   const el = all[index];
   if (!choosable(el)) continue;
-  if (targets.length === ${CHOICE_MAX}) return listed(true);
+  const name = shownName(el);
+  if (!peers.has(name)) peers.set(name, []);
+  peers.get(name).push(el);
   const box = el.getBoundingClientRect();
   const x = Math.round(box.left + box.width / 2);
   const y = Math.round(box.top + box.height / 2);
-  const target = { role: el.matches('a[href]') ? 'link' : 'button', name: shownName(el), context: context(el).slice(0, ${CHOICE_CONTEXT_MAX}), index };
-  const reached = x >= 0 && y >= 0 && x < innerWidth && y < innerHeight && !problem(el, 'click', { x, y });
-  targets.push(reached ? { ...target, inView: true, x, y } : { ...target, inView: false });
+  if (x >= 0 && y >= 0 && x < innerWidth && y < innerHeight && !problem(el, 'click', { x, y })) reached.push({ el, name, index, inView: true, x, y });
+  else others.push({ el, name, index, inView: false });
 }
-return listed(false);
+const headings = [...document.querySelectorAll(HEADINGS)];
+const rows = new Map();
+const targets = reached.concat(others).slice(0, ${CHOICE_MAX}).map(({ el, name, ...place }) => {
+  if (!rows.has(name)) rows.set(name, rowsOf(peers.get(name), name));
+  const link = el.matches('a[href]');
+  const landmark = landmarkOf(el);
+  return {
+    role: link ? 'link' : 'button', name, row: rows.get(name).get(el), zone: landmark.words, heading: headingOf(el, landmark.node, headings),
+    href: link && el.href.length <= ${HREF_MAX} ? el.href : null, ...place,
+  };
+});
+return { url: location.href.length <= ${URL_MAX} ? location.href : null, targets, truncated: reached.length + others.length > ${CHOICE_MAX} };
 })()`;
 
 /** Finds a listed target again by its place on the page the list was read on, or says why not. */
