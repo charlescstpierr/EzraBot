@@ -208,7 +208,7 @@ test("configuration locale : le moteur et la recherche restent sur le PC ou le r
     state: "on",
     status: "Actif, choisi pour ce Bot",
     where: { kind: "pc", label: "Ce PC" },
-    control: { to: { page: "characters", botId: "atlas" } },
+    control: { to: { page: "characters", botId: "atlas", settings: true } },
   });
   expect(row(input, "web-search").where).toEqual({
     kind: "pc",
@@ -422,7 +422,7 @@ test("la mémoire, les canaux et Composio suivent le Bot choisi", () => {
     state: "on",
     status: "Atlas peut agir sur gmail",
     where: { label: "backend.composio.dev, puis gmail" },
-    control: { to: { page: "characters", botId: "atlas" } },
+    control: { to: { page: "characters", botId: "atlas", settings: true } },
   });
   expect(row(mino, "channel-telegram")).toMatchObject({
     state: "on",

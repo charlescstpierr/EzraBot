@@ -4,6 +4,7 @@ import type { AuditEntry } from "../server/src/approval-policy";
 import type { DiagnosticsSnapshot } from "../server/src/protocol";
 import type { PcView } from "../server/src/tools-protocol";
 import { qaReady, qaServerTest, qaStorageWith } from "./fixtures/pc-login";
+import { chooseBotSettings } from "./fixtures/bot-page";
 
 // The real compiled store, worker and HTTP server, started by tests/fixtures/governance-server.mjs on its own port.
 // Codex is the fake App Server, OpenAI the real API engine against a local fake, Composio the fake provider:
@@ -128,19 +129,17 @@ async function openGovernance(page: Page, tab: string) {
   );
 }
 
-/** The chosen Bot of the list: its description ends with its engine. */
-const chosen = (page: Page) =>
-  page
-    .getByRole("list", { name: "Bots", exact: true })
-    .locator('button[aria-current="true"]');
+/** The engine the server keeps for a Bot, read until it settles: the proof that a choice was saved. */
+const savedEngine = (request: APIRequestContext, botId: string) =>
+  expect.poll(
+    async () =>
+      (await view(request)).bots.find((bot) => bot.id === botId)?.engine,
+  );
 
 async function openCharacter(page: Page, name: string) {
   await page.goto(QA);
   await page.getByRole("button", { name: "Bots", exact: true }).click();
-  await page
-    .getByRole("list", { name: "Bots", exact: true })
-    .getByRole("button", { name, exact: true })
-    .click();
+  await chooseBotSettings(page, name);
   return page.getByRole("region", { name: "Moteur de réponse" });
 }
 
@@ -433,9 +432,7 @@ test("le moteur d’un Bot change, reste après un rechargement, et un conflit s
   request,
 }) => {
   let engine = await openCharacter(page, "Mino");
-  await expect(chosen(page)).toHaveAccessibleDescription(
-    /Moteur : par défaut du serveur$/,
-  );
+  await savedEngine(request, "mino").toBeNull();
   await engine
     .getByRole("combobox", { name: "Moteur", exact: true })
     .selectOption("openai");
@@ -445,7 +442,7 @@ test("le moteur d’un Bot change, reste après un rechargement, et un conflit s
   await engine
     .getByRole("button", { name: "Enregistrer le choix du moteur" })
     .click();
-  await expect(chosen(page)).toHaveAccessibleDescription(/Moteur : OpenAI$/);
+  await savedEngine(request, "mino").toBe("openai");
   let mino = (await view(request)).bots.find((bot) => bot.id === "mino");
   expect([mino?.engine, mino?.choice.model]).toEqual(["openai", "gpt-5-mini"]);
 
@@ -467,7 +464,7 @@ test("le moteur d’un Bot change, reste après un rechargement, et un conflit s
   await elsewhere
     .getByRole("button", { name: "Enregistrer le choix du moteur" })
     .click();
-  await expect(chosen(other)).toHaveAccessibleDescription(/Moteur : Codex$/);
+  await savedEngine(request, "mino").toBe("codex");
   await other.close();
 
   const conflict = engine.getByRole("alert");
@@ -545,9 +542,7 @@ test("un moteur secondaire encore froid s’enregistre avec son modèle par déf
     effort: null,
     speed: "standard",
   });
-  await expect(chosen(page)).toHaveAccessibleDescription(
-    /Moteur : Claude \(CLI\)$/,
-  );
+  await savedEngine(request, "atlas").toBe("claude");
   const atlas = (await view(request)).bots.find((bot) => bot.id === "atlas");
   expect([atlas?.engine, atlas?.choice.model]).toEqual(["claude", null]);
 });

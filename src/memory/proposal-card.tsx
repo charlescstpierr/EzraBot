@@ -43,7 +43,9 @@ export function PreferenceProposal({
         <button
           type="button"
           className="ez-memory-quiet"
-          onClick={() => port.go({ page: "characters", botId: p.botId })}
+          onClick={() =>
+            port.go({ page: "characters", botId: p.botId, settings: true })
+          }
         >
           Ouvrir la mémoire de {name}
         </button>

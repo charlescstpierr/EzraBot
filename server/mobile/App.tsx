@@ -29,7 +29,8 @@ import { fetchProfilePhoto } from "./src/network";
 import { userMessageAuthor } from "./src/profile";
 import { Button, Code, Field, Mascot, Sheet, s, useMotion } from "./src/ui";
 import { C, botTint } from "./src/theme";
-import { CreateBot, Profile, Work, type Dispatch } from "./src/details";
+import { CreateBot, Work, type Dispatch } from "./src/details";
+import { BotPage } from "./src/BotPage";
 import { BotFan } from "./src/BotFan";
 import { ChatIcon, ChatIconButton, ChatComposer, ChatActivity, chatStyles } from './src/chat';
 import { useChatViewport } from './src/chat-viewport';
@@ -449,7 +450,7 @@ function Main() {
                 ? "Résultat"
                 : {
                     guests: "Inviter un bot",
-                    profile: "Profil du Bot",
+                    profile: "Page du Bot",
                     create: "Nouveau bot",
                     activity: "Activité",
                     carnet: "Carnet local",
@@ -491,7 +492,7 @@ function Main() {
                   </View>
                 ))}
             {panel === "profile" && bot && snapshot && (
-              <Profile key={bot.id} bot={bot} snapshot={snapshot} send={send} />
+              <BotPage key={bot.id} bot={bot} snapshot={snapshot} send={send} online={online} browser={browserClient} openWork={openWork} />
             )}
             {panel === "create" && <CreateBot send={send} />}
             {panel === "activity" && (

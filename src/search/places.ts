@@ -27,13 +27,8 @@ const PLACES: { label: string; route: (view: AppView) => Route }[] = [
   { label: "Résultats", route: () => ({ page: "results" }) },
   { label: "Projets", route: () => ({ page: "projects" }) },
   { label: "Routines", route: () => ({ page: "routines" }) },
-  {
-    label: "Bots",
-    route: (view) => ({
-      page: "characters",
-      botId: view.activeBotId || undefined,
-    }),
-  },
+  // Like the menu: the list of the Bots, not the page of the active one.
+  { label: "Bots", route: () => ({ page: "characters" }) },
   { label: "Navigateur des Bots", route: () => ({ page: "browser" }) },
 ];
 

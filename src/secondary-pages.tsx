@@ -6,7 +6,7 @@ export { DocumentPanel } from "./documents/panel";
 export { MissionPanel } from "./missions/panel";
 export { MissionList } from "./missions/list";
 export { ProjectsPage } from "./projects";
-export { CharactersPage } from "./characters";
+export { CharactersPage, BotPagePanel } from "./characters";
 export { ResultsPage } from "./results";
 export { NeedsYouPage } from "./needs-you";
 export { RoutinesPage } from "./routines";

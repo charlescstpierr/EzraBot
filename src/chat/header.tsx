@@ -22,7 +22,7 @@ export function modelLabel(view: AppView, bot: BotView): string | undefined {
 
 /**
  * Floats over the top of the thread: the Bot in a round, its name, its model and what it does. It is the only
- * mascot at the top of the thread, and the shortcut to the Bot's settings and model (#14).
+ * mascot at the top of the thread, and opens the page of the Bot, with its settings and model (#14).
  */
 export function ThreadHeader({
   bot,
@@ -42,8 +42,8 @@ export function ThreadHeader({
         className="ez-chat-head-bot"
         aria-label={
           model
-            ? `Ouvrir les réglages de ${bot.name} (modèle ${model})`
-            : `Ouvrir les réglages et le modèle de ${bot.name}`
+            ? `Ouvrir la page de ${bot.name} (modèle ${model})`
+            : `Ouvrir la page de ${bot.name}`
         }
         title={bot.name}
         onClick={open}

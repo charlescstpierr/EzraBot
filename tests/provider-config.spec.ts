@@ -147,7 +147,12 @@ test("Préférences → Fournisseurs IA : OpenAI puis Ollama activés à chaud, 
     .getByRole("button", { name: "Nova", exact: true })
     .click();
   await page
-    .getByRole("button", { name: /^Ouvrir les réglages (et le modèle )?de / })
+    .getByRole("button", { name: /^Ouvrir la page de / })
+    .click();
+  await page
+    .getByRole("button", {
+      name: /^Modifier la forme, la couleur et les réglages de /,
+    })
     .click();
   const engine = page
     .getByRole("region", { name: "Moteur de réponse" })

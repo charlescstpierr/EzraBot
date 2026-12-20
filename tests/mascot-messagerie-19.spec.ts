@@ -326,7 +326,7 @@ test("la mascotte du Bot est en haut du fil avec son nom, seuls ses yeux bougent
   const head = page.locator(HEAD);
   const name = (await head.locator(".ez-chat-head-name").textContent())!;
   expect(name.length).toBeGreaterThan(0);
-  const open = head.getByRole("button", { name: `Ouvrir les réglages et le modèle de ${name}` });
+  const open = head.getByRole("button", { name: `Ouvrir la page de ${name}` });
   await expect(open).toBeVisible();
   await expect(page.locator(".ez-chat-scroll .mascot")).toHaveCount(0);
 
@@ -405,9 +405,11 @@ test("la mascotte du Bot est en haut du fil avec son nom, seuls ses yeux bougent
   await expect(mascot).toHaveAttribute("data-mascot-state", "static");
   await expect(head.locator(".ez-chat-head-status")).toBeEmpty();
 
-  // Touching the mascot opens the page of the Bot.
+  // Touching the mascot opens the page of the Bot (#356).
   await open.click();
-  await expect(page.locator(HEAD)).toHaveCount(0);
+  await expect(
+    page.getByRole("complementary", { name: `Page de ${name}` }),
+  ).toBeVisible();
 });
 
 test("un long fil défile sous l’en-tête sans le déplacer, et le dernier message reste lisible", async ({
@@ -482,7 +484,7 @@ test("au clavier, Tab suit l’ordre visible d’une réponse : ses liens, puis 
   await lab.open();
   const reply = page.locator(".ez-chat-assistant").last();
   await expect(reply.getByRole("link")).toHaveCount(2);
-  await page.getByRole("button", { name: /^Ouvrir les réglages (et le modèle )?de / }).focus();
+  await page.getByRole("button", { name: /^Ouvrir la page de / }).focus();
   const seen: { name: string; y: number }[] = [];
   for (let step = 0; step < 12; step++) {
     await page.keyboard.press("Tab");

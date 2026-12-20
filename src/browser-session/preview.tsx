@@ -273,6 +273,24 @@ function PreviewHead({
   );
 }
 
+/** Shown away from its thread (onDecide), a step waiting for approval is decided in the thread: one place, one state. */
+function ApprovalAction({
+  pending,
+  answer,
+  onDecide,
+}: {
+  pending: boolean;
+  answer: (approve: boolean) => void;
+  onDecide?: () => void;
+}) {
+  if (!onDecide) return <ApprovalButtons pending={pending} answer={answer} />;
+  return (
+    <button type="button" className="black" onClick={onDecide}>
+      Décider dans le fil
+    </button>
+  );
+}
+
 export function SessionPreview({
   session,
   task,
@@ -281,6 +299,7 @@ export function SessionPreview({
   baseUrl,
   csrfToken,
   onOpen,
+  onDecide,
 }: {
   session: BrowserSessionView;
   task: BrowserTask;
@@ -289,6 +308,7 @@ export function SessionPreview({
   baseUrl: string;
   csrfToken: string;
   onOpen: (sessionId: string) => void;
+  onDecide?: () => void;
 }) {
   const view = useRef<HTMLDivElement>(null);
   const [focus, setFocus] = useState<number | null>(null);
@@ -338,7 +358,7 @@ export function SessionPreview({
           </div>
         )}
         <footer className="ez-bss-preview-actions">
-          {approval && <ApprovalButtons key={approval.id} pending={pending} answer={answer} />}
+          {approval && <ApprovalAction key={approval.id} pending={pending} answer={answer} onDecide={onDecide} />}
           <button ref={watchButton} type="button" className="outline" onClick={() => onOpen(session.id)}>
             Regarder
           </button>

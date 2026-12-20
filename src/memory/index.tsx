@@ -163,6 +163,7 @@ function Sources({
                         port.go({
                           page: "characters",
                           botId: message.threadBotId,
+                          settings: true,
                         })
                       }
                     >

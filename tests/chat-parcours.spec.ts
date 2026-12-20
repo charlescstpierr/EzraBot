@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { LIMITS } from "../server/src/protocol";
 import { png } from "../server/test/fixtures/documents";
 import { FOLDER_LIMITS, pickFolder } from "../src/chat/files";
+import { botPage, chooseBotSettings } from "./fixtures/bot-page";
 
 /** Les fils et leurs actions sont dans le menu « Options de la conversation » de l’en-tête. */
 async function menu(page: Page) {
@@ -318,7 +319,7 @@ test("supprimer un Bot efface le brouillon de son second fil, le fil choisi et s
     .getByRole("button", { name: "Créer le Bot", exact: true })
     .click();
   await page
-    .getByRole("button", { name: "Ouvrir son fil", exact: true })
+    .getByRole("button", { name: "Fermer la page du Bot", exact: true })
     .click();
   await menu(page);
   await page.getByRole("button", { name: "+ Nouveau fil" }).click();
@@ -361,10 +362,7 @@ test("supprimer un Bot efface le brouillon de son second fil, le fil choisi et s
       /\/api\/attachments\/[A-Za-z0-9_-]+$/.test(r.url()),
   );
   await page.getByRole("button", { name: "Bots", exact: true }).click();
-  await page
-    .getByRole("list", { name: "Bots", exact: true })
-    .getByRole("button", { name, exact: true })
-    .click();
+  await chooseBotSettings(page, name);
   await page
     .getByRole("button", { name: "Examiner la suppression", exact: true })
     .click();
@@ -378,11 +376,7 @@ test("supprimer un Bot efface le brouillon de son second fil, le fil choisi et s
     })
     .click();
   await discarded;
-  await expect(
-    page
-      .getByRole("list", { name: "Bots", exact: true })
-      .getByRole("button", { name, exact: true }),
-  ).toHaveCount(0);
+  await expect(botPage(page, name)).toHaveCount(0);
   const left = (await stored()).join("\n");
   expect(left).not.toContain(draft);
   expect(left).not.toContain(`${threadKey}=`);
@@ -483,7 +477,7 @@ test("supprimer un Bot retire du serveur un fichier en attente gardé en mémoir
     .getByRole("button", { name: "Créer le Bot", exact: true })
     .click();
   await page
-    .getByRole("button", { name: "Ouvrir son fil", exact: true })
+    .getByRole("button", { name: "Fermer la page du Bot", exact: true })
     .click();
   const received = page.waitForResponse((r) => uploaded(r) && r.ok());
   await page
@@ -506,10 +500,7 @@ test("supprimer un Bot retire du serveur un fichier en attente gardé en mémoir
 
   const discarded = page.waitForRequest(discardOf(id));
   await page.getByRole("button", { name: "Bots", exact: true }).click();
-  await page
-    .getByRole("list", { name: "Bots", exact: true })
-    .getByRole("button", { name, exact: true })
-    .click();
+  await chooseBotSettings(page, name);
   await page
     .getByRole("button", { name: "Examiner la suppression", exact: true })
     .click();

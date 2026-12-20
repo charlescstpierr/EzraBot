@@ -147,7 +147,7 @@ function ownEngineRow(
         : `Messages du fil, instructions, ${memories}, pièces jointes et prénom du profil`,
     control: {
       label: `Choisir le moteur ${of(bot.name)}`,
-      to: { page: "characters", botId: bot.id },
+      to: { page: "characters", botId: bot.id, settings: true },
     },
   };
 }
@@ -214,7 +214,7 @@ function memoryRow({ bot, memory, integrations }: AccessInputs): AccessRow {
   const service = `Mémoire longue ${of(bot.name)} (Honcho)`;
   const control: AccessRow["control"] = {
     label: `Mémoire ${of(bot.name)}`,
-    to: { page: "characters", botId: bot.id },
+    to: { page: "characters", botId: bot.id, settings: true },
   };
   if (memory.state === "off")
     return {
@@ -403,7 +403,7 @@ function composioRow({ bot, tools }: AccessInputs): AccessRow {
   const service = "Services connectés (Composio)";
   const control: AccessRow["control"] = {
     label: `Droits ${of(bot.name)}`,
-    to: { page: "characters", botId: bot.id },
+    to: { page: "characters", botId: bot.id, settings: true },
   };
   if (tools.status.state !== "ready")
     return {

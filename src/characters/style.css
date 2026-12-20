@@ -162,17 +162,11 @@
 }
 .ez-bot-choice .ez-item > svg:last-child {
   margin-left: auto;
-  color: var(--ez-foreground);
+  color: var(--ez-muted-foreground);
 }
+/* The mark of a Bot takes the colour of that Bot. */
 .ez-bot-choice .ez-item > svg.ez-bot-mark {
-  color: var(--ez-accent);
-}
-.ez-bot-open {
-  flex: none;
-  min-height: 44px;
-  border-radius: 12px;
-  font-size: 14px;
-  font-weight: 650;
+  color: var(--ez-bot-color, var(--ez-muted-foreground));
 }
 @media (max-width: 850px) {
   .ez-bots-head,
@@ -187,19 +181,6 @@
   .ez-bots-head,
   .ez-character {
     padding-inline: 13px;
-  }
-  .ez-bot-choice > li:not(:last-child) {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) 76px;
-  }
-  .ez-bot-choice .ez-bot-open {
-    padding: 5px;
-    line-height: 1.2;
-    white-space: normal;
-    font-size: 13px;
-  }
-  .ez-bot-open svg {
-    display: none;
   }
   .ez-bots-head {
     padding-top: 17px;

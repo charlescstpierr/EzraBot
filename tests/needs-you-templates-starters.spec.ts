@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { botPage, chooseBotSettings, openBotSettings } from "./fixtures/bot-page";
 
 type Sent = { type: string; requestId: string };
 /** Every app command the page posts, in order. */
@@ -49,10 +50,7 @@ async function openNewCharacter(page: Page) {
 
 async function deleteCharacter(page: Page, name: string) {
   await page.getByRole("button", { name: "Bots", exact: true }).click();
-  await page
-    .getByRole("list", { name: "Bots", exact: true })
-    .getByRole("button", { name, exact: true })
-    .click();
+  await chooseBotSettings(page, name);
   await page
     .getByRole("button", { name: "Examiner la suppression", exact: true })
     .click();
@@ -62,11 +60,7 @@ async function deleteCharacter(page: Page, name: string) {
   await page
     .getByRole("button", { name: `Supprimer définitivement ${name}` })
     .click();
-  await expect(
-    page
-      .getByRole("list", { name: "Bots", exact: true })
-      .getByRole("button", { name, exact: true }),
-  ).toHaveCount(0);
+  await expect(botPage(page, name)).toHaveCount(0);
 }
 
 test("À votre tour classe les missions, filtre par Bot, revient à tous les Bots quand le Bot filtré est supprimé, et ouvre la mission", async ({
@@ -82,9 +76,7 @@ test("À votre tour classe les missions, filtre par Bot, revient à tous les Bot
   await openNewCharacter(page);
   await page.getByLabel("Son petit nom", { exact: true }).fill(name);
   await page.getByRole("button", { name: "Créer le Bot", exact: true }).click();
-  await expect(
-    page.getByRole("button", { name: "Ouvrir son fil", exact: true }),
-  ).toBeVisible();
+  await expect(botPage(page, name)).toBeVisible();
   // A blank character keeps the single command it always had.
   expect(sent.map((command) => command.type)).toEqual(["bot.create"]);
 
@@ -195,32 +187,21 @@ test("un modèle préremplit le Bot, enregistre ses consignes et ouvre un fil vi
   await instructions.fill(custom);
   await page.getByRole("button", { name: "Créer le Bot", exact: true }).click();
 
-  await expect(
-    page.getByRole("button", { name: "Ouvrir son fil", exact: true }),
-  ).toBeVisible();
-  const open = page.getByRole("button", {
-    name: "Ouvrir son fil",
+  // The new Bot opens on its page; its close button has the focus, and its pencil opens what was just written.
+  const close = botPage(page, name).getByRole("button", {
+    name: "Fermer la page du Bot",
     exact: true,
   });
-  await expect.soft(open).toBeFocused({ timeout: 1500 });
-  await expect.soft(open).toBeInViewport({ ratio: 1, timeout: 1500 });
-  await page.setViewportSize({ width: 1024, height: 800 });
-  const role = page
-    .getByRole("list", { name: "Bots", exact: true })
-    .getByText("W".repeat(60), { exact: true });
-  expect(
-    await role.evaluate((el) => el.getBoundingClientRect().right),
-  ).toBeLessThan(await open.evaluate((el) => el.getBoundingClientRect().left));
+  await expect(close).toBeFocused();
+  await expect(close).toBeInViewport({ ratio: 1 });
+  await openBotSettings(page, name);
   await expect(instructions).toHaveValue(custom);
   await expect(
     page.getByRole("combobox", { name: "Style des réponses" }),
   ).toHaveValue("detailed");
   expect(sent.map((command) => command.type)).toEqual(["bot.create"]);
 
-  await page
-    .getByRole("button", { name: "Ouvrir son fil", exact: true })
-    .click();
-  await expect(page.locator(".ez-chat-head-name")).toHaveText(name);
+  await close.click();
   const message = page.getByRole("textbox", { name: "Message", exact: true });
   await expect(page.locator(".ez-chat-head-name")).toHaveText(name);
   await expect(message).toHaveAttribute("placeholder", "Message");
@@ -256,9 +237,7 @@ test("une réponse perdue de bot.create rejoue le même identifiant sans doublon
 
   await expect(page.getByRole("alert")).toBeVisible();
   await page.getByRole("button", { name: "Réessayer la même action" }).click();
-  await expect(
-    page.getByRole("button", { name: "Ouvrir son fil", exact: true }),
-  ).toBeVisible();
+  await openBotSettings(page, name);
   await expect(
     page.getByRole("textbox", { name: /^Consignes personnelles/ }),
   ).toHaveValue(secretNote);
@@ -269,6 +248,7 @@ test("une réponse perdue de bot.create rejoue le même identifiant sans doublon
   expect(sent.filter((command) => command.type === "bot.update")).toHaveLength(
     0,
   );
+  await page.getByRole("button", { name: "Bots", exact: true }).click();
   await expect(
     page
       .getByRole("list", { name: "Bots", exact: true })
