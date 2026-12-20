@@ -814,7 +814,8 @@ pre.ez-doc-stream {
     display: flex;
     flex-wrap: wrap;
     gap: 4px 12px;
-    font-size: var(--ez-text-caption);
+    /* Print keeps its own small sizes: paper is read close, and wide tables must keep their columns. */
+    font-size: 11px;
     color: #20211f;
   }
   .ez-doc-reader pre.ez-doc-code,
@@ -827,7 +828,7 @@ pre.ez-doc-stream {
     width: 100%;
     min-width: 0;
     table-layout: fixed;
-    font-size: var(--ez-text-caption);
+    font-size: 10px;
     overflow-wrap: anywhere;
   }
   .ez-doc-table th {

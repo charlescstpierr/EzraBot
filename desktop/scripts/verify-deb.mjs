@@ -41,6 +41,8 @@ for (const path of [
   './opt/ezrabot/resources/server/web/login.html', './opt/ezrabot/resources/server/dist/web/login.js',
   './opt/ezrabot/resources/server/dist/web/vendor/mermaid.min.js', './opt/ezrabot/resources/server/dist/web/vendor/chart.umd.min.js',
   './opt/ezrabot/resources/server/web/react.html', './opt/ezrabot/resources/server/assets/mascots.json',
+  './opt/ezrabot/resources/server/assets/fonts/InterVariable.woff2', './opt/ezrabot/resources/server/assets/fonts/InterVariable-Italic.woff2',
+  './opt/ezrabot/resources/server/assets/fonts/OFL.txt',
   './opt/ezrabot/resources/server/node_modules/zod/package.json', './usr/share/applications/ezrabot.desktop',
   './usr/share/icons/hicolor/256x256/apps/ezrabot.png', './usr/share/icons/hicolor/scalable/apps/ezrabot.svg',
 ]) check(has(path), `dpkg-deb -c contient ${path}`);

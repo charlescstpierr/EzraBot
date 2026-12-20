@@ -107,7 +107,8 @@
   border-radius: 14px;
   color: var(--ez-foreground);
   font-size: var(--ez-text-body);
-  font-weight: var(--ez-weight-semibold);
+  /* Regular at rest, semibold when chosen, as in the native menu: the chosen page stands out by its weight too. */
+  font-weight: var(--ez-weight-regular);
   text-align: left;
 }
 .nav-item > span {

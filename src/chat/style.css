@@ -1317,7 +1317,7 @@
   display: block;
   overflow: hidden;
   font-size: var(--ez-text-caption);
-  font-weight: var(--ez-weight-semibold);
+  font-weight: var(--ez-weight-regular);
   color: var(--ez-muted-foreground);
   text-overflow: ellipsis;
 }
