@@ -8,7 +8,7 @@ import { BROWSER_KEYS, BROWSER_VIEWPORT as VIEWPORT } from './browser-session-pr
 import { BROWSER_FRAME_MAX_BYTES as FRAME_MAX_BYTES } from './browser-session-transport.js';
 import { cdpPipe, type CdpPipe } from './cdp-pipe.js';
 import { DECISION_LIMITS } from './decision-model.js';
-import { FACT_LIMITS, NODE_JOIN, pageSignals, signalRefusal, type TargetFacts } from './page-signals.js';
+import { BLOCK_JOIN, FACT_LIMITS, NODE_JOIN, pageSignals, signalRefusal, type TargetFacts } from './page-signals.js';
 import { containerFreezeState, runPodman, type Podman, type PodmanChannel, type PodmanResult } from './sandbox.js';
 
 export const BROWSER_SESSION_LABEL = 'mino.browser-session';
@@ -1251,15 +1251,30 @@ const RING_MS = 6;
 const SCOPE_TEXT = 3000;
 const SKIPPED = 'script, style, noscript, template, [hidden]';
 const NODE_JOIN = '${NODE_JOIN}';
+const BLOCK_JOIN = '${BLOCK_JOIN}';
 const squash = text => (text ?? '').replace(/[\s\u0000-\u001f]+/g, ' ').trim();
 /** Text nodes only, without script, style, noscript or template text: the Bot's snapshot leaves them out too. */
 const texts = root => document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
   acceptNode: node => (node.nodeType === Node.TEXT_NODE ? NodeFilter.FILTER_ACCEPT : node.matches(SKIPPED) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP),
 });
 const cut = (text, max) => squash(text).slice(0, max);
+let pixel = null;
+/** Any other colour syntax (oklch(), lab(), color()…), painted on one pixel and read back in sRGB. An invalid colour gives null. */
+const painted = value => {
+  if (!CSS.supports('color', value)) return null;
+  pixel ??= Object.assign(document.createElement('canvas'), { width: 1, height: 1 }).getContext('2d', { willReadFrequently: true });
+  pixel.clearRect(0, 0, 1, 1);
+  pixel.fillStyle = value;
+  pixel.fillRect(0, 0, 1, 1);
+  const [red, green, blue, alpha] = pixel.getImageData(0, 0, 1, 1).data;
+  return [red, green, blue, alpha / 255];
+};
+const paintedOnce = new Map();
 const rgba = value => {
   const parts = /^rgba?\(([^)]+)\)$/.exec(value)?.[1].split(/[\s,/]+/).filter(Boolean).map(Number);
-  return parts && parts.length >= 3 ? [parts[0], parts[1], parts[2], parts[3] ?? 1] : null;
+  if (parts) return parts.length >= 3 ? [parts[0], parts[1], parts[2], parts[3] ?? 1] : null;
+  if (!paintedOnce.has(value)) paintedOnce.set(value, painted(value));
+  return paintedOnce.get(value);
 };
 /** Each element's answer is kept, so the text nodes of one container read its ancestors' styles once. */
 const memo = (read, root) => {
@@ -1339,8 +1354,8 @@ const ringOf = el => {
   }
   return found;
 };
-/** The visible text of a container, block after block in document order: the nodes of one block joined by NODE_JOIN, the blocks by a space. */
-const joined = runs => runs.map(([block, text], at) => (at === 0 ? '' : runs[at - 1][0] === block ? NODE_JOIN : ' ') + text).join('');
+/** The visible text of a container, block after block in document order: the nodes of one block joined by NODE_JOIN, the blocks by BLOCK_JOIN. */
+const joined = runs => runs.map(([block, text], at) => (at === 0 ? '' : runs[at - 1][0] === block ? NODE_JOIN : BLOCK_JOIN) + text).join('');
 const nearbyOf = el => {
   // The form comes last: a form that wraps the whole page must not spend the budget of the text around the target.
   const roots = [scopeOf(el), ...ringOf(el), ...(el.form ? [el.form] : [])];
@@ -1360,6 +1375,8 @@ const nearbyOf = el => {
       const parent = node.parentElement;
       if (!parent || !squash(node.data)) continue;
       const block = blockOf(parent);
+      // Only the driver's BLOCK_JOIN cuts a role header from its order: the page's own reads as a join between two nodes.
+      const data = node.data.replaceAll(BLOCK_JOIN, NODE_JOIN);
       if (!hiddenOf.has(node)) {
         const hidden = hiddenText(node, parent);
         hiddenOf.set(node, hidden);
@@ -1369,11 +1386,11 @@ const nearbyOf = el => {
           blocks.set(block, entry);
           parts.push(entry);
         }
-        if (!hidden) entry.shown.push(node.data);
-        entry.all.push(node.data);
+        if (!hidden) entry.shown.push(data);
+        entry.all.push(data);
         entry.hidden ||= hidden;
       }
-      if (runs && !hiddenOf.get(node)) runs.push([block, node.data]);
+      if (runs && !hiddenOf.get(node)) runs.push([block, data]);
     }
     if (runs && new Set(runs.map(([block]) => block)).size > 1) parts.push({ runs });
   }
