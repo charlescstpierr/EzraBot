@@ -1,5 +1,5 @@
-import { useId, useRef, useState, type CSSProperties } from "react";
-import { Plus, Check, Trash2, RefreshCw, ChevronRight } from "lucide-react";
+import { useRef, useState } from "react";
+import { Plus, Check, Trash2, RefreshCw } from "lucide-react";
 import catalogue from "../../server/assets/mascots.json";
 import {
   CONTEXT_SIZES,
@@ -22,8 +22,11 @@ import { ToolGrants } from "../tools/settings";
 import { HonchoMemory } from "../memory/honcho";
 import { useDiagnostics } from "../governance";
 import { ENGINE_LABELS } from "../governance/engines";
-import { CHARACTER_TEMPLATES, type CharacterTemplate } from "./templates";
+import type { CharacterTemplate } from "./templates";
 import { BotPage } from "./bot-page";
+import type { SegmentId } from "./bot-page-model";
+import { BotCards } from "./bot-cards";
+import { CreateSheet } from "./create-sheet";
 import "../ui/item.css";
 import "./style.css";
 const deletionLabels: Record<string, string> = {
@@ -245,33 +248,56 @@ const BLANK = {
   replyStyle: DEFAULT_REPLY_STYLE,
   contextSize: DEFAULT_CONTEXT_SIZE,
 };
-/** The Bots page: the list of the Bots, each opening its own page, and the form of a new one. */
+/** The Bots page: a card per Bot, each opening its own page, and the sheet that creates a new one. */
 export function CharactersPage({
   port,
   showPageError,
+  create = false,
+  newThread,
+  creatingThread = false,
+  talk,
 }: {
   port: Port;
   showPageError: (message: string) => void;
+  /** Opens with the sheet « Choisir un modèle », for a link that creates a Bot. */
+  create?: boolean;
+  newThread?: (botId: string) => void;
+  /** A thread is being created: the pencils wait. */
+  creatingThread?: boolean;
+  talk?: (botId: string) => void;
 }) {
-  const create = useId();
+  const [creating, setCreating] = useState(create);
+  const newBot = useRef<HTMLButtonElement>(null);
   return (
-    <>
-      <BotChoice
+    <div className="ez-bots-head">
+      <h1>Mes Bots</h1>
+      <BotCards
         port={port}
-        onCreate={() => {
-          const heading = document.getElementById(create);
-          heading?.focus({ preventScroll: true });
-          heading?.scrollIntoView({ block: "start" });
-        }}
+        onCreate={() => setCreating(true)}
+        newBot={newBot}
+        newThread={newThread}
+        creatingThread={creatingThread}
+        talk={talk}
       />
-      <CharacterCreate
-        key={port.view.spaceId}
-        headingId={create}
-        onCreated={(id) => port.go({ page: "characters", botId: id })}
-        port={port}
-        showPageError={showPageError}
-      />
-    </>
+      {creating && (
+        <CreateSheet
+          key={port.view.spaceId}
+          close={() => {
+            setCreating(false);
+            // Opened from a link, the sheet had no opener on this page: the focus goes to « Nouveau Bot ».
+            newBot.current?.focus();
+          }}
+          form={(template) => (
+            <CharacterCreate
+              template={template}
+              onCreated={(id) => port.go({ page: "characters", botId: id })}
+              port={port}
+              showPageError={showPageError}
+            />
+          )}
+        />
+      )}
+    </div>
   );
 }
 /** The page of one Bot, beside its thread. Its pencil opens the settings below, as they were on the Bots page. */
@@ -279,109 +305,52 @@ export function BotPagePanel({
   port,
   botId,
   settings,
+  segment,
 }: {
   port: Port;
   botId: string;
   /** Opens on the settings, for a link to the engine, rights or memory of the Bot. */
   settings?: boolean;
+  /** Opens on this segment, for a shortcut of the Bot's card. */
+  segment?: SegmentId;
 }) {
   return (
     <BotPage
-      key={settings ? `${botId}:settings` : botId}
+      key={settings ? `${botId}:settings` : `${botId}:${segment ?? ""}`}
       port={port}
       botId={botId}
       openSettings={settings}
+      initialSegment={segment}
       settings={<CharacterPanel port={port} botId={botId} />}
     />
   );
 }
-function BotChoice({ port, onCreate }: { port: Port; onCreate: () => void }) {
-  const about = useId();
-  return (
-    <div className="ez-bots-head">
-      <h1>Mes Bots</h1>
-      <p>Choisissez un Bot pour ouvrir sa page.</p>
-      <ul className="ez-bot-choice" aria-label="Bots">
-        {port.view.bots.map((bot) => (
-          <li key={bot.id}>
-            <button
-              className="ez-item"
-              aria-label={bot.name}
-              aria-describedby={`${about}${bot.id}`}
-              onClick={() => port.go({ page: "characters", botId: bot.id })}
-            >
-              <Mascot shape={bot.shape} color={bot.color} size={36} />
-              <span className="ez-item-text">
-                <strong>{bot.name}</strong>
-                <small id={`${about}${bot.id}`}>
-                  {bot.title && (
-                    <>
-                      <span>{bot.title}</span> ·{" "}
-                    </>
-                  )}
-                  Moteur : {engineName(bot.engine)}
-                </small>
-              </span>
-              <ChevronRight
-                className="ez-bot-mark"
-                size={20}
-                aria-hidden="true"
-                style={{ "--ez-bot-color": bot.color } as CSSProperties}
-              />
-            </button>
-          </li>
-        ))}
-        <li>
-          <button className="ez-item" onClick={onCreate}>
-            <Plus size={20} aria-hidden="true" />
-            <span className="ez-item-text">
-              <strong>Nouveau Bot</strong>
-            </span>
-          </button>
-        </li>
-      </ul>
-    </div>
-  );
-}
+/** The creation form, in the sheet « Nouveau Bot », filled from the chosen template. */
 function CharacterCreate({
   port,
-  headingId,
+  template,
   onCreated,
   showPageError,
 }: {
-  headingId: string;
+  template: CharacterTemplate | null;
   onCreated: (id: string) => void;
   port: Port;
   showPageError: (message: string) => void;
 }) {
-  const [templateId, setTemplateId] = useState<string | null>(null),
-    [name, setName] = useState(BLANK.name),
-    [title, setTitle] = useState(BLANK.title),
-    [shape, setShape] = useState(BLANK.shape),
-    [color, setColor] = useState(BLANK.color),
-    [instructions, setInstructions] = useState(BLANK.instructions),
-    [replyStyle, setReplyStyle] = useState<ReplyStyle>(BLANK.replyStyle),
-    [contextSize, setContextSize] = useState<ContextSize>(BLANK.contextSize),
+  const source = template ?? BLANK;
+  const [name, setName] = useState(source.name),
+    [title, setTitle] = useState(source.title),
+    [shape, setShape] = useState(source.shape),
+    [color, setColor] = useState(source.color),
+    [instructions, setInstructions] = useState(source.instructions),
+    [replyStyle, setReplyStyle] = useState<ReplyStyle>(source.replyStyle),
+    [contextSize, setContextSize] = useState<ContextSize>(source.contextSize),
     [model, setModel] = useState("");
   const action = useAction(port);
   const models =
     port.view.engine.state === "ready" ? port.view.engine.models : null;
-  function pick(template: CharacterTemplate | null) {
-    const source = template ?? BLANK;
-    setTemplateId(template?.id ?? null);
-    setName(source.name);
-    setTitle(source.title);
-    setShape(source.shape);
-    setColor(source.color);
-    setInstructions(source.instructions);
-    setReplyStyle(source.replyStyle);
-    setContextSize(source.contextSize);
-  }
   return (
-    <div className="ez-character">
-      <h2 id={headingId} tabIndex={-1} className="ez-create-heading">
-        Créer un Bot
-      </h2>
+    <div className="ez-character ez-character-create">
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -425,42 +394,6 @@ function CharacterCreate({
         }}
       >
         <fieldset disabled={action.disabled}>
-          <div
-            className="ez-character-templates"
-            role="group"
-            aria-label="Partir d’un modèle"
-          >
-            <h3>Partir d’un modèle</h3>
-            <div className="ez-character-template-grid">
-              <button
-                type="button"
-                className="ez-character-template"
-                aria-pressed={templateId === null}
-                onClick={() => pick(null)}
-              >
-                <Plus size={22} />
-                <strong>Bot vierge</strong>
-                <small>Tout est à définir.</small>
-              </button>
-              {CHARACTER_TEMPLATES.map((template) => (
-                <button
-                  type="button"
-                  key={template.id}
-                  className="ez-character-template"
-                  aria-pressed={templateId === template.id}
-                  onClick={() => pick(template)}
-                >
-                  <Mascot
-                    shape={template.shape}
-                    color={template.color}
-                    size={36}
-                  />
-                  <strong>{template.name}</strong>
-                  <small>{template.summary}</small>
-                </button>
-              ))}
-            </div>
-          </div>
           <Appearance
             {...{
               name,
@@ -514,7 +447,7 @@ function CharacterPanel({ port, botId }: { port: Port; botId: string }) {
         <h2>Ce Bot n’est plus disponible.</h2>
         <button
           className="outline"
-          onClick={() => port.go({ page: "characters" })}
+          onClick={() => port.go({ page: "characters", create: true })}
         >
           Créer un Bot
           <Plus size={16} />

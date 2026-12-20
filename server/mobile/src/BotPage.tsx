@@ -48,6 +48,11 @@ function BadgeMark({ badge }: { badge: NonNullable<PhoneBotRow['badge']> }) {
   );
 }
 
+/** The icon of a segment, for the shortcuts of a Bot's card. */
+export function SegmentIcon({ name, size }: { name: BotSegment; size?: number }) {
+  return <Icon name={name} size={size} />;
+}
+
 function RoundButton({ icon, label, onPress }: { icon: keyof typeof PATHS; label: string; onPress(): void }) {
   return (
     <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress} style={styles.round} hitSlop={6}>
@@ -67,11 +72,15 @@ const EMPTY: Record<Exclude<BotSegment, 'browser'>, (name: string) => string> = 
  * The page of one Bot, as in Muse: its mascot in a round, what it does now, and five icon segments over the data the
  * PC already sends to the phone. The pencil opens the settings editor that already exists.
  */
-export function BotPage({ bot, snapshot, send, online, browser, openWork }: {
+export function BotPage({ bot, snapshot, send, online, browser, openWork, initialSegment = 'activity', editable = true }: {
   bot: MobileBot; snapshot: MobileSnapshot; send: Dispatch; online: boolean; browser: BrowserControlClient; openWork(id: string): void;
+  /** The segment shown first, for a shortcut of the Bot's card. */
+  initialSegment?: BotSegment;
+  /** The phone edits Mino only: the page of another Bot shows no pencil and no way to its settings. */
+  editable?: boolean;
 }) {
   const [editing, setEditing] = useState(false);
-  const [segment, setSegment] = useState<BotSegment>('activity');
+  const [segment, setSegment] = useState<BotSegment>(initialSegment);
   const [openId, setOpenId] = useState<string | null>(null);
   if (editing)
     return (
@@ -95,10 +104,12 @@ export function BotPage({ bot, snapshot, send, online, browser, openWork }: {
       <View style={styles.identity}>
         <View style={styles.big}>
           <Mascot shape={bot.shape} color={bot.color} size={76} alive={online} />
-          <Pressable accessibilityRole="button" accessibilityLabel={`Modifier la forme, la couleur et les réglages de ${bot.name}`}
-            onPress={() => setEditing(true)} style={styles.pen} hitSlop={6}>
-            <Icon name="pencil" size={16} />
-          </Pressable>
+          {editable && (
+            <Pressable accessibilityRole="button" accessibilityLabel={`Modifier la forme, la couleur et les réglages de ${bot.name}`}
+              onPress={() => setEditing(true)} style={styles.pen} hitSlop={6}>
+              <Icon name="pencil" size={16} />
+            </Pressable>
+          )}
         </View>
         <Text accessibilityRole="header" style={styles.name}>{bot.name}</Text>
         {!!bot.title && <Text style={styles.role}>{bot.title}</Text>}
@@ -127,7 +138,7 @@ export function BotPage({ bot, snapshot, send, online, browser, openWork }: {
           <ThreadBrowser online={online} client={browser} bot={bot} />
         </View>
       ) : rows.length === 0 ? (
-        <Empty segment={segment} bot={bot} edit={() => setEditing(true)} />
+        <Empty segment={segment} bot={bot} edit={editable ? () => setEditing(true) : null} />
       ) : (
         rows.map(row => <Row key={row.id} row={row} icon={segment} open={() => setOpenId(row.id)} />)
       )}
@@ -138,18 +149,18 @@ export function BotPage({ bot, snapshot, send, online, browser, openWork }: {
       {open && (
         <DetailSheet row={open} close={close} send={send}
           openWork={open.workId ? () => { const id = open.workId; close(); if (id) openWork(id); } : null}
-          edit={open.memory ? () => { close(); setEditing(true); } : null} />
+          edit={open.memory && editable ? () => { close(); setEditing(true); } : null} />
       )}
     </View>
   );
 }
 
-function Empty({ segment, bot, edit }: { segment: Exclude<BotSegment, 'browser'>; bot: MobileBot; edit(): void }) {
+function Empty({ segment, bot, edit }: { segment: Exclude<BotSegment, 'browser'>; bot: MobileBot; edit: (() => void) | null }) {
   return (
     <View style={styles.empty}>
       <Icon name={segment} size={22} color="#5c5c63" />
       <Text style={styles.emptyText}>{EMPTY[segment](bot.name)}</Text>
-      {segment === 'memory' && !bot.memoryScope && <Button title="Ajouter un souvenir" onPress={edit} />}
+      {segment === 'memory' && !bot.memoryScope && edit && <Button title="Ajouter un souvenir" onPress={edit} />}
     </View>
   );
 }

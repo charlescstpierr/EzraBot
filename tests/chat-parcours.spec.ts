@@ -313,6 +313,9 @@ test("supprimer un Bot efface le brouillon de son second fil, le fil choisi et s
   await page
     .getByRole("button", { name: "Nouveau Bot", exact: true })
     .click();
+  await page
+    .getByRole("button", { name: "Choisir Bot vierge", exact: true })
+    .click();
   await page.getByLabel("Son petit nom", { exact: true }).fill(name);
   await page.getByLabel("Son rôle", { exact: true }).fill("Données de recette");
   await page
@@ -470,6 +473,9 @@ test("supprimer un Bot retire du serveur un fichier en attente gardé en mémoir
   await page.getByRole("button", { name: "Bots", exact: true }).click();
   await page
     .getByRole("button", { name: "Nouveau Bot", exact: true })
+    .click();
+  await page
+    .getByRole("button", { name: "Choisir Bot vierge", exact: true })
     .click();
   await page.getByLabel("Son petit nom", { exact: true }).fill(name);
   await page.getByLabel("Son rôle", { exact: true }).fill("Données de recette");

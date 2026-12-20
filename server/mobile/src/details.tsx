@@ -8,7 +8,7 @@ const HONCHO_STATES: Record<string, string> = {
   reset_pending: "Préparation d’un nouvel espace vide en cours.",
 };
 import React, { useEffect, useState } from "react";
-import { Text, View } from "react-native";
+import { ScrollView, Text, View, useWindowDimensions } from "react-native";
 import {
   phoneRoutineActions,
   phoneSubscriptionActions,
@@ -21,6 +21,9 @@ import {
   type MobileWork,
 } from "./generated/mobile-protocol";
 import { Button, Code, Field, Mascot, catalog, s } from "./ui";
+import { BLANK_DRAFT, createCommand, draftChanged, type BotDraft } from "./bot-cards";
+import { CHARACTER_TEMPLATES, type CharacterTemplate } from "./generated/bot-templates";
+import { T } from "./theme";
 type CommandInput = Command extends infer C
   ? C extends Command
     ? Omit<C, "requestId">
@@ -410,36 +413,137 @@ function Memory({
     </View>
   );
 }
-export function CreateBot({ send }: { send: Dispatch }) {
-  const [name, setName] = useState("");
-  const [shape, setShape] = useState(catalog.shapes[0]);
+/**
+ * « Nouveau Bot », as on the PC: first « Choisir un modèle », one large tile per template to scroll through, then the
+ * form filled from the chosen template, in the same sheet.
+ */
+export function CreateBot({ send, guard, close }: {
+  send: Dispatch;
+  /** Asked by « Fermer » of the sheet: true when it shows the question instead of closing. */
+  guard?: React.MutableRefObject<(() => boolean) | null>;
+  close?(): void;
+}) {
+  // The template as chosen, to tell a changed draft from an untouched one.
+  const [origin, setOrigin] = useState<BotDraft | null>(null);
+  const [draft, setDraft] = useState<BotDraft | null>(null);
+  const [asking, setAsking] = useState<"back" | "close" | null>(null);
+  const changed = !!origin && !!draft && draftChanged(origin, draft);
+  useEffect(() => {
+    if (!guard) return;
+    guard.current = () => {
+      if (!changed) return false;
+      setAsking("close");
+      return true;
+    };
+    return () => {
+      guard.current = null;
+    };
+  }, [guard, changed]);
+  if (!draft)
+    return (
+      <TemplateTiles
+        choose={(chosen) => {
+          setOrigin(chosen);
+          setDraft(chosen);
+        }}
+      />
+    );
+  if (asking)
+    return (
+      <View style={s.card}>
+        <Text accessibilityRole="header" style={s.title}>Jeter ce brouillon ?</Text>
+        <Text style={s.muted}>
+          {asking === "close"
+            ? "Le Bot n’est pas créé. Ce que vous avez écrit sera perdu."
+            : "Un autre modèle remplit le formulaire à nouveau. Ce que vous avez écrit sera perdu."}
+        </Text>
+        <Button title="Continuer la saisie" solid onPress={() => setAsking(null)} />
+        <Button
+          title="Jeter le brouillon"
+          onPress={() => {
+            const how = asking;
+            setAsking(null);
+            if (how === "close") return close?.();
+            setDraft(null);
+            setOrigin(null);
+          }}
+        />
+      </View>
+    );
+  const set = (change: Partial<BotDraft>) => setDraft({ ...draft, ...change });
   return (
     <View>
-      <Field label="Nom du bot" value={name} onChange={setName} />
+      <Button
+        title="Changer de modèle"
+        onPress={() => {
+          if (changed) return setAsking("back");
+          setDraft(null);
+          setOrigin(null);
+        }}
+      />
+      <Field label="Nom du bot" value={draft.name} onChange={(name) => set({ name })} />
+      <Field label="Son rôle" value={draft.title} onChange={(title) => set({ title })} />
       <View style={s.row}>
         {catalog.shapes.map((item) => (
           <Button
             key={item.id}
             title={item.label}
-            solid={shape.id === item.id}
-            onPress={() => setShape(item)}
+            solid={draft.shape === item.id}
+            onPress={() => set({ shape: item.id })}
           />
         ))}
       </View>
-      <Mascot shape={shape.id} color={shape.defaultColor} size={100} />
+      <Mascot shape={draft.shape} color={draft.color} size={100} />
+      <Field
+        label="Consignes personnelles"
+        value={draft.instructions}
+        onChange={(instructions) => set({ instructions })}
+        multiline
+      />
       <Button
         title="Créer le bot"
-        disabled={!name.trim()}
-        onPress={() =>
-          void send({
-            type: "bot.create",
-            name,
-            title: "",
-            shape: shape.id,
-            color: shape.defaultColor,
-          })
-        }
+        solid
+        disabled={!draft.name.trim()}
+        onPress={() => void send(createCommand(draft))}
       />
+    </View>
+  );
+}
+function TemplateTiles({ choose }: { choose(draft: BotDraft): void }) {
+  const { width } = useWindowDimensions();
+  const tile = Math.min(width * 0.78, 340);
+  const tiles: (CharacterTemplate | null)[] = [null, ...CHARACTER_TEMPLATES];
+  return (
+    <View>
+      <Text accessibilityRole="header" style={[s.title, { textAlign: "center" }]}>
+        Choisir un modèle
+      </Text>
+      <ScrollView
+        horizontal
+        accessibilityLabel="Modèles"
+        showsHorizontalScrollIndicator={false}
+        snapToInterval={tile + 12}
+        decelerationRate="fast"
+        contentContainerStyle={{ gap: 12, paddingVertical: 12 }}
+      >
+        {tiles.map((template) => (
+          <View
+            key={template?.id ?? "vierge"}
+            style={{ width: tile, alignItems: "center", gap: 6, padding: 18, borderRadius: 20, backgroundColor: "#f6f6f8" }}
+          >
+            <Mascot shape={template?.shape ?? BLANK_DRAFT.shape} color={template?.color ?? BLANK_DRAFT.color} size={64} />
+            <Text style={T.title2}>{template?.name ?? "Bot vierge"}</Text>
+            <Text style={[s.muted, { textAlign: "center", minHeight: 40 }]}>
+              {template?.summary ?? "Tout est à définir."}
+            </Text>
+            <Button
+              solid
+              title={`Choisir ${template?.name ?? "Bot vierge"}`}
+              onPress={() => choose(template ?? BLANK_DRAFT)}
+            />
+          </View>
+        ))}
+      </ScrollView>
     </View>
   );
 }

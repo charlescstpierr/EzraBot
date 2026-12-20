@@ -255,12 +255,13 @@ test("à côté de la page d’un autre Bot, le menu suit le fil affiché, pas l
     .locator(".ez-chat-head-bot")
     .getAttribute("title"))!;
   await page.locator(".menu-label", { hasText: "Bots" }).click();
+  // The name of another Bot's card opens its page.
   const other = page
     .getByRole("list", { name: "Bots" })
-    .getByRole("button")
+    .locator(".ez-bot-card-open")
     .filter({ hasNotText: active })
     .first();
-  const name = (await other.getAttribute("aria-label"))!;
+  const name = (await other.textContent())!;
   await other.click();
   await expect(botPage(page, name)).toBeVisible();
   await expect(page.locator(".ez-chat-head-name")).toHaveText(name);

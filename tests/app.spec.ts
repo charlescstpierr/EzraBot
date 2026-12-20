@@ -146,11 +146,15 @@ test("drafts stay separate and mobile fits the screen", async ({ page }) => {
   await page
     .getByRole("button", { name: "Nouveau Bot", exact: true })
     .click();
+  await page
+    .getByRole("button", { name: "Choisir Bot vierge", exact: true })
+    .click();
   const preview = page.locator('.mascot[data-mascot-state="idle"]');
   await expect(preview).toHaveCount(1);
   await expect(page.locator("canvas")).toHaveCount(0);
-  // Out of sight it rests; in sight it moves. Since the list of Bots moved the form up (#240), the preview starts in
-  // sight on a phone: the bottom of the form puts it out of sight first.
+  // Out of sight it rests; in sight it moves. The form is in the sheet « Nouveau Bot » (#370), whose preview starts
+  // in sight: on a short phone, the bottom of the form puts it out of sight first.
+  await page.setViewportSize({ width: 390, height: 560 });
   await page
     .getByRole("button", { name: "Créer le Bot" })
     .scrollIntoViewIfNeeded();

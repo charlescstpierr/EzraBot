@@ -1397,11 +1397,6 @@
       "count": 3
     }
   },
-  "src/characters/templates.ts": {
-    "max-len": {
-      "count": 5
-    }
-  },
   "src/chat/composer.tsx": {
     "@typescript-eslint/unbound-method": {
       "count": 4

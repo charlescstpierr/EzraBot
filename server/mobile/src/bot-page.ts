@@ -50,14 +50,17 @@ function activity(work: MobileWork): string {
   return version ? `Document · version ${version.n}` : 'Réponse dans le fil';
 }
 
-/** What the Bot does now, « Connecté » while it waits, or the PC being out of reach. */
-export function phoneBotStatus(snapshot: Pick<MobileSnapshot, 'works'>, botId: string, online: boolean): { busy: boolean; text: string } {
-  if (!online) return { busy: false, text: 'Ordinateur hors ligne' };
+/**
+ * What the Bot does now, « Connecté » while it waits, or the PC being out of reach. `waiting` marks a request that has
+ * not started yet, so a card can tell it apart from work in progress.
+ */
+export function phoneBotStatus(snapshot: Pick<MobileSnapshot, 'works'>, botId: string, online: boolean): { busy: boolean; waiting: boolean; text: string } {
+  if (!online) return { busy: false, waiting: false, text: 'Ordinateur hors ligne' };
   const mine = snapshot.works.filter(work => work.botId === botId);
   const running = mine.find(work => work.state === 'running');
-  if (running) return { busy: true, text: activity(running) };
-  if (mine.some(work => work.state === 'pending')) return { busy: true, text: 'Demande en attente' };
-  return { busy: false, text: 'Connecté' };
+  if (running) return { busy: true, waiting: false, text: activity(running) };
+  if (mine.some(work => work.state === 'pending')) return { busy: true, waiting: true, text: 'Demande en attente' };
+  return { busy: false, waiting: false, text: 'Connecté' };
 }
 
 export function phoneActivityRows(snapshot: Pick<MobileSnapshot, 'works'>, botId: string): PhoneBotRow[] {
