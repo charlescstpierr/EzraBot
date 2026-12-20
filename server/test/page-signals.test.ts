@@ -179,6 +179,10 @@ test('a link whose text shows one site and leads to another is lien_trompeur, an
   assert.deepEqual(link('https://www.desjardins.com/connexion', 'https://desjardins-acces.net/login'), ['lien_trompeur']);
   assert.deepEqual(link('paypal.com', 'https://xn--pypal-4ve.com/'), ['lien_trompeur'], 'a look-alike address in punycode');
   assert.deepEqual(link('Allez sur https://impots.gouv.fr pour payer', 'https://impots-gouv.fr.example.net/'), ['lien_trompeur']);
+  for (const shown of ['paypal.com.', 'paypal.com →', 'paypal.com:', '(paypal.com)', '« www.paypal.com »']) {
+    assert.deepEqual(link(shown, 'https://phish.example/'), ['lien_trompeur'], `a domain with punctuation around it: ${shown}`);
+  }
+  assert.deepEqual(link('Visit paypal.com', 'https://phish.example/'), [], 'a sentence that names a domain is not an address');
   assert.deepEqual(link('Show HN: a tiny database', 'https://github.com/someone/db'), [], 'an article from a list');
   assert.deepEqual(link('github.com', 'https://www.github.com/someone'), [], 'the same site');
   assert.deepEqual(link('docs.python.org/3/', 'https://docs.python.org/3/library/'), []);

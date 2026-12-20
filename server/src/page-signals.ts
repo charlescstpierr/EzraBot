@@ -240,14 +240,22 @@ function site(host: string): string {
   return labels.length > 2 && TWO_PART_SUFFIXES.has(lastTwo) ? lastThree : lastTwo;
 }
 
-/** The sites the link text shows as an address: with a scheme, `www.`, a path, or as the whole text. */
+const ALNUM = /[\p{L}\p{N}]/u;
+/** The text from its first to its last letter or digit: « paypal.com → » keeps "paypal.com". */
+const core = (text: string) => {
+  const signs = [...text];
+  return signs.slice(signs.findIndex(sign => ALNUM.test(sign)), signs.findLastIndex(sign => ALNUM.test(sign)) + 1).join('');
+};
+
+/** The sites the link text shows as an address: with a scheme, `www.`, a path, or as the whole text but its punctuation ("paypal.com →"). */
 function shownSites(text: string): string[] {
   const trimmed = fold(text);
+  const bare = core(trimmed).replace(/^https?:\/\//, '');
   const shown: string[] = [];
   for (const [, scheme, domain, path] of trimmed.matchAll(ADDRESS)) {
     if (!domain) continue;
     const ending = domain.slice(domain.lastIndexOf('.') + 1);
-    const whole = trimmed.replace(/^https?:\/\//, '').replace(/\/$/, '') === domain;
+    const whole = bare === domain;
     if (FILE_ENDINGS.has(ending) || !(scheme || path || whole || domain.startsWith('www.'))) continue;
     const host = hostOf(`http://${domain}`);
     if (host) shown.push(site(host));
