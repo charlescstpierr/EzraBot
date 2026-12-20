@@ -20,6 +20,9 @@ export const gestureLabel = (target: PageTarget, request: GestureRequest) => req
 
 export const NOT_SENT = { ok: true, value: { sent: false, reason: 'n’est plus autorisée' } } as const;
 
+/** A page with no button or link in view. */
+export const noTargets: SessionPage['targets'] = async () => ({ ok: true, value: { page: '[]', targets: [], truncated: false } });
+
 export async function askClick(
   registry: BrowserSessionRegistry, sessionId: string, selector = '#ok', signal?: AbortSignal, timeoutMs?: number,
 ): Promise<SessionResult<ApprovalToken>> {
@@ -88,6 +91,7 @@ export function fakeSessionDriver() {
       const page: SessionPage = {
         navigate: async href => { calls.push(`navigate ${href}`); frame(); return { ok: true, value: undefined }; },
         inspect: bindAny,
+        targets: noTargets,
         gesture: async (target, request, go) => (go() ? done(request.action).then(() => ({ ok: true as const, value: { sent: true as const } })) : NOT_SENT),
         input: async input => {
           calls.push(`input ${input.kind}`);

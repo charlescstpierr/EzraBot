@@ -64,8 +64,11 @@ export type TakeoverRequest = { controllerId: string; confirmAgentPause?: Confir
 export type ReleaseRequest = { reason: 'release'; leaseId: string } | { reason: 'revoke' } | { reason: 'disconnect'; controllerId: string };
 export type Released = { session: SessionInfo; snapshot: PageText | null; uncertain: UncertainAction[] };
 export type PageText = { url: string; text: string; truncated: boolean };
-/** Where the agent points. The driver resolves it to one node of the main document, or refuses: it is never a place to click blindly. */
-export type TargetHint = { selector: string } | { x: number; y: number } | { focused: true };
+/**
+ * Where the agent points. The driver resolves it to one node of the main document, or refuses: it is never a place to click blindly.
+ * `expect`: the page print and the name a target list gave for this point. The node is refused if either changed since.
+ */
+export type TargetHint = { selector: string } | { x: number; y: number } | { x: number; y: number; expect: { page: string; name: string } } | { focused: true };
 /** `intent`: the Bot's short reason for a click or typing, such as « ouvrir le 25e article ». The page rules read it and the PC shows it. */
 export type GestureRequest =
   | { action: 'click'; hint: TargetHint; intent: string } | { action: 'type'; hint: TargetHint; text: string; intent: string }
@@ -78,6 +81,10 @@ export type PageTarget = ApprovalTarget & { ref: unknown };
 /** `facts`: what the page shows around a click or typing target, for the local rules; `null` for a scroll. */
 export type Inspected = { found: true; target: PageTarget; facts: TargetFacts | null } | { found: false; reason: string };
 export type VisibleTarget = { role: 'button' | 'link'; name: string; x: number; y: number };
+/** `context`: the text of the target's row, cut short. */
+export type ChoiceTarget = VisibleTarget & { context: string };
+/** The buttons and links in view, read in one pass. `page` is an opaque print of the page they were read on. */
+export type TargetList = { page: string; targets: ChoiceTarget[]; truncated: boolean };
 export type Scrolled = { from: number; to: number; max: number; targets: VisibleTarget[]; truncated: boolean };
 /** `sent: false`: the gesture stopped before anything reached the page. */
 export type Gestured = { sent: true; scrolled?: Scrolled } | { sent: false; reason: string };
@@ -107,6 +114,8 @@ export type SessionInfo = {
 export type AgentSession = {
   navigate(url: string): Promise<SessionResult>;
   snapshot(input?: { maxBytes?: number }): Promise<SessionResult<PageText>>;
+  /** Reads the buttons and links in view, in the session's turn. Nothing reaches the page. */
+  targets(): Promise<SessionResult<TargetList>>;
   /** Reads the page in its turn and binds the request to the one node it names. Nothing reaches the page. */
   inspect(request: GestureRequest, signal?: AbortSignal): Promise<SessionResult<Proposal>>;
   /** Shows the bound node on the PC and waits for the person. `ok` carries the only token that can act. */
@@ -130,6 +139,8 @@ export type SessionPage = {
   /** One human mouse or keyboard event under a control lease. */
   input(input: PageInput): Promise<Done<void>>;
   snapshot(maxBytes: number): Promise<Done<PageText>>;
+  /** The buttons and links in view that a click would accept, with their row, in one evaluation. Changes nothing. */
+  targets(): Promise<Done<TargetList>>;
   screenshot(): Promise<Done<Shot>>;
   /** True once Podman confirms the container is gone. */
   close(): Promise<boolean>;
@@ -236,7 +247,10 @@ function hintProblem(hint: TargetHint): string | null {
   if ('focused' in hint) return null;
   if ('selector' in hint) return hint.selector.length > 0 && hint.selector.length <= SELECTOR_MAX_UNITS ? null : 'Le sélecteur est vide ou trop long.';
   const inside = (value: number) => Number.isFinite(value) && value >= 0 && value <= COORDINATE_MAX;
-  return inside(hint.x) && inside(hint.y) ? null : `Les coordonnées vont de 0 à ${COORDINATE_MAX}.`;
+  if (!inside(hint.x) || !inside(hint.y)) return `Les coordonnées vont de 0 à ${COORDINATE_MAX}.`;
+  if (!('expect' in hint)) return null;
+  const { page, name } = hint.expect;
+  return page.length > 0 && page.length <= PAGE_PRINT_MAX && name.length <= NAME_MAX ? null : 'La cible attendue est invalide.';
 }
 
 function requestProblem(request: GestureRequest): string | null {
@@ -791,6 +805,8 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
     }, 'navigate');
   }
 
+  const targets = (session: Session) => act(session, live => live.page.targets());
+
   function snapshot(session: Session, input: { maxBytes?: number } = {}): Promise<SessionResult<PageText>> {
     const maxBytes = input.maxBytes ?? SNAPSHOT_BYTES;
     if (!Number.isInteger(maxBytes) || maxBytes < 1 || maxBytes > SNAPSHOT_MAX_BYTES) return Promise.resolve(fail('bad_input', `La taille d’un instantané va de 1 à ${SNAPSHOT_MAX_BYTES} octets.`));
@@ -809,6 +825,7 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
     return ok({
       navigate: url => step(session => navigate(session, url)),
       snapshot: input => step(session => snapshot(session, input)),
+      targets: () => step(targets),
       inspect: (request, signal) => step(session => inspect(session, request, signal)),
       askApproval: (proposal, signal) => step(session => ask(session, proposal, signal)),
       perform: (token, guard, signal) => step(session => perform(session, token, guard, signal)),
@@ -943,17 +960,51 @@ const ScrollSent = z.union([
   z.object({ sent: z.literal(false), reason: z.string() }),
 ]);
 const ScrollReply = z.object({ result: z.object({ value: ScrollSent }) });
+const CHOICE_MAX = 60;
+const CHOICE_CONTEXT_MAX = 200;
+const PAGE_PRINT_MAX = 8_192;
+const Listed = z.object({
+  result: z.object({
+    value: z.object({
+      page: z.string().min(1).max(PAGE_PRINT_MAX),
+      targets: z.array(Shown.extend({ context: z.string().max(CHOICE_CONTEXT_MAX) })).max(CHOICE_MAX),
+      truncated: z.boolean(),
+    }),
+  }),
+});
 const PagePrinted = z.object({
   result: z.object({ value: z.union([z.object({ reason: z.string() }), z.object({ print: z.string(), name: z.string(), context: z.string(), box: Box })]) }),
 });
 
+const PAGE_CHECKS = String.raw`
+const SCROLL_SHARE = 0.75;
+const scroller = () => document.scrollingElement ?? document.documentElement;
+const position = () => ({ y: Math.round(scroller().scrollTop), max: Math.max(0, Math.round(scroller().scrollHeight - scroller().clientHeight)) });
+const step = () => Math.floor(innerHeight * SCROLL_SHARE);
+const stuck = direction => {
+  const { y, max } = position();
+  if (max < 1) return 'ne défile pas';
+  for (const root of [document.documentElement, document.body]) {
+    if (!root) continue;
+    const { overflowY, scrollSnapType } = getComputedStyle(root);
+    if (overflowY === 'hidden' || overflowY === 'clip') return 'bloque le défilement vertical';
+    if (scrollSnapType !== 'none' && !scrollSnapType.startsWith('x')) return 'impose des points d’arrêt qui peuvent modifier le pas';
+  }
+  return direction === 'down' ? (y >= max ? 'est déjà en bas' : null) : (y <= 0 ? 'est déjà en haut' : null);
+};
+const pagePrint = () => JSON.stringify([location.href, document.title, position(), step()]);`;
+
 const TARGET_CHECKS = String.raw`
+${PAGE_CHECKS}
 const BUTTONS_AND_LINKS = 'button, a[href], input[type=button], input[type=submit], input[type=reset], summary';
 const CLICKABLE = BUTTONS_AND_LINKS + ', input[type=checkbox], input[type=radio]';
 const TEXT_TYPES = new Set(['text', 'search', 'url', 'tel', 'email']);
 const isField = el => el instanceof HTMLTextAreaElement || (el instanceof HTMLInputElement && TEXT_TYPES.has(el.type));
+const shownName = el => (el.getAttribute('aria-label') || (el instanceof HTMLInputElement ? el.value : el.innerText) || el.title || '')
+  .replace(/[\s\u0000-\u001f]+/g, ' ').trim().slice(0, ${NAME_MAX});
 const problem = (el, action, hint) => {
   if (!(el instanceof HTMLElement) || !el.isConnected || el.getRootNode() !== document) return 'n’est pas dans le document principal';
+  if (hint.expect && (pagePrint() !== hint.expect.page || shownName(el) !== hint.expect.name)) return 'a changé pendant le choix de la cible';
   if (action === 'click' && !el.matches(CLICKABLE)) return 'n’est ni un bouton, ni un lien, ni une case pris en charge';
   if (action === 'type' && !isField(el)) return 'n’est pas un champ de texte simple';
   if (action === 'type' && /password|cc-|one-time-code/i.test(el.autocomplete)) return 'est un champ sensible : la personne le remplit elle-même';
@@ -1216,24 +1267,6 @@ if (document.execCommand('insertText', false, text)) return { sent: true };
 return { sent: false, reason: 'refuse la saisie contrôlée : prenez la main pour la faire' };
 }`;
 
-const PAGE_CHECKS = String.raw`
-const SCROLL_SHARE = 0.75;
-const scroller = () => document.scrollingElement ?? document.documentElement;
-const position = () => ({ y: Math.round(scroller().scrollTop), max: Math.max(0, Math.round(scroller().scrollHeight - scroller().clientHeight)) });
-const step = () => Math.floor(innerHeight * SCROLL_SHARE);
-const stuck = direction => {
-  const { y, max } = position();
-  if (max < 1) return 'ne défile pas';
-  for (const root of [document.documentElement, document.body]) {
-    if (!root) continue;
-    const { overflowY, scrollSnapType } = getComputedStyle(root);
-    if (overflowY === 'hidden' || overflowY === 'clip') return 'bloque le défilement vertical';
-    if (scrollSnapType !== 'none' && !scrollSnapType.startsWith('x')) return 'impose des points d’arrêt qui peuvent modifier le pas';
-  }
-  return direction === 'down' ? (y >= max ? 'est déjà en bas' : null) : (y <= 0 ? 'est déjà en haut' : null);
-};
-const pagePrint = () => JSON.stringify([location.href, document.title, position(), step()]);`;
-
 const VISIBLE_TARGETS = String.raw`
 const visible = revealed => {
   const fresh = [];
@@ -1245,8 +1278,7 @@ const visible = revealed => {
     const y = Math.round(box.top + box.height / 2);
     const list = revealed(y) ? fresh : seen;
     if (list.length > ${VISIBLE_MAX} || x < 0 || y < 0 || x >= innerWidth || y >= innerHeight || problem(el, 'click', { x, y })) continue;
-    const label = el.getAttribute('aria-label') || (el instanceof HTMLInputElement ? el.value : el.innerText) || el.title || '';
-    list.push({ role: el.matches('a[href]') ? 'link' : 'button', name: label.replace(/[\s\u0000-\u001f]+/g, ' ').trim().slice(0, ${NAME_MAX}), x, y });
+    list.push({ role: el.matches('a[href]') ? 'link' : 'button', name: shownName(el), x, y });
   }
   const targets = fresh.concat(seen);
   return { targets: targets.slice(0, ${VISIBLE_MAX}), truncated: targets.length > ${VISIBLE_MAX} };
@@ -1268,7 +1300,6 @@ return {
 
 const SCROLL = `function (expected, direction) {
 ${TARGET_CHECKS}
-${PAGE_CHECKS}
 ${VISIBLE_TARGETS}
 if (this !== document) return { sent: false, reason: 'n’est plus le document principal' };
 if (pagePrint() !== expected) return { sent: false, reason: 'a changé depuis la demande au PC' };
@@ -1280,6 +1311,22 @@ const { y: to, max } = position();
 if (to === from) return { sent: false, reason: 'n’a pas bougé' };
 return { sent: true, scrolled: { from, to, max, ...visible(y => (to > from ? y >= innerHeight - (to - from) : y < from - to)) } };
 }`;
+
+/** The buttons and links a click would accept in view, with their row, then the print of the page they were read on. */
+const CHOICES = `(() => {
+${TARGET_CHECKS}
+const targets = [];
+for (const el of document.querySelectorAll(BUTTONS_AND_LINKS)) {
+  const box = el.getBoundingClientRect();
+  const x = Math.round(box.left + box.width / 2);
+  const y = Math.round(box.top + box.height / 2);
+  if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight || problem(el, 'click', { x, y })) continue;
+  if (targets.length === ${CHOICE_MAX}) return { page: pagePrint(), targets, truncated: true };
+  const role = el.matches('a[href]') ? 'link' : 'button';
+  targets.push({ role, name: shownName(el), x, y, context: context(el).slice(0, ${CHOICE_CONTEXT_MAX}) });
+}
+return { page: pagePrint(), targets, truncated: false };
+})()`;
 
 type NodeRef = { request: GestureRequest; backendNodeId: number; contextId: number; print: string; role: string; name: string };
 
@@ -1330,6 +1377,11 @@ async function bindNode(send: Send, frameId: string, refs: WeakMap<object, NodeR
   refs.set(ref, { request, backendNodeId, contextId, print, role, name });
   const target = { role, name, context, box: { x, y, width, height }, ref };
   return { found: true, target, facts: { ...facts, role, accessibleName: name.slice(0, FACT_LIMITS.text) } };
+}
+
+async function listTargets(send: Send, frameId: string): Promise<TargetList> {
+  const { executionContextId: contextId } = expect(World, await send('Page.createIsolatedWorld', { frameId, worldName: 'mino-geste' }));
+  return expect(Listed, await send('Runtime.evaluate', { expression: CHOICES, contextId, returnByValue: true })).result.value;
 }
 
 async function actOnNode(send: Send, refs: WeakMap<object, NodeRef>, target: PageTarget, request: GestureRequest, go: FinalGuard): Promise<Gestured> {
@@ -1422,6 +1474,7 @@ export function podmanSessionDriver(options: PodmanSessionDriverOptions): Sessio
         if (navigated.loaderId) await loaded;
       }),
       inspect: request => guarded(send => bindNode(send, frameId, refs, request)),
+      targets: () => guarded(send => listTargets(send, frameId)),
       gesture: (target, request, go) => guarded((send, expired) => actOnNode(send, refs, target, request, () => !expired() && go())),
       input: input => guarded(async send => {
         if (input.kind === 'text') return void await send('Input.insertText', { text: input.text });

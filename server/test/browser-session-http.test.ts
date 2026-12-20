@@ -12,7 +12,7 @@ import {
 import { createBrowserSessionHttpHandler, FAILED_MESSAGE, type BrowserSessionHttpOptions } from '../src/browser-session-http.js';
 import { MAX_STREAM_VIEWERS, type BrowserSessionApproval, type BrowserSessionView } from '../src/browser-session-protocol.js';
 import { BROWSER_STREAM_BINARY, BROWSER_STREAM_PATCH } from '../src/browser-session-transport.js';
-import { NOT_SENT, askClick, bindAny } from './fixtures/fake-session-driver.js';
+import { NOT_SENT, askClick, bindAny, noTargets } from './fixtures/fake-session-driver.js';
 
 const CSRF = 'csrf-test-token';
 const PUBLIC: Lookup = async () => [{ address: '93.184.215.14', family: 4 }];
@@ -175,6 +175,7 @@ function fakeDriver(faults: Faults = {}) {
         gesture: async (_target, request, go) => (go() ? done(request.action).then(() => ({ ok: true as const, value: { sent: true as const } })) : NOT_SENT),
         input: () => done('input'),
         snapshot: async () => { calls.push('snapshot'); return { ok: true, value: { url: 'https://example.com/', text: '', truncated: false } }; },
+        targets: noTargets,
         screenshot: async () => { calls.push('screenshot'); return { ok: true, value: { png: png(1, 1), width: 1, height: 1 } }; },
         close: async () => { calls.push(`close ${containerName}`); return !faults.close; },
       };

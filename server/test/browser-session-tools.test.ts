@@ -22,7 +22,7 @@ import { openStore, type Claim } from '../src/store.js';
 import { signalRefusal, type PageSignalKind, type TargetFacts } from '../src/page-signals.js';
 import { createActionDesk, type ActionDesk } from '../src/tool-desk.js';
 import { mkdtempSync } from './fixtures/temp.js';
-import { NOT_SENT, bindAny, gestureLabel, plainFacts } from './fixtures/fake-session-driver.js';
+import { NOT_SENT, bindAny, gestureLabel, noTargets, plainFacts } from './fixtures/fake-session-driver.js';
 import { PLAIN, TRAPS, pageUrl, type PageCase } from './fixtures/trap-pages.js';
 import { mascots } from './fixtures/tools-app.js';
 import { sessionFetch as fetch } from './fixtures/pc-session.js';
@@ -61,6 +61,7 @@ function fakeDriver(options: { hold?: Promise<void>; inspecting?: () => void; fa
         },
         input: async input => { calls.push(`input ${JSON.stringify(input)}`); return { ok: true, value: undefined }; },
         snapshot: async () => { calls.push('snapshot'); return { ok: true, value: { url: 'https://example.com/', text: 'Texte de la page', truncated: false } }; },
+        targets: noTargets,
         screenshot: async () => ({ ok: false, code: 'failed', message: 'non' }),
         close: async () => { calls.push(`close ${containerName}`); return true; },
       };
