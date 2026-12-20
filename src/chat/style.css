@@ -153,13 +153,13 @@
   border-radius: 20px;
   padding: 8px 16px;
 }
-/* Flotte au-dessus de la barre d’écriture : il apparaît et disparaît sans déplacer le fil sous le doigt. */
-.ez-chat-compose-area > .ez-chat-latest {
+/* Floats at the bottom of the thread: it comes and goes without moving the thread under the finger. */
+.ez-chat-stage > .ez-chat-latest {
   position: absolute;
-  bottom: 100%;
+  bottom: 8px;
   left: 50%;
-  z-index: 4;
-  margin: 0 0 8px;
+  z-index: 3;
+  margin: 0;
   transform: translateX(-50%);
   white-space: nowrap;
   background: var(--ez-float);
@@ -791,6 +791,7 @@
   padding: 9px 12px;
 }
 .ez-threads-menu .ez-thread-new {
+  border-color: transparent;
 }
 .ez-threads-menu .ez-thread-actions {
   flex-direction: column;
@@ -1250,15 +1251,6 @@
   overflow: clip;
   container: ez-chat-stage / size;
 }
-/* On a short screen with a tall composer, the thread keeps its few lines and the bar above still opens the menus. */
-@container ez-chat-stage (max-height: 200px) {
-  .ez-chat-head {
-    display: none;
-  }
-  .ez-chat-stage > .ez-chat-scroll {
-    padding-top: 12px;
-  }
-}
 /* No scroll-padding here: it moves Chromium's scroll anchor and makes the text jump when a visual grows above it.
    The padding is the height the header covers: the focus handler of `.ez-chat-scroll` in index.tsx reads it. */
 .ez-chat-stage > .ez-chat-scroll {
@@ -1349,6 +1341,22 @@
   padding: 0;
   background: none;
   box-shadow: none;
+}
+/* After the header rules, which it overrides: a container query adds no specificity.
+   On a short thread (phone on its side, tall draft), the mascot goes away and the thread keeps its lines.
+   The status stays, so that what the Bot does is still announced; the bar above still opens the menus. */
+@container ez-chat-stage (max-height: 200px) {
+  .ez-chat-head {
+    height: auto;
+    padding-top: 6px;
+    background: none;
+  }
+  .ez-chat-head-bot {
+    display: none;
+  }
+  .ez-chat-stage > .ez-chat-scroll {
+    padding-top: 12px;
+  }
 }
 .ez-chat-dots {
   display: inline-flex;
@@ -1488,6 +1496,7 @@
   align-items: flex-end;
   padding: 4px 6px 4px 8px;
   border-radius: 24px;
+  border-color: transparent;
   box-shadow: 0 4px 22px rgb(0 0 0 / 8%);
 }
 .ez-chat .ez-chat-composer:focus-within {

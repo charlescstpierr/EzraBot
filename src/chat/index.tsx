@@ -1038,6 +1038,25 @@ function Thread({
           </div>
         )}
       </div>
+      {/* « ↓ Derniers messages », shown while the person reads above the bottom. */}
+      {!atBottom && (
+        <button
+          className="ez-chat-latest"
+          onClick={() => {
+            follow.current = true;
+            atBottomRef.current = true;
+            if (effectiveWindow > INITIAL_WINDOW)
+              setVisibleCount(INITIAL_WINDOW);
+            scroll.current?.scrollTo({
+              top: scroll.current.scrollHeight,
+              behavior: "smooth",
+            });
+            setAtBottom(true);
+          }}
+        >
+          ↓ Derniers messages
+        </button>
+      )}
       </div>
       <DesktopModeStatus mode={desktop} />
       <ChatComposer
@@ -1054,26 +1073,6 @@ function Thread({
         attach={attach}
         dictation={dictation}
         speech={speech}
-        latest={
-          !atBottom && (
-            <button
-              className="ez-chat-latest"
-              onClick={() => {
-                follow.current = true;
-                atBottomRef.current = true;
-                if (effectiveWindow > INITIAL_WINDOW)
-                  setVisibleCount(INITIAL_WINDOW);
-                scroll.current?.scrollTo({
-                  top: scroll.current.scrollHeight,
-                  behavior: "smooth",
-                });
-                setAtBottom(true);
-              }}
-            >
-              ↓ Derniers messages
-            </button>
-          )
-        }
       />
     </section>
   );

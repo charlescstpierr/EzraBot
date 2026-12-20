@@ -4,7 +4,6 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
-  type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -241,7 +240,6 @@ export function ChatComposer({
   attach,
   dictation,
   speech,
-  latest,
   desktopMode,
 }: {
   port: Port;
@@ -256,8 +254,6 @@ export function ChatComposer({
   attach: AttachPage;
   dictation: ReturnType<typeof useDictation>;
   speech: ReturnType<typeof useSpeechPlayback>;
-  /** « ↓ Derniers messages », shown while the person reads above the bottom. */
-  latest: ReactNode;
   /** The desktop mode reference while the mode is on: each message stays with this Bot, as a conversation only. */
   desktopMode: string | null;
 }) {
@@ -1122,7 +1118,6 @@ export function ChatComposer({
         addAny(picked(e.dataTransfer.files));
       }}
     >
-      {!expanded && latest}
       {expanded && <h1 className="ez-recovery-title">Reprendre mon message</h1>}
       {foreign.map((d) => (
         <div className="ez-chat-foreign" key={d.id}>

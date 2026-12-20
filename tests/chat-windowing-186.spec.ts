@@ -115,7 +115,10 @@ test("changer la taille du texte garde le bas du fil ou le message en cours de l
       (el) => el.scrollHeight - el.clientHeight - el.scrollTop,
     );
   const toggle = async () => {
-    await page.locator(".sidebar").getByRole("button", { name: /^Préférences/ }).click();
+    await page
+      .locator(".sidebar")
+      .getByRole("button", { name: /^Préférences/ })
+      .click();
     await page.getByRole("switch", { name: "Agrandir le texte" }).click();
     await page.keyboard.press("Escape");
   };
@@ -157,9 +160,29 @@ test("le bouton « Derniers messages » flotte : il apparaît et disparaît sans
   }).toPass();
   expect(await height()).toBe(atBottom);
   const box = (await latest.boundingBox())!;
-  const composer = (await page.locator(".ez-chat-composer").boundingBox())!;
-  expect(box.y + box.height).toBeLessThanOrEqual(composer.y);
+  // Inside the thread: it never covers the composer nor the desktop mode line above it.
+  const stage = (await page.locator(".ez-chat-stage").boundingBox())!;
+  expect(box.y + box.height).toBeLessThanOrEqual(stage.y + stage.height);
   await latest.click();
   await expect(latest).toHaveCount(0);
   expect(await height()).toBe(atBottom);
+});
+
+test("téléphone à l’horizontale : le fil court garde ses lignes sans la mascotte, et l’état du Bot reste annoncé", async ({
+  page,
+  request,
+}) => {
+  await page.setViewportSize({ width: 568, height: 320 });
+  await longThread(page, await (await request.get("/api/view")).json());
+  const bot = page.locator(".ez-chat-head-bot");
+  const padding = () =>
+    scrollBox(page).evaluate((el) => getComputedStyle(el).paddingTop);
+  await expect(bot).toBeHidden();
+  await expect.poll(padding).toBe("12px");
+  await expect(
+    page.locator(".ez-chat-head").getByRole("status"),
+  ).toBeAttached();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(bot).toBeVisible();
+  await expect.poll(padding).toBe("128px");
 });
