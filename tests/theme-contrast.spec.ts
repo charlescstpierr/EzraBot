@@ -1,8 +1,15 @@
 import { expect, test, type Page } from "@playwright/test";
-import { contrastRatio } from "../src/theme/contrast";
+import { contrastRatio, hexToRgb } from "../src/theme/contrast";
+import { THEME_PALETTES, type ThemeMode } from "../src/theme/scheme";
 
-const LIGHT = { canvas: "rgb(255, 255, 255)", ink: "rgb(24, 24, 27)" };
-const DARK = { canvas: "rgb(11, 11, 12)", ink: "rgb(244, 244, 245)" };
+/** The canvas and ink of a mode, as Chromium writes computed colors. */
+const expectedColors = (mode: ThemeMode) => {
+  const rgb = (hex: string) => `rgb(${hexToRgb(hex).join(", ")})`;
+  const { background, foreground } = THEME_PALETTES[mode];
+  return { canvas: rgb(background), ink: rgb(foreground) };
+};
+const LIGHT = expectedColors("light");
+const DARK = expectedColors("dark");
 
 const hex = (rgb: string) =>
   "#" +
@@ -188,10 +195,10 @@ test("a saved dark theme paints dark before /react-app.js finishes loading", asy
 
   const nav = page.goto("/", { waitUntil: "commit" });
   await page.waitForFunction(
-    () =>
+    (canvas) =>
       document.documentElement.dataset.theme === "dark" &&
-      getComputedStyle(document.documentElement).backgroundColor ===
-        "rgb(11, 11, 12)",
+      getComputedStyle(document.documentElement).backgroundColor === canvas,
+    DARK.canvas,
   );
   releaseApp();
   await nav;

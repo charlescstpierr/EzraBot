@@ -1,5 +1,7 @@
 import type { PcView } from "../server/src/tools-protocol";
 import { expect, test, type Page } from "@playwright/test";
+import { hexToRgb } from "../src/theme/contrast";
+import { THEME_PALETTES } from "../src/theme/scheme";
 
 const DRAFT = "Brouillon fictif : idées pour la fin de semaine";
 
@@ -120,7 +122,9 @@ test("la visite suit le thème sombre et le mouvement réduit", async ({
   const background = await dialog
     .locator(".ez-tour-chat")
     .evaluate((el) => getComputedStyle(el).backgroundColor);
-  expect(background).toBe("rgb(16, 16, 17)");
+  expect(background).toBe(
+    `rgb(${hexToRgb(THEME_PALETTES.dark["surface-subtle"]).join(", ")})`,
+  );
 });
 
 async function finishTour(page: Page) {

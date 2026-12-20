@@ -13,6 +13,7 @@ import {
 } from "react-native";
 import { SvgXml } from "react-native-svg";
 import catalog from "./generated/mascots.json";
+import { C } from "./theme";
 export { catalog };
 export function useMotion() {
   const [enabled, setEnabled] = useState(false);
@@ -73,9 +74,9 @@ export function Button({
             useNativeDriver: true,
           }).start()
         }
-        style={[s.button, solid && s.solid, plain && {borderWidth:0,paddingHorizontal:10}]}
+        style={[s.button, solid && s.solid, plain && {borderWidth:0,paddingHorizontal:10,backgroundColor:'transparent',boxShadow:'none'}]}
       >
-        <Text style={[s.buttonText, solid && { color: "#fff" }]}>{title}</Text>
+        <Text style={[s.buttonText, solid && { color: C["primary-foreground"] }]}>{title}</Text>
       </Pressable>
     </Animated.View>
   );
@@ -227,7 +228,7 @@ export function Code({ text }: { text: string }) {
   );
 }
 export const s = StyleSheet.create({
-  page: { flex: 1, backgroundColor: "#fff" },
+  page: { flex: 1, backgroundColor: C.background },
   content: { padding: 20 },
   row: {
     flexDirection: "row",
@@ -236,47 +237,50 @@ export const s = StyleSheet.create({
     flexWrap: "wrap",
     gap: 8,
   },
-  heading: { fontSize: 24, fontWeight: "600", color: "#000", flexShrink: 1 },
-  title: { fontSize: 18, fontWeight: "600", color: "#000", marginVertical: 8 },
-  text: { fontSize: 16, lineHeight: 24, color: "#000" },
-  label: { fontSize: 12, lineHeight: 18, color: "#000" },
-  muted: { fontSize: 12, lineHeight: 19, color: "#000", opacity: 0.6 },
+  heading: { fontSize: 24, fontWeight: "600", color: C.foreground, flexShrink: 1 },
+  title: { fontSize: 18, fontWeight: "600", color: C.foreground, marginVertical: 8 },
+  text: { fontSize: 16, lineHeight: 24, color: C.foreground },
+  label: { fontSize: 12, lineHeight: 18, color: C.foreground },
+  muted: { fontSize: 12, lineHeight: 19, color: C["muted-foreground"] },
   button: {
     minHeight: 44,
     paddingHorizontal: 14,
     paddingVertical: 12,
     borderWidth: 1,
-    borderColor: "#000",
-    borderRadius: 24,
+    borderColor: C.border,
+    borderRadius: 999,
+    backgroundColor: C.float,
+    boxShadow: C["float-shadow"],
     justifyContent: "center",
     alignItems: "center",
     marginVertical: 4,
   },
-  buttonText: { fontSize: 13, fontWeight: "600", color: "#000" },
-  solid: { backgroundColor: "#000" },
+  buttonText: { fontSize: 13, fontWeight: "600", color: C.foreground },
+  solid: { backgroundColor: C.primary, borderColor: C.primary },
   input: {
     borderWidth: 1,
-    borderColor: "#000",
-    borderRadius: 14,
-    padding: 12,
-    color: "#000",
-    backgroundColor: "#fff",
+    borderColor: C.border,
+    borderRadius: 24,
+    paddingVertical: 12,
+    paddingHorizontal: 18,
+    color: C.foreground,
+    backgroundColor: C.surface,
     fontSize: 16,
     minHeight: 48,
   },
   card: {
     borderTopWidth: 1,
-    borderColor: "#000",
+    borderColor: C.border,
     paddingVertical: 16,
     marginTop: 12,
   },
   backdrop: {
     flex: 1,
-    backgroundColor: "#00000055",
+    backgroundColor: C.scrim,
     justifyContent: "flex-end",
   },
   sheet: {
-    backgroundColor: "#fff",
+    backgroundColor: C.background,
     borderTopLeftRadius: 28,
     borderTopRightRadius: 28,
     padding: 20,
@@ -286,7 +290,7 @@ export const s = StyleSheet.create({
     fontFamily: "monospace",
     fontSize: 12,
     lineHeight: 19,
-    color: "#000",
+    color: C.foreground,
     marginVertical: 10,
   },
 });

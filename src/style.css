@@ -1,54 +1,56 @@
 /* Fallbacks for the --ez-* tokens before the theme script runs. src/theme/scheme.ts is the source, and tests/theme-contrast-model.spec.ts fails when they drift. */
 :root {
-  --ez-background: #ffffff;
-  --ez-foreground: #18181b;
+  --ez-background: #fbfbfc;
+  --ez-foreground: #111113;
   --ez-surface: #ffffff;
-  --ez-surface-subtle: #fafafa;
-  --ez-surface-hover: #f4f4f5;
-  --ez-surface-active: #ececee;
-  --ez-sidebar: #fafafa;
-  --ez-sidebar-border: #ececee;
-  --ez-border: #e4e4e7;
-  --ez-border-strong: #8e8e93;
-  --ez-muted-foreground: #5c5c63;
-  --ez-subtle-foreground: #68686f;
-  --ez-primary: #18181b;
+  --ez-surface-subtle: #f6f6f8;
+  --ez-surface-hover: #f1f1f3;
+  --ez-surface-active: #ececef;
+  --ez-sidebar: #fbfbfc;
+  --ez-sidebar-border: #e8e8ec;
+  --ez-border: #e8e8ec;
+  --ez-border-strong: #88888e;
+  --ez-muted-foreground: #57575e;
+  --ez-subtle-foreground: #636369;
+  --ez-primary: #111113;
   --ez-primary-foreground: #ffffff;
-  --ez-accent: #5e6ad2;
-  --ez-accent-surface: #ececee;
-  --ez-accent-foreground: #3d46a8;
-  --ez-ring: #5e6ad2;
-  --ez-danger: #b3261e;
+  --ez-accent: #111113;
+  --ez-accent-surface: #ececef;
+  --ez-accent-foreground: #111113;
+  --ez-ring: #111113;
+  --ez-danger: #ad241c;
   --ez-danger-surface: #fdf1ef;
   --ez-danger-foreground: #8a2525;
-  --ez-warning: #b26a1f;
+  --ez-warning: #ab661e;
   --ez-warning-surface: #fff4e8;
   --ez-warning-foreground: #7a4a1c;
-  --ez-success: #2f7a3a;
+  --ez-success: #2d7638;
   --ez-success-surface: #eef7ef;
   --ez-success-foreground: #245c2d;
-  --ez-code-bg: #f4f4f5;
+  --ez-code-bg: #f1f1f3;
+  --ez-float: #ffffff;
+  --ez-float-shadow: 0 4px 22px #00000014;
   --ez-scrim: #00000055;
 }
 :root[data-theme="dark"] {
-  --ez-background: #0b0b0c;
+  --ez-background: #000000;
   --ez-foreground: #f4f4f5;
   --ez-surface: #141415;
-  --ez-surface-subtle: #101011;
+  --ez-surface-subtle: #0b0b0c;
   --ez-surface-hover: #1c1c1e;
   --ez-surface-active: #26262a;
-  --ez-sidebar: #101011;
+  --ez-sidebar: #000000;
   --ez-sidebar-border: #1f1f22;
-  --ez-border: #2a2a2e;
+  --ez-border: #232327;
   --ez-border-strong: #727279;
   --ez-muted-foreground: #a1a1aa;
   --ez-subtle-foreground: #93939b;
   --ez-primary: #f4f4f5;
-  --ez-primary-foreground: #18181b;
-  --ez-accent: #8b93f0;
+  --ez-primary-foreground: #111113;
+  --ez-accent: #f4f4f5;
   --ez-accent-surface: #26262a;
-  --ez-accent-foreground: #b8bdf8;
-  --ez-ring: #8b93f0;
+  --ez-accent-foreground: #f4f4f5;
+  --ez-ring: #f4f4f5;
   --ez-danger: #f28b7d;
   --ez-danger-surface: #2e1b19;
   --ez-danger-foreground: #f7b9ae;
@@ -59,16 +61,18 @@
   --ez-success-surface: #16241a;
   --ez-success-foreground: #a9dcb3;
   --ez-code-bg: #18181a;
+  --ez-float: #1c1c1f;
+  --ez-float-shadow: none;
   --ez-scrim: #000000b0;
 }
 :root {
+  /* Muse shapes: soft cards and bubbles, pill fields and bars. */
+  --ez-radius-card: 20px;
+  --ez-radius-pill: 999px;
   font-family:
-    Inter,
-    system-ui,
-    -apple-system,
-    BlinkMacSystemFont,
-    "Segoe UI",
-    sans-serif;
+    -apple-system, BlinkMacSystemFont, "SF Pro Text", Inter, system-ui,
+    "Segoe UI", sans-serif;
+  -webkit-font-smoothing: antialiased;
   color: var(--ez-foreground);
   background: var(--ez-background);
   font-synthesis: none;
@@ -405,7 +409,7 @@ main > header {
 .header-right .icon {
   width: 44px;
   height: 44px;
-  border-radius: 12px;
+  border-radius: 50%;
   color: var(--ez-foreground);
 }
 #ez-desktop-update {
@@ -558,7 +562,7 @@ main > header {
 }
 .composer {
   border: 1px solid var(--ez-border);
-  box-shadow: 0 3px 18px #18181b07;
+  box-shadow: var(--ez-float-shadow);
   border-radius: 20px;
   display: flex;
   align-items: center;
@@ -631,7 +635,7 @@ main > header {
   display: flex;
   gap: 7px;
   font-size: 11px;
-  box-shadow: 0 3px 10px #00000008;
+  box-shadow: var(--ez-float-shadow);
   white-space: nowrap;
 }
 .messages {
@@ -723,7 +727,7 @@ pre {
 }
 .mission-card {
   border: 1px solid var(--ez-border);
-  border-radius: 14px;
+  border-radius: var(--ez-radius-card);
   padding: 20px;
   margin-top: 20px;
   background: var(--ez-surface-subtle);
@@ -751,7 +755,7 @@ pre {
   align-items: center;
   justify-content: center;
   gap: 12px;
-  border-radius: 9px;
+  border-radius: var(--ez-radius-pill);
   min-height: 42px;
   padding: 11px 16px;
   font-size: 12px;
@@ -774,7 +778,7 @@ pre {
 .document-row {
   width: 100%;
   border: 1px solid var(--ez-border);
-  border-radius: 10px;
+  border-radius: var(--ez-radius-card);
   padding: 16px;
   display: flex;
   gap: 14px;
@@ -823,7 +827,7 @@ pre {
   color: var(--ez-warning-foreground);
   border: 1px solid
     color-mix(in srgb, var(--ez-warning) 35%, var(--ez-warning-surface));
-  border-radius: 15px;
+  border-radius: var(--ez-radius-card);
   font-size: 14px;
   gap: 10px;
   display: flex;
@@ -873,7 +877,7 @@ pre {
 }
 .project-card {
   border: 1px solid var(--ez-border);
-  border-radius: 15px;
+  border-radius: var(--ez-radius-card);
   padding: 24px;
   display: flex;
   align-items: flex-start;
@@ -957,7 +961,7 @@ pre {
 .badge {
   padding: 5px 8px;
   background: var(--ez-surface-hover);
-  border-radius: 6px;
+  border-radius: var(--ez-radius-pill);
   font-size: 9px;
   color: var(--ez-subtle-foreground);
   white-space: nowrap;
@@ -1201,7 +1205,7 @@ pre {
   width: 100%;
   border: 1px solid var(--ez-border);
   padding: 12px;
-  border-radius: 9px;
+  border-radius: var(--ez-radius-pill);
   margin-top: 8px;
   background: var(--ez-surface-subtle);
   color: var(--ez-foreground);
@@ -1214,6 +1218,7 @@ pre {
 }
 .modal textarea {
   min-height: 125px;
+  border-radius: var(--ez-radius-card);
   resize: vertical;
   line-height: 1.7;
 }
@@ -1228,7 +1233,7 @@ pre {
   background: var(--ez-surface-hover);
   border: 1px solid var(--ez-border);
   padding: 12px;
-  border-radius: 9px;
+  border-radius: var(--ez-radius-card);
   overflow-wrap: anywhere;
 }
 .info-row {
@@ -1792,12 +1797,12 @@ pre {
   padding: 4px;
   margin-bottom: 12px;
   border: 1px solid var(--ez-border);
-  border-radius: 10px;
+  border-radius: var(--ez-radius-pill);
   background: var(--ez-surface-subtle);
 }
 .theme-switch button {
   min-height: 34px;
-  border-radius: 7px;
+  border-radius: var(--ez-radius-pill);
   font-size: 12px;
   font-weight: 550;
   color: var(--ez-muted-foreground);
