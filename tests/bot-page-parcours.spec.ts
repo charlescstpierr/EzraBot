@@ -217,10 +217,10 @@ for (const viewport of [
       "true",
     );
 
-    // Closed, the page gives the focus back: its line is gone, so the Bot's name in the header takes it.
+    // Closed, the page gives the focus back: its line is gone, so the floating mascot of the thread takes it.
     await page.keyboard.press("Escape");
     await expect(panel).toHaveCount(0);
-    await expect(page.locator(".ez-chat-head-name")).toBeFocused();
+    await expect(page.locator(".ez-chat-head-bot")).toBeFocused();
     await expect(
       page.getByRole("textbox", { name: "Message", exact: true }),
     ).toBeVisible();
@@ -232,11 +232,11 @@ for (const viewport of [
   });
 }
 
-test("fermée par la croix, la page rend le focus au nom du Bot qui l’a ouverte", async ({
+test("fermée par la croix, la page rend le focus à la mascotte du fil qui l’a ouverte", async ({
   page,
 }) => {
   await page.goto("/");
-  const header = page.locator(".ez-chat-head-name");
+  const header = page.locator(".ez-chat-head-bot");
   const name = (await header.getAttribute("title")) ?? "";
   await header.click();
   const panel = botPage(page, name);

@@ -104,9 +104,9 @@ export function BotPage({
   );
 }
 
-/** Closes the page on the thread of its Bot. The focus goes back to what opened the page, or to the Bot's name. */
+/** Closes the page on the thread of its Bot. The focus goes back to what opened the page, or to the Bot's mascot. */
 function useClose(port: Port, botId: string) {
-  // What had the focus when the page opened: a line of the list, or the Bot's name in the header.
+  // What had the focus when the page opened: a line of the list, or the floating mascot of the thread.
   const [opener] = useState(() => document.activeElement);
   return () => {
     port.go({ page: "chat", botId });
@@ -116,7 +116,7 @@ function useClose(port: Port, botId: string) {
         opener !== document.body &&
         opener.isConnected
           ? opener
-          : document.querySelector<HTMLElement>(".bot-title");
+          : document.querySelector<HTMLElement>(".ez-chat-head-bot");
       back?.focus({ preventScroll: true });
     });
   };
