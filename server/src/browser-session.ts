@@ -1451,7 +1451,8 @@ const cardText = (el, depth, chosen) => {
   if (!chosen) return plain;
   const name = shownName(el);
   const landmark = landmarkOf(el);
-  const parts = [landmark.words, headingOf(el, landmark.node, [...document.querySelectorAll(HEADINGS)]), depth ? rowAbove(el, depth).slice(0, ${ROW_MAX}) : plain];
+  const heading = headingOf(el, landmark.node, [...document.querySelectorAll(HEADINGS)]);
+  const parts = [landmark.words, heading, depth ? rowAbove(el, depth).slice(0, ${ROW_MAX}) : plain];
   return parts.filter(words => words && words !== name).join(' · ') || plain;
 };`;
 
