@@ -153,6 +153,18 @@
   border-radius: 20px;
   padding: 8px 16px;
 }
+/* Flotte au-dessus de la barre d’écriture : il apparaît et disparaît sans déplacer le fil sous le doigt. */
+.ez-chat-compose-area > .ez-chat-latest {
+  position: absolute;
+  bottom: 100%;
+  left: 50%;
+  z-index: 4;
+  margin: 0 0 8px;
+  transform: translateX(-50%);
+  white-space: nowrap;
+  background: var(--ez-float);
+  box-shadow: var(--ez-float-shadow);
+}
 .ez-chat-fan {
   position: absolute;
   /* Juste au-dessus de la barre d’écriture et de ses pièces jointes. */
@@ -779,7 +791,6 @@
   padding: 9px 12px;
 }
 .ez-threads-menu .ez-thread-new {
-  border-color: transparent;
 }
 .ez-threads-menu .ez-thread-actions {
   flex-direction: column;
@@ -1235,6 +1246,18 @@
   flex: 1;
   min-height: 0;
   flex-direction: column;
+  /* The header never paints over the composer when a long draft leaves the thread little room. */
+  overflow: clip;
+  container: ez-chat-stage / size;
+}
+/* On a short screen with a tall composer, the thread keeps its few lines and the bar above still opens the menus. */
+@container ez-chat-stage (max-height: 200px) {
+  .ez-chat-head {
+    display: none;
+  }
+  .ez-chat-stage > .ez-chat-scroll {
+    padding-top: 12px;
+  }
 }
 /* No scroll-padding here: it moves Chromium's scroll anchor and makes the text jump when a visual grows above it.
    The padding is the height the header covers: the focus handler of `.ez-chat-scroll` in index.tsx reads it. */
@@ -1465,7 +1488,6 @@
   align-items: flex-end;
   padding: 4px 6px 4px 8px;
   border-radius: 24px;
-  border-color: transparent;
   box-shadow: 0 4px 22px rgb(0 0 0 / 8%);
 }
 .ez-chat .ez-chat-composer:focus-within {

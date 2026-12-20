@@ -137,3 +137,29 @@ test("changer la taille du texte garde le bas du fil ou le message en cours de l
   await expect(earlier.locator(".markdown")).toHaveCSS("font-size", "15px");
   await expect(earlier).toBeInViewport();
 });
+
+test("le bouton « Derniers messages » flotte : il apparaît et disparaît sans changer la hauteur du fil", async ({
+  page,
+  request,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await longThread(page, await (await request.get("/api/view")).json());
+  const latest = page.getByRole("button", { name: "↓ Derniers messages" });
+  await expect(page.locator('[data-message-id="win-79"]')).toBeInViewport();
+  await expect(latest).toHaveCount(0);
+  const height = () => scrollBox(page).evaluate((el) => el.clientHeight);
+  const atBottom = await height();
+  const box0 = (await scrollBox(page).boundingBox())!;
+  await page.mouse.move(box0.x + box0.width / 2, box0.y + box0.height / 2);
+  await expect(async () => {
+    await page.mouse.wheel(0, -400);
+    await expect(latest).toBeVisible({ timeout: 500 });
+  }).toPass();
+  expect(await height()).toBe(atBottom);
+  const box = (await latest.boundingBox())!;
+  const composer = (await page.locator(".ez-chat-composer").boundingBox())!;
+  expect(box.y + box.height).toBeLessThanOrEqual(composer.y);
+  await latest.click();
+  await expect(latest).toHaveCount(0);
+  expect(await height()).toBe(atBottom);
+});
