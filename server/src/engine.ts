@@ -167,7 +167,7 @@ const ThreadStartSchema = z.object({ thread: z.object({ id: NonBlankCodexIdSchem
 export const TurnStartReplySchema = z.object({ turn: z.object({ id: NonBlankCodexIdSchema }) });
 const ThreadScopedSchema = z.object({ threadId: z.string() });
 const TurnScopedSchema = z.object({ turnId: z.string() });
-export const namedTurn = (params: unknown): string | null => {
+const namedTurn = (params: unknown): string | null => {
   const scoped = TurnScopedSchema.safeParse(params);
   return scoped.success ? scoped.data.turnId : null;
 };
@@ -201,6 +201,12 @@ const TurnCompletedSchema = z.object({
     error: z.object({ codexErrorInfo: z.unknown().optional() }).nullable().optional(),
   }),
 });
+const EndedTurnSchema = z.object({ turn: z.object({ id: z.string() }) });
+/** The turn a `turn/completed` names, even when the rest of it is unreadable. */
+const endedTurn = (params: unknown): string | null => {
+  const ended = EndedTurnSchema.safeParse(params);
+  return ended.success ? ended.data.turn.id : null;
+};
 
 class RpcError extends Error {}
 class StartFailure extends Error {
@@ -603,7 +609,6 @@ export function createCodexEngine(options: EngineOptions): Engine {
       };
 
       const end = (completed: z.infer<typeof TurnCompletedSchema>['turn']) => {
-        if (completed.id !== turnId) return;
         if (aborting) {
           finish(aborting);
           return;
@@ -630,8 +635,11 @@ export function createCodexEngine(options: EngineOptions): Engine {
         resolveTurnKnownOrSettled();
         resolve(outcome);
       };
+      let interrupted = false;
       const interrupt = () => {
-        if (turnId) conn.request('turn/interrupt', { threadId, turnId }, requestTimeout).catch(() => {});
+        if (!turnId || settled || interrupted) return;
+        interrupted = true;
+        conn.request('turn/interrupt', { threadId, turnId }, requestTimeout).catch(() => {});
       };
       const stop = (outcome: EngineOutcome) => {
         if (aborting || settled) return;
@@ -679,8 +687,11 @@ export function createCodexEngine(options: EngineOptions): Engine {
           return;
         }
         if (method === 'turn/completed') {
+          const named = endedTurn(params);
+          if (named !== null && named !== turnId) return;
           const event = TurnCompletedSchema.safeParse(params);
           if (event.success) end(event.data.turn);
+          else if (!aborting) finish(engineFailure('invalid_output'));
         }
       };
 
@@ -696,10 +707,6 @@ export function createCodexEngine(options: EngineOptions): Engine {
         notification: (method, params) => {
           const scoped = ThreadScopedSchema.safeParse(params);
           if (!scoped.success || scoped.data.threadId !== threadId) return;
-          if (method === 'turn/completed' && !TurnCompletedSchema.safeParse(params).success) {
-            finish(aborting ?? engineFailure('invalid_output'));
-            return;
-          }
           if (turnId === null) early.push({ method, params });
           else handle(method, params);
         },
@@ -712,6 +719,11 @@ export function createCodexEngine(options: EngineOptions): Engine {
         return;
       }
       const releaseUsage = holdUsage();
+      /** Codex may have started a turn Mino cannot name: its connection is not used again. */
+      const retire = () => {
+        if (connection === conn) connection = null;
+        void conn.kill();
+      };
       conn.request('turn/start', {
         threadId,
         input: [{ type: 'text', text: turn.input }],
@@ -726,16 +738,24 @@ export function createCodexEngine(options: EngineOptions): Engine {
           if (settled) return;
           const parsed = TurnStartReplySchema.safeParse(result);
           if (!parsed.success) {
+            retire();
             finish(engineFailure('rpc_refused'));
             return;
           }
-          onTurn(parsed.data.turn.id);
-          knowTurn(parsed.data.turn.id);
+          const id = parsed.data.turn.id;
+          const firstEnd = early.find(pending => pending.method === 'turn/completed' && (endedTurn(pending.params) ?? id) === id);
+          if (firstEnd && !aborting && !TurnCompletedSchema.safeParse(firstEnd.params).success) {
+            finish(engineFailure('invalid_output'));
+            return;
+          }
+          onTurn(id);
+          knowTurn(id);
           if (aborting) interrupt();
         } finally {
           releaseUsage();
         }
-      }, () => {
+      }, (error: unknown) => {
+        if (error instanceof RpcError && error.message === 'timeout') retire();
         finish(aborting ?? engineFailure(conn.alive ? 'rpc_refused' : 'engine_exited'));
         releaseUsage();
       });
