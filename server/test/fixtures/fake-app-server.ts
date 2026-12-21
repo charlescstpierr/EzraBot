@@ -124,6 +124,47 @@ function emitStaleTurnBeforeReply(threadId: string, ends: boolean) {
   if (ends) notify('turn/completed', { threadId, turn: { id: STALE_TURN, status: 'completed', error: null, items: [] } });
 }
 
+const foreignError = (threadId: string) =>
+  notify('error', { threadId, turnId: STALE_TURN, willRetry: false, error: { message: 'raw upstream text', codexErrorInfo: 'usageLimitExceeded' } });
+const reroute = (threadId: string, turnId?: string) =>
+  notify('model/rerouted', { threadId, ...(turnId === undefined ? {} : { turnId }), fromModel: 'fake-sol', toModel: 'fake-other', reason: 'highRiskCyberActivity' });
+
+/** Events Codex sends before its answer to turn/start, in the order of the scenario. Returns that answer when it is already decided. */
+function beforeTurnAnswer(threadId: string, turnId: string): { turn: { id: string; status: string; items: [] } } | null {
+  const answer = (id: string) => ({ turn: { id, status: 'inProgress', items: [] as [] } });
+  switch (scenario) {
+    case 'after-end':
+      agentMessage(threadId, turnId, JSON.stringify({ reply: 'AVANT_FIN', deliverable: null }));
+      complete(threadId, turnId, 'completed');
+      agentMessage(threadId, turnId, JSON.stringify({ reply: 'APRES_FIN', deliverable: null }));
+      foreignError(threadId);
+      usage(threadId, turnId, 800);
+      return answer(turnId);
+    case 'malformed-end-early':
+      agentMessage(threadId, turnId, REPLY);
+      notify('turn/completed', { threadId, turn: { id: turnId } });
+      return answer(turnId);
+    case 'blocked-then-text':
+      notify('item/started', { threadId, turnId, item: { type: 'commandExecution', id: 'c1', command: 'ls' } });
+      agentMessage(threadId, turnId, REPLY);
+      return answer(turnId);
+    case 'blank-turn-usage':
+      usage(threadId, '  ', 9000);
+      return answer('  ');
+    case 'foreign-error':
+      foreignError(threadId);
+      return null;
+    case 'foreign-reroute':
+      reroute(threadId, STALE_TURN);
+      return null;
+    case 'foreign-end-deaf':
+      emitStaleTurnBeforeReply(threadId, true);
+      return null;
+    default:
+      return null;
+  }
+}
+
 function ask(id: string | number, method: string, params: unknown): Promise<Record<string, unknown>> {
   return new Promise(settle => {
     answers.set(id, { count: 0, settle });
@@ -265,6 +306,8 @@ function startTurn(params: Record<string, unknown>) {
   if (scenario.startsWith('stale-')) emitStaleTurnBeforeReply(threadId, scenario === 'stale-turn' || scenario === 'stale-turn-refused');
   if (scenario === 'stale-tool-call') void ask('outil-périmé', 'item/tool/call', { threadId, turnId: STALE_TURN, callId: 'call-stale', namespace: 'ezrabot_services', tool: threadTools.get(threadId)?.[0], arguments: MAIL });
   if (scenario === 'stale-turn-refused') throw new Error('turn refused');
+  const decided = beforeTurnAnswer(threadId, turnId);
+  if (decided) return decided;
   if (scenario === 'early-end' || scenario === 'blank-turn') {
     const answered = scenario === 'blank-turn' ? '  ' : turnId;
     notify('turn/started', { threadId, turn: { id: answered, status: 'inProgress', items: [] } });
@@ -287,6 +330,17 @@ function startTurn(params: Record<string, unknown>) {
         agentMessage(threadId, 'turn-elsewhere', JSON.stringify({ reply: 'WRONG_TURN_ACCEPTED', deliverable: { title: 'Foreign', body: 'OTHER_TURN_BODY' } }));
         notify('item/completed', { threadId, item: { type: 'agentMessage', id: 'missing-turn', text: 'MISSING_TURN' } });
         return complete(threadId, turnId, 'completed');
+      case 'foreign-error':
+        foreignError(threadId);
+        return complete(threadId, turnId, 'failed');
+      case 'foreign-reroute':
+        reroute(threadId, STALE_TURN);
+        agentMessage(threadId, turnId, REPLY);
+        return complete(threadId, turnId, 'completed');
+      case 'reroute-own':
+        return reroute(threadId, turnId);
+      case 'reroute-unscoped':
+        return reroute(threadId);
       case 'stale-turn':
       case 'blank-thread':
       case 'reply':
@@ -357,6 +411,8 @@ function startTurn(params: Record<string, unknown>) {
         return;
       }
       case 'stale-turn-hang':
+      case 'foreign-end-deaf':
+      case 'foreign-end-on-interrupt':
       case 'hang':
       case 'slow':
         return;
@@ -433,6 +489,9 @@ function handle(method: string, params: Record<string, unknown>): unknown {
     }
     case 'turn/interrupt': {
       if (process.env.MINO_TEST_INTERRUPT_PROBE) appendFileSync(process.env.MINO_TEST_INTERRUPT_PROBE, `${String(params.turnId)}\n`);
+      // The requested turn never confirms the stop; only another turn of the thread ends, before or after the interruption.
+      if (scenario === 'foreign-end-on-interrupt') notify('turn/completed', { threadId: String(params.threadId), turn: { id: STALE_TURN, status: 'completed', error: null, items: [] } });
+      if (scenario === 'foreign-end-deaf' || scenario === 'foreign-end-on-interrupt') return {};
       const turn = activeTurn;
       if (turn) {
         setTimeout(() => {

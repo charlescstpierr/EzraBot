@@ -293,13 +293,77 @@ test('a turn the App Server refuses never reports a turn id, so nothing is calle
   assert.deepEqual(seen.texts, []);
 });
 
-test('only the turn named in the answer to turn/start can reply: another turn that speaks and ends first is never accepted', async () => {
-  for (const scenario of ['stale-turn', 'stale-turn-refused']) {
-    const { outcome, seen } = await observe(scenario);
-    assert.equal(failureCode(outcome), 'rpc_refused', scenario);
-    assert.equal(seen.turns.includes('turn-stale'), false, scenario);
-    assert.equal(seen.turns.length, scenario === 'stale-turn' ? 1 : 0, scenario);
-    for (const text of seen.texts) assert.doesNotMatch(text.text, /PÉRIMÉE/, scenario);
+test('only the turn named in the answer to turn/start can reply: another turn that speaks and ends first is ignored, and a refused start stays refused', async () => {
+  const stale = await observe('stale-turn');
+  assert.equal(stale.outcome.kind, 'succeeded', JSON.stringify(stale.outcome));
+  if (stale.outcome.kind !== 'succeeded') return;
+  assert.equal(stale.outcome.reply.reply, 'Bonjour depuis le faux moteur.');
+  assert.deepEqual(stale.seen.turns, [stale.outcome.turnId]);
+  for (const text of stale.seen.texts) assert.equal(text.turnId, stale.outcome.turnId);
+
+  const refused = await observe('stale-turn-refused');
+  assert.equal(failureCode(refused.outcome), 'rpc_refused');
+  assert.deepEqual(refused.seen.turns, []);
+  assert.deepEqual(refused.seen.texts, []);
+});
+
+test('events of the confirmed turn are taken in their order and stop at its end: later text, another turn’s error and its usage change nothing', async () => {
+  const { outcome, seen } = await observe('after-end');
+  assert.equal(outcome.kind, 'succeeded', JSON.stringify(outcome));
+  if (outcome.kind !== 'succeeded') return;
+  assert.equal(outcome.reply.reply, 'AVANT_FIN');
+  for (const text of seen.texts) assert.doesNotMatch(text.text, /APRES_FIN/);
+});
+
+test('a blocked item stops the replay of early events: no text that follows it is shown', async () => {
+  const { outcome, seen } = await observe('blocked-then-text');
+  assert.equal(failureCode(outcome), 'tool_blocked');
+  assert.deepEqual(seen.texts, []);
+});
+
+test('an answer to turn/start that arrives after the call failed binds no turn and shows no text', async () => {
+  const { outcome, seen } = await observe('malformed-end-early');
+  assert.equal(failureCode(outcome), 'invalid_output');
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.deepEqual(seen.turns, []);
+  assert.deepEqual(seen.texts, []);
+});
+
+test('an error or a model change announced for another turn leaves the requested turn alone', async () => {
+  assert.equal(failureCode(await runOnce('foreign-error')), 'turn_failed');
+  const probe = join(mkdtempSync(join(tmpdir(), 'mino-interrupt-')), 'interrupts.log');
+  process.env.MINO_TEST_INTERRUPT_PROBE = probe;
+  try {
+    const { outcome } = await observe('foreign-reroute');
+    assert.equal(outcome.kind, 'succeeded', JSON.stringify(outcome));
+    assert.equal(existsSync(probe), false, 'no turn was interrupted');
+  } finally {
+    delete process.env.MINO_TEST_INTERRUPT_PROBE;
+  }
+  for (const scenario of ['reroute-own', 'reroute-unscoped']) assert.equal(failureCode(await runOnce(scenario)), 'rpc_refused', scenario);
+});
+
+test('during a cancellation, the end of another turn neither confirms the stop nor spares the connection', async () => {
+  for (const scenario of ['foreign-end-deaf', 'foreign-end-on-interrupt']) {
+    const probe = join(mkdtempSync(join(tmpdir(), 'mino-rpc-')), 'rpc.log');
+    process.env.MINO_TEST_RPC_PROBE = probe;
+    const engine = engineFor(scenario);
+    const controller = new AbortController();
+    try {
+      const started = Date.now();
+      const outcome = await engine.run({ turn, choice: defaultChoice, signal: controller.signal, depart: () => ({ ok: true }), onStage: () => {}, onThread: () => {}, onTurn: () => controller.abort() });
+      assert.equal(outcome.kind, 'cancelled', scenario);
+      assert(Date.now() - started >= 450, `${scenario}: the stop waited for the requested turn until the grace delay`);
+      const starts = () => readFileSync(probe, 'utf8').split('\n').filter(line => line === 'initialize').length;
+      for (let i = 0; i < 100 && starts() < 2; i += 1) {
+        await engine.catalog();
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      assert.equal(starts(), 2, `${scenario}: the connection of the unconfirmed stop was closed, so the engine starts again`);
+    } finally {
+      delete process.env.MINO_TEST_RPC_PROBE;
+      await engine.close();
+    }
   }
 });
 

@@ -577,6 +577,37 @@ test('a stop interrupts only the turn named in the answer to turn/start, never a
   } finally { delete process.env.MINO_TEST_INTERRUPT_PROBE; }
 });
 
+test('early events of the confirmed turn are taken in their order and stop at its end: later text, another turn’s error and usage are dropped', async () => {
+  const { outcome, seen } = await runAlone('turn-after-end');
+  assert.equal(outcome.kind, 'completed', JSON.stringify(outcome));
+  if (outcome.kind !== 'completed') return;
+  assert.equal(outcome.finalText, 'AVANT_FIN');
+  assert.ok(seen.events.every(event => !/APRES_FIN|ERREUR_AUTRE_TOUR/.test(event)), seen.events.join('\n'));
+  assert.deepEqual(seen.usage, [110]);
+});
+
+test('an error, a declined approval or a model change announced for another turn leaves the requested turn and its journal alone', async () => {
+  const failed = await runAlone('turn-foreign-error');
+  assert.equal(failed.outcome.kind === 'failed' && failed.outcome.code, 'turn_failed', JSON.stringify(failed.outcome));
+  assert.ok(failed.seen.events.every(event => !event.includes('ERREUR_AUTRE_TOUR')), failed.seen.events.join('\n'));
+
+  const declined = await runAlone('turn-foreign-approval');
+  assert.equal(declined.outcome.kind, 'completed', 'the approval of the other turn was declined at once, so the turn could start');
+  assert.ok(declined.seen.events.every(event => !event.includes('MOTIF_AUTRE_TOUR')), declined.seen.events.join('\n'));
+
+  const probe = join(mkdtempSync(join(tmpdir(), 'mino-interrupt-')), 'interrupts.log');
+  process.env.MINO_TEST_INTERRUPT_PROBE = probe;
+  try {
+    const rerouted = await runAlone('turn-foreign-reroute');
+    assert.equal(rerouted.outcome.kind, 'completed', JSON.stringify(rerouted.outcome));
+    assert.equal(existsSync(probe), false, 'no turn was interrupted');
+  } finally { delete process.env.MINO_TEST_INTERRUPT_PROBE; }
+  for (const scenario of ['turn-reroute-own', 'turn-reroute-unscoped']) {
+    const { outcome } = await runAlone(scenario);
+    assert.equal(outcome.kind === 'failed' && outcome.code, 'model_changed', scenario);
+  }
+});
+
 test('a read requested by another turn before the answer to turn/start is never run', async () => {
   const calls: unknown[] = [];
   const tools: TurnTools = {

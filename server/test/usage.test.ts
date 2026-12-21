@@ -31,7 +31,7 @@ async function eventually<T>(read: () => T | null | undefined, label: string): P
   throw new Error(`never happened: ${label}`);
 }
 
-function app(scenario: string): { store: Store; stop: () => Promise<void>; send: (text: string) => string; cancel: (workId: string) => void } {
+function app(scenario: string): { store: Store; stop: () => Promise<void>; send: (text: string, document?: boolean) => string; cancel: (workId: string) => void } {
   const store = openStore({ path: join(mkdtempSync(join(tmpdir(), 'mino-usage-')), 'mino.sqlite'), mascots });
   const engine = engineFor(scenario);
   const worker = createWorker({ store, engines: { chat: engine, doc: engine } });
@@ -41,8 +41,8 @@ function app(scenario: string): { store: Store; stop: () => Promise<void>; send:
       assert(store.dispatch({ type: 'work.cancel', requestId: crypto.randomUUID(), workId }).ok);
       worker.cancel(workId);
     },
-    send(text) {
-      const sent = store.dispatch({ type: 'message.send', requestId: crypto.randomUUID(), botId: 'mino', text, attachments: [] });
+    send(text, document = false) {
+      const sent = store.dispatch({ type: 'message.send', requestId: crypto.randomUUID(), botId: document ? 'nova' : 'mino', text, attachments: [], ...(document ? { document: { reviewerBotId: null } } : {}) });
       assert(sent.ok && sent.result.kind === 'message');
       worker.kick();
       return sent.result.workId;
@@ -213,6 +213,24 @@ test('usage received for a turn that is then refused, or cut off when the engine
       }
     } finally {
       await engine.close();
+    }
+  }
+});
+
+test('usage of a turn Mino never confirmed binds no turn and counts on no attempt, in chat and in documents', async () => {
+  for (const [scenario, document] of [['stale-turn-refused', false], ['stale-turn-refused', true], ['blank-turn-usage', false], ['blank-turn-usage', true]] as const) {
+    const label = `${scenario}${document ? ' (document)' : ''}`;
+    const mino = app(scenario);
+    try {
+      const workId = mino.send('Bonjour', document);
+      const view = await eventually(() => {
+        const current = mino.store.view();
+        return current.works.find(w => w.id === workId && w.state === 'failed') ? current : null;
+      }, `${label} refused`);
+      assert.deepEqual([attempt(view, workId)?.turnId, attempt(view, workId)?.usage], [null, null], label);
+      if (document) assert.deepEqual(view.tasks.flatMap(task => task.calls.map(call => call.turnAccepted)), [false], label);
+    } finally {
+      await mino.stop();
     }
   }
 });

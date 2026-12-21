@@ -93,6 +93,13 @@ function emitStaleTurnBeforeReply(threadId: string, ends: boolean) {
   if (ends) notify('turn/completed', { threadId, turn: { id: STALE_TURN, status: 'completed', error: null, items: [] } });
 }
 
+const foreignError = (threadId: string) =>
+  notify('error', { threadId, turnId: STALE_TURN, willRetry: false, error: { message: 'ERREUR_AUTRE_TOUR', codexErrorInfo: 'usageLimitExceeded' } });
+const reroute = (threadId: string, turnId?: string) =>
+  notify('model/rerouted', { threadId, ...(turnId === undefined ? {} : { turnId }), fromModel: 'fake-sol', toModel: 'fake-other', reason: 'highRiskCyberActivity' });
+/** Started by the decline of an approval that another turn asked for: the turn/start answer waits for it. */
+let afterForeignApproval: (() => void) | null = null;
+
 function runTurn(threadId: string, turnId: string, cwd: string, text: string) {
   notify('turn/started', { threadId, turn: { id: turnId, status: 'inProgress', items: [] } });
   const command = { type: 'commandExecution', id: 'c1', command: 'node --test', cwd, status: 'inProgress', exitCode: null, durationMs: null, aggregatedOutput: null };
@@ -167,6 +174,10 @@ input.on('line', line => {
       answered(message.error === undefined ? message.result : { error: message.error });
       return;
     }
+    if (message.id === 'approval-stale' && JSON.stringify(message.result ?? null).includes('decline')) {
+      afterForeignApproval?.();
+      return;
+    }
     if (scenario === 'approval' && active && message.result && JSON.stringify(message.result).includes('decline')) {
       const cwd = turnCwd.get(active.threadId) ?? '.';
       finishTurn(active.threadId, active.turnId, cwd, 'après refus', { type: 'commandExecution', id: 'c1', command: 'curl https://example.com', cwd, status: 'declined' });
@@ -213,6 +224,45 @@ input.on('line', line => {
         if (scenario === 'turn-stale-refused') return send({ id: message.id, error: { code: -32600, message: 'refused' } });
         reply({ turn: { id: turnId, status: 'inProgress', items: [] } });
         if (scenario !== 'turn-stale-hang') setTimeout(() => runTurn(threadId, turnId, cwd, text), 5);
+        return;
+      }
+      if (scenario.startsWith('turn-foreign-') || scenario.startsWith('turn-reroute-') || scenario === 'turn-after-end') {
+        const text = JSON.stringify((params.input as unknown[])[0] ?? '');
+        const answer = () => reply({ turn: { id: turnId, status: 'inProgress', items: [] } });
+        switch (scenario) {
+          case 'turn-after-end':
+            notify('turn/started', { threadId, turn: { id: turnId, status: 'inProgress', items: [] } });
+            usage(threadId, turnId, 100);
+            item('item/completed', threadId, turnId, { type: 'agentMessage', id: 'a1', text: 'AVANT_FIN' });
+            notify('turn/completed', { threadId, turn: { id: turnId, status: 'completed', error: null, items: [] } });
+            item('item/started', threadId, turnId, { type: 'reasoning', id: 'r2' });
+            item('item/completed', threadId, turnId, { type: 'agentMessage', id: 'a2', text: 'APRES_FIN' });
+            foreignError(threadId);
+            usage(threadId, turnId, 800);
+            active = null;
+            return answer();
+          case 'turn-foreign-error':
+            foreignError(threadId);
+            answer();
+            return setTimeout(() => {
+              foreignError(threadId);
+              notify('turn/completed', { threadId, turn: { id: turnId, status: 'failed', error: null, items: [] } });
+              active = null;
+            }, 5);
+          case 'turn-foreign-reroute':
+            reroute(threadId, STALE_TURN);
+            answer();
+            return setTimeout(() => { reroute(threadId, STALE_TURN); runTurn(threadId, turnId, cwd, text); }, 5);
+          case 'turn-foreign-approval':
+            afterForeignApproval = () => { answer(); setTimeout(() => runTurn(threadId, turnId, cwd, text), 5); };
+            return send({ id: 'approval-stale', method: 'item/commandExecution/requestApproval', params: { threadId, turnId: STALE_TURN, itemId: 'c0', command: 'curl https://example.com', reason: 'MOTIF_AUTRE_TOUR' } });
+          case 'turn-reroute-own':
+            answer();
+            return setTimeout(() => reroute(threadId, turnId), 5);
+          case 'turn-reroute-unscoped':
+            answer();
+            return setTimeout(() => reroute(threadId), 5);
+        }
         return;
       }
       if (scenario === 'turn-silent' || scenario === 'turn-garbled') {
