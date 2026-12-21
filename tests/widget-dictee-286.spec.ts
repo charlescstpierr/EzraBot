@@ -227,3 +227,48 @@ test("le brouillon d’un mode fermé rejoint le champ de message de son fil, ap
   );
   expect(asked).toBe(0);
 });
+
+test("un envoi du widget que le stockage local bloque garde son requestId et dit pourquoi, comme le clavier", async ({
+  page,
+}) => {
+  await desktopWindow(page);
+  // The send book opens on local storage, then cannot write a send: each one is blocked before any request.
+  await page.addInitScript(() => {
+    const setItem = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key: string, value: string) {
+      if (key.startsWith("mino.send-book.v2|")) throw new Error("quota");
+      return setItem.call(this, key, value);
+    };
+  });
+  await page.goto("/");
+  await expect(input(page)).toBeEnabled();
+  await page
+    .getByRole("button", { name: "Passer en mode bureau", exact: true })
+    .click();
+  await expect(
+    page.getByRole("status").filter({ hasText: "Mode bureau ·" }),
+  ).toBeVisible();
+  let asked = 0;
+  page.on("request", (r) => {
+    if (r.url().endsWith("/api/commands")) asked += 1;
+  });
+  await page.evaluate(() =>
+    (
+      window as unknown as {
+        probe: { dictate(id: string, text: string): void };
+      }
+    ).probe.dictate("widget-286-4", "rappeler Zoé demain"),
+  );
+  await expect
+    .poll(() => results(page))
+    .toEqual([
+      {
+        generation: 1,
+        requestId: "widget-286-4",
+        outcome: "blocked",
+        message:
+          "Le stockage local est plein ou en erreur : le message n’est pas parti. Libérez de l’espace puis réessayez.",
+      },
+    ]);
+  expect(asked).toBe(0);
+});

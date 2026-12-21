@@ -77,7 +77,8 @@ export type DictationView = {
 };
 
 export type DictatedSend = { generation: number; requestId: string; text: string };
-export type DictatedResult = { generation: number; requestId: string; outcome: 'accepted' | 'refused' | 'unknown'; message: string };
+/** `blocked`: the page's send book stopped the send before it left, and keeps it under its requestId for the retry. */
+export type DictatedResult = { generation: number; requestId: string; outcome: 'accepted' | 'refused' | 'unknown' | 'blocked'; message: string };
 export type ModePlace = { generation: number; botId: string; threadId: string; botName: string };
 
 export type DictationDeps = {
@@ -270,8 +271,9 @@ class DictationController implements Dictation {
       s.draft = EMPTY;
       s.notice = `Envoyé à ${s.place.botName}.`;
     } else {
-      // After a refusal the server created nothing: the next send takes a new requestId. An unknown result keeps it.
-      s.draft = { ...s.draft, requestId: result.outcome === 'unknown' ? s.draft.requestId : null, sending: null };
+      // After a refusal the server created nothing: the next send takes a new requestId. An unknown result keeps it, and
+      // so does a send the page blocked before it left: its send book keeps a frozen copy under that requestId.
+      s.draft = { ...s.draft, requestId: result.outcome === 'refused' ? null : s.draft.requestId, sending: null };
       s.notice = result.message || NOTICES.unknown;
     }
     this.deps.onChange();

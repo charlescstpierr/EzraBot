@@ -15,7 +15,7 @@ import { engineCommand, startEngine } from './dictation-engine';
 export const DICTATION_CHANNELS = {
   dictated: 'desktop:mode:dictated', result: 'desktop:mode:dictated:result', draft: 'desktop:mode:draft', taken: 'desktop:mode:draft:taken',
 } as const;
-const OUTCOMES = ['accepted', 'refused', 'unknown'] as const;
+const OUTCOMES = ['accepted', 'refused', 'unknown', 'blocked'] as const;
 /** A draft the page has not confirmed yet goes again at this pace, for this long: a page that reloads loses no draft. */
 const RETURN = { everyMs: 1_000, forMs: 5 * 60_000 } as const;
 

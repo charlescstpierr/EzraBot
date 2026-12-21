@@ -448,3 +448,19 @@ test('the mode ends while « Envoyer » waits for the page: the draft goes back 
   unknown.dictation.modeEnded(PLACE.generation);
   assert.deepEqual(unknown.returned, [['pixel', 'fil-agenda', 'Note', unknown.sends[0]!.requestId]]);
 });
+
+test('a send the page blocked before it left keeps its requestId for the retry, and shows the page’s reason', async t => {
+  const h = harness(t);
+  h.dictation.modeOpened(PLACE);
+  h.dictation.edit('rappeler Zoé demain');
+  h.dictation.send('rappeler Zoé demain');
+  const first = h.sends[0]!;
+  const reason = 'Le stockage local est plein ou en erreur : le message n’est pas parti. Libérez de l’espace puis réessayez.';
+  h.dictation.sent({ ...first, outcome: 'blocked', message: reason });
+  assert.deepEqual([h.dictation.view().notice, h.dictation.view().draft, h.dictation.view().canSend], [reason, 'rappeler Zoé demain', true]);
+  h.dictation.send('rappeler Zoé demain');
+  assert.equal(h.sends[1]?.requestId, first.requestId, 'the send book keeps a frozen copy under this requestId: the retry uses it');
+  h.dictation.sent({ ...first, outcome: 'refused', message: 'Refusé.' });
+  h.dictation.send('rappeler Zoé demain');
+  assert.notEqual(h.sends[2]?.requestId, first.requestId, 'after a refusal, a new request');
+});

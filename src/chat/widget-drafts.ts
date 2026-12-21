@@ -1,6 +1,7 @@
 // docs/desktop.md#dictée-locale-dans-le-widget
 import { useEffect, useEffectEvent } from "react";
 import type { DesktopMode } from "./desktop-mode";
+import { BLOCKED, keepsRequestId } from "./blocked-sends";
 import type { SendAttempt, SendBook } from "./send-book";
 
 /**
@@ -13,10 +14,8 @@ type WidgetBridge = {
   onDraftReturned?(listener: (raw: unknown) => void): () => void;
 };
 
-const NOT_SENT =
-  "Le message n’est pas parti. Ouvrez le fil d’EzraBot pour voir pourquoi.";
-
-export type DictatedOutcome = "accepted" | "refused" | "unknown";
+/** `blocked`: nothing left, and the retry keeps the requestId. `refused`: nothing left, and the retry is a new request. */
+export type DictatedOutcome = "accepted" | "refused" | "unknown" | "blocked";
 
 const record = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null;
@@ -56,13 +55,16 @@ function bridge(): WidgetBridge | null {
   return api?.mode ?? null;
 }
 
-/** The outcome the widget shows: only an accepted send clears its draft. */
+/** The outcome the widget shows: only an accepted send clears its draft. A blocked send gives the keyboard's reason. */
 export function dictatedOutcome(attempt: SendAttempt): {
   outcome: DictatedOutcome;
   message: string;
 } {
   if (attempt.kind === "blocked")
-    return { outcome: "refused", message: NOT_SENT };
+    return {
+      outcome: keepsRequestId(attempt.reason) ? "blocked" : "refused",
+      message: BLOCKED[attempt.reason],
+    };
   const { outcome } = attempt;
   if (outcome.kind === "accepted") return { outcome: "accepted", message: "" };
   if (outcome.kind === "unknown")
