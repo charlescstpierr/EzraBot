@@ -162,11 +162,9 @@ const TokenUsageUpdatedSchema = z.object({
   usage: { last: n.tokenUsage.last, total: n.tokenUsage.total, modelContextWindow: n.tokenUsage.modelContextWindow ?? null },
 }));
 
-/** A thread or turn id that Codex gave: Mino binds nothing to a blank one. */
-export const CodexIdSchema = z.string().regex(/\S/);
-const ThreadStartSchema = z.object({ thread: z.object({ id: CodexIdSchema }), model: z.unknown().optional() });
-/** Only the answer to `turn/start` names the turn Mino asked for; `turn/started` may belong to another turn of the thread. */
-export const TurnStartSchema = z.object({ turn: z.object({ id: CodexIdSchema }) });
+export const NonBlankCodexIdSchema = z.string().regex(/\S/);
+const ThreadStartSchema = z.object({ thread: z.object({ id: NonBlankCodexIdSchema }), model: z.unknown().optional() });
+export const TurnStartReplySchema = z.object({ turn: z.object({ id: NonBlankCodexIdSchema }) });
 const ThreadScopedSchema = z.object({ threadId: z.string() });
 const ItemEventSchema = z.object({ threadId: z.string(), turnId: z.string(), item: z.object({
   type: z.string(), id: z.string().optional(), text: z.string().optional(), tool: z.string().optional(), namespace: z.string().nullish(),
@@ -720,7 +718,7 @@ export function createCodexEngine(options: EngineOptions): Engine {
         outputSchema: turn.outputSchema,
       }, requestTimeout).then(result => {
         try {
-          const parsed = TurnStartSchema.safeParse(result);
+          const parsed = TurnStartReplySchema.safeParse(result);
           if (!parsed.success) {
             finish(engineFailure('rpc_refused'));
             return;

@@ -117,8 +117,7 @@ const REPLY = JSON.stringify({ reply: 'Bonjour depuis le faux moteur.', delivera
 const STALE_TURN = 'turn-stale';
 const MAIL = { to: 'personne@exemple.invalid', subject: 'Bonjour', body: 'Texte synthétique du faux moteur.' };
 
-/** Another turn of the same thread starts and speaks, then ends when `ends`, all before the answer to turn/start. */
-function staleTurn(threadId: string, ends: boolean) {
+function emitStaleTurnBeforeReply(threadId: string, ends: boolean) {
   notify('turn/started', { threadId, turn: { id: STALE_TURN, status: 'inProgress', items: [] } });
   agentMessage(threadId, STALE_TURN, JSON.stringify({ reply: 'RÉPONSE_PÉRIMÉE', deliverable: null }));
   usage(threadId, STALE_TURN, 9000);
@@ -149,7 +148,6 @@ const TOOL_SCENARIOS = new Set(['tool-call', 'tool-call-number-id', 'tool-call-e
   'tool-call-owned-namespace', 'tool-call-no-namespace', 'tool-item-foreign-namespace', 'tool-item-no-namespace', 'tool-call-wrong-turn', 'tool-call-wrong-thread', 'tool-call-namespace', 'tool-call-unknown-tool', 'tool-item-foreign', 'tool-then-approval',
   /** Calls a service tool even though Mino registered none on this thread. */
   'tool-call-unoffered',
-  /** Another turn of the thread starts and calls a registered tool before the answer to turn/start. */
   'stale-tool-call',
   /**
    * Calls, one after the other in the same turn, the tools the request names after « appels : », then quotes every answer.
@@ -264,7 +262,7 @@ function startTurn(params: Record<string, unknown>) {
     : null;
   if (scenario === 'usage-before-wrong-turn') usage(threadId, 'turn-elsewhere', 9000);
   if (scenario === 'early-item') agentMessage(threadId, turnId, REPLY);
-  if (scenario.startsWith('stale-')) staleTurn(threadId, scenario === 'stale-turn' || scenario === 'stale-turn-refused');
+  if (scenario.startsWith('stale-')) emitStaleTurnBeforeReply(threadId, scenario === 'stale-turn' || scenario === 'stale-turn-refused');
   if (scenario === 'stale-tool-call') void ask('outil-périmé', 'item/tool/call', { threadId, turnId: STALE_TURN, callId: 'call-stale', namespace: 'ezrabot_services', tool: threadTools.get(threadId)?.[0], arguments: MAIL });
   if (scenario === 'stale-turn-refused') throw new Error('turn refused');
   if (scenario === 'early-end' || scenario === 'blank-turn') {

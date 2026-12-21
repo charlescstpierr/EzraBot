@@ -9,7 +9,7 @@ import { census, reap, type Census, type Liveness, type Proc } from './process-t
 import { childEnv } from './child-env.js';
 import { McpServersEnabled, mcpMaskArgs, requireMasked } from './codex-mcp.js';
 import type { Departure } from './admission.js';
-import { CodexIdSchema, DYNAMIC_TOOL_ITEM, SERVICE_TOOL_CONFIG_ARGS, SERVICE_TOOL_NAMESPACE, TOOL_CALL, ToolCallSchema, TurnStartSchema, serviceNamespace, type ToolReply, type TurnTools } from './engine.js';
+import { NonBlankCodexIdSchema, DYNAMIC_TOOL_ITEM, SERVICE_TOOL_CONFIG_ARGS, SERVICE_TOOL_NAMESPACE, TOOL_CALL, ToolCallSchema, TurnStartReplySchema, serviceNamespace, type ToolReply, type TurnTools } from './engine.js';
 
 /**
  * Executor sessions on the official `codex app-server`.
@@ -163,9 +163,9 @@ const SandboxSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('dangerFullAccess') }),
   z.object({ type: z.literal('externalSandbox') }),
 ]);
-const StoredThreadIdSchema = CodexIdSchema.nullable();
+const StoredThreadIdSchema = NonBlankCodexIdSchema.nullable();
 const ThreadOpenSchema = z.object({
-  thread: z.object({ id: CodexIdSchema }),
+  thread: z.object({ id: NonBlankCodexIdSchema }),
   model: z.string(),
   cwd: z.string(),
   approvalPolicy: z.unknown(),
@@ -768,7 +768,7 @@ export function createAgentEngine(options: AgentEngineOptions): AgentEngine {
         approvalPolicy: 'never',
         ...(input.outputSchema ? { outputSchema: input.outputSchema } : {}),
       }, requestTimeout).then(result => {
-        const parsed = TurnStartSchema.safeParse(result);
+        const parsed = TurnStartReplySchema.safeParse(result);
         if (parsed.success) {
           knowTurn(parsed.data.turn.id);
           if (stopping) interrupt();
