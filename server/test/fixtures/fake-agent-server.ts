@@ -188,6 +188,8 @@ input.on('line', line => {
       return reply(opened(id, params));
     }
     case 'turn/start': {
+      // `MINO_TEST_TURN_PROBE`: the sandbox each turn request carried, before the scenario answers it.
+      if (process.env.MINO_TEST_TURN_PROBE) appendFileSync(process.env.MINO_TEST_TURN_PROBE, `turn ${String((params.sandboxPolicy as { type?: unknown } | undefined)?.type)}\n`);
       if (scenario === 'turn-refused') return send({ id: message.id, error: { code: -32000, message: 'Tour refusé.' } });
       const threadId = String(params.threadId);
       const turnId = `turn-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`;
@@ -240,6 +242,7 @@ input.on('line', line => {
       }
       if (argv[0] === 'git') return reply(runGit(argv, cwd, (params.env ?? {}) as Record<string, string | null>));
       if (argv[0] === 'make-report') {
+        if (process.env.MINO_TEST_TURN_PROBE) appendFileSync(process.env.MINO_TEST_TURN_PROBE, `check ${String((params.sandboxPolicy as { type?: unknown } | undefined)?.type)}\n`);
         writeFileSync(join(cwd, 'report.txt'), 'written by the check\n');
         return reply({ exitCode: 0, stdout: 'report written', stderr: '' });
       }
