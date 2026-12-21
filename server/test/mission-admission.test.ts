@@ -2586,6 +2586,59 @@ for (const field of ['thread_id', 'turn_id'] as const) test(`a queued resume tha
   rmSync(box.base, { recursive: true, force: true });
 });
 
+test('a turn id on a refused resume cannot clear the unknown step or let its lead leave', () => {
+  const box = sandbox();
+  let open = registries(box);
+  const { rootId, stepId } = interruptedStep(open.missions, box);
+  const unknown = lastAttempt(open.missions, stepId);
+  open.missions.setObserved(unknown.id, OBSERVED);
+  assert.ok(open.missions.dispatch({ type: 'mission.resume', requestId: rid(), missionId: stepId }).ok);
+  const queued = lastAttempt(open.missions, stepId);
+  open.close();
+  const db = new DatabaseSync(box.missionsDb);
+  try { db.prepare('UPDATE attempts SET turn_id=? WHERE id=?').run('not-a-departure', queued.id); }
+  finally { db.close(); }
+  for (let restart = 0; restart < 2; restart++) {
+    open = registries(box);
+    try {
+      assert.equal(open.missions.claimNext(), null);
+      assert.equal(lastAttempt(open.missions, stepId).errorCode, 'thread_refused');
+      assert.equal(open.missions.detail(stepId)?.status, 'interrupted');
+      assert.equal(open.missions.detail(rootId)?.can.resume, false);
+      assert.equal(open.missions.dispatch({ type: 'mission.resume', requestId: rid(), missionId: rootId }).ok, false);
+      assert.equal(open.missions.claimNext(), null);
+      assert.ok(!open.missions.unobserved().includes(queued.id));
+    } finally { open.close(); }
+  }
+  rmSync(box.base, { recursive: true, force: true });
+});
+
+test('successive restores keep the departure learned from the other registry', () => {
+  const box = sandbox();
+  const queued = join(box.base, 'queued.sqlite');
+  const reserved = join(box.base, 'reserved.sqlite');
+  let open = registries(box);
+  const missionId = created(open.missions, box);
+  copyMissions(box.missionsDb, queued);
+  const claim = claimed(open.missions);
+  copyMissions(box.chatDb, reserved);
+  departed(open.missions, claim);
+  open.close();
+  copyMissions(queued, box.missionsDb);
+  open = registries(box);
+  assert.equal(lastAttempt(open.missions, missionId).state, 'interrupted');
+  open.close();
+  copyMissions(reserved, box.chatDb);
+  open = registries(box);
+  try {
+    assert.ok(open.missions.dispatch({ type: 'mission.resume', requestId: rid(), missionId }).ok);
+    assert.equal(open.missions.claimNext(), null);
+    assert.equal(lastAttempt(open.missions, missionId).errorCode, 'thread_refused');
+  } finally { open.close(); }
+  assert.deepEqual(reservations(box.chatDb).map(row => row.state), ['unknown']);
+  rmSync(box.base, { recursive: true, force: true });
+});
+
 test('a refused pointer on the first queued attempt cannot become the thread of the next resume', () => {
   const box = sandbox();
   let open = registries(box);

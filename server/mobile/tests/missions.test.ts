@@ -129,6 +129,23 @@ test('le refus concerne une seule tentative et disparaît après un changement d
   assert.ok(minoSays(review, 'site').includes(reason));
 });
 
+test('un identifiant de tour sur un essai refusé avant le départ ne masque pas le constat inconnu', () => {
+  const previous = attempt({ state: 'interrupted', finalText: null });
+  const refused = attempt({ id: 'att_2', n: 2, kind: 'resume', state: 'failed', startedAt: null, turnId: 'illégitime', errorCode: 'thread_refused' });
+  assert.equal(latestWork(mission({ status: 'interrupted', attempts: [previous, refused] }))?.id, previous.id);
+});
+
+test('le motif courant du responsable ne répète pas le refus et suit la dernière étape', () => {
+  const reason = 'Le fil du responsable a été refusé.';
+  const refused = attempt({ kind: 'lead', state: 'failed', turnId: null, errorCode: 'thread_refused', errorMessage: reason });
+  const lead = coordinated({ attempts: [refused], waiting: 'Le responsable n’a pas rendu de décision. ' + reason });
+  const after = coordinated({ attempts: [refused], children: [mission({ status: 'failed' })], waiting: 'Une étape n’est pas terminée.' });
+  for (const explain of [leadSays, minoCoordinationSays]) {
+    assert.equal(explain(lead), lead.waiting);
+    assert.equal(explain(after), after.waiting);
+  }
+});
+
 test('a coordinated mission shows its shared budget, its usage and the attempts without usage', () => {
   assert.equal(budgetLine(coordinated({})), `5 / 8 essais · ${(41200).toLocaleString('fr-FR')} jetons (non fournie pour 1 essai)`);
   assert.equal(budgetLine(mission({})), '', 'a direct mission keeps its own counter');
