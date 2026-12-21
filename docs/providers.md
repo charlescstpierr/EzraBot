@@ -216,6 +216,27 @@ Un appel part seulement vers son moteur figé :
 
 Les documents passent un à la fois, sans outil de service. Chaque moteur du serveur a sa propre instance pour les documents : un document ne prend jamais une place du chat. Un document réserve sa place dans le budget de son moteur, comme un message : `openai.document` dans `openai`, `anthropic.document` dans `anthropic`, `gemini.document` dans `gemini`, `local.document` dans `local`, `xai.document` dans `xai`, `compatible.document` dans `compatible`. Codex et Claude Code gardent `codex.document`, dans le budget `codex`. Une requête API d’un document est inscrite au registre d’usage, comme celle d’un message.
 
+## Changement de moteur dans une conversation
+
+Le Bot garde sa conversation dans SQLite. À chaque tour de chat, Mino reconstruit le contexte à partir des échanges du fil et des réglages actuels du Bot. Il choisit les outils selon les droits et l’origine de la demande. Si le moteur épinglé manque au démarrage, la demande échoue avec `provider_unavailable`. Aucun autre moteur ne la reçoit.
+
+L’historique des échanges reste propre au fil. Sa limite vaut 4 000, 12 000 ou 30 000 caractères selon le réglage du contexte. Mino peut abréger ou omettre les anciens échanges. Les consignes et la mémoire locale du Bot sont communes à ses fils. Les modifier ne réécrit pas les messages qui pourraient déjà les citer.
+
+Pour le chat, Mino ne reprend pas de session native du tour précédent. Codex ouvre un fil éphémère. Claude Code utilise `--no-session-persistence`. Le moteur API peut enchaîner plusieurs requêtes au cours d’un même tour, par exemple après la lecture d’un outil. Ces choix ne définissent pas la durée de conservation des données chez le fournisseur. Les missions suivent une autre règle et reprennent leur fil Codex.
+
+### Contrôle de continuité
+
+Le test passe de Codex à Claude Code, puis à l’API OpenAI et de nouveau à Codex. Entre les étapes, il ferme et rouvre la même base temporaire. Il compare les messages reçus par chaque moteur, sépare les échanges de deux fils et vérifie les changements de consigne et de mémoire. Il accorde une lecture avant le passage à l’API, la retire avant le retour à Codex, puis vérifie le refus quand Claude Code manque.
+
+Depuis la racine du dépôt, lancez les deux commandes suivantes.
+
+```bash
+npm run build --prefix server
+npm run test:run --prefix server -- dist/test/engine-continuity.test.js
+```
+
+Le test utilise le routeur, le traitement du chat, les adaptateurs et le bureau des outils de Mino. Des doublures remplacent les deux commandes et Composio. Un serveur HTTP local simule l’API. Le contrôle porte sur les données envoyées et les outils proposés. Il ne mesure pas la qualité des réponses.
+
 ## Requêtes et outils
 
 Les trois moteurs API utilisent le `fetch` de Node, en streaming SSE, sans SDK :
