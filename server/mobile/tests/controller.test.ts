@@ -923,6 +923,65 @@ test("a ready API account replaces the old cache notice at the same revision wit
 const opus = { state: "ready", account: "chatgpt", models: [{ id: "opus-test", displayName: "Opus de test", isDefault: true, efforts: ["high"], defaultEffort: "high", speeds: [] }] };
 const pinned = (engine: string | null) => ({ ...bot("mino", "Mino"), engine });
 
+test("an unreadable cached pin preserves the queue and hides the default models until a valid view arrives", async () => {
+  for (const account of ["chatgpt", "api"]) {
+    const f = fixture();
+    const view = { ...f.snapshot, engine: { ...opus, account }, bots: [pinned("local")] };
+    const first = new Controller(f.storage, async () => view);
+    await first.boot();
+    await first.refresh();
+    await first.setDraft("mino", { text: "Brouillon", mentions: [] });
+    await first.enqueue({ ...command, botId: "mino", attachments: [] });
+    const cached = JSON.parse(f.data.get(cacheKey) ?? "null");
+    cached.snapshot.bots[0].engine = "LOCAL";
+    f.data.set(cacheKey, JSON.stringify(cached));
+
+    const sent: string[] = [];
+    let valid = false;
+    const phone = new Controller(f.storage, async (_session, _path, body) => {
+      if (!body) return valid ? view : { ...view, bots: [pinned("LOCAL")] };
+      sent.push(body);
+      return { ok: true, replayed: true, result: { kind: "message", messageId: "m", workId: "w" }, view };
+    });
+    await phone.boot();
+    assert.ok(f.getSecret());
+    assert.equal(phone.local.snapshot?.engine.state, "unavailable");
+    assert.equal(phone.local.snapshot?.bots[0]?.engine, undefined);
+    assert.equal(phone.local.drafts.mino?.text, "Brouillon");
+    await phone.refresh();
+    assert.equal(phone.connection.kind, "offline");
+    assert.deepEqual(sent, []);
+    assert.equal(phone.local.queue[0]?.bytes, first.local.queue[0]?.bytes);
+
+    valid = true;
+    await phone.refresh();
+    assert.deepEqual(sent, [first.local.queue[0]?.bytes]);
+    assert.equal(phone.local.queue.length, 0);
+    assert.equal(phone.local.snapshot?.bots[0]?.engine, "local");
+    assert.deepEqual(phone.local.snapshot?.engine, view.engine);
+    assert.equal(phone.local.drafts.mino?.text, "Brouillon");
+  }
+});
+
+test("an unreadable pin never excuses a different space or a corrupted queued command", async () => {
+  for (const problem of ["space", "command"]) {
+    const f = fixture();
+    const c = new Controller(f.storage, async () => ({ ...f.snapshot, bots: [pinned("local")] }));
+    await c.boot();
+    await c.refresh();
+    await c.enqueue({ ...command, botId: "mino", attachments: [] });
+    const saved = JSON.parse(f.data.get(cacheKey) ?? "null");
+    saved.snapshot.bots[0].engine = "LOCAL";
+    if (problem === "space") saved.snapshot.spaceId = "other";
+    else saved.queue[0].bytes = "{}";
+    f.data.set(cacheKey, JSON.stringify(saved));
+    const restored = await reload(f.storage);
+    assert.equal(f.getSecret(), null);
+    assert.equal(restored.queue.length, 0);
+    assert.equal(restored.snapshot, null);
+  }
+});
+
 test("a pinned Bot reads the catalog of its own engine with this session, this Bot and this engine", async () => {
   const f = fixture();
   const view = { ...f.snapshot, bots: [pinned("claude")] };
