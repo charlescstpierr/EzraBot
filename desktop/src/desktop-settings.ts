@@ -3,7 +3,7 @@ import { closeSync, constants, fstatSync, fsyncSync, mkdirSync, openSync, readFi
 import { basename, dirname, join } from 'node:path';
 
 /** The same shape as `DesktopSettingsSchema` in server/src/integrations-config-protocol.ts. */
-export type DesktopSettings = { keepInBackground: boolean; notifications: boolean; startAtLogin: boolean };
+export type DesktopSettings = { keepInBackground: boolean; notifications: boolean; startAtLogin: boolean; localDictation: boolean };
 export type DesktopSettingsPatch = Partial<DesktopSettings>;
 
 export type DesktopSettingsView = { settings: DesktopSettings; logsDir: string };
@@ -16,7 +16,10 @@ export type DesktopControl = {
   openLogs(): boolean | Promise<boolean>;
 };
 
-export const DEFAULT_SETTINGS: Readonly<DesktopSettings> = Object.freeze({ keepInBackground: true, notifications: true, startAtLogin: false });
+/** `localDictation`: the person's consent to the widget's dictation (docs/desktop.md#dictée-locale-dans-le-widget). Off until they turn it on. */
+export const DEFAULT_SETTINGS: Readonly<DesktopSettings> = Object.freeze({
+  keepInBackground: true, notifications: true, startAtLogin: false, localDictation: false,
+});
 const KEYS = Object.keys(DEFAULT_SETTINGS) as (keyof DesktopSettings)[];
 export const SETTINGS_FILE = 'desktop-settings.json';
 const MAX_BYTES = 4096;
@@ -38,11 +41,15 @@ export function parseSettingsPatch(raw: unknown): { ok: true; patch: DesktopSett
   return { ok: true, patch };
 }
 
+/** A file saved before the dictation existed has no consent: it reads as off, and the other settings stay. */
 function parseSettings(raw: unknown): DesktopSettings | null {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const record = raw as Record<string, unknown>;
+  const record: Record<string, unknown> = { localDictation: false, ...(raw as Record<string, unknown>) };
   if (Object.keys(record).length !== KEYS.length || !KEYS.every(key => typeof record[key] === 'boolean')) return null;
-  return { keepInBackground: record.keepInBackground as boolean, notifications: record.notifications as boolean, startAtLogin: record.startAtLogin as boolean };
+  return {
+    keepInBackground: record.keepInBackground as boolean, notifications: record.notifications as boolean, startAtLogin: record.startAtLogin as boolean,
+    localDictation: record.localDictation as boolean,
+  };
 }
 
 /** The saved settings, or the defaults when the file is missing, a link, too large or not exactly the expected shape. */

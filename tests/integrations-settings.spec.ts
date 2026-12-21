@@ -227,6 +227,7 @@ test("la fenêtre Ordinateur cache les réglages de bureau hors de l’applicati
     keepInBackground: true,
     notifications: true,
     startAtLogin: false,
+    localDictation: false,
   };
   const patches: unknown[] = [];
   let opened = 0;

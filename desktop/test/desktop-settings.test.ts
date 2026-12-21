@@ -7,7 +7,7 @@ import { tempDir } from './support';
 
 test('missing, corrupt, oversized, linked or misshapen settings fall back to the defaults', t => {
   const root = tempDir(t);
-  assert.deepEqual(DEFAULT_SETTINGS, { keepInBackground: true, notifications: true, startAtLogin: false });
+  assert.deepEqual(DEFAULT_SETTINGS, { keepInBackground: true, notifications: true, startAtLogin: false, localDictation: false });
   assert.deepEqual(readSettings(root), DEFAULT_SETTINGS);
   for (const content of [
     '{ broken',
@@ -30,13 +30,22 @@ test('missing, corrupt, oversized, linked or misshapen settings fall back to the
 
 test('saved settings round-trip through a private file and leave no temporary file', t => {
   const root = tempDir(t);
-  const saved = { keepInBackground: false, notifications: true, startAtLogin: true };
+  const saved = { keepInBackground: false, notifications: true, startAtLogin: true, localDictation: true };
   writeSettings(root, saved);
   assert.deepEqual(readSettings(root), saved);
   assert.equal(statSync(settingsPath(root)).mode & 0o777, 0o600);
   writeSettings(root, { ...saved, notifications: false });
   assert.deepEqual(readSettings(root), { ...saved, notifications: false });
   assert.deepEqual(readdirSync(root), ['desktop-settings.json']);
+});
+
+test('a file saved before the dictation keeps its settings, with the dictation off until the person turns it on', t => {
+  const root = tempDir(t);
+  writeFileSync(settingsPath(root), JSON.stringify({ keepInBackground: false, notifications: false, startAtLogin: true }));
+  assert.deepEqual(readSettings(root), { keepInBackground: false, notifications: false, startAtLogin: true, localDictation: false });
+  writeFileSync(settingsPath(root), JSON.stringify({ keepInBackground: false, notifications: false, startAtLogin: true, localDictation: 'oui' }));
+  assert.deepEqual(readSettings(root), DEFAULT_SETTINGS, 'a consent that is not a boolean is no consent');
+  assert.deepEqual(parseSettingsPatch({ localDictation: true }), { ok: true, patch: { localDictation: true } });
 });
 
 test('a patch keeps known boolean settings, drops undefined values and refuses anything else', () => {
