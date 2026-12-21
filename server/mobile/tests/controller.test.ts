@@ -2094,7 +2094,8 @@ test("an approval is still queued if its pre-send write fails before any POST", 
   failOnce(f.storage, "write", cacheKey);
   await phone.refresh();
   assert.deepEqual(sent, []);
-  assert.equal((await reload(f.storage)).queue[0]?.state, "queued");
+  assert.equal(JSON.parse(f.data.get(cacheKey)!).queue[0].state, "queued");
+  assert.equal((await reload(f.storage)).queue[0]?.state, "unknown");
   assert.equal(phone.local.queue[0]?.state, "queued");
   await phone.refresh();
   await phone.refresh();
