@@ -75,7 +75,8 @@ const LocalSchema = z.object({
   lastSeen: z.number().nullable(),
 });
 type Local = z.infer<typeof LocalSchema>;
-const CachedIdentity = MobileSnapshotSchema.pick({ spaceId: true, purged: true });
+/** Drafts and checked queue of this pairing, kept out of view until a view of its space gives the purges. */
+type Held = Pick<Local, "drafts" | "queue">;
 const SecretSchema = z.object({
   session: z.union([DeviceSessionSchema, BrowserSessionSchema]),
   claim: PairClaimSchema.nullable(),
@@ -299,37 +300,51 @@ function readJson(raw: string): unknown {
     return undefined;
   }
 }
-function readDrafts(value: unknown): Record<string, Draft> | null {
-  if (!isRecord(value)) return null;
+/** A valid drafts record lists the drafts; a damaged entry falls back to its copy in the main cache. */
+function restoreDrafts(main: unknown, typed: Record<string, unknown> | undefined) {
+  const old = isRecord(main) ? main : {};
+  const ids = Object.keys(typed ?? old);
   return Object.fromEntries(
-    Object.entries(value).flatMap(([id, draft]) => {
-      const parsed = DraftSchema.safeParse(draft);
-      return parsed.success ? [[id, parsed.data]] : [];
+    ids.flatMap((id) => {
+      const draft = DraftSchema.safeParse(typed?.[id]).data ?? DraftSchema.safeParse(old[id]).data;
+      return draft ? [[id, draft]] : [];
     }),
   );
 }
-function restoreLocal(spaceId: string, cached: string | null, typed: string | null) {
-  const local = blank();
-  let purged: readonly string[] = [];
-  if (cached) {
-    const main = readJson(cached);
-    const snapshot = isRecord(main) ? main.snapshot : undefined;
-    if (isRecord(snapshot) && typeof snapshot.spaceId === "string" && snapshot.spaceId !== spaceId) return null;
-    const identity = snapshot === null ? { purged: { botIds: [] } } : CachedIdentity.safeParse(snapshot).data;
-    if (!isRecord(main) || !identity) return { local, dropDrafts: false };
-    const queue = LocalSchema.shape.queue.safeParse(main.queue);
-    if (!queue.success) return null;
-    local.queue = queue.data.map((p) => ({ ...p, state: p.state === "refused" ? "refused" : "unknown" }));
-    local.snapshot = LocalSchema.shape.snapshot.catch(null).parse(snapshot);
-    local.selected = LocalSchema.shape.selected.catch("").parse(main.selected);
-    local.lastSeen = LocalSchema.shape.lastSeen.catch(null).parse(main.lastSeen);
-    local.drafts = readDrafts(main.drafts) ?? {};
-    purged = identity.purged.botIds;
-  }
-  const drafts = typed ? readDrafts(readJson(typed)) : {};
-  Object.assign(local.drafts, drafts);
-  for (const id of purged) delete local.drafts[id];
-  return { local, dropDrafts: drafts === null };
+type Restored =
+  | { kind: "reset" }
+  | { kind: "ready"; local: Local; dropDrafts: boolean; purgedOnDisk: string[] }
+  | { kind: "held"; held: Held; dropDrafts: boolean };
+function restoreLocal(spaceId: string, cached: string | null, typed: string | null): Restored {
+  const main = cached === null ? blank() : readJson(cached);
+  const record = typed === null ? undefined : readJson(typed);
+  const typedDrafts = isRecord(record) ? record : undefined;
+  const dropDrafts = typed !== null && !typedDrafts;
+  const unverified = (): Restored => ({
+    kind: "held",
+    held: { drafts: restoreDrafts(undefined, typedDrafts), queue: [] },
+    dropDrafts,
+  });
+  if (!isRecord(main)) return unverified();
+  const { snapshot } = main;
+  const view = isRecord(snapshot) ? snapshot : undefined;
+  const space = snapshot === null ? spaceId : view?.spaceId;
+  if (typeof space === "string" && space !== spaceId) return { kind: "reset" };
+  const queue = LocalSchema.shape.queue.safeParse(main.queue);
+  if (!queue.success) return { kind: "reset" };
+  if (space !== spaceId) return unverified();
+  const local: Local = {
+    drafts: restoreDrafts(main.drafts, typedDrafts),
+    selected: LocalSchema.shape.selected.catch("").parse(main.selected),
+    queue: queue.data.map((p) => ({ ...p, state: p.state === "refused" ? "refused" : "unknown" })),
+    snapshot: LocalSchema.shape.snapshot.catch(null).parse(snapshot),
+    lastSeen: LocalSchema.shape.lastSeen.catch(null).parse(main.lastSeen),
+  };
+  const purged = view ? MobileSnapshotSchema.shape.purged.safeParse(view.purged).data : { botIds: [] };
+  if (!purged) return { kind: "held", held: { drafts: local.drafts, queue: local.queue }, dropDrafts };
+  for (const id of purged.botIds) delete local.drafts[id];
+  const purgedOnDisk = purged.botIds.filter((id) => typedDrafts && id in typedDrafts);
+  return { kind: "ready", local, dropDrafts, purgedOnDisk };
 }
 type RefreshFlight = {
   secret: Secret;
@@ -341,6 +356,8 @@ export class Controller {
   newMessageIds = new Set<string>();
   connection: Connection = { kind: "unpaired" };
   local = blank();
+  private held: Held | null = null;
+  private unsavedView = false;
   private secret: Secret | null = null;
   private listeners = new Set<() => void>();
   private writer: Promise<unknown> = Promise.resolve();
@@ -397,6 +414,7 @@ export class Controller {
     return next;
   }
   private async save() {
+    if (this.held) throw Error("Reconnectez-vous au PC pour vérifier les données locales.");
     if (this.secret)
       await this.storage.write(
         scope(this.secret.session),
@@ -407,11 +425,11 @@ export class Controller {
     if (!this.secret || !changedBotIds.length) return;
     const key = draftsScope(this.secret.session);
     const raw = await this.storage.read(key);
-    const base = raw ? readDrafts(readJson(raw)) : null;
-    const merged: Record<string, Draft> = base
+    const base = raw === null ? undefined : readJson(raw);
+    const merged: Record<string, unknown> = isRecord(base)
       ? { ...base }
-      : { ...this.local.drafts };
-    let dirty = base === null;
+      : { ...this.held?.drafts, ...this.local.drafts };
+    let dirty = !isRecord(base);
     for (const id of changedBotIds) {
       const next = this.local.drafts[id];
       if (next === undefined) {
@@ -433,6 +451,8 @@ export class Controller {
     this.secret = null;
     this.newMessageIds = new Set();
     this.local = blank();
+    this.held = null;
+    this.unsavedView = false;
     this.connection = { kind: "revoked", message };
     this.emit();
     await this.storage.writeSecret(null);
@@ -485,16 +505,18 @@ export class Controller {
         throw Error("Lecture des données locales impossible. Relancez l’application.");
       }
       const restored = restoreLocal(session.spaceId, cached, typed);
-      if (!restored) {
+      if (restored.kind === "reset") {
         await this.reset(invalid);
         return;
       }
-      this.local = restored.local;
+      this.local = restored.kind === "ready" ? restored.local : blank();
+      this.held = restored.kind === "held" ? restored.held : null;
       this.connection = this.secret.claim || 'kind' in session
         ? { kind: "pairing", confirmCode: "" }
         : { kind: "offline", message: "Connexion au PC…" };
       this.emit();
       if (restored.dropDrafts) await this.storage.remove(draftsScope(session));
+      if (restored.kind === "ready") await this.saveDrafts(restored.purgedOnDisk);
     });
   }
   async pair(
@@ -564,16 +586,30 @@ export class Controller {
     this.emit();
     return this.serial(() => this.save());
   }
+  private async persistView(snapshot: MobileSnapshot) {
+    this.unsavedView = true;
+    await this.save();
+    await this.saveDrafts(snapshot.purged.botIds);
+    this.unsavedView = false;
+  }
   private async apply(snapshot: MobileSnapshot) {
     if (snapshot.spaceId !== this.secret?.session.spaceId)
       throw new RemoteError(409, "space_mismatch", "Base différente");
+    if (this.held) {
+      this.local = {
+        ...this.local,
+        drafts: { ...this.held.drafts, ...this.local.drafts },
+        queue: [...this.held.queue, ...this.local.queue],
+      };
+      this.held = null;
+    }
     const previous = this.local.snapshot;
     if (previous && snapshot.rev <= previous.rev) {
       if (snapshot.rev === previous.rev) {
         const next = refreshEngineSettings(previous, snapshot);
-        if (next !== previous) {
+        if (next !== previous || this.unsavedView) {
           this.local = { ...this.local, snapshot: next };
-          await this.save();
+          await this.persistView(snapshot);
         }
       }
       this.syncPhoto();
@@ -586,13 +622,7 @@ export class Controller {
         : [],
     );
     const drafts = { ...this.local.drafts };
-    const purgedDraftIds: string[] = [];
-    for (const id of snapshot.purged.botIds) {
-      if (id in drafts) {
-        delete drafts[id];
-        purgedDraftIds.push(id);
-      }
-    }
+    for (const id of snapshot.purged.botIds) delete drafts[id];
     this.local = {
       ...this.local,
       snapshot: previous ? share(previous, snapshot) : snapshot,
@@ -606,8 +636,7 @@ export class Controller {
         : (snapshot.bots[0]?.id ?? ""),
     };
     this.syncPhoto();
-    await this.save();
-    if (purgedDraftIds.length) await this.saveDrafts(purgedDraftIds);
+    await this.persistView(snapshot);
   }
   private current(flight: RefreshFlight) {
     return this.secret === flight.secret && !flight.controller.signal.aborted;

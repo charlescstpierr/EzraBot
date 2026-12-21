@@ -362,10 +362,13 @@ Si un épinglage ou le compte du moteur est illisible dans le cache du télépho
 
 Au démarrage, le téléphone lit son cache champ par champ :
 
-- Il lit d’abord l’espace et les purges de la vue. Un autre espace ou une commande altérée dans la file efface l’association, comme avant.
-- Si l’espace ou les purges sont illisibles, le téléphone garde l’association et n’affiche rien du cache. La clé des brouillons reste intacte sur le disque. La prochaine vue valide remplace le cache ; les brouillons reviennent au démarrage suivant.
+- Il lit d’abord l’espace de la vue et la file. Un autre espace ou une commande altérée efface l’association, comme avant, même si d’autres champs sont illisibles.
+- Si l’espace est certain mais que les purges sont illisibles, le téléphone garde l’association. Il retient les brouillons et la file hors de la vue. La première vue valide du même espace applique ses purges, puis les rend. En attendant, le cache principal n’est pas réécrit et aucune nouvelle commande n’entre dans la file.
+- Si l’espace est illisible, ou si le cache principal est vide ou n’est pas du JSON, le téléphone garde l’association. Seuls les brouillons de la clé séparée sont retenus, de la même façon. Les commandes de ce cache ne sont jamais envoyées.
 - Une vue mal formée est ignorée seule. Les brouillons et la file vérifiée du même espace restent.
-- Un brouillon abîmé est ignoré seul, dans l’une ou l’autre clé. Les autres brouillons gardent leur dernière version.
+- Une clé des brouillons valide fait foi : un brouillon qu’elle ne contient plus ne revient pas du cache principal. Un brouillon abîmé dans cette clé reprend sa copie valide du cache principal.
+- Une purge retire aussi le brouillon de la clé sur le disque, même s’il n’était pas affiché. Si cette écriture échoue, le démarrage suivant la termine.
+- Si l’enregistrement d’une vue échoue, la réception suivante l’enregistre, même à la même révision. Une vue inchangée n’écrit rien.
 - Si la lecture du stockage échoue, le démarrage s’arrête avec un message. Le téléphone n’écrit rien et n’envoie rien. Le démarrage suivant retrouve les données.
 
 ## Limites connues

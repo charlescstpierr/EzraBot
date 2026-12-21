@@ -1367,3 +1367,23 @@ test("a damaged entry of the drafts record still recovers its main copy after a 
   await phone.setDraft("mino", { text: "Tapé", mentions: [] });
   assert.deepEqual(draftTexts(await reload(p.f.storage)), { mino: "Tapé", nova: "Nova" });
 });
+
+test("a purge whose drafts write failed is completed on disk at the next start", async () => {
+  const p = await cachedPhone();
+  const purgedView = { ...p.view, rev: 4, purged: { botIds: ["nova"], workIds: [] }, bots: [pinned("claude")] };
+  const write = p.f.storage.write;
+  let fail = true;
+  p.f.storage.write = async (k, v) => {
+    if (fail && k === `${cacheKey}:drafts`) {
+      fail = false;
+      throw Error("EIO");
+    }
+    await write(k, v);
+  };
+  const phone = p.phone(() => purgedView);
+  await phone.boot();
+  await phone.refresh();
+  assert.ok("nova" in JSON.parse(p.f.data.get(`${cacheKey}:drafts`) ?? "null"));
+  await reload(p.f.storage);
+  assert.deepEqual(Object.keys(JSON.parse(p.f.data.get(`${cacheKey}:drafts`) ?? "null")), ["mino"]);
+});
