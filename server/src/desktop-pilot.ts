@@ -54,10 +54,13 @@ export const DesktopGestureSchema = z.discriminatedUnion('kind', [
 ]);
 export type DesktopGesture = z.infer<typeof DesktopGestureSchema>;
 
-/** `summary` is one line for the person: no control, invisible or direction-changing character that could disguise it. */
+/**
+ * One line the person can read, with at least one letter or digit. No control, invisible or direction-changing character could
+ * disguise it: U+3164 is a letter that shows nothing. The same rules hold in desktop/src/pilot-link.ts.
+ */
+const readable = (text: string) => /^[^\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]+$/u.test(text) && /[\p{L}\p{N}]/u.test(text);
 const ConfirmRequestSchema = z.object({
-  gesture: DesktopGestureSchema, effect: z.enum(DESKTOP_EFFECTS),
-  summary: z.string().refine(text => /^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+$/u.test(text) && text.trim() !== '' && [...text].length <= 160),
+  gesture: DesktopGestureSchema, effect: z.enum(DESKTOP_EFFECTS), summary: z.string().refine(text => readable(text) && [...text].length <= 160),
 }).strict();
 export type DesktopConfirmRequest = z.infer<typeof ConfirmRequestSchema>;
 
@@ -110,8 +113,9 @@ export type DesktopPilotGateway = {
    */
   confirm(claim: Claim, request: unknown, signal?: AbortSignal): Promise<DesktopConfirmation>;
   /**
-   * Sends the gesture the person approved, once. The caller may read a new `frame` in between, and sends no other gesture: any
-   * other gesture ends the approval. Not calling it also lets the approval expire.
+   * Sends the gesture the person approved, once. The first call with the right approval, turn and session spends it, even when
+   * the gesture is then refused. The caller may read a new `frame` in between, and sends no other gesture: any other gesture
+   * ends the approval. Not calling it also lets the approval expire.
    */
   approved(claim: Claim, approval: string, signal?: AbortSignal): Promise<DesktopGestureReply>;
   /** The newest image of the screen of the open session. It moves nothing, so it needs no receipt. */
@@ -170,6 +174,7 @@ const REFUSED_TEXT: Record<string, string> = {
   confirming: 'une question attend la réponse de la personne. Aucun geste ne part d’ici là.',
   approval: 'l’accord de la personne ne vaut pas, ou ne vaut plus, pour ce geste.',
   focus: 'une fenêtre d’EzraBot a le clavier. Le texte n’irait pas dans la fenêtre visée.',
+  reserved: 'ces touches confirment un geste ou arrêtent le Bot. Seule la personne les presse.',
 };
 const STOPPED_BY_PERSON = 'la personne a arrêté le Bot.';
 /** Why a question ended without a yes. The other codes are ends of the session (desktop/src/desktop-pilot.ts). */
@@ -255,6 +260,9 @@ function ask<T>(waiting: Map<string, (value: T) => void>, ms: number, timeout: T
   });
 }
 
+/** The app drops the question, or the approval it became: this server uses neither any more. */
+const withdraw = (link: Link, id: string): void => link.options.channel.send({ type: PILOT_MESSAGES.withdraw, id });
+
 /** The turn that asks may still act now. */
 function turnLive({ store }: GatewayOptions, claim: Claim, signal?: AbortSignal): boolean {
   return !signal?.aborted && store.browserTurn(claim) && store.attemptRunning(claim.attemptId) && store.holds(claim.attemptId);
@@ -311,16 +319,16 @@ function questionRefusal(link: Link, claim: Claim, signal?: AbortSignal): string
 async function putQuestion(link: Link, instance: string, request: DesktopConfirmRequest, signal?: AbortSignal): Promise<{ id: string; said: Said }> {
   const { channel } = link.options;
   let id = '';
-  const withdraw = () => channel.send({ type: PILOT_MESSAGES.withdraw, id });
+  const aborted = () => withdraw(link, id);
   link.confirmation = { state: 'asking' };
   const answered = ask<Said>(link.questions, link.options.confirmMs ?? CONFIRM_ANSWER_MS, 'timeout', fresh => {
     id = fresh;
     channel.send({ type: PILOT_MESSAGES.confirm, id, instance, ...request });
   });
-  signal?.addEventListener('abort', withdraw, { once: true });
+  signal?.addEventListener('abort', aborted, { once: true });
   const said = await answered;
-  signal?.removeEventListener('abort', withdraw);
-  if (said === 'timeout') withdraw();
+  signal?.removeEventListener('abort', aborted);
+  if (said === 'timeout') withdraw(link, id);
   link.confirmation = { state: 'free' };
   return { id, said };
 }
@@ -339,21 +347,27 @@ async function askPerson(link: Link, claim: Claim, raw: unknown, signal?: AbortS
   const { id, said } = await putQuestion(link, instance, parsed.data, signal);
   if (said === 'timeout' || said === 'link') return end(notConfirmed(said));
   if (said.outcome === 'refused') return end(notConfirmed(said.reason));
-  if (link.instance !== instance) return end(notConfirmed('no_session'));
-  if (!turnLive(link.options, claim, signal)) return end(notConfirmed('turn_over'));
+  if (link.instance !== instance || !turnLive(link.options, claim, signal)) {
+    withdraw(link, id);
+    return end(notConfirmed(link.instance !== instance ? 'no_session' : 'turn_over'));
+  }
   const { expiresInMs } = said;
   link.confirmation = { state: 'approved', approval: id, gesture, instance, attemptId: claim.attemptId, expiresAt: Date.now() + expiresInMs };
   const text = `La personne a confirmé ce geste. Il part une seule fois, dans les ${Math.floor(expiresInMs / 1000)} secondes.`;
   return end({ ok: true, approval: id, expiresInMs, text });
 }
 
+/** The approval is spent before any check that can refuse: a caller that failed never tries again on the same yes. */
 async function sendApproved(link: Link, claim: Claim, approval: string, signal?: AbortSignal): Promise<DesktopGestureReply> {
   const { confirmation } = link;
-  if (confirmation.state !== 'approved' || confirmation.approval !== approval || confirmation.attemptId !== claim.attemptId) {
-    return NOT_SENT(REFUSED_TEXT.approval!);
-  }
-  if (confirmation.instance !== link.instance || Date.now() >= confirmation.expiresAt) return NOT_SENT(REFUSED_TEXT.approval!);
-  return sendGesture(link, claim, confirmation.gesture, approval, signal);
+  const mine = confirmation.state === 'approved' && confirmation.approval === approval && confirmation.attemptId === claim.attemptId
+    && confirmation.instance === link.instance;
+  if (!mine) return NOT_SENT(REFUSED_TEXT.approval!);
+  link.confirmation = { state: 'free' };
+  const reply = Date.now() < confirmation.expiresAt
+    ? await sendGesture(link, claim, confirmation.gesture, approval, signal) : NOT_SENT(REFUSED_TEXT.approval!);
+  if (reply.state === 'not_sent') withdraw(link, approval);
+  return reply;
 }
 
 async function readFrame(link: Link, signal?: AbortSignal): Promise<DesktopFrame> {

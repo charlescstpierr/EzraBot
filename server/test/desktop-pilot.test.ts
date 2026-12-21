@@ -178,7 +178,8 @@ test('a gesture the pilot refuses under the stop contract tells the Bot why, in 
   const s = setup(t);
   s.open();
   const claim = s.claimFor('Clique');
-  for (const [reason, text] of [['held', 'la personne a repris la main sur le PC.'], ['expired', 'le droit d’agir sur le PC a expiré.']]) {
+  for (const [reason, text] of [['held', 'la personne a repris la main sur le PC.'], ['expired', 'le droit d’agir sur le PC a expiré.'],
+    ['reserved', 'ces touches confirment un geste ou arrêtent le Bot. Seule la personne les presse.']]) {
     const gesture = s.gateway.gesture(claim, { kind: 'move', x: 1, y: 1 });
     await s.flush();
     s.answer('refused', reason!);
@@ -333,7 +334,7 @@ test('the question is asked only with the right, an open session, no gesture in 
   assert.equal(reasonOf(await s.gateway.confirm(claim, ASK)), 'no_session');
   s.open();
   for (const wrong of [{ effect: 'mine' }, { summary: ' ' }, { summary: 'a'.repeat(161) }, { summary: 'deux\nlignes' }, { summary: 'Annuler\u202e reyovnE' },
-    { gesture: { kind: 'shell' } }, { approved: true }]) {
+    { summary: '\u2800\u2800' }, { summary: '\u3164' }, { summary: '…!' }, { summary: 'Envoyer\u3164 à Léa' }, { summary: 'Envoyer\ud800' }, { gesture: { kind: 'shell' } }, { approved: true }]) {
     assert.equal(reasonOf(await s.gateway.confirm(claim, { ...ASK, ...wrong })), 'invalid', JSON.stringify(wrong));
   }
   const aborted = new AbortController();
@@ -414,6 +415,51 @@ test('an approval belongs to its turn and its GNOME session, for a short time, a
   const leaving = s.gateway.approved(claim, approval);
   s.answer('refused', 'focus');
   assert.match((await leaving).text, /a le clavier/, 'the app’s own refusal ends the receipt');
+});
+
+test('the first try with the right approval spends it, whatever refuses the gesture, and the app hears that no one will use it', async t => {
+  const aborted = new AbortController();
+  aborted.abort();
+  for (const [label, refuse] of [
+    ['a cancelled call', (s: Setup, claim: Claim, approval: string) => s.gateway.approved(claim, approval, aborted.signal)],
+    ['a work that waits for the person', async (s: Setup, claim: Claim, approval: string) => {
+      const { lock } = s.store.gestures;
+      s.store.gestures.lock = () => 'unknown';
+      const reply = await s.gateway.approved(claim, approval);
+      s.store.gestures.lock = lock;
+      return reply;
+    }],
+  ] as const) {
+    const s = setup(t);
+    s.open();
+    const claim = s.claimFor('Envoie');
+    const approval = await approve(s, claim);
+    assert.equal((await refuse(s, claim, approval)).state, 'not_sent', label);
+    const again = s.gateway.approved(claim, approval);
+    if (gestures(s).length > 0) s.answer('done', 'sent');
+    assert.match((await again).text, /ne vaut pas, ou ne vaut plus/, `${label}: a second try`);
+    assert.ok(s.sent.some(m => m.type === PILOT_MESSAGES.withdraw && m.id === approval), `${label}: the app drops it too`);
+    assert.deepEqual(gestures(s), [], label);
+  }
+  const s = setup(t);
+  s.open();
+  const claim = s.claimFor('Envoie');
+  const approval = await approve(s, claim);
+  assert.equal((await s.gateway.approved(s.claimFor('Clique', 'mino'), approval)).state, 'not_sent');
+  assert.equal((await s.gateway.approved(claim, randomUUID())).state, 'not_sent');
+  const leaving = s.gateway.approved(claim, approval);
+  s.answer('done', 'sent');
+  assert.equal((await leaving).state, 'unverified', 'another turn, or another id, does not spend it');
+});
+
+test('a yes that comes once the turn is over is withdrawn from the app', async t => {
+  const s = setup(t);
+  s.open();
+  const pending = s.gateway.confirm(s.claimFor('Envoie'), ASK);
+  s.store.holds = () => false;
+  s.say(YES);
+  assert.equal(reasonOf(await pending), 'turn_over');
+  assert.deepEqual(s.sent.at(-1), { type: PILOT_MESSAGES.withdraw, id: s.sent[0]!.id });
 });
 
 test('neither the summary nor the gesture’s place reaches the database files or the logs', async t => {
