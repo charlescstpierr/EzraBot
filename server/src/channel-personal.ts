@@ -34,7 +34,7 @@ export function channelEntry(message: ChannelInboundMessage, ledger: Pick<Channe
   transport: string;
   allowed: () => boolean;
 } {
-  const designation = ledger.designation(message);
+  const designation = message.conversation === 'direct' ? ledger.designation(message) : null;
   const allowed = () => designation === null || ledger.designation(message) === designation;
   const label = message.adapter === 'telegram' ? 'Telegram' : 'Slack';
   let entered: Entered = 'room';

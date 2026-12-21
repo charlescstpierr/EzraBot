@@ -62,7 +62,7 @@ export const DECISION_ROUTES: readonly RegExp[] = [
   // Phones: pairing, their rights and their keys.
   /^\/api\/devices\//,
   // A chat channel: who may write to a Bot, its start, its unblock. Its stop stays open.
-  /^\/api\/channels\/[^/]+\/(?:config|start|release-unknown)$/,
+  /^\/api\/channels\/[^/]+\/(?:config|personal|start|release-unknown)$/,
   /^\/api\/providers\/config(?:\/remove|\/decision|\/decision\/remove)?$/,
   /^\/api\/providers\/oauth\/xai\/(?:start|disconnect)$/,
   // Budgets, tokens and services.
