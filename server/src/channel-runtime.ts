@@ -4,15 +4,17 @@ import {
   ChannelOutboxGuard,
   boundedReason,
   isAllowedChannelSender,
+  receiptKey,
   type ChannelAdapter,
   type ChannelAllowlist,
   type ChannelInboundMessage,
   type ChannelKind,
+  type ChannelReceiptBook,
   type ChannelSendResult,
 } from './channel-adapter.js';
 import { channelReplyKey, type ChannelLedger } from './channel-ledger.js';
 import type { ChannelState, ChannelStatus } from './channel-protocol.js';
-import { createSlackAdapter, type SlackAdapter } from './channel-slack.js';
+import { createSlackAdapter, createSlackIdentity } from './channel-slack.js';
 import { createTelegramAdapter, createTelegramIdentity, runTelegramPollingLoop } from './channel-telegram.js';
 import { inlineVisuals } from './lazy-visuals.js';
 import { LIMITS, type CommandResult, type DispatchOutcome, type StoreView } from './protocol.js';
@@ -121,6 +123,8 @@ type Slot = {
   refused: string | null;
   /** Start and stop of one channel run one after the other, in call order. */
   chain: Promise<unknown>;
+  /** The account the tokens opened, once identified. Kept across a stop, forgotten when the tokens change. */
+  accountId: string | null;
 };
 
 export type ChannelRuntimeOptions = {
@@ -147,7 +151,7 @@ export type ChannelRuntime = {
    * is no live character.
    */
   configure(kind: ChannelKind, change: { allowlist?: ChannelAllowlist; botId?: string | null }): Promise<ChannelStatus | null>;
-  /** The operator action: each send that ended `unknown` on this channel may be tried once more. */
+  /** The operator action: each send that ended `unknown` for the channel's identified account may be tried once more. */
   releaseUnknown(kind: ChannelKind): ChannelStatus;
   /**
    * Replaces the tokens saved from the PC: stops the running adapter, then starts it again with the new tokens when the
@@ -165,8 +169,8 @@ export type ChannelRuntime = {
  */
 export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRuntime {
   const slots: Record<ChannelKind, Slot> = {
-    telegram: { config: options.config.telegram, running: null, lastError: null, failed: false, refused: null, chain: Promise.resolve() },
-    slack: { config: options.config.slack, running: null, lastError: null, failed: false, refused: null, chain: Promise.resolve() },
+    telegram: { config: options.config.telegram, running: null, lastError: null, failed: false, refused: null, chain: Promise.resolve(), accountId: null },
+    slack: { config: options.config.slack, running: null, lastError: null, failed: false, refused: null, chain: Promise.resolve(), accountId: null },
   };
   const { ledger } = options;
   /** The environment seeds the allowlist; once saved from the PC, the saved list wins. Tokens come from the environment or from the PC's vault. */
@@ -177,6 +181,10 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
   };
   const settingsOf = (kind: ChannelKind) => ledger.settings(kind) ?? { enabled: true, botId: null, allowlist: null };
   const pending = new Set<Promise<void>>();
+  /** Receipt keys of the messages handed over whose work has not ended. */
+  const inFlight = new Set<string>();
+  /** The runtime deduplicates on the ledger itself: an adapter's own receipts would hide a message the ledger released or never kept. */
+  const noAdapterReceipts: ChannelReceiptBook = { has: () => false, remember: () => undefined };
   /** Set by `stop()`: from then on no channel starts again. */
   let closing = false;
 
@@ -213,7 +221,7 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
       lastError: slot.lastError,
       enabled: settings.enabled,
       botId: settings.botId,
-      unknownOutboxCount: ledger.unknownCount(kind),
+      unknownOutboxCount: slot.accountId === null ? 0 : ledger.unknownCount(kind, slot.accountId),
     };
   }
 
@@ -227,16 +235,24 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
   function deliver(adapter: ChannelAdapter, guard: ChannelOutboxGuard, allowlist: ChannelAllowlist, signal: AbortSignal) {
     return (message: ChannelInboundMessage) => {
       // The adapter filters already; a second check keeps the runtime fail-closed whatever the adapter does.
-      if (message.adapter !== adapter.kind || !isAllowedChannelSender(allowlist, message) || ledger.seen(message)) return;
+      if (message.adapter !== adapter.kind || !isAllowedChannelSender(allowlist, message)) return;
+      const key = receiptKey(message);
+      if (inFlight.has(key)) return;
+      if (ledger.seen(message)) {
+        if (ledger.staleReceipt(message)) record(adapter.kind, new Error(STALE_RECEIPT), false);
+        return;
+      }
       const target = { chatId: message.chatId, threadKey: message.threadKey, replyToMessageId: message.messageId };
       const reply: ChannelReply = (text) => guard.send(target, text, channelReplyKey(message.updateId), signal);
+      inFlight.add(key);
       // The loop never waits for a reply: a slow turn must not block polling or the Slack acknowledgements.
+      // A reply abandoned by a stop, or a refused message, leaves no receipt: a later redelivery may still answer it.
       const work = Promise.resolve()
         .then(() => options.onMessage(message, reply, signal))
+        .then(() => { if (!signal.aborted) ledger.remember(message); })
         .catch((error: unknown) => record(adapter.kind, error, false))
         .finally(() => {
-          // A reply abandoned by a stop leaves no receipt: a redelivery of the message may still answer it.
-          if (!signal.aborted) ledger.remember(message);
+          inFlight.delete(key);
           pending.delete(work);
         });
       pending.add(work);
@@ -256,27 +272,35 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
       const identify = createTelegramIdentity({ ...connection, onError, ...backoff });
       done = identify(signal).then((accountId) => {
         if (accountId === null) return;
+        slots[kind].accountId = accountId;
         const adapter = createTelegramAdapter({
           ...connection, accountId,
           allowedChatIds: config.allowlist.chatIds, allowedUserIds: config.allowlist.userIds,
           ...(options.pollTimeoutSeconds === undefined ? {} : { pollTimeoutSeconds: options.pollTimeoutSeconds }),
         });
         return runTelegramPollingLoop({
-          adapter, cursor: () => ledger.cursor(kind, accountId),
+          adapter, cursor: () => ledger.cursor(kind, accountId), receipts: noAdapterReceipts,
           onMessage: deliver(adapter, new ChannelOutboxGuard(adapter, outbox), config.allowlist, signal),
           saveCursor: (cursor) => ledger.saveCursor(kind, accountId, cursor), signal, onError, ...backoff,
         });
       });
     } else {
-      const adapter: SlackAdapter = createSlackAdapter({
-        accountId: 'default', appToken: config.appToken, botToken: config.botToken,
-        allowedChannelIds: config.allowlist.chatIds, allowedUserIds: config.allowlist.userIds,
-        allowInsecureLoopbackForTest: insecure, onError,
-        ...(config.botUserId ? { botUserId: config.botUserId } : {}),
+      const connection = {
+        appToken: config.appToken, botToken: config.botToken, allowInsecureLoopbackForTest: insecure,
         ...(config.apiBaseUrl ? { apiBaseUrl: config.apiBaseUrl } : {}),
-        ...(options.backoffMs ? { backoffMs: options.backoffMs } : {}),
+      };
+      const backoff = options.backoffMs ? { backoffMs: options.backoffMs } : {};
+      const identify = createSlackIdentity({ ...connection, onError, ...backoff });
+      done = identify(signal).then((identity) => {
+        if (identity === null) return;
+        slots[kind].accountId = identity.accountId;
+        const adapter = createSlackAdapter({
+          ...connection, ...backoff, onError, accountId: identity.accountId, installation: identity.installation, receipts: noAdapterReceipts,
+          allowedChannelIds: config.allowlist.chatIds, allowedUserIds: config.allowlist.userIds,
+          ...(config.botUserId ? { botUserId: config.botUserId } : {}),
+        });
+        return adapter.connect(deliver(adapter, new ChannelOutboxGuard(adapter, outbox), config.allowlist, signal), signal);
       });
-      done = adapter.connect(deliver(adapter, new ChannelOutboxGuard(adapter, outbox), config.allowlist, signal), signal);
     }
     const running: Running = {
       controller,
@@ -339,13 +363,15 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
       return settingsOf(kind).enabled ? startNow(kind) : statusOf(kind);
     }),
     releaseUnknown(kind) {
-      ledger.releaseUnknown(kind);
+      const { accountId } = slots[kind];
+      if (accountId !== null) ledger.releaseUnknown(kind, accountId);
       return statusOf(kind);
     },
     setCredentials: (credentials) => serial(credentials.kind, async () => {
       const { kind } = credentials;
       await stopNow(kind);
       const slot = slots[kind];
+      slot.accountId = null;
       const base = slot.config ?? options.config.defaults?.[kind] ?? { allowlist: { chatIds: [], userIds: [] } };
       const shared = { allowlist: base.allowlist, ...(base.apiBaseUrl ? { apiBaseUrl: base.apiBaseUrl } : {}) };
       slot.config = credentials.kind === 'telegram'
@@ -359,6 +385,7 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
     removeCredentials: (kind) => serial(kind, async () => {
       await stopNow(kind);
       const slot = slots[kind];
+      slot.accountId = null;
       slot.config = null;
       slot.refused = null;
       slot.failed = false;
@@ -385,7 +412,9 @@ export const channelRequestId = (message: Pick<ChannelInboundMessage, 'adapter' 
 const channelOrigin = (message: ChannelInboundMessage) =>
   JSON.stringify([message.adapter, message.accountId, message.chatId, message.threadKey, message.senderId, message.messageId]);
 
-const LEGACY_TELEGRAM_ACCOUNT = 'default';
+const LEGACY_ACCOUNT = 'default';
+
+const STALE_RECEIPT = 'Message refusé : ce numéro a déjà été reçu il y a plus de 24 h. Aucune réponse ni nouveau tour.';
 
 /**
  * The EzraBot side of a channel: the message enters the active character's first conversation as an ordinary chat
@@ -406,8 +435,8 @@ export function createThreadReplyHandler(options: {
   return async (message, reply, signal) => {
     const requestId = channelRequestId(message);
     const prior = options.store.commandResult(requestId);
-    const unidentified = channelRequestId({ ...message, accountId: LEGACY_TELEGRAM_ACCOUNT });
-    if (message.adapter === 'telegram' && !prior && message.accountId !== LEGACY_TELEGRAM_ACCOUNT && options.store.commandResult(unidentified)) {
+    const unidentified = channelRequestId({ ...message, accountId: LEGACY_ACCOUNT });
+    if (!prior && message.accountId !== LEGACY_ACCOUNT && options.store.commandResult(unidentified)) {
       throw new Error('Rejeu refusé : ce numéro a déjà été reçu avant l’identification du compte. Aucune réponse ni nouveau tour.');
     }
     // A message already admitted keeps its first work, even if the channel now aims at another character.

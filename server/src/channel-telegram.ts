@@ -10,6 +10,7 @@ import {
   channelPost,
   checkAccountId,
   checkIdempotencyKey,
+  identifyWithRetry,
   isAllowedChannelSender,
   nextBackoff,
   redactError,
@@ -22,6 +23,7 @@ import {
   type ChannelInboundMessage,
   type ChannelMessageHandler,
   type ChannelPollResult,
+  type ChannelReceiptBook,
   type ChannelSendResult,
   type ChannelTarget,
 } from './channel-adapter.js';
@@ -92,16 +94,12 @@ function telegramApi(options: TelegramConnection) {
   return { secrets, timeoutMs, post, describe, refused };
 }
 
-/**
- * Asks `getMe` which bot the token opens. A transient failure is retried with backoff; a
- * refusal or an identity it cannot read rejects. Resolves null when `signal` aborts first.
- */
+/** Asks `getMe` which bot the token opens, as `identifyWithRetry` does. */
 export function createTelegramIdentity(options: TelegramConnection & {
   backoffMs?: { initial: number; max: number };
   onError?: (error: ChannelRequestError, retryInMs: number) => void;
 }): (signal: AbortSignal) => Promise<string | null> {
   const api = telegramApi(options);
-  const { initial, max } = options.backoffMs ?? CHANNEL_LIMITS.backoffMs;
 
   async function getMe(signal: AbortSignal): Promise<string> {
     const result = await api.post('getMe', {}, signal);
@@ -112,23 +110,7 @@ export function createTelegramIdentity(options: TelegramConnection & {
     return String(me.data.result.id);
   }
 
-  return async (signal) => {
-    let delay = initial;
-    while (!signal.aborted) {
-      try {
-        return await getMe(signal);
-      } catch (raw) {
-        if (signal.aborted) break;
-        const error = redactError(raw, api.secrets);
-        if (!(error instanceof ChannelRequestError) || !error.retryable) throw error;
-        const wait = error.retryAfterMs ?? delay;
-        options.onError?.(error, wait);
-        await waitOrAbort(wait, signal);
-        delay = nextBackoff(delay, max);
-      }
-    }
-    return null;
-  };
+  return (signal) => identifyWithRetry(getMe, signal, { secrets: api.secrets, backoffMs: options.backoffMs, onError: options.onError });
 }
 
 export function createTelegramAdapter(options: TelegramAdapterOptions): TelegramAdapter {
@@ -246,6 +228,8 @@ export interface PollingLoopOptions {
   cursor: () => string | null;
   onMessage: ChannelMessageHandler;
   saveCursor: (cursor: string) => void | Promise<void>;
+  /** In-memory receipts by default. A consumer that deduplicates on its own durable receipts passes its own. */
+  receipts?: ChannelReceiptBook;
   signal: AbortSignal;
   backoffMs?: { initial: number; max: number };
   onError?: (error: ChannelRequestError, retryInMs: number) => void;
@@ -258,7 +242,7 @@ export interface PollingLoopOptions {
  */
 export async function runTelegramPollingLoop(options: PollingLoopOptions): Promise<void> {
   const { initial, max } = options.backoffMs ?? CHANNEL_LIMITS.backoffMs;
-  const receipts = new ChannelReceipts();
+  const receipts = options.receipts ?? new ChannelReceipts();
   let delay = initial;
   while (!options.signal.aborted) {
     try {

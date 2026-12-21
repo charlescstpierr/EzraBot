@@ -259,6 +259,33 @@ export function nextBackoff(currentMs: number, maxMs: number): number {
   return Math.min(currentMs * 2, maxMs);
 }
 
+/**
+ * Asks who a token opens until an answer comes. A transient failure is retried with backoff; a refusal or an identity it
+ * cannot read rejects. Resolves null when `signal` aborts first.
+ */
+export async function identifyWithRetry<T>(identify: (signal: AbortSignal) => Promise<T>, signal: AbortSignal, options: {
+  secrets: readonly string[];
+  backoffMs?: { initial: number; max: number } | undefined;
+  onError?: ((error: ChannelRequestError, retryInMs: number) => void) | undefined;
+}): Promise<T | null> {
+  const { initial, max } = options.backoffMs ?? CHANNEL_LIMITS.backoffMs;
+  let delay = initial;
+  while (!signal.aborted) {
+    try {
+      return await identify(signal);
+    } catch (raw) {
+      if (signal.aborted) break;
+      const error = redactError(raw, options.secrets);
+      if (!(error instanceof ChannelRequestError) || !error.retryable) throw error;
+      const wait = error.retryAfterMs ?? delay;
+      options.onError?.(error, wait);
+      await waitOrAbort(wait, signal);
+      delay = nextBackoff(delay, max);
+    }
+  }
+  return null;
+}
+
 export function waitOrAbort(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
     if (signal.aborted) return resolve();
@@ -274,6 +301,9 @@ export function waitOrAbort(ms: number, signal: AbortSignal): Promise<void> {
 
 export const receiptKey = (message: Pick<ChannelInboundMessage, 'adapter' | 'accountId' | 'updateId'>) =>
   JSON.stringify([message.adapter, message.accountId, message.updateId]);
+
+/** What an adapter checks before handing a message over, and records once it is handed over. */
+export type ChannelReceiptBook = Pick<ChannelReceipts, 'has' | 'remember'>;
 
 /** In-memory receipts keyed by `(adapter, account, updateId)`, oldest forgotten first. The durable copy belongs to the store. */
 export class ChannelReceipts {

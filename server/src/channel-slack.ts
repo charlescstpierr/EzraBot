@@ -10,6 +10,7 @@ import {
   channelPost,
   checkAccountId,
   checkIdempotencyKey,
+  identifyWithRetry,
   isAllowedChannelSender,
   nextBackoff,
   redactError,
@@ -22,6 +23,7 @@ import {
   type ChannelHttpResult,
   type ChannelInboundMessage,
   type ChannelMessageHandler,
+  type ChannelReceiptBook,
   type ChannelSendResult,
   type ChannelTarget,
 } from './channel-adapter.js';
@@ -39,7 +41,14 @@ export interface SlackAdapterOptions {
   backoffMs?: { initial: number; max: number };
   onError?: (error: ChannelRequestError, retryInMs: number) => void;
   now?: () => Date;
+  /** When given, an event whose `authorizations` name another installation is ignored. */
+  installation?: SlackInstallation;
+  /** In-memory receipts by default. A consumer that deduplicates on its own durable receipts passes its own. */
+  receipts?: ChannelReceiptBook;
 }
+
+/** The installation the bot token belongs to, from `auth.test`. Null fields were not given. */
+export type SlackInstallation = { teamId: string | null; enterpriseId: string | null; enterpriseInstall: boolean; userId: string | null };
 
 export interface SlackAdapter extends ChannelAdapter {
   readonly kind: 'slack';
@@ -52,11 +61,18 @@ const CHANNEL_ID = /^[CDG][A-Z0-9]{2,30}$/;
 const TS = /^\d{1,12}\.\d{1,8}$/;
 const FATAL_ERRORS = new Set(['invalid_auth', 'not_authed', 'account_inactive', 'token_revoked', 'token_expired', 'missing_scope', 'not_allowed_token_type']);
 const AMBIGUOUS_ERRORS = new Set(['internal_error', 'fatal_error', 'request_timeout', 'service_unavailable']);
+const SLACK_ID = /^[A-Z][A-Z0-9]{1,40}$/;
 
 const ApiReply = z.object({ ok: z.boolean(), error: z.string().optional(), url: z.string().optional(), ts: z.string().optional() });
+const SlackId = z.string().regex(SLACK_ID).nullish();
+const AuthTest = z.object({
+  ok: z.literal(true), team_id: SlackId, enterprise_id: SlackId, user_id: SlackId, bot_id: SlackId, is_enterprise_install: z.boolean().optional(),
+});
+const Authorization = z.object({ enterprise_id: z.string().nullish(), team_id: z.string().nullish(), user_id: z.string().nullish() });
 const SocketEnvelope = z.object({ type: z.string(), envelope_id: z.string().max(200).optional(), payload: z.unknown().optional() });
 const SlackMessage = z.object({
   event_id: z.string().max(200).optional(),
+  authorizations: z.array(Authorization).max(20).optional(),
   event: z.object({
     type: z.literal('message'),
     subtype: z.string().optional(),
@@ -105,20 +121,58 @@ function openWebSocket(url: string): { socket: WebSocket; terminate: () => void 
   return { socket, terminate: () => tcp?.destroy() };
 }
 
-export function createSlackAdapter(options: SlackAdapterOptions): SlackAdapter {
-  const accountId = checkAccountId(options.accountId);
+export type SlackConnection = Pick<SlackAdapterOptions, 'appToken' | 'botToken' | 'apiBaseUrl' | 'allowInsecureLoopbackForTest' | 'requestTimeoutMs'>;
+
+function slackApi(options: SlackConnection) {
   if (!APP_TOKEN.test(options.appToken)) throw new ChannelConfigError('Le jeton d’application Slack (xapp-) est mal formé.');
   if (!BOT_TOKEN.test(options.botToken)) throw new ChannelConfigError('Le jeton de bot Slack (xoxb-) est mal formé.');
   const secrets = [options.appToken, options.botToken];
   const insecureLoopback = options.allowInsecureLoopbackForTest ?? false;
   const base = channelBaseUrl(options.apiBaseUrl ?? 'https://slack.com/api', insecureLoopback);
   const timeoutMs = requestTimeoutMs(options.requestTimeoutMs);
+  const post = (method: string, token: string, body: string, contentType: string, signal: AbortSignal) =>
+    channelPost({ url: `${base}/${method}`, headers: { authorization: `Bearer ${token}`, 'content-type': contentType }, body, signal, timeoutMs, secrets });
+  return { secrets, insecureLoopback, post };
+}
+
+/**
+ * Asks `auth.test`, with the bot token, which installation and bot user the token posts as, as `identifyWithRetry`
+ * does. The account is the workspace (or organization) and the bot user (or bot): a new token of the same installation
+ * keeps it.
+ */
+export function createSlackIdentity(options: SlackConnection & {
+  backoffMs?: { initial: number; max: number };
+  onError?: (error: ChannelRequestError, retryInMs: number) => void;
+}): (signal: AbortSignal) => Promise<{ accountId: string; installation: SlackInstallation } | null> {
+  const api = slackApi(options);
+
+  async function authTest(signal: AbortSignal) {
+    const result = await api.post('auth.test', options.botToken, '', 'application/x-www-form-urlencoded', signal);
+    if (result.kind !== 'response') throw new ChannelRequestError(`auth.test : ${result.reason}`, true);
+    const error = ApiReply.safeParse(result.json).data?.error;
+    const reason = (fallback: string) => boundedReason(`auth.test HTTP ${result.status} : ${error ?? fallback}`, api.secrets);
+    if (result.status === 429 || result.status >= 500 || (error !== undefined && (AMBIGUOUS_ERRORS.has(error) || error === 'ratelimited'))) {
+      throw new ChannelRequestError(reason('réponse illisible'), true, result.retryAfterMs);
+    }
+    const me = AuthTest.safeParse(result.json).data;
+    const team = me?.team_id ?? me?.enterprise_id;
+    const bot = me?.user_id ?? me?.bot_id;
+    if (result.status !== 200 || !me || !team || !bot) throw new ChannelRequestError(reason('identité de l’installation illisible'), false);
+    const installation: SlackInstallation = {
+      teamId: me.team_id ?? null, enterpriseId: me.enterprise_id ?? null, enterpriseInstall: me.is_enterprise_install === true, userId: me.user_id ?? null,
+    };
+    return { accountId: `${team}:${bot}`, installation };
+  }
+
+  return (signal) => identifyWithRetry(authTest, signal, { secrets: api.secrets, backoffMs: options.backoffMs, onError: options.onError });
+}
+
+export function createSlackAdapter(options: SlackAdapterOptions): SlackAdapter {
+  const accountId = checkAccountId(options.accountId);
+  const { secrets, insecureLoopback, post } = slackApi(options);
   const { initial, max } = options.backoffMs ?? CHANNEL_LIMITS.backoffMs;
   const allowlist: ChannelAllowlist = { chatIds: [...options.allowedChannelIds], userIds: [...options.allowedUserIds] };
   const now = options.now ?? (() => new Date());
-
-  const post = (method: string, token: string, body: string, contentType: string, signal: AbortSignal) =>
-    channelPost({ url: `${base}/${method}`, headers: { authorization: `Bearer ${token}`, 'content-type': contentType }, body, signal, timeoutMs, secrets });
 
   async function openSocketUrl(signal: AbortSignal): Promise<string> {
     const result = await post('apps.connections.open', options.appToken, '', 'application/x-www-form-urlencoded', signal);
@@ -136,7 +190,8 @@ export function createSlackAdapter(options: SlackAdapterOptions): SlackAdapter {
   function toInbound(payload: unknown, envelopeId: string): ChannelInboundMessage | null {
     const parsed = SlackMessage.safeParse(payload);
     if (!parsed.success) return null;
-    const { event } = parsed.data;
+    const { event, authorizations = [] } = parsed.data;
+    if (!authorizations.every(ownInstallation)) return null;
     if (event.subtype !== undefined || event.bot_id !== undefined || event.user === options.botUserId) return null;
     if (!isAllowedChannelSender(allowlist, { chatId: event.channel, senderId: event.user })) return null;
     return {
@@ -152,6 +207,14 @@ export function createSlackAdapter(options: SlackAdapterOptions): SlackAdapter {
       receivedAt: now().toISOString(),
       untrusted: true,
     };
+  }
+
+  /** Only `authorizations` name the installation: the top-level `team_id` and `event.team` may name the author's workspace in a shared channel. */
+  function ownInstallation(claim: z.infer<typeof Authorization>): boolean {
+    const own = options.installation;
+    if (!own) return true;
+    const agrees = (claimed: string | null | undefined, known: string | null) => claimed == null || known === null || claimed === known;
+    return agrees(claim.enterprise_id, own.enterpriseId) && (own.enterpriseInstall || agrees(claim.team_id, own.teamId)) && agrees(claim.user_id, own.userId);
   }
 
   /** Resolves once the socket is closed, or `socketCloseTimeoutMs` after asking it to close. Never waits for `onMessage`. */
@@ -207,7 +270,7 @@ export function createSlackAdapter(options: SlackAdapterOptions): SlackAdapter {
    * On abort the queue gets `socketCloseTimeoutMs` to drain. A handler failure stops the queue and rejects `connect`.
    */
   async function connect(onMessage: ChannelMessageHandler, signal: AbortSignal): Promise<void> {
-    const receipts = new ChannelReceipts();
+    const receipts = options.receipts ?? new ChannelReceipts();
     const failed = new AbortController();
     const stop = AbortSignal.any([signal, failed.signal]);
     let handlerError: unknown;
