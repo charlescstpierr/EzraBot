@@ -14,6 +14,7 @@ import { openDevices } from '../src/devices.js';
 import { createDeviceServer } from '../src/device-http.js';
 import { createHttpServer } from '../src/http.js';
 import { loadMascots } from '../src/domain.js';
+import { createApiEngine } from '../src/api-engine.js';
 import { createEngineRouter } from '../src/engine-pool.js';
 import type { Engine } from '../src/engine.js';
 import {
@@ -30,8 +31,7 @@ async function port(): Promise<number> {
   await new Promise<void>(r => probe.close(() => r())); if (!address || typeof address === 'string') throw new Error('Missing port'); return address.port;
 }
 const closeServer = async (server: Server) => { server.closeAllConnections(); await new Promise<void>(r => server.close(() => r())); };
-/** `routed` puts the engine behind a router that knows only `codex`, as a server with one configured engine. */
-async function fixture(memory?: { workspacePrefix: string }, events?: { transport: string }, routed = false) {
+async function fixture(memory?: { workspacePrefix: string }, events?: { transport: string }, deviceEngine?: (engine: Engine) => Engine) {
   const dir = mkdtempSync(join(tmpdir(), 'mino-device-'));
   execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', join(dir, 'key.pem'), '-out', join(dir, 'cert.pem'), '-days', '1', '-subj', '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1,DNS:localhost'], { stdio: 'ignore' });
   const cert = readFileSync(join(dir, 'cert.pem'), 'utf8'); const key = readFileSync(join(dir, 'key.pem'), 'utf8');
@@ -45,7 +45,7 @@ async function fixture(memory?: { workspacePrefix: string }, events?: { transpor
   const devicePort = await port(); const localPort = await port();
   const url = `https://127.0.0.1:${devicePort}`; const localUrl = `http://127.0.0.1:${localPort}`;
   const devices = openDevices({ path: join(dir, 'devices.sqlite'), spaceId: store.view().spaceId, publicUrl: url });
-  const served = routed ? createEngineRouter({ defaultKind: 'codex', engines: { codex: engine }, capacity: 1 }) : engine;
+  const served = deviceEngine?.(engine) ?? engine;
   const server = createDeviceServer({ store, worker, engine: served, devices, publicUrl: url, cert, key, longPollMs: 300 });
   const localServer = createHttpServer({ sessions: pcSession(localPort).sessions, store, worker, engine, devices, port: localPort, root, csrfToken: 'local-test-token' });
   await Promise.all([
@@ -122,6 +122,7 @@ async function fixture(memory?: { workspacePrefix: string }, events?: { transpor
       await closeServer(server);
       await closeServer(localServer);
       await worker.close();
+      await served.close();
       store.close();
       devices.close();
       rmSync(dir, { recursive: true, force: true });
@@ -194,7 +195,7 @@ test('pairing refusals keep their public status and code on the phone and PC rou
 });
 
 test('the phone refuses a bot choice this server cannot run with 422 choice_unavailable', async () => {
-  const f = await fixture(undefined, undefined, true);
+  const f = await fixture(undefined, undefined, engine => createEngineRouter({ defaultKind: 'codex', engines: { codex: engine }, capacity: 1 }));
   try {
     await f.pair();
     const configure = { type: 'bot.configure', botId: 'nova', effort: null, speed: 'standard' };
@@ -203,6 +204,44 @@ test('the phone refuses a bot choice this server cannot run with 422 choice_unav
     const missingEngine = { ...configure, requestId: 'phone-configure-engine', model: null, engine: 'claude' };
     assert.deepEqual(refusal(await f.call('/m/commands', missingEngine, f.auth)), [422, 'choice_unavailable']);
   } finally { await f.close(); }
+});
+
+test('a phone reads the view and the command replies when the default engine is a ready API engine', async () => {
+  const f = await fixture(undefined, undefined, engine => createEngineRouter({
+    defaultKind: 'openai', capacity: 1,
+    engines: { codex: engine, openai: createApiEngine({ provider: 'openai', apiKey: '', baseUrl: 'http://127.0.0.1:9/v1' }) },
+  }));
+  try {
+    await f.pair();
+    const catalog = await f.call('/m/catalog', undefined, f.auth);
+    assert.deepEqual([catalog.status, z.object({ account: z.string() }).parse(catalog.body).account], [200, 'api']);
+    const view = await f.call('/m/view', undefined, f.auth);
+    assert.equal(view.status, 200);
+    const engine = MobileSnapshotSchema.parse(view.body).engine;
+    assert.equal(engine.state === 'ready' && engine.account, 'api');
+    const threads = () => f.store.view().bots.find(bot => bot.id === 'mino')?.threads.length;
+    const before = threads();
+    assert.ok(before !== undefined);
+    const command = { type: 'thread.create', requestId: 'phone-thread-api', botId: 'mino', title: 'Fil de vérification' };
+    const first = await f.call('/m/commands', command, f.auth);
+    assert.equal(first.status, 200);
+    const created = MobileReplySchema.parse(first.body);
+    assert.ok(created.ok);
+    assert.equal(created.replayed, false);
+    const replay = MobileReplySchema.parse((await f.call('/m/commands', command, f.auth)).body);
+    assert.equal(replay.ok && replay.replayed, true);
+    assert.equal(threads(), before + 1);
+    f.devices.revoke(f.credential.deviceId);
+    assert.deepEqual(refusal(await f.call('/m/view', undefined, f.auth)), [401, 'device_unauthorized']);
+    assert.deepEqual(refusal(await f.call('/m/commands', { ...command, requestId: 'phone-thread-api-2' }, f.auth)), [401, 'device_unauthorized']);
+    assert.equal(threads(), before + 1);
+  } finally { await f.close(); }
+});
+
+test('the phone view accepts exactly the accounts of the PC engine status', () => {
+  const ready = { state: 'ready', models: [] };
+  for (const account of ['chatgpt', 'api']) assert.equal(MobileSnapshotSchema.shape.engine.safeParse({ ...ready, account }).success, true, account);
+  for (const account of ['autre', '', 'API', null]) assert.equal(MobileSnapshotSchema.shape.engine.safeParse({ ...ready, account }).success, false, String(account));
 });
 
 test('an unexpected error on a phone route answers 500 internal', async () => {

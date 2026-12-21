@@ -49,11 +49,19 @@ const PendingSchema = z
     }
   });
 export type Pending = z.infer<typeof PendingSchema>;
+const CachedSnapshotSchema = MobileSnapshotSchema.extend({
+  apiEngine: MobileSnapshotSchema.shape.engine
+    .refine((engine) => engine.state === "ready" && engine.account === "api")
+    .optional()
+    .catch(undefined),
+}).transform(({ apiEngine, ...snapshot }) =>
+  apiEngine ? { ...snapshot, engine: apiEngine } : snapshot,
+);
 const LocalSchema = z.object({
   drafts: z.record(z.string(), DraftSchema),
   selected: z.string(),
   queue: z.array(PendingSchema),
-  snapshot: MobileSnapshotSchema.nullable(),
+  snapshot: CachedSnapshotSchema.nullable(),
   lastSeen: z.number().nullable(),
 });
 type Local = z.infer<typeof LocalSchema>;
@@ -239,6 +247,19 @@ function objectJson(
   }
   return `{${fields.join(",")}}`;
 }
+function forStorage(local: Local) {
+  const snapshot = local.snapshot;
+  if (snapshot?.engine.state !== "ready" || snapshot.engine.account !== "api") return local;
+  return {
+    ...local,
+    snapshot: {
+      ...snapshot,
+      apiEngine: snapshot.engine,
+      engine: { state: "unavailable" as const, message: "Mettez à jour l’application pour utiliser ce moteur." },
+    },
+  };
+}
+
 /** The same text as `JSON.stringify(stored)`. */
 function storedJson(stored: Local) {
   return objectJson(stored, (key, item) =>
@@ -320,7 +341,7 @@ export class Controller {
     if (this.secret)
       await this.storage.write(
         scope(this.secret.session),
-        storedJson(this.local),
+        storedJson(forStorage(this.local)),
       );
   }
   private async saveDrafts(changedBotIds: readonly string[]) {
@@ -498,11 +519,18 @@ export class Controller {
   private async apply(snapshot: MobileSnapshot) {
     if (snapshot.spaceId !== this.secret?.session.spaceId)
       throw new RemoteError(409, "space_mismatch", "Base différente");
-    if (this.local.snapshot && snapshot.rev <= this.local.snapshot.rev) {
+    const previous = this.local.snapshot;
+    if (previous && snapshot.rev <= previous.rev) {
+      if (
+        snapshot.rev === previous.rev &&
+        share(previous.engine, snapshot.engine) !== previous.engine
+      ) {
+        this.local = { ...this.local, snapshot: { ...previous, engine: snapshot.engine } };
+        await this.save();
+      }
       this.syncPhoto();
       return;
     }
-    const previous = this.local.snapshot;
     const known = new Set(previous?.messages.map((m) => m.id));
     this.newMessageIds = new Set(
       previous

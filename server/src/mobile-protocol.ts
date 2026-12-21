@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { BROWSER_KEYS, BROWSER_VIEWPORT } from './browser-session-protocol.js';
-import { WorkNextSchema, WorkFactSchema, CommandResultSchema, CommandSchema, DeletionCountsSchema, CHECKIN_DELIVERIES, CHECKIN_OUTCOMES, CHECKIN_STATES, EVENT_REFUSALS, RoutineRepeatSchema, MentionSpanSchema, IMAGE_MEDIA_TYPES, RICH_MEDIA_TYPES, ROUTINE_STATES, SUBSCRIPTION_STATES, TASK_STATUSES, WORK_STATES } from './protocol.js';
+import { WorkNextSchema, WorkFactSchema, CommandResultSchema, CommandSchema, DeletionCountsSchema, CHECKIN_DELIVERIES, CHECKIN_OUTCOMES, CHECKIN_STATES, ENGINE_ACCOUNTS, EVENT_REFUSALS, RoutineRepeatSchema, MentionSpanSchema, IMAGE_MEDIA_TYPES, RICH_MEDIA_TYPES, ROUTINE_STATES, SUBSCRIPTION_STATES, TASK_STATUSES, WORK_STATES } from './protocol.js';
 
 const id = z.string();
 const choice = z.object({ model: id.nullable(), effort: id.nullable(), speed: id });
@@ -68,7 +68,7 @@ export const MobileSnapshotSchema = z.object({
   /** Edited on the PC only. */
   preferences: z.object({ autoVisuals: z.boolean() }).optional(),
   engine: z.discriminatedUnion('state', [z.object({ state: z.literal('starting') }), z.object({ state: z.literal('unavailable'), message: id }),
-    z.object({ state: z.literal('ready'), account: z.literal('chatgpt'), models: z.array(z.object({ id, displayName: id, isDefault: z.boolean(), efforts: z.array(id), defaultEffort: id, speeds: z.array(z.object({ id, name: id, description: id })) })) })]),
+    z.object({ state: z.literal('ready'), account: z.enum(ENGINE_ACCOUNTS), models: z.array(z.object({ id, displayName: id, isDefault: z.boolean(), efforts: z.array(id), defaultEffort: id, speeds: z.array(z.object({ id, name: id, description: id })) })) })]),
 });
 export type MobileSnapshot = z.infer<typeof MobileSnapshotSchema>;
 export type MobileBot = MobileSnapshot['bots'][number];

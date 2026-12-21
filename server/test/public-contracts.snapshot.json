@@ -624,9 +624,10 @@
         "DiagnosticsSnapshot": "export type DiagnosticsSnapshot = z.infer<typeof DiagnosticsSchema>;",
         "DispatchOutcome": "export type DispatchOutcome = { ok: true; replayed: boolean; result: CommandResult; } | { ok: false; code: RefusalCode; message: string; };",
         "DocProposalView": "export type DocProposalView = { id: string; workId: string; botId: string; step: TaskStep; baseVersionN: number | null; revision: number; title: string; body: string; reason: \"base_moved\" | \"goal_changed\"; state: \"open\" | \"adopted\" | \"dismissed\"; versionN: number | null; createdAt: string; };",
+        "EngineAccount": "export type EngineAccount = (typeof ENGINE_ACCOUNTS)[number];",
         "EngineKind": "export type EngineKind = (typeof ENGINE_KINDS)[number];",
         "EngineReply": "export type EngineReply = z.infer<typeof EngineReplySchema>;",
-        "EngineStatus": "export type EngineStatus = { state: \"starting\"; } | { state: \"ready\"; account: \"chatgpt\" | \"api\"; models: CatalogModel[]; } | { state: \"unavailable\"; message: string; };",
+        "EngineStatus": "export type EngineStatus = { state: \"starting\"; } | { state: \"ready\"; account: EngineAccount; models: CatalogModel[]; } | { state: \"unavailable\"; message: string; };",
         "EventReceiptView": "export type EventReceiptView = { webhookId: string; receivedAt: string; revision: number; outcome: \"admitted\" | \"refused\"; reason: EventRefusal | null; workId: string | null; conflicts: number; retired: boolean; };",
         "EventRefusal": "export type EventRefusal = (typeof EVENT_REFUSALS)[number];",
         "EventsView": "export type EventsView = { reception: { state: \"off\"; } | { state: \"configured\"; transport: string; }; receipts: number; ignored: { n: number; lastAt: string | null; }; unavailable: { n: number; lastAt: string | null; }; subscriptions: SubscriptionView[]; };",
@@ -763,6 +764,10 @@
         "DeletionCountsSchema": "[zod DeletionCountsSchema]",
         "DeliverableSchema": "[zod DeliverableSchema]",
         "DiagnosticsSchema": "[zod DiagnosticsSchema]",
+        "ENGINE_ACCOUNTS": [
+          "chatgpt",
+          "api"
+        ],
         "ENGINE_KINDS": [
           "codex",
           "claude",
@@ -21033,7 +21038,10 @@
             {
               "properties": {
                 "account": {
-                  "const": "chatgpt",
+                  "enum": [
+                    "chatgpt",
+                    "api"
+                  ],
                   "type": "string"
                 },
                 "models": {

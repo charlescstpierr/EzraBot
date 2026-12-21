@@ -294,6 +294,21 @@ Seuls ces modèles sont proposés, sauf pour xAI : un modèle annoncé par `GET 
 
 Ces champs ne contiennent ni clé ni adresse de fournisseur.
 
+## Téléphone
+
+La vue du téléphone (`GET /m/view`) et les réponses de `/m/commands` donnent l’état du moteur par défaut. Quand ce moteur est prêt, `account` vaut `chatgpt` pour un CLI local (`codex`, `claude`) ou `api` pour un moteur API. Les deux contrats utilisent `ENGINE_ACCOUNTS` dans `server/src/protocol.ts`. La commande `npm run sync-contract --prefix server/mobile` met à jour la copie de l’application.
+
+Une valeur inconnue empêche le serveur de produire la vue et entraîne une réponse `500 internal`. Si le téléphone reçoit une valeur inconnue, il garde sa dernière vue et passe hors ligne.
+
+Mettez à jour le serveur et l’application du téléphone ensemble. La nouvelle application lit les vues conservées par les anciennes versions.
+
+- Une ancienne application refuse `api` dans la vue du moteur par défaut. Elle reste hors ligne et garde ses commandes en attente, car elle lit la vue avant d’envoyer sa file au serveur.
+- Un ancien serveur répond `500 internal` à la demande de vue quand un moteur API est prêt par défaut. Même à jour, le téléphone reste alors hors ligne.
+
+Pour permettre un retour à une ancienne version, l’application range l’état d’un moteur API prêt dans le champ local `apiEngine` du cache. Une ancienne version ignore ce champ et lit un avis de mise à jour dans `engine`. Elle peut ainsi conserver la conversation, l’association, les brouillons et la file d’envoi. Ce format ne change ni les réponses du serveur ni les commandes.
+
+Au démarrage, l’application à jour relit l’état du moteur dans `apiEngine`. Si ce champ est illisible ou si une ancienne version a réécrit le cache, l’avis reste visible jusqu’à la prochaine vue reçue du PC. Cette vue actualise le moteur même quand la conversation a gardé la même révision. Si la file est vide, le serveur peut attendre jusqu’à 25 secondes par défaut avant de répondre.
+
 ## Limites connues
 
 - Les prix d’OpenAI et de Gemini viennent des grilles publiques connues à cette date. Ceux de `grok-4.7` et de `gemini-3.8-flash` viennent en partie de sources tierces. Vérifiez-les avant de vous fier aux coûts.
@@ -304,3 +319,4 @@ Ces champs ne contiennent ni clé ni adresse de fournisseur.
 - Le moteur `local` est vérifié avec un faux serveur compatible Ollama (liste des modèles, HTTP 400 sur `reasoning_effort`, appel d’outil en un seul morceau, compteur de jetons tardif ou absent). Aucun vrai Ollama ni vLLM ne tournait sur la machine pendant les tests automatiques.
 - Gemini avec outils reçoit le schéma dans ses consignes, sans contrainte de format : une réponse hors format échoue.
 - Aucun écran n’affiche encore le choix du moteur ni les coûts.
+- Le test de régression du téléphone utilise les routes HTTPS locales avec le moteur `openai`. Il ne contacte aucun fournisseur et ne requiert aucun appareil physique.
