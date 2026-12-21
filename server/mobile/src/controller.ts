@@ -89,7 +89,9 @@ export const PendingEraseSchema = z.strictObject({
 type Stored =
   | { kind: "identity"; secret: Secret }
   | { kind: "erase"; owner: PairingScope }
-  | { kind: "invalid" };
+  | { kind: "invalid"; owner: PairingScope | null };
+/** `marked` is true once the erase instruction is on disk: it is then never written again. */
+export type Erasure = { owner: PairingScope | null; marked: boolean };
 export type Storage = {
   readSecret(): Promise<string | null>;
   writeSecret(value: string | null): Promise<void>;
@@ -170,19 +172,23 @@ const CACHE_ERASE_MARKER = "mino:effacement-a-terminer";
 
 export async function erasePairing(
   cache: Pick<Storage, "write" | "remove">,
-  owner: PairingScope | null,
+  erasure: Erasure,
   writeIdentity: (raw: string | null) => Promise<void>,
 ) {
+  const { owner } = erasure;
   if (owner) {
     const old = scope(owner);
-    try {
-      await writeIdentity(JSON.stringify({ erase: { spaceId: owner.spaceId, deviceId: owner.deviceId } }));
-    } catch {
+    if (!erasure.marked) {
       try {
-        await writeIdentity(null);
-      } catch (error) {
-        await cache.write(old, CACHE_ERASE_MARKER).catch(() => {});
-        throw error;
+        await writeIdentity(JSON.stringify({ erase: { spaceId: owner.spaceId, deviceId: owner.deviceId } }));
+        erasure.marked = true;
+      } catch {
+        try {
+          await writeIdentity(null);
+        } catch (error) {
+          await cache.write(old, CACHE_ERASE_MARKER).catch(() => {});
+          throw error;
+        }
       }
     }
     await cache.remove(draftsOf(old));
@@ -390,6 +396,8 @@ function restoreLocal(spaceId: string, cached: string | null, typed: string | nu
   const purgedOnDisk = purged.botIds.filter((id) => typedDrafts && id in typedDrafts);
   return { kind: "ready", local, dropDrafts, purgedOnDisk };
 }
+/** A request held back because a sign-out started before it left: the PC never received it. */
+class HeldBySignOut extends Error {}
 type RefreshFlight = {
   secret: Secret;
   controller: AbortController;
@@ -403,8 +411,8 @@ export class Controller {
   private held: HeldUntilSpaceView | null = null;
   private unsavedView = false;
   private secret: Secret | null = null;
-  private bootFailure: { kind: "secret" } | { kind: "cache"; owner: PairingScope } | null = null;
-  private wipe: { owner: PairingScope | null } | null = null;
+  private bootFailure: { kind: "secret"; transient: boolean } | { kind: "cache"; owner: PairingScope } | null = null;
+  private wipe: (Erasure & { message: string }) | null = null;
   private savedDrafts = new WeakSet<Draft>();
   private listeners = new Set<() => void>();
   private writer: Promise<unknown> = Promise.resolve();
@@ -499,7 +507,7 @@ export class Controller {
     if (this.bootFailure?.kind === "cache") return this.bootFailure.owner;
     return this.wipe?.owner ?? null;
   }
-  private async reset(message: string, old = this.pairingToErase()) {
+  private async reset(message: string, old = this.pairingToErase(), marked = false) {
     this.refreshFlight?.controller.abort();
     this.dropPhoto();
     this.secret = null;
@@ -508,19 +516,24 @@ export class Controller {
     this.held = null;
     this.unsavedView = false;
     this.bootFailure = null;
-    this.wipe = { owner: old };
+    this.wipe = { owner: old, marked, message };
     this.connection = { kind: "revoked", message };
     this.emit();
     await this.finishWipe();
   }
   private async finishWipe() {
-    if (!this.wipe) return;
+    const wipe = this.wipe;
+    if (!wipe) return;
     try {
-      await erasePairing(this.storage, this.wipe.owner, (raw) => this.storage.writeSecret(raw));
+      await erasePairing(this.storage, wipe, (raw) => this.storage.writeSecret(raw));
     } catch {
       throw Error(UNREADABLE);
     }
     this.wipe = null;
+    if (this.connection.kind === "revoked" && this.connection.message !== wipe.message) {
+      this.connection = { kind: "revoked", message: wipe.message };
+      this.emit();
+    }
   }
   private async resetAfterRevocation(message: string) {
     try {
@@ -567,24 +580,25 @@ export class Controller {
     try {
       raw = await this.storage.readSecret();
     } catch (error) {
-      this.bootFailure = { kind: "secret" };
-      throw error instanceof RemoteError ? error : Error(UNREADABLE);
+      const remote = error instanceof RemoteError;
+      this.bootFailure = { kind: "secret", transient: remote && (error.status === 0 || error.status === 429 || error.status >= 500) };
+      throw remote ? error : Error(UNREADABLE);
     }
     if (!raw) return null;
     const value = readJson(raw);
     const erase = PendingEraseSchema.safeParse(value);
     if (erase.success) return { kind: "erase", owner: erase.data.erase };
     const secret = SecretSchema.safeParse(value);
-    if (!secret.success) return { kind: "invalid" };
+    if (!secret.success) return { kind: "invalid", owner: null };
     try {
       safeBase(secret.data.session.url, this.allowDevWeb);
     } catch {
-      return { kind: "invalid" };
+      return { kind: "invalid", owner: secret.data.session };
     }
     return { kind: "identity", secret: secret.data };
   }
   private resetStored(stored: Exclude<Stored, { kind: "identity" }>) {
-    return stored.kind === "erase" ? this.reset(ERASED, stored.owner) : this.reset(INVALID, null);
+    return stored.kind === "erase" ? this.reset(ERASED, stored.owner, true) : this.reset(INVALID, stored.owner);
   }
   private async load() {
     await this.finishWipe();
@@ -690,6 +704,8 @@ export class Controller {
   requestBrowserAccess(claim: () => Promise<BrowserSession>) {
     return this.exclusive("claim", async () => {
       await this.recover();
+      // An erase may have just ended: read the pairing the PC holds now before asking for another one.
+      if (this.connection.kind === "revoked") await this.boot();
       if (this.connection.kind !== "pairing" && this.connection.kind !== "online")
         await this.connectBrowser(await claim());
     });
@@ -809,6 +825,7 @@ export class Controller {
       Promise.resolve()
         .then(() => {
           if (signal.aborted) throw new Error("Requête annulée.");
+          if (this.browserTask?.kind === "logout") throw new HeldBySignOut(SIGNING_OUT);
           return this.transport(flight.secret.session, path, body, signal);
         })
         .then(resolve, reject)
@@ -817,7 +834,17 @@ export class Controller {
   }
   async refresh(signal?: AbortSignal) {
     const flight = await this.serial(async () => {
-      if (this.browserTask?.kind === "logout" || !this.secret || signal?.aborted) return null;
+      if (this.browserTask?.kind === "logout" || signal?.aborted) return null;
+      if (this.bootFailure?.kind === "secret" && this.bootFailure.transient) {
+        try {
+          await this.load();
+        } catch (error) {
+          this.connection = { kind: "offline", message: error instanceof Error ? error.message : UNREACHABLE };
+          this.emit();
+          return null;
+        }
+      }
+      if (!this.secret) return null;
       if (this.refreshFlight && this.current(this.refreshFlight))
         return this.refreshFlight;
       const next: RefreshFlight = {
@@ -887,8 +914,10 @@ export class Controller {
             this.emit();
             return false;
           }
-          secret.claim = null;
-          await this.storage.writeSecret(JSON.stringify(secret));
+          if (secret.claim) {
+            secret.claim = null;
+            await this.storage.writeSecret(JSON.stringify(secret));
+          }
           return true;
         });
         if (!active) return;
@@ -939,7 +968,7 @@ export class Controller {
       }
     } catch (error) {
       await this.serial(async () => {
-        if (this.current(flight)) await this.fail(error);
+        if (!(error instanceof HeldBySignOut) && this.current(flight)) await this.fail(error);
       });
     }
   }
@@ -1020,6 +1049,7 @@ export class Controller {
   }
   private async flush(flight: RefreshFlight) {
     while (this.current(flight)) {
+      let previous: Pending["state"] = "queued";
       const item = await this.serial(async () => {
         if (!this.current(flight) || this.browserTask?.kind === "logout") return null;
         const first = this.local.queue[0];
@@ -1030,6 +1060,7 @@ export class Controller {
             first.command.type === "publication.approve")
         )
           return null;
+        previous = first.state;
         first.state = "unknown";
         await this.save();
         this.emit();
@@ -1037,7 +1068,16 @@ export class Controller {
       });
       if (!item || !this.current(flight)) return;
       const response = MobileReplySchema.parse(
-        await this.request(flight, "/m/commands", item.bytes),
+        await this.request(flight, "/m/commands", item.bytes).catch(async (error: unknown) => {
+          if (error instanceof HeldBySignOut)
+            await this.serial(async () => {
+              if (this.secret !== flight.secret || !this.local.queue.includes(item)) return;
+              item.state = previous;
+              this.emit();
+              await this.save();
+            }).catch(() => {}); // The disk then keeps "unknown", the cautious state.
+          throw error;
+        }),
       );
       const accepted = await this.serial(async () => {
         if (!this.current(flight)) return false;

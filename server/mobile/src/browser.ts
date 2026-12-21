@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { BrowserSessionSchema, BrowserSessionStatusSchema } from './generated/mobile-protocol';
-import { PendingEraseSchema, RemoteError, erasePairing, safeBase, scope, type Storage } from './controller';
+import { PendingEraseSchema, RemoteError, erasePairing, safeBase, scope, type Erasure, type Storage } from './controller';
 
 const key = 'mino-browser-identity-v1';
 const identitySchema = z.strictObject({ session: BrowserSessionSchema, claim: z.null() });
@@ -34,6 +34,14 @@ export function createBrowserAccess(cache: Cache, origin: string, fetcher: typeo
       return value;
     } finally { clearTimeout(timer); }
   }
+  /** An erase this tab started and could not finish while no erase instruction is on disk. */
+  let unfinished: Erasure | null = null;
+  async function erase(owner: Erasure['owner']) {
+    const erasure = unfinished = { owner, marked: false };
+    await erasePairing(cache, erasure, writeIdentity);
+    unfinished = null;
+  }
+  const sameOrigin = (url: string) => { try { return safeBase(url) === base; } catch { return false; } };
   function checked(value: unknown) {
     const status = BrowserSessionStatusSchema.parse(value);
     if (status.state !== 'unpaired' && safeBase(status.session.url) !== base)
@@ -42,18 +50,31 @@ export function createBrowserAccess(cache: Cache, origin: string, fetcher: typeo
   }
   return {
     async readSecret(): Promise<string | null> {
+      if (unfinished) {
+        if (await cache.read(key) === null) await erase(unfinished.owner);
+        unfinished = null;
+      }
       const prior = await saved();
       if (prior && 'erase' in prior) return JSON.stringify(prior);
+      if (prior && !sameOrigin(prior.session.url)) {
+        await erase(prior.session);
+        return null;
+      }
       let value: unknown;
       try { value = await request('/m/browser/session'); }
       catch (error) {
         if (error instanceof RemoteError) throw error;
-        if (prior) return JSON.stringify(prior);
+        // Another tab may have changed the identity meanwhile, for example to start an erase.
+        const now = await saved();
+        if (now || prior) return now && JSON.stringify(now);
         throw new RemoteError(0, 'offline', 'PC injoignable. Vérifie le réseau, puis réessaie.');
       }
       const status = checked(value);
+      // An erase or a pairing saved by another tab after this read started wins over this answer.
+      const now = await saved();
+      if (JSON.stringify(now) !== JSON.stringify(prior)) return now && JSON.stringify(now);
       if (prior && (status.state === 'unpaired' || scope(prior.session) !== scope(status.session)))
-        await erasePairing(cache, prior.session, writeIdentity);
+        await erase(prior.session);
       if (status.state === 'unpaired') return null;
       const raw = JSON.stringify({ session: status.session, claim: null });
       await cache.write(key, raw);
