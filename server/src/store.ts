@@ -256,6 +256,8 @@ export type Store = {
   liveConversation(botId: string, threadId: string): LiveConversation | null;
   /** True for a work sent from the desktop mode. Its origin keeps the mark through every retry. */
   desktopWork(workId: string): boolean;
+  /** The works of one conversation of a Bot that wait or run: the turn a stop of the desktop mode ends. */
+  liveWorks(botId: string, threadId: string): string[];
   /** The exact request of the person that Mino's proposal answers, only for a proposal of Mino in Mino's own thread. */
   missionOrigin(messageId: string): { text: string } | null;
   /** A live bot, as a lead identity for a coordinated mission. */
@@ -3375,6 +3377,10 @@ export function openStore(options: StoreOptions): Store {
       } : null;
     },
     desktopWork,
+    liveWorks(botId, threadId) {
+      return all(`SELECT w.id FROM works w JOIN messages m ON m.id = w.request_message_id JOIN threads t ON t.id = m.chat_thread_id
+        WHERE t.id = ? AND t.bot_id = ? AND w.state IN ('pending','running') ORDER BY w.created_at`, threadId, botId).map(row => str(row, 'id'));
+    },
     botChoice(botId) {
       const bot = get('SELECT model, effort, speed FROM bots WHERE id = ? AND deleted_at IS NULL', botId);
       return bot ? { model: strOrNull(bot, 'model'), effort: strOrNull(bot, 'effort'), speed: str(bot, 'speed') } : null;

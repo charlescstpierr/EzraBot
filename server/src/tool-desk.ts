@@ -5,6 +5,7 @@ import { AUDIT_PAGE, RuleCreateSchema, RuleRevokeSchema, WhatIfSchema, classifyT
 import type { BuiltinRead, BuiltinRun, Prepared } from './builtin-reads.js';
 import type { AgentScope, SessionResult } from './browser-session.js';
 import type { Inspection, SessionPrepared, SessionTool } from './browser-session-tools.js';
+import type { DesktopStops } from './desktop-stop.js';
 import type { GestureBinding, SessionRun } from './gesture-outcome.js';
 import type { GestureLock } from './gesture-receipts.js';
 import { ProviderError, type Provider, type ProviderErrorCategory } from './tool-provider.js';
@@ -136,6 +137,11 @@ export function createActionDesk(options: {
   sessionTools?: readonly SessionTool[];
   /** Hears that a gesture receipt of `sessionId` was written or ended, so the PC view of that session shows it at once. */
   onReceipt?: (sessionId: string) => void;
+  /**
+   * The lease of the Chromium driver, renewed by the desktop app (docs/desktop.md#arrêt-et-reprise-de-la-main).
+   * Absent outside the desktop app: a gesture then depends on the turn and the PC's approval only.
+   */
+  stops?: Pick<DesktopStops, 'bind' | 'depart'>;
   port: number;
   wake(): void;
   log?: (entry: DeskEvent) => void;
@@ -685,6 +691,11 @@ export function createActionDesk(options: {
     text: 'Geste refusé : ce serveur accorde seulement le droit de lire dans le navigateur, pas celui d’agir (browser.act). '
       + 'Rien n’a été lu ni demandé au PC.',
   };
+  const heldByPerson: ToolReply = { success: false, text: 'Geste refusé : la personne a repris la main sur le PC. Rien n’a été lu ni demandé au PC.' };
+  const unconfirmed: ToolReply = {
+    success: false,
+    text: 'Geste refusé : l’application du PC ne confirme pas le droit d’agir. Rien n’a été lu ni demandé au PC. Ne relance pas ce geste toi-même.',
+  };
   const lockedOn = (sessionId: string, lock: GestureLock): ToolReply => ({
     success: false,
     text: lock === 'sent'
@@ -709,7 +720,7 @@ export function createActionDesk(options: {
    */
   async function gesture(
     source: ReadSource, tool: SessionTool, claim: Claim, prepared: Extract<SessionPrepared, { ok: true }>, binding: GestureBinding,
-    readId: string | null, signal: AbortSignal | undefined, refusal: () => ToolReply | null,
+    readId: string | null, signal: AbortSignal | undefined, refusal: () => ToolReply | null, lease: number | null,
   ): Promise<ToolReply> {
     if (readId === null) return { success: false, text: 'Action refusée : la lecture de la cible n’a pas été enregistrée. Rien n’a été fait.' };
     const target = { kind: 'service', id: `${tool.spec.name}_${randomUUID()}`, revision: tool.revision } as const;
@@ -723,6 +734,8 @@ export function createActionDesk(options: {
     const guard = () => {
       if (guarded) return false;
       guarded = true;
+      // The lease first: a stop on the PC, a late answer or a blocked loop refuses here, with nothing else read.
+      if (lease !== null && !options.stops?.depart(lease)) return false;
       if (signal?.aborted || refusal() !== null || !store.attemptRunning(claim.attemptId) || !store.holds(claim.attemptId)) return false;
       const departure = store.gestures.depart({
         surface: 'browser', reservationId: reserved.reservationId, readId, approvalId: binding.approvalId, botId: claim.botId, threadId: claim.chatThreadId,
@@ -772,6 +785,26 @@ export function createActionDesk(options: {
     if (early) return early;
     const stopped = tool.mutating ? gestureStop(sessionOf(call.arguments), claim.workId) : null;
     if (stopped) return stopped;
+    if (!tool.mutating || !options.stops) return sessionStep(source, tool, claim, call, signal, held, refusal, null, untouched);
+    // A gesture binds to the lease before it reads the page: a stop on the PC from now on refuses it, an approval after it too.
+    const lease = await options.stops.bind(signal);
+    try {
+      if (!lease.ok) {
+        untouched?.();
+        return lease.reason === 'held' ? heldByPerson : unconfirmed;
+      }
+      const late = refusal();
+      if (late) return late;
+      return await sessionStep(source, tool, claim, call, signal, held, refusal, lease.generation, untouched);
+    } finally {
+      lease.release();
+    }
+  }
+
+  async function sessionStep(
+    source: ReadSource, tool: SessionTool, claim: Claim, call: ToolCall, signal: AbortSignal | undefined, held: ReadonlySet<string>,
+    refusal: () => ToolReply | null, lease: number | null, untouched?: () => void,
+  ): Promise<ToolReply> {
     const scope: AgentScope = { spaceId: store.spaceId, botId: claim.botId, threadId: claim.chatThreadId, workId: claim.workId, attemptId: claim.attemptId };
     let readId: string | null = null;
     const inspect: Inspection = async read => {
@@ -788,7 +821,7 @@ export function createActionDesk(options: {
       if (prepared.untouched) untouched?.();
       return readBuiltin(source, tool, prepared, signal);
     }
-    if (prepared.gesture) return gesture(source, tool, claim, prepared, prepared.gesture, readId, signal, refusal);
+    if (prepared.gesture) return gesture(source, tool, claim, prepared, prepared.gesture, readId, signal, refusal, lease);
     return readBuiltin(source, tool, { ok: true, run: runSignal => prepared.run(runSignal, () => false) }, signal);
   }
 

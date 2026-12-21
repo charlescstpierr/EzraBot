@@ -30,7 +30,7 @@ import { withMemoryCapabilities } from './memory-ledger.js';
 import { createMemoryDesk } from './memory-desk.js';
 import type { IpcChannel } from './provider-key.js';
 import { takeDesktopBridges } from './desktop-bridge.js';
-import { createDesktopModeRegistry, serveDesktopModeIpc, type DesktopModeChannel } from './desktop-mode.js';
+import { serveDesktopLink } from './desktop-link.js';
 import { createIntegrationsDesk, readIntegrationsSettings } from './integrations-config.js';
 import { createIntegrationsRuntime, type IntegrationsParts } from './integrations-runtime.js';
 import { createProviderDesk, providerSwitch } from './provider-config.js';
@@ -257,20 +257,11 @@ const live = createLiveHub({ rev: store.rev });
 store.onChange(() => live.publishRev(store.rev));
 // A setting changed from the tray: the next revision tells an open page to read the desktop settings again.
 desktopBridge.onSettingsChanged(() => store.touch());
-// The desktop mode lives only beside the desktop app that asks for it on the private channel, and ends with that channel.
-const modeChannel: DesktopModeChannel | undefined = ipcChannel && desktopBridge.available
-  ? { send: message => process.connected && process.send!(message), on: (event, listener) => { process.on(event, listener); } }
-  : undefined;
-const desktopMode = modeChannel ? createDesktopModeRegistry({
-  spaceId: store.spaceId,
-  conversation: (botId, threadId) => store.liveConversation(botId, threadId),
-  onEnd: (generation, reason) => modeChannel.send({ type: 'desktop:mode:ended', generation, reason }),
-}) : undefined;
-if (modeChannel && desktopMode) {
-  serveDesktopModeIpc(modeChannel, desktopMode);
-  store.onChange(() => desktopMode.sweep());
-  process.once('disconnect', () => desktopMode.end('link'));
-}
+// The desktop mode and the person's stops live only beside the desktop app that asks for them, and end with its private channel.
+const { desktopMode, desktopStops } = ipcChannel && desktopBridge.available ? serveDesktopLink(
+  { send: message => process.connected && process.send!(message), on: (event, listener) => { process.on(event, listener); } },
+  { store, log, worker: () => worker, onDisconnect: listener => { process.once('disconnect', listener); } },
+) : { desktopMode: undefined, desktopStops: undefined };
 const providerDesk = createProviderDesk({
   dataDir, keyStore, fromEnv: apiProviders, decisionFromEnv, xaiOAuth: xaiOAuthConfig, log,
   ...providerSwitch({ routers: [engine, docEngine], admission: store.admission }),
@@ -300,6 +291,7 @@ const composioProvider = (apiKey: string) => providerOnFirstCall(async () => {
 });
 const desk = createActionDesk({
   store, port, log, mcp, onReceipt: sessionId => (browserSessions ?? integrationParts?.browserSessions())?.touch(sessionId),
+  ...(desktopStops ? { stops: desktopStops } : {}),
   reads: builtinReads({ webSearch: webSearch ? createWebSearch(webSearch) : null, browser }),
   ...(sessionTools ? { sessionTools: sessionTools.tools } : {}),
   provider: providerKey ? composioProvider(providerKey) : null,
