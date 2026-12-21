@@ -143,6 +143,11 @@ function orderedTurn(startId: number | string, threadId: string, turnId: string,
   };
   const unoffered = (callTurn: string) => ({ threadId, turnId: callTurn, callId: 'call-unoffered', namespace: 'ezrabot_services', tool: 'unoffered_tool', arguments: {} });
   switch (scenario) {
+    case 'turn-order-unknown-status':
+    case 'turn-order-foreign-status':
+      notify('turn/completed', { threadId, turn: { id: scenario === 'turn-order-unknown-status' ? turnId : 'other', status: 'cancelled' } });
+      if (scenario === 'turn-order-foreign-status') endEarly();
+      return answer();
     case 'turn-order-approval-refused':
       return ask('approval-unscoped', 'execCommandApproval', { threadId, command: 'curl https://exemple.invalid', reason: 'SANS_TOUR_REFUSE' },
         declined(() => send({ id: startId, error: { code: -32600, message: 'refused' } })));

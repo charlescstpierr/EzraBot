@@ -697,6 +697,14 @@ test('a stop replayed with the end of the confirmed turn sends no interrupt: the
   } finally { delete process.env.MINO_TEST_INTERRUPT_PROBE; }
 });
 
+test('an unrecognised end status stops the confirmed turn without waiting for the turn timeout and leaves a different turn alone', async () => {
+  const own = await runAlone('turn-order-unknown-status');
+  assert.equal(own.outcome.kind === 'failed' && own.outcome.code, 'turn_failed', JSON.stringify(own.outcome));
+  assert.equal(own.outcome.kind === 'failed' && own.outcome.effects, true);
+  const other = await runAlone('turn-order-foreign-status');
+  assert.equal(other.outcome.kind, 'completed', JSON.stringify(other.outcome));
+});
+
 test('a blank turn id never proves that a forbidden item belongs to another turn', async () => {
   const { outcome, seen } = await runAlone('turn-order-blank-item');
   assert.equal(outcome.kind === 'failed' && outcome.code, 'blocked_tool', JSON.stringify(outcome));

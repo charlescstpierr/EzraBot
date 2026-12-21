@@ -315,6 +315,11 @@ test('events of the confirmed turn are taken in their order and stop at its end:
   for (const text of seen.texts) assert.doesNotMatch(text.text, /APRES_FIN/);
 });
 
+test('an approval is refused immediately but only stops a turn that has not ended yet', async () => {
+  assert.equal((await runOnce('approval-after-end')).kind, 'succeeded');
+  assert.equal(failureCode(await runOnce('approval-after-foreign-end')), 'request_refused');
+});
+
 test('a blocked item stops the replay of early events: no text that follows it is shown', async () => {
   const { outcome, seen } = await observe('blocked-then-text');
   assert.equal(failureCode(outcome), 'tool_blocked');

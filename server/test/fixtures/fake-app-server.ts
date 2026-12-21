@@ -550,6 +550,19 @@ function handle(method: string, params: Record<string, unknown>): unknown {
         usage(String(params.threadId), 'turn-unanswered', 400);
         return NO_ANSWER;
       }
+      if (scenario === 'approval-after-end' || scenario === 'approval-after-foreign-end') {
+        const threadId = String(params.threadId);
+        const turnId = 'turn-current';
+        const rpcId = lastTurnStartId;
+        agentMessage(threadId, turnId, REPLY);
+        complete(threadId, scenario === 'approval-after-end' ? turnId : STALE_TURN, 'completed');
+        void ask('approval', 'item/commandExecution/requestApproval', { threadId, turnId }).then(reply => {
+          if (!isRecord(reply.error) || reply.error.code !== -32000) throw new Error('expected an immediate refusal');
+          if (scenario === 'approval-after-foreign-end') complete(threadId, turnId, 'completed');
+          send({ id: rpcId, result: { turn: { id: turnId } } });
+        });
+        return NO_ANSWER;
+      }
       if (scenario === 'late-turn-answer') {
         const threadId = String(params.threadId);
         const held = lastTurnStartId;
