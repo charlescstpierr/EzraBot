@@ -453,7 +453,7 @@ function Main() {
           <ThreadBrowser online={online} key={snapshot.spaceId + detailBot.id} client={browserClient} bot={detailBot} />
           {snapshot.messages.filter(m => m.threadBotId === detailBot.id && !inRoom(m, rooms)).map(item => <Message key={item.id} enter={false} motion={false} item={item} {...messageContext(snapshot, relatedWorks, item)} photo={controller.profilePhoto} openWork={openWork} />)}
         </Sheet>}
-        {room && roomBot && snapshot && <Sheet title={`Salon · ${room.title}`} close={closePanel}>
+        {room && roomBot && snapshot && <Sheet opaque title={`Salon · ${room.title}`} close={closePanel}>
           <Text style={s.muted}>{`Lecture seule : ce fil reçoit les messages d’un salon Telegram ou Slack et les réponses de ${roomBot.name}. Rien ne part d’ici vers le salon.`}</Text>
           {snapshot.messages.filter(m => m.threadId === room.id).map(item => <Message key={item.id} enter={false} motion={false} room item={item} {...messageContext(snapshot, relatedWorks, item)} photo={controller.profilePhoto} openWork={openWork} />)}
         </Sheet>}
