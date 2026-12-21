@@ -676,12 +676,11 @@ function Pairing({
     }
   };
   const claimBrowser = async () => {
-    if (!browserAccess || busy.current) return;
+    const access = browserAccess;
+    if (!access || busy.current) return;
     busy.current = true;
     try {
-      await controller.recover();
-      if (controller.connection.kind !== 'pairing' && controller.connection.kind !== 'online')
-        await controller.connectBrowser(await browserAccess.claim(deviceName));
+      await controller.requestBrowserAccess(() => access.claim(deviceName));
       report('');
       changed();
     } catch (error) { report(readableError(error)); }

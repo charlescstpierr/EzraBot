@@ -1,13 +1,15 @@
 import { z } from 'zod';
 import { BrowserSessionSchema, BrowserSessionStatusSchema } from './generated/mobile-protocol';
-import { RemoteError, erasePairing, safeBase, scope, type Storage } from './controller';
+import { EraseSchema, RemoteError, erasePairing, safeBase, scope, type Storage } from './controller';
 
 const key = 'mino-browser-identity-v1';
-const savedSchema = z.strictObject({ session: BrowserSessionSchema, claim: z.null() });
+const identitySchema = z.strictObject({ session: BrowserSessionSchema, claim: z.null() });
+const savedSchema = z.union([identitySchema, EraseSchema]);
 type Cache = Pick<Storage, 'read' | 'write' | 'remove'>;
 
 export function createBrowserAccess(cache: Cache, origin: string, fetcher: typeof fetch = fetch) {
   const base = safeBase(origin);
+  const writeIdentity = (raw: string | null) => raw === null ? cache.remove(key) : cache.write(key, raw);
   async function saved() {
     const raw = await cache.read(key);
     if (!raw) return null;
@@ -41,6 +43,7 @@ export function createBrowserAccess(cache: Cache, origin: string, fetcher: typeo
   return {
     async readSecret(): Promise<string | null> {
       const prior = await saved();
+      if (prior && 'erase' in prior) return JSON.stringify(prior);
       let value: unknown;
       try { value = await request('/m/browser/session'); }
       catch (error) {
@@ -50,7 +53,7 @@ export function createBrowserAccess(cache: Cache, origin: string, fetcher: typeo
       }
       const status = checked(value);
       if (prior && (status.state === 'unpaired' || scope(prior.session) !== scope(status.session)))
-        await erasePairing(cache, scope(prior.session), () => cache.remove(key));
+        await erasePairing(cache, prior.session, writeIdentity);
       if (status.state === 'unpaired') return null;
       const raw = JSON.stringify({ session: status.session, claim: null });
       await cache.write(key, raw);
@@ -59,7 +62,7 @@ export function createBrowserAccess(cache: Cache, origin: string, fetcher: typeo
     async writeSecret(raw: string | null) {
       if (raw === null) { await cache.remove(key); return; }
       const value = savedSchema.parse(JSON.parse(raw));
-      if (safeBase(value.session.url) !== base) throw Error('Autre ordinateur.');
+      if ('session' in value && safeBase(value.session.url) !== base) throw Error('Autre ordinateur.');
       await cache.write(key, JSON.stringify(value));
     },
     async claim(deviceName: string) {
