@@ -181,6 +181,22 @@ test('a breath before the first phrase, then 1 s of silence, closes nothing: the
   await h.finish();
 });
 
+test('voice without words, as a quiet reader the engine cannot follow, keeps the microphone open; six seconds of silence after it close it', async t => {
+  const h = harness(t);
+  h.dictation.modeOpened(PLACE);
+  h.dictation.dictate();
+  for (let i = 0; i < 3; i++) {
+    h.fake.feed(sound([{ silence: 3_800 }, { noise: 160, db: -25 }, { silence: 200 }]).blocks);
+    await h.final();
+  }
+  assert.equal(h.dictation.view().listening, true, 'voice came less than six seconds apart for 12 s');
+  h.fake.feed(sound([{ silence: 5_700 }]).blocks);
+  assert.equal(h.dictation.view().listening, true);
+  h.fake.feed(sound([{ silence: 200 }]).blocks);
+  assert.deepEqual([h.dictation.view().listening, h.dictation.view().notice], [false, NOTICES.nothing], 'six seconds after the last voice, no words');
+  await h.settled();
+});
+
 test('the microphone closes by itself after `closeMs` of silence after the last words, even with noise flickering at the threshold', async t => {
   const h = harness(t);
   h.dictation.modeOpened(PLACE);

@@ -23,10 +23,10 @@ export const DICTATION_LIMITS = {
   listenMs: 60_000,
   /** The page's answer to « Envoyer ». */
   sendMs: 20_000,
-  /** No words this long after the microphone opened: it closes. A breath or a click is no word. */
+  /** Silence this long, and no words yet: the microphone closes. A breath is voice, but no word. */
   noSpeechMs: 6_000,
   /**
-   * Silence after the last words that closes the microphone. Someone who dictates stops to think, says « euh », looks for
+   * Silence, once words were heard, that closes the microphone. Someone who dictates stops to think, says « euh », looks for
    * a word: such pauses inside one message often pass one second and seldom three. The cost is not even. A microphone
    * closed too early loses what the person says next, into a closed microphone; one closed late only listens on while
    * « Écoute… » shows, and the draft is final, ready for « Envoyer », without waiting for it. So the top of the range.
@@ -122,11 +122,11 @@ type Session = {
 };
 
 /**
- * One open microphone: its sound, and the stop that closes it. `spokeAt`: the block at the end of the last voice the
- * engine heard words in, null before any.
+ * One open microphone: its sound, and the stop that closes it. `voiceAt`: the block at the end of the last voice sent
+ * to the engine, 0 before any. `spoke`: the engine heard words in it.
  */
 type Listening = {
-  segmenter: Segmenter; accepting: boolean; blocks: number; spokeAt: number | null; cutAt: number | null; reason: string; timers: Timer[];
+  segmenter: Segmenter; accepting: boolean; blocks: number; voiceAt: number; spoke: boolean; cutAt: number | null; reason: string; timers: Timer[];
 };
 
 const EMPTY: Draft = { text: '', requestId: null, sending: null };
@@ -203,7 +203,7 @@ class DictationController implements Dictation {
     s.notice = '';
     s.spoken = { before: s.draft.text.trimEnd(), text: '' };
     this.mic = 'opening';
-    this.listening = { segmenter: createSegmenter(), accepting: true, blocks: 0, spokeAt: null, cutAt: null, reason: '', timers: [] };
+    this.listening = { segmenter: createSegmenter(), accepting: true, blocks: 0, voiceAt: 0, spoke: false, cutAt: null, reason: '', timers: [] };
     this.capture?.open();
     this.deps.onChange();
   }
@@ -408,14 +408,15 @@ class DictationController implements Dictation {
   }
 
   /**
-   * The microphone closes by itself only once nothing is pending: `closeMs` after the last words, or `noSpeechMs` after it
-   * opened when no words came. A breath or a click before the first phrase closes nothing.
+   * The microphone closes by itself only after a silence, with nothing pending: `closeMs` once words were heard,
+   * `noSpeechMs` before. Silence counts from the last voice, or from the opening. A breath before the first phrase is
+   * voice without words: the longer wait still holds. Noise too short to start speech is silence.
    */
   private closeWhenQuiet(open: Listening): void {
     if (!open.accepting || this.speechPending()) return;
-    if (open.spokeAt !== null) {
-      if (open.blocks - open.spokeAt >= blocksOf(DICTATION_LIMITS.closeMs)) this.closeMic('quiet');
-    } else if (open.blocks >= blocksOf(DICTATION_LIMITS.noSpeechMs)) {
+    const silence = open.blocks - open.voiceAt;
+    if (open.spoke && silence >= blocksOf(DICTATION_LIMITS.closeMs)) this.closeMic('quiet');
+    else if (!open.spoke && silence >= blocksOf(DICTATION_LIMITS.noSpeechMs)) {
       this.closeMic('nothing');
       this.say(NOTICES.nothing);
     }
@@ -423,7 +424,9 @@ class DictationController implements Dictation {
 
   private handle(events: SegmenterEvent[], open: Listening): void {
     for (const event of events) {
-      if (event.kind === 'segment') this.transcribe(event.pcm, event.joinsCut, () => { open.spokeAt = Math.max(open.spokeAt ?? 0, event.voiceEnd); });
+      if (event.kind !== 'segment') continue;
+      open.voiceAt = Math.max(open.voiceAt, event.voiceEnd);
+      this.transcribe(event.pcm, event.joinsCut, () => { open.spoke = true; });
     }
     if (events.length) this.deps.onChange();
   }
