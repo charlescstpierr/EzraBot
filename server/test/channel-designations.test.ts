@@ -573,6 +573,10 @@ test('/api/channels/:channel/personal désigne sur le compte vérifié de la car
     assert.deepEqual(ChannelsReplySchema.parse(JSON.parse(text)).channels.map(channel => [channel.kind, channel.personalCount, channel.maskedPersonal]),
       [['telegram', 1, ['user:42••••42']], ['slack', 0, []]]);
 
+    const unusable = await post({ accountRef: first, senderIds: [String(Number.MAX_SAFE_INTEGER + 1)] });
+    assert.equal(unusable.status, 400);
+    assert.deepEqual(space.store.channels.designations('telegram', IDS.telegram.accounts[0]), [IDS.telegram.owner]);
+
     await runtime.setCredentials({ kind: 'telegram', token: `${IDS.telegram.accounts[1]}:AUTRE-secret_token` });
     await identified(first);
     assert.equal(card()?.personalCount, 0, 'another bot account has no designation');
