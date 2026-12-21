@@ -686,3 +686,57 @@ test('après la migration 33, l’action approuvée sur le PC pour une ancienne 
   assert.equal(store.view().works.find(work => work.id === legacy.workId)?.state, 'done');
   assert.deepEqual(store.view().messages.filter(m => m.role === 'assistant' && m.workId === legacy.workId).map(m => m.text), ['Proposition enregistrée sur le PC.']);
 });
+
+for (const moment of ['départ du moteur', 'accès au service', 'contrôle du compte', 'retour de la lecture', 'suite du tour'] as const) {
+  test('retrait de la désignation pendant un tour privé, ' + moment, async (t) => {
+    const model = await startFakeProvider(echoModel(() => model.requests));
+    t.after(model.close);
+    const path = join(mkdtempSync(join(tmpdir(), 'mino-designation-')), 'mino.sqlite');
+    const provider = createFakeProvider();
+    const space = await openSpace(t, path, model, provider);
+    const { store, desk } = space;
+    await personalSide(space);
+    fromChannel(store, BOT, MARK.direct, designated(store));
+    const claim = store.claimNext('chat');
+    assert(claim);
+    const withdraw = () => {
+      store.channels.replaceDesignations('slack', DIRECT.accountId, []);
+      designated(store);
+    };
+    if (moment === 'départ du moteur') {
+      withdraw();
+      assert.equal(store.depart(claim).ok, false);
+      return;
+    }
+    assert.equal(store.depart(claim).ok, true);
+    if (moment === 'suite du tour') {
+      withdraw();
+      assert.equal(store.departContinuation(claim, 2).ok, false);
+      return;
+    }
+    const tools = desk.forClaim(claim);
+    assert(tools);
+    const before = provider.reads;
+    let release = () => {};
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    if (moment === 'accès au service') withdraw();
+    if (moment === 'contrôle du compte') provider.accountGate = pending;
+    if (moment === 'retour de la lecture') provider.outcome = async () => {
+      await pending;
+      return { kind: 'completed', data: { valeur: MARK.tool }, error: null, logId: 'synthetique' };
+    };
+    const reading = tools.call({ callId: 'lecture_directe', tool: GRANTED, arguments: { query: 'boite' } }, new AbortController().signal);
+    try {
+      if (moment === 'contrôle du compte') await until(() => provider.reads > before, 'avant l’envoi');
+      if (moment === 'retour de la lecture') await until(() => provider.sent.length === 2, 'après l’envoi');
+      if (moment !== 'accès au service') withdraw();
+    } finally {
+      release();
+    }
+    const result = await reading;
+    assert.equal(provider.sent.length, moment === 'retour de la lecture' ? 2 : 1);
+    assert.equal(result.success, false);
+    assert.equal(result.text.includes(MARK.tool), false);
+    if (moment === 'accès au service') assert.equal(provider.reads, before);
+  });
+}

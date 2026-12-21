@@ -15,7 +15,7 @@ import { ChannelsReplySchema } from '../src/channel-protocol.js';
 import { createEngineRouter } from '../src/engine-pool.js';
 import { createHttpServer } from '../src/http.js';
 import { MobileSnapshotSchema } from '../src/mobile-protocol.js';
-import type { Command, DispatchOutcome } from '../src/protocol.js';
+import { THREAD_LIMITS, type Command, type DispatchOutcome } from '../src/protocol.js';
 import { openStore, type Store } from '../src/store.js';
 import { createWorker } from '../src/worker.js';
 import { closeServer, fakeSlack, fakeTelegram, listen, reply as answer, until } from './fixtures/channel-fakes.js';
@@ -590,4 +590,32 @@ test('/api/channels/:channel/personal désigne sur le compte vérifié de la car
     await runtime.stop();
     await closeServer(server);
   }
+});
+
+test('un premier envoi refusé pendant le retrait ne signale pas une réponse partiellement envoyée', async (t) => {
+  const model = await startFakeProvider(echoModel(() => model.requests));
+  t.after(model.close);
+  const space = openSpace(t, freshPath(), model);
+  await personalSide(space);
+  designate(space.store, 'telegram', 0, ['owner']);
+  const message = inbound('telegram', 0, 'owner', MARK.owner);
+  const refused = handlerOf(space)(message, async () => {
+    designate(space.store, 'telegram', 0, []);
+    return { ok: false, outcome: 'failed', reason: 'HTTP 400' };
+  }, new AbortController().signal);
+  await assert.rejects(Promise.resolve(refused), /Réponse retenue.*Rien n’a été envoyé/);
+});
+
+test('une limite de fils dans une conversation privée ne renvoie pas vers un salon', async (t) => {
+  const model = await startFakeProvider([]);
+  t.after(model.close);
+  const space = openSpace(t, freshPath(), model);
+  const count = space.store.view().bots.find(bot => bot.id === BOT)!.threads.length;
+  for (let n = count; n < THREAD_LIMITS.activePerBot; n++) {
+    command(space.store, { type: 'thread.create', requestId: randomUUID(), botId: BOT });
+  }
+  const message = inbound('slack', 0, 'peer', MARK.peer);
+  const refused = handlerOf(space)(message, recorder().reply, new AbortController().signal);
+  await assert.rejects(Promise.resolve(refused), error =>
+    error instanceof Error && error.message.includes('fils ouverts') && !error.message.includes('salon'));
 });
