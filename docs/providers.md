@@ -305,6 +305,10 @@ Mettez à jour le serveur et l’application du téléphone ensemble. La nouvell
 - Une ancienne application refuse `api` dans la vue du moteur par défaut. Elle reste hors ligne et garde ses commandes en attente, car elle lit la vue avant d’envoyer sa file au serveur.
 - Un ancien serveur répond `500 internal` à la demande de vue quand un moteur API est prêt par défaut. Même à jour, le téléphone reste alors hors ligne.
 
+Pour permettre un retour à une ancienne version, l’application range l’état d’un moteur API prêt dans le champ local `apiEngine` du cache. Une ancienne version ignore ce champ et lit un avis de mise à jour dans `engine`. Elle peut ainsi conserver la conversation, l’association, les brouillons et la file d’envoi. Ce format ne change ni les réponses du serveur ni les commandes.
+
+Au démarrage, l’application à jour relit l’état du moteur dans `apiEngine`. Si ce champ est illisible ou si une ancienne version a réécrit le cache, l’avis reste visible jusqu’à la prochaine vue reçue du PC. Cette vue actualise le moteur même quand la conversation a gardé la même révision. Si la file est vide, le serveur peut attendre jusqu’à 25 secondes par défaut avant de répondre.
+
 ## Limites connues
 
 - Les prix d’OpenAI et de Gemini viennent des grilles publiques connues à cette date. Ceux de `grok-4.7` et de `gemini-3.8-flash` viennent en partie de sources tierces. Vérifiez-les avant de vous fier aux coûts.
