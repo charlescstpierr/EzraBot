@@ -6,7 +6,7 @@ import { MODE_CHANNELS } from './desktop-mode';
 import { dictationElectron } from './desktop-dictation';
 import { shareMenuItems, shareUnavailable } from './desktop-share';
 import { createModeStops, type ModeStops } from './mode-stops';
-import { widgetMenuItems, type ModeWidget } from './mode-widget';
+import type { ModeWidget } from './mode-widget';
 import { openWidgetWindow } from './widget-window';
 import type { WindowShare } from './window-share';
 
@@ -18,6 +18,17 @@ function symbols(): string {
     : resolve(__dirname, '../../../server/assets/symbols.svg');
   symbolSheet ??= readFileSync(file, 'utf8');
   return symbolSheet;
+}
+
+/**
+ * In the window's menu bar and the tray: without AppIndicator, GNOME shows no tray icon. With no mode open,
+ * « Afficher le widget » opens the mode on the thread shown in the window, as its button would.
+ */
+export function widgetMenuItems(active: boolean, handlers: { show(): void; stop(): void }): MenuItemConstructorOptions[] {
+  return [
+    { label: '&Afficher le widget', accelerator: 'Ctrl+Alt+W', click: () => handlers.show() },
+    { label: 'A&rrêter le mode bureau', enabled: active, click: () => handlers.stop() },
+  ];
 }
 
 export type DesktopWidget = ModeWidget & {

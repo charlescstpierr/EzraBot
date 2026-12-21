@@ -3,7 +3,6 @@
  * What the desktop-mode widget shows, the commands it may send and where it sits. Kept free of Electron so the
  * tests call it directly. The widget mirrors one desktop-mode session: it opens with the session and closes with it.
  */
-import type { MenuItemConstructorOptions } from 'electron';
 import type { Dictation, DictationView } from './dictation';
 import type { StopKind } from './driver-lease';
 import { DICTATION_COMMANDS, dictationAllowed, draftDrawing, isDictationCommand, micDetail, type DraftDrawing } from './widget-dictation';
@@ -480,15 +479,4 @@ export function widgetDrawing(state: WidgetState): WidgetDrawing {
     stoppingLabel: STOP_LABELS.stopping,
     draft: draftDrawing(state.dictation),
   };
-}
-
-/**
- * In the window's menu bar and the tray: without AppIndicator, GNOME shows no tray icon. With no mode open,
- * « Afficher le widget » opens the mode on the thread shown in the window, as its button would.
- */
-export function widgetMenuItems(active: boolean, handlers: { show(): void; stop(): void }): MenuItemConstructorOptions[] {
-  return [
-    { label: '&Afficher le widget', accelerator: 'Ctrl+Alt+W', click: () => handlers.show() },
-    { label: 'A&rrêter le mode bureau', enabled: active, click: () => handlers.stop() },
-  ];
 }
