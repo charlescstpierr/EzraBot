@@ -126,8 +126,10 @@ test('the PC unlocks a desktop gesture with no reliable answer: the receipt and 
   assert.equal((await app.call('/api/desktop/gestures/unlock', { body: { receiptId: 'rcp_inconnu' } })).status, 404);
   assert.equal(app.store.gestures.lock('desktop', 'gnome', claim.workId), 'unknown', 'a refused unlock changes nothing');
 
+  const rev = app.store.rev;
   const unlocked = await app.call('/api/desktop/gestures/unlock', { body });
   assert.equal(unlocked.status, 200);
+  assert.ok(app.store.rev > rev, 'the unlock gives a new revision, so every PC window reads the list again');
   const receipt = unlocked.body.receipt as Record<string, unknown>;
   assert.deepEqual({ ...receipt }, { ...receipts[0], locked: false }, 'the same receipt, with the same times and state, no longer locks');
   assert.deepEqual(unlocked.body.receipts, []);

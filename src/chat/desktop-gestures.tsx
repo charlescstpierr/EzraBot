@@ -185,9 +185,10 @@ export function DesktopGestureLocks({
       )
       .map((work) => [work.id, work]),
   );
+  // A receipt unlocks once: the unlocked one wins over a list read before the unlock.
   const shown = [
-    ...locks,
-    ...freed.filter((receipt) => !locks.some((lock) => lock.id === receipt.id)),
+    ...locks.filter((lock) => !freed.some((receipt) => receipt.id === lock.id)),
+    ...freed,
   ].filter((receipt) => here.has(receipt.workId));
   const box = useKeepBottom(shown.length > 0);
   if (!shown.length) return null;

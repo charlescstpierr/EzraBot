@@ -15,7 +15,7 @@ const LOCK = {
 const TITLE = "Enregistrer le brouillon du rapport";
 
 /** A request of the shown conversation whose desktop gesture had no reliable answer. Fictional data only. */
-async function withLockedGesture(page: Page, options: { gate?: Promise<void>; earlier?: number } = {}) {
+async function withLockedGesture(page: Page, options: { gate?: Promise<void>; earlier?: number; stale?: boolean } = {}) {
   const asked: string[] = [];
   const unlocks: { body: unknown; csrf: string | undefined }[] = [];
   await page.route("**/api/view*", async (route) => {
@@ -44,11 +44,11 @@ async function withLockedGesture(page: Page, options: { gate?: Promise<void>; ea
     asked.push(`${request.method()} ${new URL(request.url()).pathname}`);
     if (request.method() === "GET") {
       await options.gate;
-      return route.fulfill({ json: { ok: true, receipts: locked ? [LOCK] : [] } });
+      return route.fulfill({ json: { ok: true, receipts: locked || options.stale ? [LOCK] : [] } });
     }
     unlocks.push({ body: request.postDataJSON(), csrf: request.headers()["x-mino-csrf"] });
     locked = false;
-    await route.fulfill({ json: { ok: true, receipt: { ...LOCK, locked: false }, receipts: [] } });
+    await route.fulfill({ json: { ok: true, receipt: { ...LOCK, locked: false }, receipts: options.stale ? [LOCK] : [] } });
   });
   return { asked, unlocks };
 }
@@ -129,5 +129,40 @@ test("dans l’application de bureau, une personne qui lit plus haut n’est pas
   await page.waitForTimeout(300);
   expect(await thread.evaluate((node) => node.scrollTop)).toBe(reading);
   await expect(card(page)).not.toBeInViewport();
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+});
+
+test("une liste qui date d’avant le déblocage ne remet pas le bouton", async ({ page }) => {
+  await withLockedGesture(page, { stale: true });
+  await desktopWindow(page);
+  await page.goto("/");
+  await unlockButton(page).click();
+  await expect(card(page)).toContainText("Débloqué.");
+  await expect(card(page)).toHaveCount(1);
+  await expect(unlockButton(page)).toHaveCount(0);
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+});
+
+test("dans l’application de bureau, un défilement en retard quand la carte arrive ne cache pas le geste bloqué", async ({ page }) => {
+  let open = () => {};
+  const gate = new Promise<void>((resolve) => (open = resolve));
+  const { asked } = await withLockedGesture(page, { gate, earlier: 30 });
+  await desktopWindow(page);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await expect(page.locator('[data-message-id="m_bureau"]')).toBeInViewport();
+  await expect.poll(() => asked.length).toBeGreaterThan(0);
+  await page.waitForTimeout(300);
+  // The late scroll event of the first pin, right when the card is in the page and before the chat can pin again.
+  await page.locator(".ez-chat-scroll").evaluate((node) => {
+    new MutationObserver((_, observer) => {
+      if (!node.querySelector(".ez-desktop-receipts")) return;
+      observer.disconnect();
+      node.dispatchEvent(new Event("scroll"));
+    }).observe(node, { childList: true, subtree: true });
+  });
+  open();
+  await expect(card(page)).toBeInViewport();
+  await expect(page.getByRole("button", { name: /Derniers messages/ })).toHaveCount(0);
   await page.unrouteAll({ behavior: "ignoreErrors" });
 });
