@@ -348,3 +348,16 @@ test('the timeline of a stop dates the request, the revocation, each driver and 
   );
   assert.ok(record.settledAt! >= record.drivers.a!.confirmedAt!);
 });
+
+test('a hold of the current generation, by a revocation or by an answer, lets go of a held key at once, not at the watchdog', () => {
+  const byRevocation = gateFor({ neutralizes: true });
+  assert.equal(byRevocation.gate.press(byRevocation.bound, 'key:a'), true);
+  byRevocation.lease.revoke({ generation: byRevocation.bound, epoch: byRevocation.lease.epoch(), granted: false, kind: 'takeover' });
+  assert.deepEqual([byRevocation.gate.held(), [...byRevocation.screen.down]], [[], []], 'no wait for the 100 ms watchdog');
+
+  const byAnswer = gateFor({ neutralizes: true });
+  assert.equal(byAnswer.gate.press(byAnswer.bound, 'key:a'), true);
+  const { nonce: sent } = byAnswer.lease.challenge();
+  assert.equal(byAnswer.lease.answer({ nonce: sent, generation: byAnswer.bound, epoch: byAnswer.lease.epoch(), granted: false }), 'held');
+  assert.deepEqual([byAnswer.gate.held(), [...byAnswer.screen.down]], [[], []], 'no wait for the 100 ms watchdog');
+});
