@@ -1614,3 +1614,79 @@ test("held drafts take the last successful write of either tab, and an edit this
   assert.deepEqual(draftTexts(held.local), { mino: "Saisie en cours", nova: "Nova" });
   assert.equal(JSON.parse(q.f.data.get(draftsKey) ?? "null").mino.text, "Saisie en cours");
 });
+
+test("a late view that releases held drafts keeps out a draft another tab removed, and a damaged entry takes this tab's last written copy", async () => {
+  for (const change of ["removed", "damaged"] as const) {
+    const p = await cachedPhone();
+    p.edit((cache) => { delete cache.snapshot.purged; });
+    const late = deferred<unknown>();
+    const phone = p.phone(() => late.promise);
+    await phone.boot();
+    await phone.setDraft("mino", { text: "Saisie écrite", mentions: [] });
+    const refresh = phone.refresh();
+    if (change === "removed") {
+      const tab = p.phone(() => ({ ...p.view, rev: 5, bots: [bot("nova", "Nova")], purged: { botIds: ["mino"], workIds: [] } }));
+      await tab.boot();
+      await tab.refresh();
+      assert.equal("mino" in JSON.parse(p.f.data.get(draftsKey) ?? "null"), false);
+    } else {
+      const record = JSON.parse(p.f.data.get(draftsKey) ?? "null");
+      record.mino = { text: 5 };
+      p.f.data.set(draftsKey, JSON.stringify(record));
+    }
+    late.resolve({ ...p.view, rev: 4 });
+    await refresh;
+    const expected = change === "removed" ? { nova: "Nova" } : { mino: "Saisie écrite", nova: "Nova" };
+    assert.deepEqual(draftTexts(phone.local), expected, change);
+    assert.deepEqual(draftTexts(JSON.parse(p.f.data.get(cacheKey) ?? "null")), expected, change);
+  }
+});
+
+test("a sign-out whose credential erase fails leaves an erase mark, and the next start only finishes the erase", async () => {
+  const p = await cachedPhone();
+  const phone = p.phone();
+  await phone.boot();
+  failSecretWipeOnce(p.f.storage);
+  await assert.rejects(phone.forget(), /EIO/);
+  assert.equal(phone.connection.kind, "revoked");
+  assert.ok(p.f.getSecret());
+
+  const paths: string[] = [];
+  const restarted = new Controller(p.f.storage, async (_session, path) => {
+    paths.push(path);
+    return p.view;
+  });
+  await restarted.boot();
+  assert.equal(restarted.connection.kind, "revoked");
+  assert.deepEqual(draftTexts(restarted.local), {});
+  assert.deepEqual(restarted.local.queue, []);
+  await restarted.refresh();
+  assert.deepEqual(paths, []);
+  assert.deepEqual([...p.f.data.keys()], []);
+  assert.equal(p.f.getSecret(), null);
+});
+
+test("a revocation whose local erase fails ends the refresh without an error, says the erase was interrupted, and nothing returns", async () => {
+  for (const step of ["secret", "cache", "drafts"] as const) {
+    const p = await cachedPhone();
+    const phone = new Controller(p.f.storage, async () => {
+      throw new RemoteError(401, "revoked", "Révoqué");
+    });
+    await phone.boot();
+    failWipe(p.f.storage, step);
+    await phone.refresh();
+    assert.equal(phone.connection.kind, "revoked", step);
+    assert.match(phone.connection.kind === "revoked" ? phone.connection.message : "", /effacement/i, step);
+    assert.deepEqual(draftTexts(phone.local), {}, step);
+
+    const restarted = p.phone();
+    await restarted.boot();
+    assert.deepEqual(draftTexts(restarted.local), {}, step);
+    await restarted.refresh();
+    assert.deepEqual(p.sent, [], step);
+
+    await phone.recover();
+    assert.deepEqual([...p.f.data.keys()], [], step);
+    assert.equal(p.f.getSecret(), null, step);
+  }
+});

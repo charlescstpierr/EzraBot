@@ -147,3 +147,47 @@ test('after a failed session read at start, a disconnection reads again first, t
   assert.equal(web.controller.connection.kind, 'revoked');
   assert.equal(web.c.values.size, 0);
 });
+
+test('two recoveries started together after a failed start read the session once and keep a draft typed meanwhile', async () => {
+  const web = webPhone({ '/m/browser/session': [unavailable, () => response(), () => response()] });
+  await assert.rejects(web.controller.boot(), /Panne transitoire/);
+  const first = web.controller.recover();
+  const second = web.controller.recover();
+  await first;
+  const typing = web.controller.setDraft('mino', { text: 'Saisie après la reprise', mentions: [] });
+  await second;
+  await typing;
+  assert.deepEqual(web.calls, ['/m/browser/session', '/m/browser/session']);
+  assert.equal(web.controller.local.drafts.mino?.text, 'Saisie après la reprise');
+  assert.equal(JSON.parse(web.c.values.get(draftsScope(session)) ?? 'null')?.mino?.text, 'Saisie après la reprise');
+});
+
+test('a refused cache whose drafts removal was interrupted is refused again after a reload while the cookie stays active', async () => {
+  const command = { type: 'message.say', requestId: 'request-0001', botId: 'mino', text: 'Bonjour', attachments: [] };
+  for (const refusal of ['space', 'queue'] as const) {
+    const c = cache();
+    await c.write('mino-browser-identity-v1', JSON.stringify({ session, claim: null }));
+    await c.write(scope(session), JSON.stringify(refusal === 'space'
+      ? { drafts: {}, selected: 'mino', queue: [], snapshot: { spaceId: 'autre' }, lastSeen: 1 }
+      : { drafts: {}, selected: 'mino', queue: [{ bytes: '{', command, state: 'queued' }], snapshot: { spaceId: 'space' }, lastSeen: 1 }));
+    await c.write(draftsScope(session), JSON.stringify({ mino: { text: 'Brouillon refusé', mentions: [] } }));
+    const remove = c.remove;
+    c.remove = async (key) => {
+      if (key === draftsScope(session)) {
+        c.remove = remove;
+        throw Error('EIO');
+      }
+      return remove(key);
+    };
+    const start = () => {
+      const access = createBrowserAccess(c, session.url, async () => response());
+      return new Controller({ ...c, readSecret: access.readSecret, writeSecret: access.writeSecret }, offlineTransport);
+    };
+    await assert.rejects(start().boot(), /EIO/, refusal);
+    const reloaded = start();
+    await reloaded.boot();
+    assert.equal(reloaded.connection.kind, 'revoked', refusal);
+    assert.deepEqual(reloaded.local.drafts, {}, refusal);
+    assert.equal(c.values.size, 0, refusal);
+  }
+});
