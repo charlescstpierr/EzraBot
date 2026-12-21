@@ -13,7 +13,7 @@ const symbols = readFileSync(resolve(__dirname, '../../../server/assets/symbols.
 const face = { botName: 'Mino', botShape: 'sprout', botColor: '#8de343', threadTitle: 'Escapade à Québec' };
 const state = (patch: Partial<WidgetState> = {}): WidgetState => ({
   ...face, generation: 1, activity: 'thinking', reply: 'Vérifie d’abord l’heure du dernier retour.', share: 'idle', shareAvailable: true, view: 'bar',
-  stopping: false, held: false, dictation: dictation(), ...patch,
+  stopping: false, held: false, dictation: dictation(), pilot: 'idle', ...patch,
 });
 const dictation = (patch: Partial<DictationView> = {}): DictationView => ({
   listening: false, closing: false, busy: false, pending: false, draft: '', editable: true, sending: false, canDictate: true, canMute: false, canSend: false, canClear: false, notice: '',
@@ -111,6 +111,7 @@ async function run(): Promise<void> {
     : scenario === 'long-title' ? { threadTitle: 'Préparer la réunion de lundi avec toute l’équipe' }
     : scenario === 'stopping' ? { activity: 'replying' }
     : scenario === 'held' ? { view: 'panel', held: true, activity: 'idle' }
+    : scenario === 'pilot' ? { view: 'icon', activity: 'idle', pilot: 'acting' }
     : scenario === 'listening' ? { view: 'panel', activity: 'idle', dictation: dictation({ listening: true, busy: true, editable: false, canDictate: false,
       canMute: true, canSend: true, draft: 'Bonjour Mino' }) }
     : scenario === 'draft' ? { view: 'panel', activity: 'idle', dictation: dictation({ draft: 'Bonjour Léa', canSend: true, canClear: true }) } : {};
@@ -135,6 +136,15 @@ async function run(): Promise<void> {
     await until(() => seen.commands.length > 0, 2000);
     const after = await read(contents, `(() => ({ ...${PAGE}, stopping: document.getElementById('widget').dataset.stopping }))()`);
     seen.page = { before, after, sent };
+  } else if (scenario === 'pilot') {
+    // Main does not answer the click here: the button hides on the page's own doing.
+    const icon = await read(contents, PAGE);
+    widget.show(state({ view: 'panel', activity: 'idle', pilot: 'acting' }));
+    await sleep(200);
+    const panel = await read(contents, PAGE);
+    await click(contents, 'stop-pilot');
+    await until(() => seen.commands.length > 0, 2000);
+    seen.page = { icon, panel, after: await read(contents, PAGE) };
   } else if (scenario === 'long-title') {
     seen.page = await read(contents, `(() => {
       const activity = document.getElementById('activity');

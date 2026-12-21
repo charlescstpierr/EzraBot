@@ -112,6 +112,19 @@ test('while the Bot replies, « Interrompre la réponse » shows; a real click o
   assert.ok(!after.buttons.includes('interrupt'), 'no second stop to press while the first is under way');
 });
 
+test('while the Bot acts on the desktop, every view shows « Arrêter le Bot »; a real click sends it and hides it at once', async () => {
+  const seen = await widget('pilot');
+  const { icon, panel, after } = seen.page as { icon: Page; panel: Page; after: Page };
+  assert.deepEqual(icon.buttons, ['face', 'stop-pilot', 'stop'], 'reduced to an icon, both stops stay in view');
+  assert.equal(panel.status, 'Escapade à Québec · Agit…');
+  assert.equal(panel.live, 'Mino : Agit…');
+  assert.ok(panel.details.includes('Agir : Le Bot agit sur le bureau'), panel.details.join(' | '));
+  assert.deepEqual([panel.unnamed, panel.buttons.slice(0, 2)], [[], ['face', 'stop-pilot']]);
+  assert.deepEqual(seen.commands, ['stop-pilot']);
+  assert.ok(!after.buttons.includes('stop-pilot'), 'no second press while main stops the session');
+  assert.ok(after.buttons.includes('stop'), 'the mode’s own stop stays');
+});
+
 test('when the person holds the PC, the panel says so and offers to give it back, not to take it again', async () => {
   const page = (await widget('held')).page as Page;
   assert.equal(page.view, 'panel');

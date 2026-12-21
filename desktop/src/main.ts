@@ -91,7 +91,7 @@ function run(): void {
   const headless = app.commandLine.getSwitchValue('ozone-platform') === 'headless';
   let tools: DesktopTools | null = null;
   const { mode, widget, stops, dictation } = createModeAndWidget({
-    icon: join(__dirname, '../assets/ezrabot.png'), env, headless, log, share: () => tools?.share ?? null, showWindow, onChange: () => menusChanged(),
+    icon: join(__dirname, '../assets/ezrabot.png'), env, headless, log, tools: () => tools, showWindow, onChange: () => menusChanged(),
     page: () => (window && !window.isDestroyed() ? window.webContents : null), consent: () => settings.localDictation, trusted: trustedSender,
   });
   function showWindow(via: string): void {
@@ -459,7 +459,7 @@ function run(): void {
     const icon = join(__dirname, '../assets/ezrabot.png');
     tools = createDesktopTools({
       icon, env, headless, log, link: backend?.pilot ?? null, authority: stops.authority,
-      onChange: () => { widget.shareChanged(); menusChanged(); },
+      onChange: () => { widget.toolsChanged(); menusChanged(); },
     });
     menusChanged();
     window = createMainWindow({

@@ -35,6 +35,8 @@ const WINDOW_ICON = ICON('<rect x="3" y="4.5" width="18" height="15" rx="2.5"/><
 const THREAD_ICON = ICON('<path d="M4 5h16v11H9l-5 4z"/>', 1.75);
 const SHARE_STOP_ICON = ICON('<rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="m9 10 6 6m0-6-6 6"/>', 1.9);
 const INTERRUPT_ICON = ICON('<path d="M9 6v12M15 6v12"/>', 2.25);
+/** The pointer of « Le Bot agit », crossed out. */
+const PILOT_STOP_ICON = ICON('<path d="M4 3l11 6-4.8 1.4L8 15z"/><path d="m14.5 14.5 6 6m0-6-6 6"/>', 1.9);
 const HAND_ICON = ICON('<path d="M8 13V6.5a1.5 1.5 0 0 1 3 0V12m0-6.5v-1a1.5 1.5 0 0 1 3 0V12m0-6a1.5 1.5 0 0 1 3 0v8'
   + 'a6 6 0 0 1-6 6h-.5a6 6 0 0 1-5-2.7L3.8 14a1.5 1.5 0 0 1 2.4-1.8L8 14"/>', 1.75);
 const GIVE_BACK_ICON = ICON('<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>', 1.75);
@@ -81,7 +83,8 @@ button:focus-visible { outline: 3px solid var(--ring); outline-offset: 2px; }
 .face svg { width: 40px; height: 36px; }
 .face::after { content: ""; position: absolute; inset: -3px; border-radius: 50%; border: 2px solid var(--primary); opacity: 0; }
 #widget[data-activity="thinking"] .face::after, #widget[data-activity="replying"] .face::after { opacity: 1; animation: ez-pulse 1.4s ease-in-out infinite; }
-#widget[data-activity="listening"] .face::after { opacity: 1; border-color: var(--danger); animation: ez-pulse 1s ease-in-out infinite; }
+#widget[data-activity="listening"] .face::after, #widget[data-activity="acting"] .face::after {
+  opacity: 1; border-color: var(--danger); animation: ez-pulse 1s ease-in-out infinite; }
 @keyframes ez-pulse { 0%, 100% { opacity: .25; transform: scale(.96); } 50% { opacity: 1; transform: scale(1.04); } }
 @media (prefers-reduced-motion: reduce) {
   #widget[data-activity] .face::after { animation: none; transform: none; }
@@ -98,7 +101,7 @@ button:focus-visible { outline: 3px solid var(--ring); outline-offset: 2px; }
 @media (prefers-reduced-motion: reduce) { #more svg { transition: none; } }
 .stop { background: var(--danger-surface); color: var(--danger); }
 .stop:hover { background: var(--danger-surface); color: var(--danger-text); }
-#share-stop { color: var(--danger); }
+#share-stop, #stop-pilot { color: var(--danger); }
 #mute { background: var(--primary); color: var(--on-primary); }
 #widget[data-view="icon"] .copy, #widget[data-view="icon"] #more, #widget[data-view="icon"] #interrupt, #widget[data-view="icon"] #dictate { display: none; }
 #widget:not([data-view="panel"]) section { display: none; }
@@ -139,6 +142,7 @@ ${STYLE}</style></head><body>
 <div class="toolbar">
 <button id="face" class="face" type="button"><svg viewBox="0 0 100 90" aria-hidden="true" style="--bot-color:${color}">${face}</svg></button>
 <div class="copy"><strong id="name"></strong><span id="status" class="status"><span id="thread"></span><span id="activity"></span></span></div>
+<button id="stop-pilot" class="control" type="button" aria-label="Arrêter le Bot" title="Arrêter le Bot" hidden>${PILOT_STOP_ICON}</button>
 <button id="share-stop" class="control" type="button" aria-label="Arrêter le partage de fenêtre" title="Arrêter le partage de fenêtre"
 hidden>${SHARE_STOP_ICON}</button>
 <button id="interrupt" class="control" type="button" aria-label="Interrompre la réponse" title="Interrompre la réponse" hidden>${INTERRUPT_ICON}</button>
