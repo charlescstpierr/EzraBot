@@ -940,16 +940,16 @@ export function openMissions(options: {
     });
   }
 
-  /**
-   * Only a registry restored from before a departure has a queued attempt whose permit was already used. Every such attempt
-   * is marked before any queued wake is stopped, so that no stop hides one of them as never started.
-   */
+  function stopWasRequested(attemptId: string): boolean {
+    return !!get("SELECT 1 AS x FROM events WHERE attempt_id=? AND kind='stop_requested'", attemptId);
+  }
+
   function interruptAlreadyDepartedAttempts(): number {
     const departed = all("SELECT id FROM attempts WHERE state='queued' AND kind<>'final'").map(row => s(row, 'id'))
       .filter(id => ['unknown', 'settled'].includes(gate.settle(CAPABILITY, { kind: 'mission', id }, 'unknown') ?? ''));
-    for (const id of departed) {
-      run("UPDATE attempts SET state='interrupted', ended_at=?, error_code='unknown_result', error_message=? WHERE id=?", now(), ALREADY_DEPARTED, id);
-    }
+    if (!departed.length) return 0;
+    run(`UPDATE attempts SET state='interrupted', ended_at=?, error_code='unknown_result', error_message=?
+      WHERE id IN (SELECT value FROM json_each(?))`, now(), ALREADY_DEPARTED, JSON.stringify(departed));
     for (const id of departed) stopQueuedLeadWakes(id);
     return departed.length;
   }
@@ -1216,10 +1216,10 @@ export function openMissions(options: {
       const row = get('SELECT p.path FROM attempts a JOIN missions m ON m.id=a.mission_id JOIN projects p ON p.id=m.project_id WHERE a.id=?', attemptId);
       return row ? s(row, 'path') : null;
     },
-    /** Attempts that may have changed the folder and that Mino could not observe after them, such as when it closed. */
     unobserved(): string[] {
+      const stoppedAfterWork = "state='stopped' AND (turn_id IS NOT NULL OR check_result IS NOT NULL)";
       return all(`SELECT id FROM attempts WHERE observed IS NULL
-        AND (state='interrupted' OR (state='stopped' AND (turn_id IS NOT NULL OR check_result IS NOT NULL)))`).map(row => s(row, 'id'));
+        AND (state='interrupted' OR (${stoppedAfterWork}))`).map(row => s(row, 'id'));
     },
     /** A previous server run that stopped mid-attempt leaves an unknown result, never a silent retry. */
     recoverInterrupted(): number {
@@ -1232,12 +1232,10 @@ export function openMissions(options: {
           run("UPDATE attempts SET state='interrupted', ended_at=?, error_code='unknown_result', error_message=? WHERE id=?", now(), message, s(row, 'id'));
           stopQueuedLeadWakes(s(row, 'id'));
         }
-        // An earlier version queued `rev:` wakes over an unknown result. A goal change asked while that attempt ran stopped
-        // it in the same transaction, so its stop request dates the wake before the unknown result; without one, it came after.
         const asked = all("SELECT mission_id FROM attempts WHERE kind='lead' AND state='queued' AND trigger LIKE 'rev:%'");
         for (const row of asked) {
           const unknown = unknownLeadOf(s(row, 'mission_id'));
-          if (unknown && get("SELECT 1 AS x FROM events WHERE attempt_id=? AND kind='stop_requested'", unknown.id)) stopQueuedLeadWakes(unknown.id);
+          if (unknown && stopWasRequested(unknown.id)) stopQueuedLeadWakes(unknown.id);
         }
         return departed + lost.length;
       });

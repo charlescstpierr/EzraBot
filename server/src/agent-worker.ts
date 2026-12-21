@@ -151,8 +151,7 @@ export function createAgentWorker(options: {
     }
   }
 
-  /** An attempt that ends without leaving: its initial observation did not confirm its end, or Mino closed during it. */
-  function notLeft(claim: AttemptClaim, before: Observation): Parameters<Missions['finish']>[1] | null {
+  function failureBeforeDeparture(claim: AttemptClaim, before: Observation): Parameters<Missions['finish']>[1] | null {
     if (before.kind === 'unknown') {
       return { kind: 'failed', code: 'tools_alive', message: `Le constat initial n’a pas confirmé sa fin. ${before.message}`, effects: false };
     }
@@ -168,7 +167,7 @@ export function createAgentWorker(options: {
       guarded(() => missions.setBaseline(claim, before.observed.git && !before.observed.error ? before.observed.status : null));
       if (missions.stopRequested(claim.attemptId)) controller.abort();
       let departed = false;
-      const ran: Parameters<Missions['finish']>[1] = notLeft(claim, before) ?? (claim.kind === 'final' ? finalCheck(controller.signal)
+      const ran: Parameters<Missions['finish']>[1] = failureBeforeDeparture(claim, before) ?? (claim.kind === 'final' ? finalCheck(controller.signal)
         : await engine.run({
           cwd: claim.cwd,
           sandbox: claim.sandbox,

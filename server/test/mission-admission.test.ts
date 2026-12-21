@@ -525,7 +525,6 @@ function completed(missions: Missions, claim: AttemptClaim, finalText: string | 
   assert.equal(missions.finish(claim, { kind: 'completed', finalText, threadId: 'x', turnId: 'y' }), 'verifying');
   assert.equal(missions.verified(claim, { check: null, observed: OBSERVED, end: 'done' }), 'completed');
 }
-/** Copies the missions database with its write-ahead log, as a backup taken while Mino runs between two transactions. */
 function copyMissions(from: string, to: string): void {
   for (const suffix of ['', '-wal']) {
     if (existsSync(from + suffix)) copyFileSync(from + suffix, to + suffix);

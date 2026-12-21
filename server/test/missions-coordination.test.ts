@@ -892,8 +892,7 @@ test('a registry written before this fix: a goal-change wake queued before Minoâ
   b.cleanup();
 });
 
-/** An earlier version wrote `rev:<n>` for every goal-change wake. */
-function asWrittenBefore(b: ReturnType<typeof box>): void {
+function restoreLegacyRevisionTriggers(b: ReturnType<typeof box>): void {
   const db = new DatabaseSync(join(b.dataDir, 'm.sqlite'));
   try { db.exec("UPDATE attempts SET trigger='rev:' || goal_rev WHERE kind='lead' AND trigger NOT LIKE 'rev:%' AND goal_rev>1 AND state='queued'"); } finally { db.close(); }
 }
@@ -905,7 +904,7 @@ for (const which of ['final', 'lead'] as const) {
     const { rootId } = unknownOnRoot(first, which);
     assert.ok(first.say({ type: 'mission.revise', missionId: rootId, goal: GOAL_V2, start: true }).ok);
     first.close();
-    asWrittenBefore(b);
+    restoreLegacyRevisionTriggers(b);
     for (let restart = 0; restart < 2; restart += 1) {
       const again = openMissions({ path: join(b.dataDir, 'm.sqlite'), minoRoot: b.minoRoot, dataDir: b.dataDir, home: b.home, admission: admissionIn(b.dataDir), now: FIXED });
       try {
@@ -932,7 +931,7 @@ test('a registry written before this fix: when a stop was asked during the check
   assert.equal(first.missions.verified(final, { check: null, observed, end: 'unknown' }), 'interrupted');
   assert.ok(first.say({ type: 'mission.revise', missionId: rootId, goal: GOAL_V2, start: true }).ok);
   first.close();
-  asWrittenBefore(b);
+  restoreLegacyRevisionTriggers(b);
   for (let restart = 0; restart < 2; restart += 1) {
     const again = openMissions({ path: join(b.dataDir, 'm.sqlite'), minoRoot: b.minoRoot, dataDir: b.dataDir, home: b.home, admission: admissionIn(b.dataDir), now: FIXED });
     try {

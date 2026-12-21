@@ -75,20 +75,22 @@ export function lines(events: AgentEventView[], attemptId: string, ended: boolea
 }
 
 const ACTIVE: ReadonlySet<AttemptView['state']> = new Set(['queued', 'running', 'verifying', 'stopping']);
-/** The attempt whose result stands, as the PC reads it: a later attempt that never reached Codex does not replace an unknown result. */
-function standing(attempts: AttemptView[]): AttemptView | undefined {
+function mayHaveActed(a: AttemptView): boolean {
+  return a.turnId !== null || a.state === 'completed' || a.state === 'interrupted';
+}
+
+function standingAttempt(attempts: AttemptView[]): AttemptView | undefined {
   const newestFirst = [...attempts].reverse();
   const last = newestFirst[0];
   if (!last || ACTIVE.has(last.state)) return last;
-  const lastPossibleAction = newestFirst.find(a => a.turnId !== null || a.state === 'completed' || a.state === 'interrupted');
+  const lastPossibleAction = newestFirst.find(mayHaveActed);
   return lastPossibleAction?.state === 'interrupted' ? lastPossibleAction : last;
 }
-export const latestWork = (m: MissionDetail) => standing(m.attempts.filter(a => a.kind !== 'review'));
-export const latestReview = (m: MissionDetail) => { const shown = standing(m.attempts); return shown?.kind === 'review' ? shown : undefined; };
-/** What has the unknown result of a stopped coordinated mission: a step, else the lead's turn or Mino's final check. */
+export const latestWork = (m: MissionDetail) => standingAttempt(m.attempts.filter(a => a.kind !== 'review'));
+export const latestReview = (m: MissionDetail) => { const shown = standingAttempt(m.attempts); return shown?.kind === 'review' ? shown : undefined; };
 const unknownPart = (m: Pick<MissionDetail, 'children' | 'attempts'>): 'step' | 'lead' | 'final' => {
   if (m.children.some(c => c.status === 'interrupted')) return 'step';
-  return standing(m.attempts)?.kind === 'final' ? 'final' : 'lead';
+  return standingAttempt(m.attempts)?.kind === 'final' ? 'final' : 'lead';
 };
 
 export function tokens(a: AttemptView): string {
