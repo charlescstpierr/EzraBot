@@ -520,6 +520,37 @@ test('a mouse that never rests after the answer ends the session at the limit, a
   assert.equal(notifies(desktop!.calls()).length, 1);
 });
 
+test('after the answer, a mouse on another screen does not count as at rest: the widget hears it, and the watch waits for the mouse to come back', async t => {
+  if (skip) return t.skip(skip);
+  const { pilot } = await paused();
+  desktop!.act('leave');
+  await sleep(1000);
+  const id = pilot.resume();
+  assert.equal((await pilot.next('pointer')).shared, false);
+  await sleep(1500);
+  assert.equal(pilot.messages.some(m => m.event === 'armed'), false, 'no hand could be seen from there');
+  assert.equal((await pilot.gesture({ kind: 'move', x: 5, y: 5 })).outcome, 'refused');
+  const back = now();
+  desktop!.act('human 100 40');
+  await pilot.next('pointer', m => m.shared);
+  await pilot.next('armed', m => m.id === id);
+  assert.ok(now() - back >= 0.65, 'and to rest there');
+  desktop!.act('human 300 40');
+  assert.equal(await ended(pilot), 'human', 'the watch is on');
+  assert.equal(notifies(desktop!.calls()).length, 1);
+});
+
+test('a mouse that stays on another screen after the answer ends the session at the limit, and nothing leaves', async t => {
+  if (skip) return t.skip(skip);
+  const { pilot } = await paused();
+  desktop!.act('leave');
+  await sleep(150);
+  pilot.resume();
+  assert.equal(await ended(pilot), 'human');
+  assert.equal(pilot.messages.some(m => m.event === 'armed'), false);
+  assert.equal(notifies(desktop!.calls()).length, 1);
+});
+
 test('the helper itself never presses the keys of the person’s shortcuts', async t => {
   if (skip) return t.skip(skip);
   for (const keys of [['alt', 'ctrl', 'o'], ['ctrl', 'alt', 'B', 'x']]) {

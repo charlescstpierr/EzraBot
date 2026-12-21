@@ -374,10 +374,18 @@ test('a question of the pilot raises the widget once, shows what the Bot wants, 
   assert.equal(widgetDrawing(h.shown.at(-1)!).question?.ready, true);
   h.last().events.decide('q1', false);
   assert.deepEqual(h.calls, ['raise', 'shown:q1', 'decide:q1:false'], 'raised once per question');
-  h.setQuestion({ ...QUESTION, stage: { kind: 'closed', verdict: 'approved' } });
+  h.setQuestion({ ...QUESTION, stage: { kind: 'closed', verdict: 'approved', away: false } });
   assert.equal(widgetDrawing(h.shown.at(-1)!).status, 'En pause');
   const closed = widgetDrawing(h.shown.at(-1)!).question!;
   assert.deepEqual([closed.refuse, closed.confirm, closed.hint], [false, false, 'Confirmé. Lâchez la souris : le Bot continue quand elle est immobile.']);
+  for (const [verdict, hint] of [
+    ['approved', 'Confirmé. Ramenez la souris sur l’écran partagé et lâchez-la, sinon le Bot s’arrête.'],
+    ['refused', 'Le geste est refusé. Ramenez la souris sur l’écran partagé et lâchez-la, sinon le Bot s’arrête.'],
+  ] as const) {
+    h.setQuestion({ ...QUESTION, stage: { kind: 'closed', verdict, away: true } });
+    const drawn = widgetDrawing(h.shown.at(-1)!).question!;
+    assert.deepEqual([drawn.hint, drawn.announce], [hint, hint], 'the mouse is on another screen: the widget and a screen reader say so');
+  }
 });
 
 test('a keyboard gesture shows no « Confirmer », only the shortcut, and never the text it would type', () => {

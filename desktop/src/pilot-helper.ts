@@ -39,6 +39,8 @@ export type PilotHelperMessage =
   | { event: 'held'; id: number; shortcut: boolean }
   /** The confirm shortcut was pressed. `at`: the time GNOME gave, in milliseconds. The signal may come long after the press. */
   | { event: 'confirm'; at: number }
+  /** After the answer: whether the pointer is on the shared screen, where it must rest. Said when it is not, then when it comes back. */
+  | { event: 'pointer'; shared: boolean }
   /** The pause is over: the pointer rests and the watch for a hand is on again. */
   | { event: 'armed'; id: number }
   | { event: 'ended'; reason: PilotEndReason };
@@ -99,6 +101,7 @@ const EVENTS: Record<PilotHelperMessage['event'], { fields: string[]; parse(valu
   },
   held: { fields: ['id', 'shortcut'], parse: ({ id, shortcut }) => (count(id) && typeof shortcut === 'boolean' ? { event: 'held', id, shortcut } : null) },
   confirm: { fields: ['at'], parse: ({ at }) => (count(at) ? { event: 'confirm', at } : null) },
+  pointer: { fields: ['shared'], parse: ({ shared }) => (typeof shared === 'boolean' ? { event: 'pointer', shared } : null) },
   armed: { fields: ['id'], parse: ({ id }) => (count(id) ? { event: 'armed', id } : null) },
   ended: { fields: ['reason'], parse: ({ reason }) => (oneOf(PILOT_END_REASONS, reason) ? { event: 'ended', reason } : null) },
 };

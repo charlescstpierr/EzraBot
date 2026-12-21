@@ -11,6 +11,7 @@ and reads its standard output, a stream of messages framed as a 4-byte big-endia
        {"event": "done", "id", "outcome": "done" | "refused" | "cut", "reason"}
        {"event": "held", "id", "shortcut"}              the pause started; "shortcut": GNOME accepted the confirm shortcut
        {"event": "confirm", "at"}                       the confirm shortcut during a pause; "at": when its keys went down, as GNOME says
+       {"event": "pointer", "shared"}                   after "resume": false while the pointer is not on the shared screen, then true
        {"event": "armed", "id"}                         the pause is over, a hand is seen again
        {"event": "ended", "reason"}                     always the last event
   F  one JPEG image of the shared screen
@@ -73,8 +74,8 @@ JPEG_QUALITY = 70
 MAX_LINE = 8192
 # A pointer this close to where it was sent counts as there: Mutter rounds positions to whole pixels.
 NEAR_PX = 2
-# After a pause, the watch starts again once the pointer stayed at one place this long. A hand still moving at the limit
-# is a person using the mouse: the session ends, as for any hand.
+# After a pause, the watch starts again once the pointer stayed at one place of the shared screen this long. At the limit, a
+# hand still moves or the pointer is where no hand can be seen: the session ends, as for any hand.
 STILL_S = 0.7
 RESUME_LIMIT_S = 5
 RESUME_POLL_MS = 50
@@ -474,6 +475,8 @@ class Pilot:
         self.pending = b''
         # The pause for a question to the person: None, HELD, or the resume command that waits for a still pointer.
         self.pause = None
+        # What the last "pointer" event of this pause said.
+        self.shared = True
         # Written by the PipeWire thread, read by the main loop.
         self.watch = threading.Lock()
         self.pointer = None
@@ -754,7 +757,7 @@ class Pilot:
         if self.pause != HELD:
             self.end('protocol')
             return
-        self.pause = ident
+        self.pause, self.shared = ident, True
         GLib.timeout_add(RESUME_POLL_MS, self.rearm, time.monotonic())
 
     def rearm(self, asked):
@@ -763,9 +766,14 @@ class Pilot:
             return False
         now = time.monotonic()
         with self.watch:
-            still = now - max(asked, self.rest_since) >= STILL_S
+            # On another screen, or never seen, a pointer that moves would look still.
+            shared = isinstance(self.pointer, tuple)
+            still = shared and now - max(asked, self.rest_since) >= STILL_S
             if still:
-                self.allowed = [self.pointer] if self.pointer else []
+                self.allowed = [self.pointer]
+        if shared != self.shared:
+            self.shared = shared
+            event('pointer', shared=shared)
         if still:
             ident, self.pause = self.pause, None
             event('armed', id=ident)

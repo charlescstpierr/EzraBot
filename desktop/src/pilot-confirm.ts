@@ -48,15 +48,18 @@ type State =
   | ({ phase: 'holding' } & Asked)
   | ({ phase: 'showing' | 'settling'; shortcut: boolean } & Asked)
   | ({ phase: 'open'; shortcut: boolean; openedAt: number } & Asked)
-  | { phase: 'resuming'; request: ConfirmRequest; verdict: string }
+  | { phase: 'resuming'; request: ConfirmRequest; verdict: string; away: boolean }
   | { phase: 'approved'; request: ConfirmRequest; until: number }
   /** The session is over, for good. */
   | { phase: 'ended' };
 
-/** What the widget shows. `closed` has no button any more: the helper waits for the person to let go of the mouse. */
+/**
+ * What the widget shows. `closed` has no button any more: the helper waits for the person to let go of the mouse. `away`: the
+ * mouse is not on the shared screen, where the helper must see it rest.
+ */
 export type QuestionView = {
   id: string; effect: Effect; summary: string; gesture: DesktopGesture; shortcut: boolean;
-  stage: { kind: 'settling' | 'open' } | { kind: 'closed'; verdict: string };
+  stage: { kind: 'settling' | 'open' } | { kind: 'closed'; verdict: string; away: boolean };
 };
 
 export type QuestionDeps = {
@@ -82,6 +85,8 @@ export type PilotQuestion = {
   decide(id: string, confirm: boolean): void;
   /** The person pressed the confirm shortcut `at` this time, as GNOME's signal says it. */
   shortcut(at: number): void;
+  /** The mouse left the shared screen or came back to it, after the answer. */
+  pointer(shared: boolean): void;
   /** The server no longer needs the answer, or the approval. */
   withdraw(id: string): void;
   /** The session stops: no approval outlives it. */
@@ -161,7 +166,7 @@ async function ask(box: Box, request: ConfirmRequest): Promise<ConfirmAnswer> {
   if (usesKeyboard(request.gesture) && !shortcut) decide('no_shortcut');
   else go(box, { phase: 'showing', request, decide, shortcut }, { ms: SHOWN_MS, run: () => decide('not_shown') });
   const said = await Promise.race([verdict, stopped]);
-  go(box, { phase: 'resuming', request, verdict: said });
+  go(box, { phase: 'resuming', request, verdict: said, away: false });
   const failure = await Promise.race([deps.resume(), stopped]);
   const reason = said === 'approved' ? failure : said;
   deps.log({ event: 'pilot-confirm', step: 'answered', reason: reason ?? 'approved' });
@@ -187,7 +192,7 @@ function viewOf({ state }: Box): QuestionView | null {
   if (!('request' in state) || state.phase === 'holding' || state.phase === 'approved') return null;
   const { id, effect, summary, gesture } = state.request;
   const about = { id, effect, summary, gesture };
-  if (state.phase === 'resuming') return { ...about, shortcut: false, stage: { kind: 'closed', verdict: state.verdict } };
+  if (state.phase === 'resuming') return { ...about, shortcut: false, stage: { kind: 'closed', verdict: state.verdict, away: state.away } };
   return { ...about, shortcut: state.shortcut, stage: { kind: state.phase === 'open' ? 'open' : 'settling' } };
 }
 
@@ -222,6 +227,11 @@ export function createPilotQuestion(deps: QuestionDeps): PilotQuestion {
     decide: (id, confirm) => answer(box, confirm ? 'approved' : 'refused',
       ({ request }) => request.id === id && !(confirm && usesKeyboard(request.gesture))),
     shortcut: at => answer(box, 'approved', ({ openedAt }) => pressedBetween(at, openedAt, deps.clock.now())),
+    pointer(shared) {
+      if (box.state.phase !== 'resuming') return;
+      box.state = { ...box.state, away: !shared };
+      deps.onChange();
+    },
     withdraw: id => withdraw(box, id),
     end(reason) {
       go(box, { phase: 'ended' });

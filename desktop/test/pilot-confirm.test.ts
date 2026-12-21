@@ -447,6 +447,29 @@ test('the first gesture that names the approval spends it, whatever refuses it; 
   h.finish();
 });
 
+test('after the answer, the widget hears when the mouse is not on the shared screen, and when it comes back', async t => {
+  const h = setup(t);
+  const instance = h.open();
+  const away = () => {
+    const stage = h.pilot.question.view()?.stage;
+    return stage?.kind === 'closed' ? stage.away : null;
+  };
+  await h.waiting(instance);
+  h.pilot.question.decide('q1', true);
+  await h.flush();
+  assert.equal(away(), false);
+  h.say({ event: 'pointer', shared: false });
+  assert.equal(away(), true);
+  assert.deepEqual(await h.gesture(instance, SEND, 'q1'), ['refused', 'confirming']);
+  h.say({ event: 'pointer', shared: true });
+  assert.equal(away(), false);
+  await h.armed();
+  h.say({ event: 'pointer', shared: false });
+  assert.equal(h.pilot.question.view(), null, 'heard too late, it changes nothing');
+  assert.deepEqual(await h.gesture(instance, SEND, 'q1'), ['done', 'sent']);
+  h.finish();
+});
+
 test('a malformed question pauses nothing: unknown effect, hidden characters, too long, off the screen, another session', async t => {
   const h = setup(t);
   const instance = h.open();

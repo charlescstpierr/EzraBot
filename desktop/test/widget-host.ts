@@ -286,7 +286,7 @@ async function run(): Promise<void> {
     await click(contents, 'confirm');
     await click(contents, 'refuse');
     await until(() => seen.decisions.length > 0, 2000);
-    asking({ kind: 'closed', verdict: 'approved' });
+    asking({ kind: 'closed', verdict: 'approved', away: false });
     await sleep(200);
     const closed = await read(contents, PAGE);
     await emulate(contents, [{ name: 'prefers-contrast', value: 'more' }]);

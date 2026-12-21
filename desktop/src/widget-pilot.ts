@@ -59,12 +59,14 @@ function gestureLabel(gesture: DesktopGesture): string {
 }
 
 const CONFIRM_KEYS = 'Ctrl+Alt+O';
+const SAID: Readonly<Record<string, string>> = { approved: 'Confirmé.', silence: 'Pas de réponse : le geste est refusé.' };
 
 function hintOf(view: QuestionView): string {
   if (view.stage.kind === 'closed') {
-    if (view.stage.verdict === 'approved') return 'Confirmé. Lâchez la souris : le Bot continue quand elle est immobile.';
-    const said = view.stage.verdict === 'silence' ? 'Pas de réponse : le geste est refusé.' : 'Le geste est refusé.';
-    return `${said} Lâchez la souris pour laisser le Bot continuer.`;
+    const { verdict, away } = view.stage;
+    const said = SAID[verdict] ?? 'Le geste est refusé.';
+    if (away) return `${said} Ramenez la souris sur l’écran partagé et lâchez-la, sinon le Bot s’arrête.`;
+    return `${said} Lâchez la souris : le Bot continue quand elle est immobile.`;
   }
   if (usesKeyboard(view.gesture)) return `Confirmez avec ${CONFIRM_KEYS}, depuis la fenêtre visée. Un clic ici lui prendrait le clavier.`;
   return view.shortcut ? `${CONFIRM_KEYS} confirme aussi. Sans réponse, le geste est refusé.` : 'Sans réponse, le geste est refusé.';
