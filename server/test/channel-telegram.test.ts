@@ -173,6 +173,7 @@ test('a poll advances the cursor past bot, non-text, refused and malformed updat
       senderName: 'ada',
       text: 'bonjour 103',
       receivedAt: NOW.toISOString(),
+      conversation: 'room',
       untrusted: true,
     }] satisfies ChannelInboundMessage[]);
     assert.deepEqual(mock.calls[0]?.body, { offset: 99, timeout: 0, allowed_updates: ['message'] });
@@ -180,6 +181,25 @@ test('a poll advances the cursor past bot, non-text, refused and malformed updat
     const first = await adapter(mock.url).poll(null, signal());
     assert.equal(first.nextCursor, '106');
     assert.equal('offset' in (mock.calls[1]?.body ?? {}), false);
+  } finally {
+    await mock.close();
+  }
+});
+
+test('only a private chat with its own sender is direct; any other, odd or absent chat type is a room', async () => {
+  const typed = (updateId: number, chat: Record<string, unknown>) => ({ ...message(updateId), message: { ...message(updateId).message, chat } });
+  const updates = [
+    typed(1, { id: Number(USER), type: 'private' }),
+    typed(2, { id: 4343, type: 'private' }),
+    typed(3, { id: Number(USER), type: 'group' }),
+    typed(4, { id: Number(USER) }),
+    typed(5, { id: Number(USER), type: 'supergroup' }),
+    typed(6, { id: Number(USER), type: 'channel' }),
+  ];
+  const mock = await mockTelegram({ getUpdates: (_call, res) => reply(res, 200, { ok: true, result: updates }) });
+  try {
+    const { items } = await adapter(mock.url, { allowedChatIds: [], allowedUserIds: [USER] }).poll(null, signal());
+    assert.deepEqual(items.map((item) => [item.updateId, item.conversation]), [['1', 'direct'], ['2', 'room'], ['3', 'room'], ['4', 'room'], ['5', 'room'], ['6', 'room']]);
   } finally {
     await mock.close();
   }
