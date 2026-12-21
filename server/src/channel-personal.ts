@@ -14,7 +14,11 @@ const SENDER_HINT: Record<ChannelKind, string> = {
  * refused, since none of them proves who writes.
  */
 export function parseChannelSenders(kind: ChannelKind, entries: readonly string[]): string[] {
-  if (!entries.every((entry) => SENDER_ID[kind].test(entry))) throw new ChannelConfigError(SENDER_HINT[kind]);
+  for (const entry of entries) {
+    if (!SENDER_ID[kind].test(entry) || (kind === 'telegram' && !Number.isSafeInteger(Number(entry)))) {
+      throw new ChannelConfigError(SENDER_HINT[kind]);
+    }
+  }
   return [...new Set(entries)];
 }
 
