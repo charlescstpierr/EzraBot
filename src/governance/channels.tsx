@@ -111,6 +111,7 @@ export function Channels({
     request: () => Promise<ChannelStatus[]>,
   ): Promise<boolean> {
     setBusy(kind);
+    setReadError("");
     setError("");
     try {
       showChannels(await request());

@@ -650,7 +650,10 @@ async function channelsFetch(
   const data: unknown = await response.json().catch(() => null);
   const { ChannelsReplySchema } = await loadSchemas();
   const parsed = ChannelsReplySchema.safeParse(data);
-  if (response.ok && parsed.success) return parsed.data.channels;
+  if (response.ok) {
+    if (parsed.success) return parsed.data.channels;
+    throw Error("Réponse inattendue du service.");
+  }
   const message =
     isRecord(data) && typeof data.message === "string"
       ? data.message
