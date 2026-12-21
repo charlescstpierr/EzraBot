@@ -1288,12 +1288,15 @@ const memo = (read, root) => {
 };
 /** An element whose background is clipped to its text (background-clip: text) paints it through the glyphs, not behind them. */
 const clipsText = style => style.backgroundClip.includes('text');
-const backdrop = memo((el, up) => {
+/** True when the element paints the ground behind its text: an image, a gradient or a colour over 0.5 alpha, not clipped to text. */
+const paintsGround = memo(el => {
   const style = getComputedStyle(el);
-  if (clipsText(style)) return up(el.parentElement);
-  if (style.backgroundImage !== 'none') return null;
-  const colour = rgba(style.backgroundColor);
-  return colour && colour[3] > 0.5 ? colour : up(el.parentElement);
+  return !clipsText(style) && (style.backgroundImage !== 'none' || (rgba(style.backgroundColor)?.[3] ?? 0) > 0.5);
+}, false);
+const backdrop = memo((el, up) => {
+  if (!paintsGround(el)) return up(el.parentElement);
+  const style = getComputedStyle(el);
+  return style.backgroundImage === 'none' ? rgba(style.backgroundColor) : null;
 }, [255, 255, 255, 1]);
 /** Chromium writes each opacity() of filter as a number: opacity(40%) reads opacity(0.4). */
 const opacityOf = memo((el, up) => {
@@ -1375,7 +1378,7 @@ const mix = (mode, behind, source) => {
 };
 const blends = memo((el, up) => getComputedStyle(el).mixBlendMode !== 'normal' || up(el.parentElement), false);
 /** True when an isolation: isolate group stands between the element and the ground under it: a blend there meets transparency. */
-const isolated = memo((el, up) => backdrop(el) === backdrop(el.parentElement) && (getComputedStyle(el).isolation === 'isolate' || up(el.parentElement)), false);
+const isolated = memo((el, up) => !paintsGround(el) && (getComputedStyle(el).isolation === 'isolate' || up(el.parentElement)), false);
 /**
  * [glyph, ground]: the colour the glyphs show and the colour right behind them, after each mix-blend-mode from the text's element
  * up. Each is [red, green, blue, alpha], or null when unknown (an image or a gradient). A blending element blends what it painted
@@ -1387,7 +1390,7 @@ const inkAndGround = memo(el => {
   let above = false;
   for (let at = el; glyph && at && blends(at); at = at.parentElement) {
     const parent = at.parentElement;
-    above ||= backdrop(at) !== backdrop(parent);
+    above ||= paintsGround(at);
     const mode = getComputedStyle(at).mixBlendMode;
     if (mode === 'normal' || isolated(parent)) continue;
     const behind = backdrop(parent);
