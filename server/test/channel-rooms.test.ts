@@ -686,7 +686,7 @@ test('après la migration 33, l’action approuvée sur le PC pour une ancienne 
   assert.deepEqual(store.view().messages.filter(m => m.role === 'assistant' && m.workId === legacy.workId).map(m => m.text), ['Proposition enregistrée sur le PC.']);
 });
 
-for (const moment of ['départ du moteur', 'accès au service', 'contrôle du compte', 'retour de la lecture', 'suite du tour'] as const) {
+for (const moment of ['départ du moteur', 'accès au service', 'contrôle du compte', 'lecture du catalogue', 'retour de la lecture', 'suite du tour'] as const) {
   test('retrait de la désignation pendant un tour privé, ' + moment, async (t) => {
     const model = await startFakeProvider(echoModel(() => model.requests));
     t.after(model.close);
@@ -720,6 +720,14 @@ for (const moment of ['départ du moteur', 'accès au service', 'contrôle du co
     const pending = new Promise<void>(resolve => { release = resolve; });
     if (moment === 'accès au service') withdraw();
     if (moment === 'contrôle du compte') provider.accountGate = pending;
+    if (moment === 'lecture du catalogue') {
+      const list = provider.toolsFor.bind(provider);
+      provider.toolsFor = async (...args) => {
+        const tools = await list(...args);
+        await pending;
+        return tools;
+      };
+    }
     if (moment === 'retour de la lecture') provider.outcome = async () => {
       await pending;
       return { kind: 'completed', data: { valeur: MARK.tool }, error: null, logId: 'synthetique' };
@@ -727,6 +735,7 @@ for (const moment of ['départ du moteur', 'accès au service', 'contrôle du co
     const reading = tools.call({ callId: 'lecture_directe', tool: GRANTED, arguments: { query: 'boite' } }, new AbortController().signal);
     try {
       if (moment === 'contrôle du compte') await until(() => provider.reads > before, 'avant l’envoi');
+      if (moment === 'lecture du catalogue') await until(() => provider.reads === before + 2, 'catalogue en cours');
       if (moment === 'retour de la lecture') await until(() => provider.sent.length === 2, 'après l’envoi');
       if (moment !== 'accès au service') withdraw();
     } finally {
@@ -737,5 +746,6 @@ for (const moment of ['départ du moteur', 'accès au service', 'contrôle du co
     assert.equal(result.success, false);
     assert.equal(result.text.includes(MARK.tool), false);
     if (moment === 'accès au service') assert.equal(provider.reads, before);
+    if (moment === 'contrôle du compte') assert.equal(provider.reads, before + 1);
   });
 }
