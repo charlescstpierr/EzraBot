@@ -1175,7 +1175,7 @@ test("a failed storage read changes nothing on disk, sends nothing and the next 
   }
 });
 
-test("an unverifiable cache keeps the pairing and the separate drafts without exposing the cache", async () => {
+test("an unverifiable cache keeps the pairing and the separate drafts without exposing the cache; a certain space also keeps its queue", async () => {
   for (const damage of ["json", "space", "purges"]) {
     const p = await cachedPhone();
     if (damage === "json") p.f.data.set(cacheKey, "{");
@@ -1193,7 +1193,7 @@ test("an unverifiable cache keeps the pairing and the separate drafts without ex
     assert.deepEqual(phone.local.drafts, {});
     await phone.refresh();
     assert.equal(phone.connection.kind, "online");
-    assert.deepEqual(p.sent, []);
+    assert.deepEqual(p.sent, damage === "purges" ? p.bytes : []);
     assert.equal(p.f.data.get(`${cacheKey}:drafts`), drafts);
     assert.deepEqual(draftTexts(await reload(p.f.storage)), { mino: "Récent", nova: "Nova" });
   }
@@ -1214,4 +1214,156 @@ test("another space still resets the pairing when the account, the view and the 
   assert.deepEqual(restored.queue, []);
   assert.deepEqual(restored.drafts, {});
   assert.equal(p.f.data.size, 0);
+});
+
+test("unreadable purges in the same space hold the drafts and the queue until a view of this space purges them, on disk too", async () => {
+  const p = await cachedPhone();
+  p.edit((cache) => { cache.snapshot.purged = "inconnu"; });
+  const purgedView = { ...p.view, rev: 4, purged: { botIds: ["nova"], workIds: [] }, bots: [pinned("claude")] };
+  const a = p.phone(() => purgedView);
+  await a.boot();
+  assert.deepEqual([a.local.snapshot, a.local.drafts, a.local.queue], [null, {}, []]);
+  await a.refresh();
+  assert.deepEqual(p.sent, [p.bytes[0]]);
+  assert.deepEqual(draftTexts(a.local), { mino: "Récent" });
+  assert.deepEqual(Object.keys(JSON.parse(p.f.data.get(`${cacheKey}:drafts`) ?? "null")), ["mino"]);
+
+  p.edit((cache) => { cache.snapshot.messages[0].role = "inconnu"; });
+  const b = new Controller(p.f.storage, async () => { throw Error("offline"); });
+  await b.boot();
+  await b.select("mino");
+  assert.deepEqual(draftTexts(await reload(p.f.storage)), { mino: "Récent" });
+});
+
+test("unreadable purges never excuse an altered or undecodable queued command", async () => {
+  for (const damage of ["altered", "undecodable"]) {
+    const p = await cachedPhone();
+    p.edit((cache) => {
+      cache.snapshot.purged = "inconnu";
+      if (damage === "altered") cache.queue[0].command.text = "Altéré";
+      else cache.queue[0].bytes = "{";
+    });
+    let requests = 0;
+    const phone = new Controller(p.f.storage, async () => {
+      requests++;
+      throw new RemoteError(401, "revoked", "Révoqué");
+    });
+    await phone.boot();
+    await phone.refresh();
+    assert.equal(phone.connection.kind, "revoked");
+    assert.equal(p.f.getSecret(), null);
+    assert.equal(p.f.data.size, 0);
+    assert.equal(requests, 0);
+  }
+});
+
+test("while the purges are unknown the held queue is never overwritten, nothing new is queued and a typed draft wins", async () => {
+  const p = await cachedPhone();
+  p.edit((cache) => { cache.snapshot.purged = "inconnu"; });
+  const main = p.f.data.get(cacheKey);
+  const phone = p.phone(() => { throw Error("offline"); });
+  await phone.boot();
+  await phone.refresh();
+  await phone.select("mino").catch(() => {});
+  await assert.rejects(phone.enqueue({ ...command, requestId: "request-0003", botId: "mino", attachments: [] }));
+  await phone.setDraft("mino", { text: "Tapé", mentions: [] });
+  assert.equal(p.f.data.get(cacheKey), main);
+
+  const next = p.phone();
+  await next.boot();
+  await next.refresh();
+  assert.deepEqual(p.sent, p.bytes);
+  assert.deepEqual(draftTexts(next.local), { mino: "Tapé", nova: "Nova" });
+});
+
+test("a valid drafts record is authoritative: a draft it no longer holds does not come back from a stale main copy", async () => {
+  const f = fixture();
+  const view = { ...f.snapshot, bots: [bot("gone", "Gone"), bot("keep", "Keep")] };
+  const purgedView = { ...view, rev: 2, bots: [bot("keep", "Keep")], purged: { botIds: ["gone"], workIds: [] } };
+  const seed = new Controller(f.storage, async () => view);
+  await seed.boot();
+  await seed.setDraft("gone", { text: "À purger", mentions: [] });
+  await seed.setDraft("keep", { text: "À garder", mentions: [] });
+  const stale = new Controller(f.storage, async () => view);
+  await stale.boot();
+  await stale.refresh();
+  const active = new Controller(f.storage, async () => purgedView);
+  await active.boot();
+  await active.refresh();
+  await stale.select("keep");
+  assert.deepEqual(Object.keys(JSON.parse(f.data.get(cacheKey) ?? "null").drafts), ["gone", "keep"]);
+  assert.deepEqual(Object.keys((await reload(f.storage)).drafts), ["keep"]);
+});
+
+test("an empty main cache is held like unreadable JSON, then the drafts return with the first view of this space", async () => {
+  for (const damaged of ["", "{"]) {
+    const p = await cachedPhone();
+    p.f.data.set(cacheKey, damaged);
+    const phone = p.phone();
+    await phone.boot();
+    assert.ok(p.f.getSecret());
+    assert.deepEqual(phone.local.drafts, {});
+    await phone.refresh();
+    assert.deepEqual(draftTexts(phone.local), { mino: "Récent", nova: "Nova" });
+    assert.deepEqual(p.sent, []);
+  }
+});
+
+test("a view whose first write failed is saved with its purges by the next reception at the same revision, then a stable view writes nothing", async () => {
+  for (const damaged of [false, true]) {
+    const p = await cachedPhone();
+    p.edit((cache) => {
+      cache.queue = [];
+      if (damaged) cache.snapshot.messages[0].role = "inconnu";
+    });
+    const view = { ...p.view, rev: 4, purged: { botIds: ["nova"], workIds: [] }, bots: [pinned("claude")], messages: [message("m1", "Récupéré", "user")] };
+    const phone = p.phone(() => view);
+    await phone.boot();
+    const write = p.f.storage.write;
+    const writes: string[] = [];
+    let fail = true;
+    p.f.storage.write = async (k, v) => {
+      if (fail && k === cacheKey) {
+        fail = false;
+        throw Error("EIO");
+      }
+      writes.push(k);
+      await write(k, v);
+    };
+    await phone.refresh();
+    assert.equal(phone.connection.kind, "offline");
+    await phone.refresh();
+    assert.equal(phone.connection.kind, "online");
+    assert.deepEqual(Object.keys(JSON.parse(p.f.data.get(`${cacheKey}:drafts`) ?? "null")), ["mino"]);
+    const count = writes.length;
+    await phone.refresh();
+    assert.equal(writes.length, count);
+    const restored = await reload(p.f.storage);
+    assert.equal(restored.snapshot?.messages[0]?.text, "Récupéré");
+    assert.deepEqual(draftTexts(restored), { mino: "Récent" });
+  }
+});
+
+test("a draft kept only in the main copy and the queue survive a recovery whose account and purges were unreadable", async () => {
+  const p = await cachedPhone();
+  p.edit((cache) => {
+    cache.snapshot.engine.account = "futur";
+    cache.snapshot.purged = "inconnu";
+  });
+  p.f.data.delete(`${cacheKey}:drafts`);
+  const phone = p.phone();
+  await phone.boot();
+  assert.deepEqual(phone.local.drafts, {});
+  await phone.refresh();
+  assert.deepEqual(p.sent, p.bytes);
+  assert.deepEqual(draftTexts(await reload(p.f.storage)), { mino: "Ancien", nova: "Nova" });
+});
+
+test("a damaged entry of the drafts record still recovers its main copy after a keystroke on another bot", async () => {
+  const p = await cachedPhone();
+  p.edit(() => {}, (record) => { record.nova = { text: 42 }; });
+  const phone = p.phone();
+  await phone.boot();
+  await phone.setDraft("mino", { text: "Tapé", mentions: [] });
+  assert.deepEqual(draftTexts(await reload(p.f.storage)), { mino: "Tapé", nova: "Nova" });
 });
