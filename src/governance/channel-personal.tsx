@@ -38,6 +38,7 @@ export function PersonalContext({
       )}
       {accountRef ? (
         <form
+          key={accountRef}
           className="ez-gov-field"
           onSubmit={(event) => {
             event.preventDefault();
