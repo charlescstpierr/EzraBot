@@ -12,7 +12,7 @@ const session = (generation: number, face: Record<string, unknown> = {}) => ({
 });
 
 /** The widget with a fake window and a fake share: every call it makes is written down. */
-function harness(options: { shareAvailable?: boolean; readyMs?: number } = {}) {
+function harness(options: { shareAvailable?: boolean; readyMs?: number; defer?: (run: () => void) => void } = {}) {
   const shown: WidgetState[] = [];
   const left: number[] = [];
   const calls: string[] = [];
@@ -31,6 +31,7 @@ function harness(options: { shareAvailable?: boolean; readyMs?: number } = {}) {
     openThread: () => calls.push('open-thread'),
     log: event => logged.push(event),
     readyMs: options.readyMs ?? 1000,
+    defer: options.defer ?? (run => run()),
   });
   return {
     widget, shown, left, calls, logged, windows,
@@ -56,6 +57,25 @@ test('the widget opens with the session’s Bot and thread, shows once its page 
   assert.equal(h.last().closed, true);
   assert.equal(h.widget.state(), null);
   assert.equal(h.widget.reveal(), false, 'with no mode, there is nothing to reveal');
+});
+
+test('the window opens after the mode answers the page, and never for a mode that already ended', () => {
+  const queued: (() => void)[] = [];
+  const flush = () => { for (const run of queued.splice(0)) run(); };
+  const h = harness({ defer: run => queued.push(run) });
+  h.widget.entered(session(5));
+  assert.equal(h.windows.length, 0, 'no window is built while the page waits for its answer');
+  assert.equal(h.widget.state()?.generation, 5, 'the tray and the menus see the mode at once');
+  flush();
+  assert.equal(h.windows.length, 1);
+
+  h.widget.entered(session(6));
+  assert.equal(h.windows[0]!.closed, true, 'a new mode closes the old widget');
+  h.widget.ended(6);
+  flush();
+  assert.equal(h.windows.length, 1, 'a mode that ended before its window opened gets no window');
+  assert.deepEqual(h.left, []);
+  assert.equal(h.widget.state(), null);
 });
 
 test('the stop button, the person closing the window or a broken page end the mode', async () => {

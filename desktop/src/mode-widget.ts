@@ -183,6 +183,8 @@ export type ModeWidgetDeps = {
   openThread(): void;
   log(event: Record<string, unknown>): void;
   readyMs?: number;
+  /** Runs the window's creation later, so the answer to the page goes first. Default: `setImmediate`. */
+  defer?: (run: () => void) => void;
 };
 
 export type ModeWidget = {
@@ -196,6 +198,10 @@ export type ModeWidget = {
 };
 
 export const WIDGET_READY_MS = 5_000;
+
+function firstState(face: WidgetFace, generation: number, deps: ModeWidgetDeps): WidgetState {
+  return { ...face, generation, activity: 'idle', reply: '', share: deps.share.kind(), shareAvailable: deps.shareAvailable(), view: 'bar' };
+}
 
 /** Runs one command. Returns the view it asks for, or null when it acts elsewhere. */
 function act(state: WidgetState, command: WidgetCommand, deps: ModeWidgetDeps): WidgetView | null {
@@ -223,12 +229,13 @@ function act(state: WidgetState, command: WidgetCommand, deps: ModeWidgetDeps): 
 /** The one owner of the widget: one window per desktop-mode session, closed with it. */
 export function createModeWidget(deps: ModeWidgetDeps): ModeWidget {
   const readyMs = deps.readyMs ?? WIDGET_READY_MS;
-  let current: { state: WidgetState; window: WidgetWindow; ready: boolean; timer: ReturnType<typeof setTimeout> } | null = null;
+  const defer = deps.defer ?? (run => { setImmediate(run); });
+  let current: { state: WidgetState; window: WidgetWindow | null; ready: boolean; timer: ReturnType<typeof setTimeout> } | null = null;
 
   const update = (patch: Partial<WidgetState>) => {
     if (!current) return;
     current.state = { ...current.state, ...patch };
-    if (current.ready) current.window.show(current.state);
+    if (current.ready) current.window?.show(current.state);
   };
   const end = (generation: number, reason: WidgetEnd) => {
     if (current?.state.generation !== generation) return;
@@ -240,7 +247,7 @@ export function createModeWidget(deps: ModeWidgetDeps): ModeWidget {
     if (!open) return;
     current = null;
     clearTimeout(open.timer);
-    open.window.close();
+    open.window?.close();
   };
   const eventsFor = (generation: number): WidgetWindowEvents => {
     const mine = () => (current?.state.generation === generation ? current : null);
@@ -274,12 +281,11 @@ export function createModeWidget(deps: ModeWidgetDeps): ModeWidget {
         deps.leave(generation);
         return;
       }
-      const state: WidgetState = {
-        ...face, generation, activity: 'idle', reply: '', share: deps.share.kind(), shareAvailable: deps.shareAvailable(), view: 'bar',
-      };
       const timer = setTimeout(() => end(generation, 'widget-failed'), readyMs);
       timer.unref?.();
-      current = { state, window: deps.open(face, eventsFor(generation)), ready: false, timer };
+      const open = { state: firstState(face, generation, deps), window: null as WidgetWindow | null, ready: false, timer };
+      current = open;
+      defer(() => { if (current === open) open.window = deps.open(face, eventsFor(generation)); });
     },
     ended(generation) {
       if (current?.state.generation === generation) close();
@@ -293,7 +299,7 @@ export function createModeWidget(deps: ModeWidgetDeps): ModeWidget {
     reveal() {
       if (!current) return false;
       if (current.state.view === 'icon') update({ view: 'bar' });
-      current.window.reveal();
+      current.window?.reveal();
       return true;
     },
     state: () => current?.state ?? null,
