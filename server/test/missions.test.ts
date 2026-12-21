@@ -692,6 +692,12 @@ test('an approval cannot suppress its audit event by adding the field from a dif
   assert.ok(seen.events.some(event => event.includes('LEGACY')));
 });
 
+test('a legacy approval is audited by conversation even when a modern turnId was added', async () => {
+  const { seen, outcome } = await runAlone('turn-order-legacy-turn');
+  assert.equal(outcome.kind, 'completed', JSON.stringify(outcome));
+  assert.ok(seen.events.some(event => event.includes('ANCIEN_FORMAT')));
+});
+
 test('a legacy conversationId does not excuse a garbled tool call on the current turn', async () => {
   const { calls, tools } = readNote();
   const { seen, outcome } = await runAlone('turn-order-tool-fields', { tools });

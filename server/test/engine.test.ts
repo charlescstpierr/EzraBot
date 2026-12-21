@@ -678,6 +678,13 @@ test('a tool call of another turn that arrives before the answer to turn/start i
   assert.deepEqual(calls, []);
 });
 
+test('a refusal precedes the end even in one batch, but a finished turn cannot launch a pending tool', async () => {
+  const { tools, calls } = gateway();
+  assert.equal(failureCode(await runWithTools('stale-tool-call-with-end', tools)), 'request_refused');
+  assert.equal((await runWithTools('tool-call-with-end', tools)).kind, 'succeeded');
+  assert.deepEqual(calls, []);
+});
+
 test('with tools registered, a native approval request is still refused and a foreign tool item still blocks the turn', async () => {
   const approval = gateway();
   assert.equal(failureCode(await runWithTools('tool-then-approval', approval.tools)), 'request_refused');

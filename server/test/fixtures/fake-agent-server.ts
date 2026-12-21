@@ -166,6 +166,8 @@ function orderedTurn(startId: number | string, threadId: string, turnId: string,
       answer();
       return ask('modern', 'item/commandExecution/requestApproval', { threadId: ' ', conversationId: 'other', turnId, reason: 'MODERN' }, declined(() =>
         ask('legacy', 'execCommandApproval', { threadId: 'other', conversationId: threadId, reason: 'LEGACY' }, declined(() => runTurn(threadId, turnId, cwd, text)))));
+    case 'turn-order-legacy-turn':
+      return ask('legacy-turn', 'applyPatchApproval', { conversationId: threadId, turnId: 'other', reason: 'ANCIEN_FORMAT' }, declined(() => { answer(); runTurn(threadId, turnId, cwd, text); }));
     case 'turn-order-tool-fields':
       return ask('mixed', 'item/tool/call', { threadId: ' ', conversationId: 'other', turnId }, refused(() => { answer(); runTurn(threadId, turnId, cwd, text); }));
     case 'turn-order-approval-legacy':

@@ -230,7 +230,7 @@ const TOOL_SCENARIOS = new Set(['tool-call', 'tool-call-number-id', 'tool-call-e
   'tool-call-owned-namespace', 'tool-call-no-namespace', 'tool-item-foreign-namespace', 'tool-item-no-namespace', 'tool-call-wrong-turn', 'tool-call-wrong-thread', 'tool-call-namespace', 'tool-call-unknown-tool', 'tool-item-foreign', 'tool-then-approval',
   /** Calls a service tool even though Mino registered none on this thread. */
   'tool-call-unoffered',
-  'stale-tool-call',
+  'stale-tool-call', 'stale-tool-call-with-end', 'tool-call-with-end',
   /**
    * Calls, one after the other in the same turn, the tools the request names after « appels : », then quotes every answer.
    * « puis échoue » before them ends the turn failed instead, and « puis attends » leaves it running.
@@ -345,11 +345,12 @@ function startTurn(params: Record<string, unknown>) {
   if (scenario === 'usage-before-wrong-turn') usage(threadId, 'turn-elsewhere', 9000);
   if (scenario === 'early-item') agentMessage(threadId, turnId, REPLY);
   if (scenario.startsWith('stale-')) emitStaleTurnBeforeReply(threadId, scenario === 'stale-turn' || scenario === 'stale-turn-refused');
-  if (scenario === 'stale-tool-call') void ask('outil-périmé', 'item/tool/call', { threadId, turnId: STALE_TURN, callId: 'call-stale', namespace: 'ezrabot_services', tool: threadTools.get(threadId)?.[0], arguments: MAIL });
+  if (scenario === 'stale-tool-call' || scenario === 'stale-tool-call-with-end' || scenario === 'tool-call-with-end')
+    void ask('tool', 'item/tool/call', { threadId, turnId: scenario === 'tool-call-with-end' ? turnId : STALE_TURN, callId: 'call-stale', namespace: 'ezrabot_services', tool: threadTools.get(threadId)?.[0], arguments: MAIL });
   if (scenario === 'stale-turn-refused') throw new Error('turn refused');
   const decided = replyBeforeStandardTurn(threadId, turnId);
   if (decided) return decided;
-  if (scenario === 'early-end' || scenario === 'blank-turn') {
+  if (scenario === 'early-end' || scenario === 'blank-turn' || scenario === 'stale-tool-call-with-end' || scenario === 'tool-call-with-end') {
     const answered = scenario === 'blank-turn' ? '  ' : turnId;
     notify('turn/started', { threadId, turn: { id: answered, status: 'inProgress', items: [] } });
     agentMessage(threadId, answered, REPLY);
