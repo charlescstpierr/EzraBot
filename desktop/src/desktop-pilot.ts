@@ -3,9 +3,11 @@
  * tests drive it with doubles. One command at a time reaches the helper. Once a stop is asked, no new command leaves,
  * and a gesture in flight ends as the helper says (`cut` or `refused`), or `unknown` when the helper dies before saying.
  * A command the helper could not receive is `refused`: nothing left.
- * Nothing is replayed. docs/desktop.md#agir-sur-mon-bureau
+ * The pilot is the `desktop` driver of the stop contract (driver-lease.ts): a revocation stops its session, and no command
+ * leaves without its lease. Nothing is replayed. docs/desktop.md#agir-sur-mon-bureau
  */
 import { randomBytes } from 'node:crypto';
+import { createDriverLease, type Clock, type DriverLease, type LeaseRefusal, type StopAuthority, type StopKind } from './driver-lease';
 import type {
   DesktopGesture, GestureOutcome, PilotEndReason, PilotHelper, PilotHelperCallbacks, PilotHelperMessage, PilotStarted, Point,
 } from './pilot-helper';
@@ -14,9 +16,10 @@ export type PilotKind = 'idle' | 'consenting' | 'acting' | 'stopping';
 
 export type IndicatorStop = 'user' | 'indicator-closed' | 'indicator-failed';
 
+/** With the person's stops of driver-lease.ts, and `held`: the person has the hand on the PC, so no session starts. */
 export type PilotStop =
-  | PilotEndReason | IndicatorStop
-  | 'helper-exit' | 'timeout' | 'no-indicator' | 'server-lost' | 'suspend' | 'quit';
+  | PilotEndReason | IndicatorStop | StopKind
+  | 'helper-exit' | 'timeout' | 'no-indicator' | 'server-lost' | 'suspend' | 'held';
 
 /** One approved GNOME session. `instance` is new at each consent: a gesture names it, so it never reaches a later session. */
 export type PilotSession = PilotStarted & { instance: string };
@@ -39,6 +42,9 @@ export type FrameResult =
   | { ok: false; reason: string };
 
 export type DesktopPilotDeps = {
+  /** The person's stop point. The pilot attaches to it as the `desktop` driver. */
+  authority: Pick<StopAuthority, 'attach' | 'answer' | 'confirm'>;
+  clock?: Clock;
   /** Why the pilot cannot start on this desktop, checked before any window or process opens. */
   unsupported(): PilotStop | null;
   openIndicator(events: IndicatorEvents): PilotIndicator;
@@ -66,6 +72,9 @@ export const HELPER_START_MS = 10_000;
 export const COMMAND_MS = 15_000;
 /** After a stop request, the helper has this long to release its keys and close the portal session before SIGKILL. */
 export const STOP_GRACE_MS = 1_000;
+
+/** The pilot's name in the stop contract. */
+const DESKTOP_DRIVER = 'desktop';
 
 /** Only GNOME on Wayland gives the RemoteDesktop portal with its own indicator and stop in the top bar. */
 export function pilotUnsupported(platform: NodeJS.Platform, env: NodeJS.ProcessEnv): PilotStop | null {
@@ -148,6 +157,7 @@ const ENDED_MESSAGES: Partial<Record<PilotStop, string>> = {
   'helper-exit': 'Le contrôle s’est arrêté à la suite d’une erreur. Aucun geste ne sera rejoué.',
   'protocol': 'Le contrôle s’est arrêté à la suite d’une erreur. Aucun geste ne sera rejoué.',
   'timeout': 'Le pilote du bureau ne répond plus : le Bot s’est arrêté.',
+  'held': 'Vous avez repris la main sur le PC. Choisissez « Rendre la main au Bot » dans le widget pour qu’il agisse de nouveau.',
 };
 
 /** What the person reads when the Bot stops without their asking. Their own stop says nothing more. */
@@ -172,9 +182,18 @@ type Active = {
   commandTimer?: NodeJS.Timeout;
   pending: Pending | null;
   nextId: number;
+  /** The lease generation this session was granted under. A revocation moves the lease past it. */
+  bound: number;
 };
 
-type Owner = { deps: DesktopPilotDeps; kind: PilotKind; active: Active | null; idleWaiters: (() => void)[] };
+type Owner = { deps: DesktopPilotDeps; lease: DriverLease; kind: PilotKind; active: Active | null; idleWaiters: (() => void)[] };
+
+/** A fresh answer of the authority, in this same turn: the lease of the current generation, or why it does not hold. */
+function renew(owner: Owner): LeaseRefusal | null {
+  const { lease, deps } = owner;
+  lease.answer(deps.authority.answer(DESKTOP_DRIVER, lease.challenge()));
+  return lease.refusal(lease.generation());
+}
 
 function set(owner: Owner, next: PilotKind): void {
   owner.kind = next;
@@ -276,30 +295,49 @@ function spawnHelper(owner: Owner, current: Active): void {
   }
 }
 
-/** Sends one command, the only one in flight. */
+/** Sends one command, the only one in flight, and only while the lease holds: checked just before it leaves. */
 function command(owner: Owner, instance: string, build: (id: number) => Parameters<PilotHelper['send']>[0]): Promise<Answer> {
+  if (renew(owner) === 'held') return Promise.resolve('held');
   const current = owner.active;
   if (!current || !live(owner, current) || current.step !== 'acting' || current.session?.instance !== instance) return Promise.resolve('no_session');
   if (current.pending) return Promise.resolve('busy');
-  const id = ++current.nextId;
   return new Promise(resolve => {
+    const id = current.nextId + 1;
     current.pending = { id, settle: resolve };
-    current.commandTimer = setTimeout(() => stopActive(owner, current, 'timeout'), COMMAND_MS);
-    if (current.helper?.send(build(id))) return;
-    settlePending(current, 'stopped');
-    stopActive(owner, current, 'helper-exit');
+    const send = { tried: false };
+    // The one check of the lease, then the send in the same step: nothing waits between them. The lease records the
+    // departure only when the helper took the command.
+    let left = false;
+    try {
+      left = owner.lease.depart(current.bound, () => {
+        send.tried = true;
+        current.nextId = id;
+        return current.helper?.send(build(id)) === true;
+      });
+    } catch {
+      // A send that throws is a helper that cannot take commands, as one that refused.
+      send.tried = true;
+    }
+    if (left) {
+      current.commandTimer = setTimeout(() => stopActive(owner, current, 'timeout'), COMMAND_MS);
+      return;
+    }
+    // A refused lease stays refused for this generation: its reason is read again, and nothing left.
+    settlePending(current, send.tried ? 'stopped' : owner.lease.refusal(current.bound) ?? 'stopped');
+    if (send.tried) stopActive(owner, current, 'helper-exit');
   });
 }
 
 function start(owner: Owner): void {
   const { deps } = owner;
   if (owner.active) return;
-  const refusal = deps.unsupported();
+  const refusal = deps.unsupported() ?? (renew(owner) === 'held' ? 'held' : null);
   if (refusal) {
     report(owner, refusal);
     return;
   }
-  const current: Active = { step: 'indicator', helper: null, indicator: null, session: null, stopReason: null, pending: null, nextId: 0 };
+  const bound = owner.lease.generation();
+  const current: Active = { step: 'indicator', helper: null, indicator: null, session: null, stopReason: null, pending: null, nextId: 0, bound };
   owner.active = current;
   set(owner, 'consenting');
   arm(owner, current, INDICATOR_READY_MS, 'no-indicator');
@@ -315,7 +353,15 @@ function start(owner: Owner): void {
 }
 
 export function createDesktopPilot(deps: DesktopPilotDeps): DesktopPilot {
-  const owner: Owner = { deps, kind: 'idle', active: null, idleWaiters: [] };
+  const lease = createDriverLease(DESKTOP_DRIVER, deps.clock ? { clock: deps.clock } : {});
+  const owner: Owner = { deps, lease, kind: 'idle', active: null, idleWaiters: [] };
+  // A revocation closes the lease first, so no command leaves from here on, then stops the session: the helper cuts the
+  // gesture in flight. The confirmation goes back once the authority finished telling every driver.
+  deps.authority.attach(DESKTOP_DRIVER, revocation => {
+    const done = lease.revoke(revocation);
+    if (owner.active) stopActive(owner, owner.active, revocation.kind);
+    queueMicrotask(() => deps.authority.confirm(done));
+  });
   return {
     kind: () => owner.kind,
     session: () => (owner.kind === 'acting' ? owner.active?.session ?? null : null),

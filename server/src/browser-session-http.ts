@@ -16,7 +16,10 @@ const PATCH_BLOCK_BYTES = 16 * 1024;
 const PATCH_MAX_CHANGED_SHARE = 0.75;
 const HEADERS = { 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'cache-control': 'no-store' };
 
-/** A guard from `http.ts`: it returns when the caller is the local page and throws, with an optional `status`, when it is not. */
+/**
+ * A guard from `http.ts`: it returns when the caller is the local page and may decide, and throws, with an optional `status`, when
+ * not. A `code` of `pilot_busy` says the desktop pilot may click (#443); any other refusal answers `forbidden`.
+ */
 export type LocalCheck = (req: IncomingMessage) => void;
 
 /** Server-side only. `detail` carries the registry's own message for a `failed` refusal; it never reaches the page. */
@@ -42,6 +45,7 @@ const STATUS: Record<BrowserSessionErrorCode, number> = {
   not_found: 404, closed: 409, busy: 409, exists: 409, observe_only: 403, forbidden: 403, bad_input: 400, bad_url: 400, other_host: 409, limit: 429,
   viewers: 429, failed: 502, timeout: 504, unsupported: 415, method: 405, takeover_pending: 409, human_control: 409, conflict: 409, pause_timeout: 504,
   pause_failed: 409, stale_lease: 409, stale_session: 409, clipboard_disabled: 403, denied: 403, bad_target: 422, stale_target: 409,
+  pilot_busy: 409,
 };
 
 /** A `failed` message from the registry names the container. The page gets this fixed text instead. */
@@ -196,7 +200,9 @@ export function createBrowserSessionHttpHandler(options: BrowserSessionHttpOptio
       check(req);
     } catch (error) {
       const status = error instanceof Error && 'status' in error && typeof error.status === 'number' ? error.status : 403;
-      return refuse('forbidden', error instanceof Error ? error.message : 'Appel local refusé.', status);
+      // The desktop pilot may click (#443): the panel shows why, with a code of its own.
+      const code = error instanceof Error && 'code' in error && error.code === 'pilot_busy' ? 'pilot_busy' : 'forbidden';
+      return refuse(code, error instanceof Error ? error.message : 'Appel local refusé.', status);
     }
 
     if (id === undefined) {

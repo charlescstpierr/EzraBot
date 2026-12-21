@@ -3,6 +3,7 @@
 import { app, BrowserWindow, Menu, type WebContents } from 'electron';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import type { DictationView } from '../src/dictation';
 import type { WidgetCommand, WidgetState } from '../src/mode-widget';
 import { openWidgetWindow } from '../src/widget-window';
 
@@ -11,10 +12,18 @@ const scenario = process.argv.at(-1);
 const symbols = readFileSync(resolve(__dirname, '../../../server/assets/symbols.svg'), 'utf8');
 const face = { botName: 'Mino', botShape: 'sprout', botColor: '#8de343', threadTitle: 'Escapade à Québec' };
 const state = (patch: Partial<WidgetState> = {}): WidgetState => ({
-  ...face, generation: 1, activity: 'thinking', reply: 'Vérifie d’abord l’heure du dernier retour.', share: 'idle', shareAvailable: true, view: 'bar', ...patch,
+  ...face, generation: 1, activity: 'thinking', reply: 'Vérifie d’abord l’heure du dernier retour.', share: 'idle', shareAvailable: true, view: 'bar',
+  stopping: false, held: false, dictation: dictation(), pilot: 'idle', ...patch,
+});
+const dictation = (patch: Partial<DictationView> = {}): DictationView => ({
+  listening: false, closing: false, busy: false, pending: false, draft: '', editable: true, sending: false, canDictate: true, canMute: false, canSend: false, canClear: false, notice: '',
+  ...patch,
 });
 
-const seen = { ready: 0, failed: 0, closed: 0, commands: [] as WidgetCommand[], windows: 0, page: null as unknown, strangerHeard: -1 };
+const seen = {
+  ready: 0, failed: 0, closed: 0, drafts: [] as string[], commands: [] as WidgetCommand[], pressed: [] as (number | undefined)[], shown: [] as (string | null)[],
+  windows: 0, page: null as unknown, strangerHeard: -1,
+};
 
 async function until(test: () => boolean, ms = 10_000): Promise<void> {
   const deadline = Date.now() + ms;
@@ -50,6 +59,13 @@ async function key(contents: WebContents, keyCode: string, modifiers: ('control'
   await sleep(150);
 }
 
+/** A real left click in the middle of a button, as the mouse sends it. */
+async function click(contents: WebContents, id: string): Promise<void> {
+  const [x, y] = await read(contents, `(() => { const r = document.getElementById('${id}').getBoundingClientRect(); return [Math.round(r.x + r.width / 2), Math.round(r.y + r.height / 2)]; })()`) as [number, number];
+  contents.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
+  contents.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
+}
+
 async function emulate(contents: WebContents, features: { name: string; value: string }[]): Promise<void> {
   if (!contents.debugger.isAttached()) contents.debugger.attach('1.3');
   await contents.debugger.sendCommand('Emulation.setEmulatedMedia', { features });
@@ -65,9 +81,14 @@ async function run(): Promise<void> {
     icon: join(__dirname, '../assets/ezrabot.png'), symbols, face,
     events: {
       ready: () => { seen.ready++; },
-      command: command => { seen.commands.push(command); },
+      command: (command, at, shown) => {
+        seen.commands.push(command);
+        seen.pressed.push(at);
+        seen.shown.push(shown ?? null);
+      },
       failed: () => { seen.failed++; },
       closed: () => { seen.closed++; },
+      draft: text => { seen.drafts.push(text); },
     },
   });
   const window = BrowserWindow.getAllWindows().find(w => w !== stranger)!;
@@ -87,12 +108,44 @@ async function run(): Promise<void> {
   }
   await until(() => seen.ready > 0);
   const shown: Partial<WidgetState> = scenario === 'icon-sharing' ? { view: 'icon', share: 'previewing' }
-    : scenario === 'long-title' ? { threadTitle: 'Préparer la réunion de lundi avec toute l’équipe' } : {};
+    : scenario === 'long-title' ? { threadTitle: 'Préparer la réunion de lundi avec toute l’équipe' }
+    : scenario === 'stopping' ? { activity: 'replying' }
+    : scenario === 'held' ? { view: 'panel', held: true, activity: 'idle' }
+    : scenario === 'pilot' ? { view: 'icon', activity: 'idle', pilot: 'acting' }
+    : scenario === 'pilot-quit' ? { activity: 'idle', pilot: 'acting' }
+    : scenario === 'listening' ? { view: 'panel', activity: 'idle', dictation: dictation({ listening: true, busy: true, editable: false, canDictate: false,
+      canMute: true, canSend: true, draft: 'Bonjour Mino' }) }
+    : scenario === 'draft' ? { view: 'panel', activity: 'idle', dictation: dictation({ draft: 'Bonjour Léa', canSend: true, canClear: true }) } : {};
   widget.show(state(shown));
   await sleep(200);
 
-  if (scenario === 'draw' || scenario === 'icon-sharing') {
+  if (scenario === 'draw' || scenario === 'icon-sharing' || scenario === 'held') {
     seen.page = await read(contents, PAGE);
+  } else if (scenario === 'listening') {
+    seen.page = await read(contents, `(() => ({ ...${PAGE}, readOnly: document.getElementById('draft').readOnly,
+      value: document.getElementById('draft').value, sendDisabled: document.getElementById('send-draft').disabled,
+      finish: document.getElementById('mute').getAttribute('aria-label') }))()`);
+    await click(contents, 'send-draft');
+    await until(() => seen.commands.length > 0, 2000);
+  } else if (scenario === 'draft') {
+    seen.page = await typeInDraft(contents, widget);
+  } else if (scenario === 'stopping' || scenario === 'pilot-quit') {
+    // Main does not answer here: what the person sees right after the click is the page's own doing.
+    const before = await read(contents, PAGE);
+    const sent = Date.now();
+    await click(contents, 'stop');
+    await until(() => seen.commands.length > 0, 2000);
+    const after = await read(contents, `(() => ({ ...${PAGE}, stopping: document.getElementById('widget').dataset.stopping }))()`);
+    seen.page = { before, after, sent };
+  } else if (scenario === 'pilot') {
+    // Main does not answer the click here: the button hides on the page's own doing.
+    const icon = await read(contents, PAGE);
+    widget.show(state({ view: 'panel', activity: 'idle', pilot: 'acting' }));
+    await sleep(200);
+    const panel = await read(contents, PAGE);
+    await click(contents, 'stop-pilot');
+    await until(() => seen.commands.length > 0, 2000);
+    seen.page = { icon, panel, after: await read(contents, PAGE) };
   } else if (scenario === 'long-title') {
     seen.page = await read(contents, `(() => {
       const activity = document.getElementById('activity');
@@ -161,6 +214,29 @@ async function run(): Promise<void> {
     seen.page = { zoom: contents.getZoomFactor(), grew: after.width > before.width && after.height > before.height, ...(await read(contents, PAGE) as object) };
   }
   return report();
+
+  /** The person corrects the dictated name with the keyboard, while main echoes the draft; then Échap and Ctrl+Entrée. */
+  async function typeInDraft(contents: WebContents, widget: ReturnType<typeof openWidgetWindow>): Promise<unknown> {
+    const value = () => read(contents, "document.getElementById('draft').value");
+    contents.focus();
+    await click(contents, 'draft');
+    await key(contents, 'End', ['control']);
+    for (let i = 0; i < 3; i++) await key(contents, 'Backspace');
+    for (const char of 'Zoé') {
+      contents.sendInputEvent({ type: 'char', keyCode: char });
+      await sleep(40);
+    }
+    await sleep(150);
+    const typed = await value();
+    widget.show(state({ view: 'panel', activity: 'idle', dictation: dictation({ draft: 'Bonjour Zo', canSend: true, canClear: true }) }));
+    await sleep(150);
+    const afterEcho = await value();
+    await key(contents, 'Escape');
+    const afterEscape = await read(contents, PAGE);
+    await click(contents, 'draft');
+    await key(contents, 'Return', ['control']);
+    return { typed, afterEcho, afterEscape };
+  }
 
   function report(): void {
     seen.windows = BrowserWindow.getAllWindows().filter(w => w !== stranger).length;

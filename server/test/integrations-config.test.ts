@@ -688,7 +688,7 @@ test('the Podman check of the real runtime runs only the host binary it was give
 // Routes.
 
 function fakeBridge(fail = false): DesktopBridge & { patches: unknown[]; opened: number } {
-  let settings = { keepInBackground: true, notifications: true, startAtLogin: false };
+  let settings = { keepInBackground: true, notifications: true, startAtLogin: false, localDictation: false };
   const bridge = {
     available: true,
     patches: [] as unknown[],
@@ -774,7 +774,7 @@ test('the desktop routes read, change and open through the bridge, and say when 
   const app = await startRoutes({ bridge });
   assert.equal((await app.call('/api/desktop/settings')).status, 403);
   const read = await app.get('/api/desktop/settings');
-  assert.deepEqual(read.body, { ok: true, available: true, settings: { keepInBackground: true, notifications: true, startAtLogin: false }, logsDir: '/journaux' });
+  assert.deepEqual(read.body, { ok: true, available: true, settings: { keepInBackground: true, notifications: true, startAtLogin: false, localDictation: false }, logsDir: '/journaux' });
   assert.equal((await app.post('/api/desktop/settings', {})).status, 400, 'an empty patch');
   assert.equal((await app.post('/api/desktop/settings', { notifications: 'non' })).status, 400);
   assert.equal((await app.post('/api/desktop/settings', { autre: true })).status, 400);
