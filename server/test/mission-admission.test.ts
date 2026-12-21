@@ -2586,7 +2586,27 @@ for (const field of ['thread_id', 'turn_id'] as const) test(`a queued resume tha
   rmSync(box.base, { recursive: true, force: true });
 });
 
-test('a reservation restored from before a lost reply cannot erase a departure without a turn id', async () => {
+test('a refused pointer on the first queued attempt cannot become the thread of the next resume', () => {
+  const box = sandbox();
+  let open = registries(box);
+  const missionId = created(open.missions, box);
+  open.close();
+  const db = new DatabaseSync(box.missionsDb);
+  try { db.prepare('UPDATE attempts SET thread_id=? WHERE mission_id=?').run('unexpected', missionId); }
+  finally { db.close(); }
+  open = registries(box);
+  try {
+    assert.equal(open.missions.claimNext(), null);
+    assert.equal(lastAttempt(open.missions, missionId).errorCode, 'thread_refused');
+    assert.ok(open.missions.dispatch({ type: 'mission.resume', requestId: rid(), missionId }).ok);
+    assert.equal(open.missions.claimNext(), null);
+    assert.equal(lastAttempt(open.missions, missionId).errorCode, 'thread_refused');
+  } finally { open.close(); }
+  assert.deepEqual(reservations(box.chatDb), []);
+  rmSync(box.base, { recursive: true, force: true });
+});
+
+for (const legacy of [false, true]) test(`a reservation restored from before a lost reply cannot erase a departure without a turn id (legacy: ${legacy})`, async () => {
   const box = sandbox();
   const backup = join(box.base, 'reserved.sqlite');
   let open = registries(box);
@@ -2606,6 +2626,7 @@ test('a reservation restored from before a lost reply cannot erase a departure w
   copyMissions(backup, box.chatDb);
   const db = new DatabaseSync(box.missionsDb);
   try {
+    if (legacy) db.exec('ALTER TABLE attempts DROP COLUMN departure_authorized');
     db.prepare('UPDATE missions SET thread_id=NULL WHERE id=?').run(missionId);
     db.prepare('UPDATE attempts SET thread_id=NULL WHERE mission_id=?').run(missionId);
   } finally { db.close(); }
