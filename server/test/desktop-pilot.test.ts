@@ -168,6 +168,18 @@ test('a refused gesture leaves the work free to go on', async t => {
   assert.deepEqual(receiptsOf(s).map(r => r.state), ['refused', 'unverified']);
 });
 
+test('a gesture the pilot refuses under the stop contract tells the Bot why, in French', async t => {
+  const s = setup(t);
+  s.open();
+  const claim = s.claimFor('Clique');
+  for (const [reason, text] of [['held', 'la personne a repris la main sur le PC.'], ['expired', 'le droit d’agir sur le PC a expiré.']]) {
+    const gesture = s.gateway.gesture(claim, { kind: 'move', x: 1, y: 1 });
+    await s.flush();
+    s.answer('refused', reason!);
+    assert.equal((await gesture).text, `Geste refusé : ${text} Rien n’a été fait.`);
+  }
+});
+
 test('one gesture at a time per work, and a gesture from an ended turn never leaves', async t => {
   const s = setup(t);
   s.open();

@@ -90,7 +90,7 @@ function run(): void {
   let updateShown: UpdateView = { visible: false };
   const headless = app.commandLine.getSwitchValue('ozone-platform') === 'headless';
   let tools: DesktopTools | null = null;
-  const { mode, widget } = createModeAndWidget({
+  const { mode, widget, stops } = createModeAndWidget({
     icon: join(__dirname, '../assets/ezrabot.png'), env, headless, log, share: () => tools?.share ?? null, showWindow, onChange: () => menusChanged(),
     page: () => (window && !window.isDestroyed() ? window.webContents : null),
   });
@@ -458,7 +458,7 @@ function run(): void {
     });
     const icon = join(__dirname, '../assets/ezrabot.png');
     tools = createDesktopTools({
-      icon, env, headless, log, link: backend?.pilot ?? null,
+      icon, env, headless, log, link: backend?.pilot ?? null, authority: stops.authority,
       onChange: () => { widget.shareChanged(); menusChanged(); },
     });
     menusChanged();
