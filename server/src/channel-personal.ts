@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto';
-import { ChannelConfigError, type ChannelInboundMessage, type ChannelKind } from './channel-adapter.js';
+import { ChannelConfigError, type ChannelInboundMessage, type ChannelKind, type ChannelReply } from './channel-adapter.js';
 import type { ChannelLedger } from './channel-ledger.js';
-import type { ChannelReply } from './channel-runtime.js';
 import type { DispatchContext } from './store.js';
 
 const SENDER_ID: Record<ChannelKind, RegExp> = { telegram: /^[1-9]\d{0,19}$/, slack: /^[UW][A-Z0-9]{2,40}$/ };

@@ -51,6 +51,8 @@ export type ChannelSendResult =
   | { ok: true; remoteMessageIds: string[] }
   | { ok: false; outcome: 'failed' | 'unknown'; reason: string };
 
+export type ChannelReply = (text: string, canSendNextPart?: () => boolean) => Promise<ChannelSendResult>;
+
 export interface ChannelTarget {
   chatId: string;
   threadKey: string | null;

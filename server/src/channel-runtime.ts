@@ -9,7 +9,7 @@ import {
   type ChannelAllowlist,
   type ChannelInboundMessage,
   type ChannelKind,
-  type ChannelSendResult,
+  type ChannelReply,
 } from './channel-adapter.js';
 import { channelReplyKey, type ChannelLedger } from './channel-ledger.js';
 import { channelEntry, maskChannelId, sendWhileAuthorized } from './channel-personal.js';
@@ -28,7 +28,7 @@ export const CHANNEL_KINDS = ['telegram', 'slack'] as const satisfies readonly C
  * Sends the reply to one inbound message, through the outbox guard. A second call for the same message returns
  * the first result, and a send that ended `unknown` is never tried again.
  */
-export type ChannelReply = (text: string, canSendNextPart?: () => boolean) => Promise<ChannelSendResult>;
+export type { ChannelReply } from './channel-adapter.js';
 export type ChannelInboundHandler = (message: ChannelInboundMessage, reply: ChannelReply, signal: AbortSignal) => void | Promise<void>;
 
 type TelegramConfig = { kind: 'telegram'; token: string; allowlist: ChannelAllowlist; apiBaseUrl?: string };
