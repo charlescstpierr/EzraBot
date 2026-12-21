@@ -298,6 +298,7 @@ const SEAMS: [string, Record<string, unknown>][] = [
   ['/api/commands', { type: 'task.continue', requestId: 'requete-1', taskId: 't1' }],
   ['/api/profile/photo', {}],
   ['/api/agents/commands', { type: 'mission.create', requestId: 'requete-1', projectId: 'p1', goal: 'But fictif.', model: null, effort: null }],
+  ['/api/agents/commands', { type: 'mission.authorize', requestId: 'requete-2', missionId: 'm1', inspectionId: 'a1' }],
   ['/api/agents/commands', { type: 'project.add', requestId: 'requete-1', path: '/srv/fictif' }],
   ['/api/memory/commands', { type: 'memory.enable', requestId: 'requete-1', botId: 'nova', label: 'Nova', acknowledged: true }],
   ['/api/skills/approve', { slug: 'fictif' }],
