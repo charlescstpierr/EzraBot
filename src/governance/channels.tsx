@@ -157,7 +157,7 @@ export function Channels({
     } catch (failure) {
       const error = channelActionError(kind, action, failure);
       if (error.target === "session") {
-        if (revision !== credentialsRevision.current) return;
+        if (revision !== credentialsRevision.current) return refresh();
         setRead((current) => ({ ...current, mode: "refused" }));
       }
       if (error.target !== kind || revision[kind] === credentialsRevision.current[kind]) {
