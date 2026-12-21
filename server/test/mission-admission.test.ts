@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { DEFAULT_POLICY } from '../src/admission.js';
 import type { AdmissionPolicy } from '../src/admission-protocol.js';
 import { createAgentEngine, type AgentEngine, type AgentRunInput, type AgentRunOutcome, type ExecInput, type ExecOutcome } from '../src/agent-engine.js';
-import type { ObservedView } from '../src/agent-protocol.js';
+import { refusedDecisionReason, type ObservedView } from '../src/agent-protocol.js';
 import { createAgentWorker } from '../src/agent-worker.js';
 import { loadMascots } from '../src/domain.js';
 import { openMissions, type AttemptClaim, type Missions } from '../src/missions.js';
@@ -1638,6 +1638,397 @@ for (const before of ['nothing', 'an attempt that acted'] as const) {
       else assert.doesNotMatch(input, /ont pu être appliquées/);
     } finally {
       await real.close();
+      open.close();
+      rmSync(box.base, { recursive: true, force: true });
+    }
+  });
+}
+
+const FOUND = '?? effet-synthetique.txt';
+const anotherProject = (missions: Missions, box: Box, goal: string) => {
+  const path = join(box.home, 'projets', 'autre');
+  mkdirSync(join(path, '.git'), { recursive: true });
+  const project = missions.dispatch({ type: 'project.add', requestId: rid(), path, checkCommand: '' });
+  assert.ok(project.ok, JSON.stringify(project));
+  const mission = missions.dispatch({ type: 'mission.create', requestId: rid(), projectId: project.id, goal, model: null, effort: null });
+  assert.ok(mission.ok, JSON.stringify(mission));
+  return { path, missionId: mission.id };
+};
+
+for (const mode of ['direct', 'coordinated'] as const) {
+  for (const when of ['before the start', 'during the startup read', 'while another mission runs', 'behind a refused request'] as const) {
+    test(`a ${mode === 'direct' ? 'resume' : 'wake of the lead'} queued ${when} re-reads the unknown observation it quotes, once, before it leaves`, async () => {
+      const box = sandbox();
+      let open = registries(box);
+      const missionId = mode === 'direct' ? created(open.missions, box) : coordinatedRoot(open.missions, box);
+      const first = claimed(open.missions);
+      departed(open.missions, first);
+      assert.equal(open.missions.finish(first, { kind: 'interrupted', message: 'Réponse perdue.' }), 'interrupted');
+      const resume = () => assert.ok(open.missions.dispatch({ type: 'mission.resume', requestId: rid(), missionId }, nova).ok);
+      if (when === 'before the start') resume();
+      open.close();
+      open = registries(box);
+      const other = when === 'while another mission runs' || when === 'behind a refused request' ? anotherProject(open.missions, box, 'Mission B.') : null;
+      if (when === 'behind a refused request') {
+        rmSync(other?.path ?? '', { recursive: true, force: true });
+        resume();
+      }
+      let reads = 0;
+      const departures: { reads: number; input: string }[] = [];
+      const worker = createAgentWorker({ missions: open.missions, sandbox: null, engine: {
+        exec: async (input: ExecInput): Promise<ExecOutcome> => {
+          const status = input.argv.includes('status') && input.cwd === box.project;
+          if (status && ++reads === 1) {
+            if (when === 'during the startup read') { resume(); worker.sync(); }
+            return { kind: 'unknown', message: 'Premier git status non confirmé.' };
+          }
+          return { kind: 'exited', exitCode: 0, stdout: input.argv.includes('rev-parse') ? 'abc\n' : status ? `${FOUND}\n` : '', stderr: '' };
+        },
+        run: async (input: AgentRunInput): Promise<AgentRunOutcome> => {
+          assert.equal(input.depart().ok, true);
+          if (input.cwd === box.project) departures.push({ reads, input: input.input });
+          else { resume(); worker.sync(); }
+          input.onTurn(`turn-${rid()}`);
+          return { kind: 'stopped', threadId: 't', turnId: 'x' };
+        },
+      } as unknown as AgentEngine });
+      try {
+        worker.kick();
+        await worker.idle();
+        assert.equal(departures.length, 1);
+        assert.equal(departures[0]?.reads, 3, 'the startup read, one more read of the quoted observation, then the read before the turn');
+        assert.ok(departures[0]?.input.includes(FOUND), 'the request carries the observation it quotes');
+        assert.doesNotMatch(departures[0]?.input ?? '', /Mino n’a pas encore observé le dossier/);
+        const observed = open.missions.detail(missionId)?.attempts[0]?.observed;
+        assert.deepEqual([observed?.status, observed?.changedDuringAttempt], [[FOUND], []], 'stored on the attempt it quotes, attributed to nothing');
+        if (other) assert.equal(lastAttempt(open.missions, other.missionId).state, when === 'behind a refused request' ? 'failed' : 'stopped');
+      } finally {
+        await worker.close();
+        open.close();
+        rmSync(box.base, { recursive: true, force: true });
+      }
+    });
+  }
+}
+
+test('a resume re-reads only the unknown observation it quotes, never an older one of its mission', async () => {
+  const box = sandbox();
+  const open = registries(box);
+  const missionId = created(open.missions, box);
+  for (const message of ['Premier arrêt inconnu.', 'Deuxième arrêt inconnu.']) {
+    const claim = claimed(open.missions);
+    departed(open.missions, claim);
+    assert.equal(open.missions.finish(claim, { kind: 'interrupted', message }), 'interrupted');
+    if (message.startsWith('Premier')) assert.ok(open.missions.dispatch({ type: 'mission.resume', requestId: rid(), missionId }).ok);
+  }
+  let reads = 0;
+  const departures: { reads: number; input: string }[] = [];
+  const worker = createAgentWorker({ missions: open.missions, sandbox: null, engine: {
+    exec: async (input: ExecInput): Promise<ExecOutcome> => {
+      if (input.argv.includes('status') && ++reads <= 2) return { kind: 'unknown', message: 'Constat synthétique non confirmé.' };
+      return { kind: 'exited', exitCode: 0, stdout: input.argv.includes('status') ? `${FOUND}\n` : '', stderr: '' };
+    },
+    run: async (input: AgentRunInput): Promise<AgentRunOutcome> => {
+      assert.ok(input.depart().ok);
+      departures.push({ reads, input: input.input });
+      input.onTurn('tour-3');
+      return { kind: 'stopped', threadId: 't', turnId: 'tour-3' };
+    },
+  } as unknown as AgentEngine });
+  try {
+    worker.kick();
+    await worker.idle();
+    assert.equal(reads, 2, 'both unknown observations are read once at the start');
+    assert.ok(open.missions.dispatch({ type: 'mission.resume', requestId: rid(), missionId }).ok);
+    worker.kick();
+    await worker.idle();
+    assert.equal(departures[0]?.reads, 4, 'the observation of attempt 2, then the read before the turn');
+    assert.match(departures[0]?.input ?? '', /La tentative précédente \(n° 2\)/);
+    assert.ok(departures[0]?.input.includes(FOUND));
+    const [one, two] = open.missions.detail(missionId)?.attempts ?? [];
+    assert.deepEqual([one?.observed, two?.observed?.status], [null, [FOUND]], 'attempt 1 is not quoted, so it is not read again');
+  } finally {
+    await worker.close();
+    open.close();
+    rmSync(box.base, { recursive: true, force: true });
+  }
+});
+
+test('while observations stay unknown, each resume reads again only the one it quotes, once', async () => {
+  const box = sandbox();
+  let open = registries(box);
+  const missionId = created(open.missions, box);
+  const first = claimed(open.missions);
+  assert.deepEqual(open.missions.depart(first), { ok: true });
+  open.close();
+  open = registries(box);
+  let closing: AbortSignal | undefined;
+  let deferred = 0;
+  const worker = createAgentWorker({ missions: open.missions, sandbox: null, engine: {
+    exec: async (input: ExecInput): Promise<ExecOutcome> => {
+      if (input.argv.includes('status')) {
+        closing ??= input.signal;
+        if (input.signal === closing) { deferred += 1; return { kind: 'unknown', message: 'git status non confirmé.' }; }
+      }
+      return { kind: 'exited', exitCode: 0, stdout: input.argv.includes('rev-parse') ? 'abc\n' : '', stderr: '' };
+    },
+    run: async (input: AgentRunInput): Promise<AgentRunOutcome> => {
+      assert.equal(input.depart().ok, true);
+      input.onTurn(`turn-${rid()}`);
+      return { kind: 'stopped', threadId: 't', turnId: 'x' };
+    },
+  } as unknown as AgentEngine });
+  try {
+    worker.kick();
+    await worker.idle();
+    assert.equal(deferred, 1);
+    const perResume: number[] = [];
+    for (let k = 1; k <= 4; k += 1) {
+      const before = deferred;
+      open.missions.dispatch({ type: 'mission.budget', requestId: rid(), missionId });
+      assert.ok(open.missions.dispatch({ type: 'mission.resume', requestId: rid(), missionId }).ok);
+      worker.kick();
+      await worker.idle();
+      perResume.push(deferred - before);
+    }
+    assert.deepEqual(perResume, [2, 2, 2, 2], 'the quoted observation once, then the resume’s own end');
+  } finally {
+    await worker.close();
+    open.close();
+    rmSync(box.base, { recursive: true, force: true });
+  }
+});
+
+test('the resume of an unknown review re-reads that review’s observation before it leaves', async () => {
+  const box = sandbox();
+  let open = registries(box);
+  const missionId = created(open.missions, box);
+  assert.ok(open.missions.dispatch({ type: 'mission.budget', requestId: rid(), missionId }).ok);
+  completed(open.missions, claimed(open.missions), 'Travail terminé.');
+  assert.ok(open.missions.dispatch({ type: 'mission.review', requestId: rid(), missionId }).ok);
+  const review = claimed(open.missions);
+  departed(open.missions, review);
+  assert.equal(open.missions.finish(review, { kind: 'interrupted', message: 'Fin de relecture inconnue.' }), 'interrupted');
+  assert.ok(open.missions.dispatch({ type: 'mission.resume', requestId: rid(), missionId }).ok);
+  open.close();
+  open = registries(box);
+  let reads = 0;
+  const inputs: string[] = [];
+  const worker = createAgentWorker({ missions: open.missions, sandbox: null, engine: {
+    exec: async (input: ExecInput): Promise<ExecOutcome> => {
+      if (input.argv.includes('status') && ++reads === 1) return { kind: 'unknown', message: 'Premier git status non confirmé.' };
+      return { kind: 'exited', exitCode: 0, stdout: input.argv.includes('status') ? `${FOUND}\n` : '', stderr: '' };
+    },
+    run: async (input: AgentRunInput): Promise<AgentRunOutcome> => {
+      assert.equal(input.depart().ok, true);
+      inputs.push(input.input);
+      input.onTurn('tour-relecture');
+      return { kind: 'stopped', threadId: 't', turnId: 'tour-relecture' };
+    },
+  } as unknown as AgentEngine });
+  try {
+    worker.kick();
+    await worker.idle();
+    assert.equal(inputs.length, 1);
+    assert.ok(inputs[0]?.includes(`État observé après cette relecture :\n${FOUND}`), 'the retried review carries what Mino observed after the unknown one');
+    assert.deepEqual(open.missions.detail(missionId)?.attempts.find(a => a.id === review.attemptId)?.observed?.status, [FOUND]);
+  } finally {
+    await worker.close();
+    open.close();
+    rmSync(box.base, { recursive: true, force: true });
+  }
+});
+
+test('a stop while Mino re-reads the quoted observation sends no turn and releases the permit', async () => {
+  const box = sandbox();
+  let open = registries(box);
+  const missionId = created(open.missions, box);
+  const first = claimed(open.missions);
+  assert.deepEqual(open.missions.depart(first), { ok: true });
+  open.close();
+  open = registries(box);
+  assert.ok(open.missions.dispatch({ type: 'mission.resume', requestId: rid(), missionId }).ok);
+  let reads = 0;
+  let turns = 0;
+  const worker = createAgentWorker({ missions: open.missions, sandbox: null, engine: {
+    exec: async (input: ExecInput): Promise<ExecOutcome> => {
+      if (input.argv.includes('status')) {
+        reads += 1;
+        if (reads === 1) return { kind: 'unknown', message: 'Premier git status non confirmé.' };
+        if (reads === 2) { assert.ok(open.missions.dispatch({ type: 'mission.stop', requestId: rid(), missionId }).ok); worker.sync(); }
+      }
+      return { kind: 'exited', exitCode: 0, stdout: input.argv.includes('status') ? `${FOUND}\n` : '', stderr: '' };
+    },
+    run: async () => { turns += 1; return { kind: 'stopped', threadId: null, turnId: null }; },
+  } as unknown as AgentEngine });
+  try {
+    worker.kick();
+    await worker.idle();
+    const resume = lastAttempt(open.missions, missionId);
+    assert.deepEqual([resume.kind, resume.state, resume.turnId, turns], ['resume', 'stopped', null, 0]);
+    assert.equal(resume.errorMessage, 'Arrêtée avant son départ : aucun tour n’a été envoyé.');
+    assert.deepEqual(open.missions.detail(missionId)?.attempts[0]?.observed?.status, [FOUND], 'the read that had started is kept');
+  } finally {
+    await worker.close();
+    open.close();
+  }
+  assert.deepEqual(reservations(box.chatDb).filter(row => row.target_id !== first.attemptId).map(row => row.state), ['released']);
+  rmSync(box.base, { recursive: true, force: true });
+});
+
+for (const failure of ['a turn Codex refused', 'a turn that failed after acting'] as const) {
+  test(`after ${failure}, Mino ${failure.includes('refused') ? 'shows a file written elsewhere without attributing it' : 'still attributes the new file'}`, async () => {
+    const box = sandbox();
+    const open = registries(box);
+    const missionId = created(open.missions, box);
+    let reads = 0;
+    const worker = createAgentWorker({ missions: open.missions, sandbox: null, engine: {
+      exec: async (input: ExecInput): Promise<ExecOutcome> => {
+        const stdout = input.argv.includes('status') && ++reads > 1 ? '?? externe.txt\n' : '';
+        return { kind: 'exited', exitCode: 0, stdout, stderr: '' };
+      },
+      run: async (input: AgentRunInput): Promise<AgentRunOutcome> => {
+        assert.equal(input.depart().ok, true);
+        return failure.includes('refused')
+          ? { kind: 'failed', code: 'turn_refused', message: 'Codex a refusé de démarrer le tour.', effects: false }
+          : { kind: 'failed', code: 'turn_failed', message: 'Le tour a échoué.', effects: true };
+      },
+    } as unknown as AgentEngine });
+    try {
+      worker.kick();
+      await worker.idle();
+      const attempt = lastAttempt(open.missions, missionId);
+      assert.deepEqual([attempt.state, attempt.errorCode], ['failed', failure.includes('refused') ? 'turn_refused' : 'turn_failed']);
+      assert.deepEqual(attempt.observed?.status, ['?? externe.txt']);
+      assert.deepEqual(attempt.observed?.changedDuringAttempt, failure.includes('refused') ? [] : ['?? externe.txt']);
+    } finally {
+      await worker.close();
+      open.close();
+      rmSync(box.base, { recursive: true, force: true });
+    }
+  });
+}
+
+for (const before of ['nothing', 'a turn'] as const) {
+  test(`a check the executor refuses before its command, after ${before}, ${before === 'nothing' ? 'attributes nothing' : 'keeps what the turn may have done'}`, async () => {
+    const box = sandbox();
+    const open = registries(box);
+    let missionId: string;
+    if (before === 'nothing') missionId = missionWithFinalCheckQueued(open.missions, box);
+    else {
+      const project = open.missions.dispatch({ type: 'project.add', requestId: rid(), path: box.project, checkCommand: 'verifie' });
+      assert.ok(project.ok);
+      const mission = open.missions.dispatch({ type: 'mission.create', requestId: rid(), projectId: project.id, goal: 'Ajoute une page contact.', model: null, effort: null });
+      assert.ok(mission.ok);
+      missionId = mission.id;
+    }
+    let reads = 0;
+    const worker = createAgentWorker({ missions: open.missions, sandbox: null, engine: {
+      exec: async (input: ExecInput): Promise<ExecOutcome> => {
+        if (input.argv[0] === 'verifie') return { kind: 'refused', message: 'Exécuteur indisponible avant de lancer le contrôle.' };
+        const stdout = input.argv.includes('status') && ++reads > 1 ? '?? ecrit-ailleurs.txt\n' : '';
+        return { kind: 'exited', exitCode: 0, stdout, stderr: '' };
+      },
+      run: async (input: AgentRunInput): Promise<AgentRunOutcome> => {
+        assert.equal(input.depart().ok, true);
+        input.onTurn('tour');
+        return { kind: 'completed', finalText: 'Fait.', threadId: 't', turnId: 'tour' };
+      },
+    } as unknown as AgentEngine });
+    try {
+      worker.kick();
+      await worker.idle();
+      const attempt = lastAttempt(open.missions, missionId);
+      assert.equal(attempt.kind, before === 'nothing' ? 'final' : 'start');
+      assert.equal(attempt.check?.error, 'Exécuteur indisponible avant de lancer le contrôle.');
+      assert.deepEqual(attempt.observed?.status, ['?? ecrit-ailleurs.txt']);
+      assert.deepEqual(attempt.observed?.changedDuringAttempt, before === 'nothing' ? [] : ['?? ecrit-ailleurs.txt']);
+    } finally {
+      await worker.close();
+      open.close();
+      rmSync(box.base, { recursive: true, force: true });
+    }
+  });
+}
+
+test('a legacy review queued by the lead over the step’s own unknown review is stopped at the start without a permit; the person’s resume still leaves', () => {
+  const box = sandbox();
+  let open = registries(box);
+  const rootId = coordinatedRoot(open.missions, box);
+  completed(open.missions, claimed(open.missions), decision({ title: 'Étape', goal: 'Écris un rapport.' }));
+  const work = claimed(open.missions);
+  completed(open.missions, work, 'Étape terminée.');
+  completed(open.missions, claimed(open.missions), decision({ kind: 'review', childId: work.missionId }));
+  const review = claimed(open.missions);
+  departed(open.missions, review);
+  assert.equal(open.missions.finish(review, { kind: 'interrupted', message: 'Relecture inconnue.' }), 'interrupted');
+  open.close();
+  queuedLegacy(box, { id: 'att_legacy_lead_review', missionId: work.missionId, kind: 'review', sandbox: 'read-only', trigger: 'decision:ancienne', createdAt: new Date().toISOString() });
+  open = registries(box);
+  try {
+    const legacy = open.missions.detail(work.missionId)?.attempts.find(a => a.id === 'att_legacy_lead_review');
+    assert.deepEqual([legacy?.state, legacy?.startedAt], ['stopped', null]);
+    assert.match(legacy?.errorMessage ?? '', /résultat inconnu/);
+    assert.equal(open.missions.claimNext(), null);
+    assert.ok(open.missions.dispatch({ type: 'mission.resume', requestId: rid(), missionId: work.missionId }).ok);
+    const retry = claimed(open.missions);
+    assert.deepEqual([retry.missionId, retry.kind, retry.sandbox, retry.queuedBy], [work.missionId, 'review', 'read-only', 'human']);
+    assert.equal(open.missions.detail(rootId)?.status, 'running');
+  } finally {
+    open.close();
+  }
+  assert.deepEqual(reservations(box.chatDb).filter(row => row.target_id === 'att_legacy_lead_review'), []);
+  rmSync(box.base, { recursive: true, force: true });
+});
+
+test('a legacy write resume of a step from an older goal is stopped at the start without a permit; the person’s resume leaves read-only', () => {
+  const box = sandbox();
+  let open = registries(box);
+  const { rootId, stepId } = interruptedStep(open.missions, box);
+  assert.ok(open.missions.dispatch({ type: 'mission.revise', requestId: rid(), missionId: rootId, goal: 'Objectif deux.', start: false }, nova).ok);
+  open.close();
+  queuedLegacy(box, { id: 'att_legacy_write_resume', missionId: stepId, kind: 'resume', sandbox: 'workspace-write', createdAt: new Date().toISOString() });
+  open = registries(box);
+  try {
+    const legacy = open.missions.detail(stepId)?.attempts.find(a => a.id === 'att_legacy_write_resume');
+    assert.deepEqual([legacy?.state, legacy?.startedAt], ['stopped', null]);
+    assert.match(legacy?.errorMessage ?? '', /ancien objectif/);
+    assert.equal(open.missions.claimNext(), null);
+    assert.ok(open.missions.dispatch({ type: 'mission.resume', requestId: rid(), missionId: stepId }).ok);
+    const resume = claimed(open.missions);
+    assert.deepEqual([resume.missionId, resume.kind, resume.sandbox, resume.checkCommand], [stepId, 'resume', 'read-only', null]);
+    assert.match(resume.input, /Cette reprise est en lecture seule/);
+  } finally {
+    open.close();
+  }
+  assert.deepEqual(reservations(box.chatDb).filter(row => row.target_id === 'att_legacy_write_resume'), []);
+  rmSync(box.base, { recursive: true, force: true });
+});
+
+for (const answer of ['refused', 'ask', 'unknown'] as const) {
+  test(`after a lead turn ${answer === 'unknown' ? 'with an unknown result' : `whose decision was ${answer === 'ask' ? 'a question' : 'refused'}`}, a goal saved without a wake ${answer === 'unknown' ? 'keeps the uncertainty first' : 'is what the mission waits for'}`, () => {
+    const box = sandbox();
+    const open = registries(box);
+    try {
+      const rootId = coordinatedRoot(open.missions, box);
+      const lead = claimed(open.missions);
+      let current: string;
+      if (answer === 'unknown') {
+        departed(open.missions, lead);
+        assert.equal(open.missions.finish(lead, { kind: 'interrupted', message: 'Tour du responsable perdu.' }), 'interrupted');
+        current = 'Le responsable n’a pas rendu de décision. Tour du responsable perdu.';
+      } else {
+        completed(open.missions, lead, answer === 'ask' ? decision({ kind: 'ask', question: 'Quelle couleur ?' }) : decision({ kind: 'finish', summary: 'Tout fait.', limits: '', evidence: [] }));
+        const made = open.missions.detail(rootId)?.decisions.at(-1);
+        assert.equal(made?.outcome, answer === 'ask' ? 'applied' : 'refused');
+        current = answer === 'ask' ? 'Question du responsable : Quelle couleur ?' : refusedDecisionReason(made?.refusal ?? null);
+      }
+      assert.equal(open.missions.detail(rootId)?.waiting, current, 'the decision of the current goal stays');
+      assert.ok(open.missions.dispatch({ type: 'mission.revise', requestId: rid(), missionId: rootId, goal: 'Objectif deux.', start: false }, nova).ok);
+      const after = open.missions.detail(rootId);
+      assert.deepEqual([after?.goalRev, after?.status], [2, 'waiting']);
+      assert.equal(after?.waiting, answer === 'unknown' ? current : 'Objectif modifié : réveillez le responsable pour la version 2.');
+    } finally {
       open.close();
       rmSync(box.base, { recursive: true, force: true });
     }
