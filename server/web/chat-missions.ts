@@ -1,5 +1,5 @@
 import {
-  AGENT_LIMITS, inspectionLimits, inspectionNotes, inspectionReport, inspectionToRead,
+  AGENT_LIMITS, inspectionLimits, inspectionNotes, inspectionReport, inspectionToRead, resumeCommand,
   type AgentCommand, type AgentsView, type MissionDetail, type MissionMode, type MissionStatus,
 } from '../src/agent-protocol.js';
 import type { BotView, MessageView } from '../src/protocol.js';
@@ -182,7 +182,7 @@ export function createChatMissions(context: Context) {
     }
     content.push(...inspectionNotes(m).map(note => el('p', '', note)));
     if (m.can.inspect) act(`${inspection ? 'Refaire' : 'Faire'} un constat en lecture seule`, { type: 'mission.inspect', missionId: m.id, unknownId: m.can.inspect });
-    else if (m.can.resume) act('Reprendre avec Mino après vérification', { type: 'mission.resume', missionId: m.id });
+    else if (m.can.resume) act('Reprendre avec Mino après vérification', resumeCommand(m));
     if (m.can.authorize) act(m.mode === 'coordinated' ? 'Autoriser le responsable à reprendre' : 'Autoriser la reprise en écriture', { type: 'mission.authorize', missionId: m.id, inspectionId: m.can.authorize });
     if (m.can.continue) actions.append(button('Préciser à Mino', () => { card.editing = 'continue'; renderEditor(card); }, card.busy || card.uncertain));
     if (m.can.revise && m.status !== 'accepted') actions.append(button('Modifier l’objectif', () => {

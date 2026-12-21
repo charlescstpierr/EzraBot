@@ -166,14 +166,23 @@ Au démarrage, Mino écarte sans permis les suites, étapes et relectures incomp
 
 Après un résultat inconnu, Mino ne réécrit pas tout de suite. Il faut deux gestes : un constat en lecture seule, puis un accord sur ce constat.
 
-- **Le constat reste une lecture.** La commande `mission.inspect` nomme le résultat inconnu vu à l’écran. Si ce résultat n’est plus l’actuel, par exemple après un envoi retardé ou un redémarrage, Mino refuse et rien ne démarre. L’ancienne commande `mission.resume` fait encore un constat tant que le résultat est inconnu. Elle ne nomme pas ce résultat : envoyée en retard par un ancien client, elle peut redevenir une reprise ordinaire.
+- **Le constat reste une lecture.** La commande `mission.inspect` nomme le résultat inconnu vu à l’écran. Si ce résultat n’est plus l’actuel, par exemple après un envoi retardé ou un redémarrage, Mino refuse et rien ne démarre. Mino affiche seulement le constat qui porte sur ce résultat. Si le dernier constat a échoué ou a été arrêté, même en file, Mino donne sa raison et ne montre pas un constat plus ancien.
+- **Une reprise ordinaire porte sur l’essai affiché.** `mission.resume` nomme cet essai dans `attemptId`. Si un autre essai a suivi, Mino refuse et demande de rouvrir la mission. Un ancien client n’envoie pas `attemptId`. Il peut encore demander un constat tant que le résultat est inconnu, ou reprendre un arrêt ordinaire dans une mission sans constat. Après un constat, une reprise sans `attemptId` qui pourrait écrire est refusée : il faut un client à jour.
 - **L’accord porte sur un seul constat.** Mino le vérifie à la commande, dans la file, puis juste avant le départ du tour. Il le refuse si l’objectif, une étape de la mission coordonnée ou le contrôle du projet a changé, même si l’ancien contrôle a été remis. Il le refuse aussi si une autre mission du même projet a pu écrire depuis. Une lecture, un autre projet, une commande refusée ou le même réglage enregistré à nouveau ne changent rien. Un refus libère le permis et garde le résultat inconnu.
-- **Un constat illisible n’autorise rien.** C’est le cas d’un rapport vide, d’une décision du responsable illisible ou que Mino refuserait, d’une question du responsable, d’une lecture Git en échec ou d’un dossier changé pendant le constat. Mino affiche la raison. Vous pouvez refaire un constat. Un dossier sans dépôt Git reste accepté : Mino indique alors qu’il ne peut pas lister les changements.
+- **Un constat illisible n’autorise rien.** C’est le cas d’un rapport vide, d’une décision du responsable illisible ou que Mino refuserait, d’une question du responsable, d’une lecture Git en échec, d’une liste de fichiers trop longue pour être comparée en entier ou d’un dossier changé pendant le constat. Mino affiche la raison. Vous pouvez refaire un constat. Un dossier sans dépôt Git reste accepté : Mino indique alors qu’il ne peut pas lister les changements.
 - **La décision du responsable reste une proposition.** Le PC, le chat et le téléphone montrent sa raison, l’action et l’étape visée. Mino n’applique pas cette décision. Après l’accord, le responsable reçoit le constat que vous avez lu et décide à nouveau.
 - **Un nouvel objectif demande un nouveau constat.** « Enregistrer et relancer » en lance un, même après un constat terminé.
 - **Le budget compte chaque constat.** Une écriture demande une place, ou deux pour une mission coordonnée : le tour du responsable, puis l’étape. Mino prévient avant un constat qui ne laisserait plus assez de places. Au plafond, il propose de vérifier le dossier et de créer une nouvelle mission.
 
-Limites : Mino numérote les écritures possibles de ses propres missions. Avant le départ, il compare aussi la liste Git des fichiers modifiés avec celle du constat. Il ne voit pas un nouveau changement dans un fichier déjà modifié, un changement hors du dossier, ni une écriture d’un autre programme qui ne change pas cette liste.
+Mino numérote les écritures possibles de ses propres missions. Il compare aussi ce que Git montre du dossier au début du constat, à sa fin, puis juste avant le départ de l’accord : la présence du dépôt, l’erreur éventuelle, le dernier commit, la liste complète des fichiers modifiés et le nombre de lignes changées par fichier. Un fichier retiré de la liste compte comme un changement. Cette comparaison ne lit aucun contenu de fichier. Elle ne se fait pas à l’affichage.
+
+Mino ne détecte pas :
+
+- un nouveau contenu dans un fichier non suivi qui garde son nom, ou dans un fichier déjà modifié si le nombre de lignes changées reste le même ;
+- un fichier ignoré par Git, un sous-module, ou un changement hors du dossier ;
+- tout changement dans un dossier sans dépôt Git ;
+- un changement fait puis défait entre deux lectures, ou une autre branche sur le même commit ;
+- un changement entre la dernière lecture et le départ du tour.
 
 ### Fermer Mino et retrouver le constat
 

@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import { inspectionLimits, inspectionNotes, inspectionReport, inspectionToRead, type AgentsView, type AttemptView, type MissionDetail, type MissionMode, type ProjectView } from '../generated/agent-protocol';
+import { inspectionLimits, inspectionNotes, inspectionReport, inspectionToRead, resumeCommand, type AgentsView, type AttemptView, type MissionDetail, type MissionMode, type ProjectView } from '../generated/agent-protocol';
 import { Button, Mascot, Sheet, s } from '../ui';
 import type { MissionCommand, MissionDrafts, MissionPage, MissionsClient } from './client';
 import { Coordination } from './Coordination';
@@ -349,7 +349,7 @@ function Actions({ m, busy, note, setNote, goalDraft, setGoalDraft, clearSentNot
       )}
       {inspectionNotes(m).map(note => <Text key={note} style={st.warning}>{note}</Text>)}
       {unknownId && <Button title={`${inspection ? 'Refaire' : 'Faire'} un constat en lecture seule`} solid={!inspectionId} disabled={busy} onPress={() => void act({ type: 'mission.inspect', missionId: id, unknownId })} />}
-      {m.can.resume && !unknownId && <Button title="Reprendre après vérification" solid={!acceptId} disabled={busy} onPress={() => void act({ type: 'mission.resume', missionId: id })} />}
+      {m.can.resume && !unknownId && <Button title="Reprendre après vérification" solid={!acceptId} disabled={busy} onPress={() => void act(resumeCommand(m))} />}
       {inspectionId && <Button title="Autoriser la reprise en écriture" solid disabled={busy} onPress={() => void act({ type: 'mission.authorize', missionId: id, inspectionId })} />}
       {m.can.continue && (
         <View style={st.composer}>

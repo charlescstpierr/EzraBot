@@ -231,7 +231,7 @@ export function createAgentWorker(options: {
       if (stoppedDuringPreparation(claim)) return;
       const before = await observe(claim.cwd, null, controller.signal);
       if (before.kind === 'cancelled' && stoppedDuringPreparation(claim)) return;
-      guarded(() => missions.setBaseline(claim, before.observed.git && !before.observed.error ? before.observed.status : null));
+      guarded(() => missions.setBaseline(claim, before.observed));
       if (missions.stopRequested(claim.attemptId)) controller.abort();
       let departed = false;
       const ran: Parameters<Missions['finish']>[1] = failureBeforeDeparture(claim, before) ?? (claim.kind === 'final' ? finalCheck(controller.signal)

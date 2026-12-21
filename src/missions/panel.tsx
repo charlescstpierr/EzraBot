@@ -6,6 +6,7 @@ import {
   inspectionNotes,
   inspectionReport,
   inspectionToRead,
+  resumeCommand,
   type AgentCommand,
   type AttemptView,
   type EvidenceView,
@@ -252,7 +253,7 @@ function MissionActions({
   const missionId = mission.id;
   const order = (
     type:
-      "mission.stop" | "mission.resume" | "mission.review" | "mission.budget",
+      "mission.stop" | "mission.review" | "mission.budget",
     label: string,
   ) => (
     <button
@@ -265,9 +266,16 @@ function MissionActions({
   return (
     <div className="missions-actions">
       {mission.can.stop && order("mission.stop", "Arrêter")}
-      {mission.can.resume &&
-        !mission.can.inspect &&
-        order("mission.resume", "Reprendre après vérification du dossier")}
+      {mission.can.resume && !mission.can.inspect && (
+        <button
+          disabled={locked}
+          onClick={() =>
+            void send({ ...resumeCommand(mission), requestId: uid() })
+          }
+        >
+          Reprendre après vérification du dossier
+        </button>
+      )}
       <InspectionActions mission={mission} locked={locked} send={send} />
       {mission.can.continue && (
         <button disabled={locked} onClick={() => edit("continue")}>

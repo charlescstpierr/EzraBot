@@ -720,6 +720,7 @@ const AGENT_KEYS = {
     "origin",
   ]),
   "mission.id": new Set(["type", "requestId", "missionId"]),
+  "mission.resume": new Set(["type", "requestId", "missionId", "attemptId"]),
   "mission.continue": new Set(["type", "requestId", "missionId", "note"]),
   "mission.revise": new Set([
     "type",
@@ -838,8 +839,20 @@ export function parseAgentCommand(v: unknown): ParseResult<AgentCommand> {
       }
       return ok(out as Extract<AgentCommand, { type: "mission.create" }>);
     }
-    case "mission.stop":
     case "mission.resume":
+      if (
+        !hasOnlyKeys(v, AGENT_KEYS["mission.resume"]) ||
+        !isId(v.missionId) ||
+        (v.attemptId !== undefined && !isId(v.attemptId))
+      )
+        return fail;
+      return ok({
+        type: "mission.resume",
+        requestId: v.requestId,
+        missionId: v.missionId,
+        ...(Object.hasOwn(v, "attemptId") && { attemptId: v.attemptId }),
+      });
+    case "mission.stop":
     case "mission.review":
     case "mission.budget":
       if (!hasOnlyKeys(v, AGENT_KEYS["mission.id"]) || !isId(v.missionId))

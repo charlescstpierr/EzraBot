@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import { inspectionLimits, inspectionNotes, inspectionReport, inspectionToRead, type CheckView, type MissionDetail } from '../generated/agent-protocol';
+import { inspectionLimits, inspectionNotes, inspectionReport, inspectionToRead, resumeCommand, type CheckView, type MissionDetail } from '../generated/agent-protocol';
 import { Button, Mascot, s } from '../ui';
 import type { MissionCommand } from './client';
 import { Evidence } from './Evidence';
@@ -86,7 +86,7 @@ export function Coordination({ m, projectName, busy, message, act, open, back, i
         )}
         {inspectionNotes(m).map(note => <Text key={note} style={st.error}>{note}</Text>)}
         {unknownId && <Button title={label('inspect')} solid={!inspectionId} disabled={busy} onPress={() => void act({ type: 'mission.inspect', missionId: m.id, unknownId })} />}
-        {has('resume') && <Button title={label('resume')} solid={!m.can.accept} disabled={busy} onPress={() => void act({ type: 'mission.resume', missionId: m.id })} />}
+        {has('resume') && <Button title={label('resume')} solid={!m.can.accept} disabled={busy} onPress={() => void act(resumeCommand(m))} />}
         {inspectionId && <Button title={label('authorize')} solid disabled={busy} onPress={() => void act({ type: 'mission.authorize', missionId: m.id, inspectionId })} />}
         {has('continue') && (
           <View style={st.composer}>

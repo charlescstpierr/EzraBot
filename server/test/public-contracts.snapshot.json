@@ -78,6 +78,7 @@
         "Usage": "export type Usage = { input: number; cachedInput: number; output: number; reasoningOutput: number; total: number; };"
       },
       "values": {
+        "ACCORD": "accord:",
         "AGENT_LIMITS": {
           "acceptedInDossier": 5,
           "budgetStep": 2,
@@ -141,13 +142,15 @@
           "interrupted",
           "waiting"
         ],
+        "accordedInspection": "[function accordedInspection/1]",
         "currentThreadRefusal": "[function currentThreadRefusal/1]",
         "inspectionLimits": "[function inspectionLimits/1]",
         "inspectionNotes": "[function inspectionNotes/1]",
         "inspectionReport": "[function inspectionReport/1]",
         "inspectionToRead": "[function inspectionToRead/1]",
         "mayHaveActed": "[function mayHaveActed/1]",
-        "refusedDecisionReason": "[function refusedDecisionReason/1]"
+        "refusedDecisionReason": "[function refusedDecisionReason/1]",
+        "resumeCommand": "[function resumeCommand/1]"
       }
     },
     "approval-policy.ts": {
@@ -15222,6 +15225,10 @@
         {
           "additionalProperties": false,
           "properties": {
+            "attemptId": {
+              "pattern": "^[A-Za-z0-9_-]{1,80}$",
+              "type": "string"
+            },
             "missionId": {
               "pattern": "^[A-Za-z0-9_-]{1,80}$",
               "type": "string"

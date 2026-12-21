@@ -50,7 +50,7 @@ function registry(b = box(), file = 'missions.sqlite', now?: () => string) {
   const say = (command: Record<string, unknown>, d: CoordinationDeps | null = deps) => missions.dispatch({ requestId: `req-coord-${++n}-xxxx`, ...command }, d);
   const project = say({ type: 'project.add', path: b.project, checkCommand: 'true' });
   assert.ok(project.ok);
-  const claim = () => { const c = missions.claimNext(); assert.ok(c, 'an attempt is queued'); return c; };
+  const claim = () => { const c = missions.claimNext(); assert.ok(c, 'an attempt is queued'); missions.setBaseline(c, observed); return c; };
   /** One turn as the worker records it: thread, turn, final text, then Mino's check and observation. */
   const turn = (c: AttemptClaim, finalText: string | null, thread = `thread-${c.missionId.slice(4, 10)}`) => {
     if (c.kind !== 'final') {

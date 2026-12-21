@@ -69,6 +69,20 @@ const GIT_ENV: Record<string, string | null> = {
 };
 
 export const OBSERVATION_CUT = 'Constat arrêté avant sa fin.';
+const OBSERVED_LINES = 500;
+/** Codex and Podman both cut a command's output there. */
+const EXEC_OUTPUT_CHARS = 200_000;
+
+export function incompleteObservation({ git, error, status, diffStat }: ObservedView): string | null {
+  if (!git) return null;
+  if (error) return error;
+  const cut = status.length >= OBSERVED_LINES || status.join('\n').length >= EXEC_OUTPUT_CHARS - 1 || diffStat.length > AGENT_LIMITS.observedChars;
+  return cut ? 'Git signale trop de fichiers modifiés pour que Mino les compare tous. Réduisez cette liste, par exemple avec un commit.' : null;
+}
+
+export function sameFolder(a: ObservedView, b: ObservedView): boolean {
+  return a.git === b.git && a.head === b.head && a.diffStat === b.diffStat && JSON.stringify(a.status) === JSON.stringify(b.status);
+}
 
 /** What Mino itself sees in the folder, independently of what the executor reports. */
 export async function observeProject(path: string, baseline: string[] | null, now: () => string, exec: GitExec): Promise<ObservedView> {
@@ -87,7 +101,7 @@ export async function observeProject(path: string, baseline: string[] | null, no
   ]);
   if (status.cut) return { git: true, head: null, status: [], diffStat: '', at, error: OBSERVATION_CUT, changedDuringAttempt: [] };
   if (!status.ok) return { git: true, head: null, status: [], diffStat: '', at, error: 'git status a échoué dans ce dossier, lancé par Mino dans le bac à sable en lecture seule.', changedDuringAttempt: [] };
-  const lines = status.out.split('\n').filter(Boolean).slice(0, 500);
+  const lines = status.out.split('\n').filter(Boolean).slice(0, OBSERVED_LINES);
   const before = new Set(baseline ?? []);
   return {
     git: true,

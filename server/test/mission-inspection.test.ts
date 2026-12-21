@@ -67,6 +67,7 @@ const refused = (outcome: AgentOutcome) => {
 const claimed = (missions: Missions): AttemptClaim => {
   const claim = missions.claimNext();
   assert(claim, 'a queued attempt is claimable');
+  missions.setBaseline(claim, OBSERVED);
   return claim;
 };
 const authorize = (missions: Missions, missionId: string, inspectionId: string, requestId = rid()) =>
@@ -82,9 +83,10 @@ function departed(missions: Missions, claim: AttemptClaim): void {
   missions.bindTurn(claim, `turn-${claim.attemptId}`);
 }
 function completed(missions: Missions, claim: AttemptClaim, finalText: string | null, seen: Partial<ObservedView> = {}): void {
+  const observed = { ...OBSERVED, ...(claim.sandbox === 'read-only' ? { changedDuringAttempt: [] } : {}), ...seen };
+  missions.setBaseline(claim, observed);
   departed(missions, claim);
   assert.equal(missions.finish(claim, { kind: 'completed', finalText, threadId: 'x', turnId: 'y' }), 'verifying');
-  const observed = { ...OBSERVED, ...(claim.sandbox === 'read-only' ? { changedDuringAttempt: [] } : {}), ...seen };
   assert.equal(missions.verified(claim, { check: null, observed, end: 'done' }), 'completed');
 }
 function interrupted(missions: Missions, claim: AttemptClaim): void {
@@ -395,7 +397,6 @@ function inspected(missions: Missions, box: Box, checkCommand?: string) {
   return { id, projectId: detail(missions, id).projectId, inspectionId: inspection.attemptId };
 }
 const STEP = decision({ title: 'Étape', goal: 'Écris un rapport.' });
-/** A coordinated mission whose finished step was followed by an unknown lead turn. */
 function unknownLead(missions: Missions, box: Box) {
   const rootId = coordinatedRoot(missions, box);
   completed(missions, claimed(missions), STEP);

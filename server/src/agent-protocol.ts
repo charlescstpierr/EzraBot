@@ -72,8 +72,11 @@ export const AgentCommandSchema = z.discriminatedUnion('type', [
     origin: z.strictObject({ messageId: id }).optional(),
   }),
   z.strictObject({ type: z.literal('mission.stop'), requestId, missionId: id }),
-  /** After an unknown result, it only inspects the folder in read-only; otherwise it writes. */
-  z.strictObject({ type: z.literal('mission.resume'), requestId, missionId: id }),
+  /**
+   * Reads only while the latest result is unknown, or for a step of an older goal. `attemptId`: the mission's latest attempt on the
+   * person's screen, refused as `stale` once another followed. Without it, a resume that could write is refused after any inspection.
+   */
+  z.strictObject({ type: z.literal('mission.resume'), requestId, missionId: id, attemptId: id.optional() }),
   /** Inspects the folder in read-only after this unknown result, and never writes: refused as `stale` once that result is no longer the current one. */
   z.strictObject({ type: z.literal('mission.inspect'), requestId, missionId: id, unknownId: id }),
   /** The person's accord to write again after reading this inspection. Checked when given and again when the attempt departs. */
@@ -253,12 +256,17 @@ export function mayHaveActed(attempt: Pick<AttemptView, 'state' | 'turnId' | 'st
     || (attempt.startedAt !== null && attempt.turnId !== null);
 }
 
+export const ACCORD = 'accord:';
+export const accordedInspection = (trigger: string | null) => trigger?.startsWith(ACCORD) ? trigger.slice(ACCORD.length) : null;
+
+export const resumeCommand = (m: Pick<MissionDetail, 'id' | 'attempts'>) =>
+  ({ type: 'mission.resume' as const, missionId: m.id, attemptId: m.attempts.at(-1)?.id });
+
 const PROPOSED: Record<DecisionKind, string> = {
   delegate: 'confier une étape', continue: 'demander une suite', review: 'demander une relecture',
   ask: 'poser une question', finish: 'présenter la synthèse',
 };
 
-/** What an inspection reported, in words the person can read; null when it reported nothing. */
 export function inspectionReport({ kind, finalText, proposal }: Pick<AttemptView, 'kind' | 'finalText' | 'proposal'>): string | null {
   const text = finalText?.trim() || null;
   if (kind !== 'lead' || !text) return text;
@@ -267,18 +275,18 @@ export function inspectionReport({ kind, finalText, proposal }: Pick<AttemptView
   return [proposal.why, `Action proposée, non appliquée : ${PROPOSED[proposal.kind]}${target}.`, proposal.content].filter(Boolean).join('\n\n');
 }
 
-/** The inspection to show with the accord, or with the reason it allows none. */
 export function inspectionToRead(m: Pick<MissionDetail, 'attempts' | 'can' | 'authorizeBlocked'>): AttemptView | undefined {
-  return m.can.authorize || m.authorizeBlocked ? [...m.attempts].reverse().find(a => a.inspects && a.state === 'completed') : undefined;
+  if (!m.can.authorize && !m.authorizeBlocked) return undefined;
+  const last = m.attempts.at(-1);
+  const inspectionId = accordedInspection(last?.trigger ?? null) ?? last?.id;
+  return m.attempts.find(a => a.id === inspectionId && a.inspects && a.state === 'completed');
 }
 
-/** What an inspection does not prove, shown under its report. */
 export function inspectionLimits({ observed }: Pick<AttemptView, 'observed'>): string {
   return ['Constat demandé en lecture seule. Mino n’observe que la liste des fichiers modifiés de ce dossier, pas les effets ailleurs.',
     observed?.error, 'Une reprise en écriture peut refaire une action déjà faite.'].filter(Boolean).join(' ');
 }
 
-/** What stands in the way of a write, unless the mission already says it as the reason it waits. */
 export function inspectionNotes(m: Pick<MissionDetail, 'authorizeBlocked' | 'inspectWarning' | 'waiting'>): string[] {
   const blocked = m.authorizeBlocked && m.authorizeBlocked !== m.waiting ? `Reprise en écriture impossible : ${m.authorizeBlocked}` : null;
   return [blocked, m.inspectWarning].filter(note => typeof note === 'string');
