@@ -594,10 +594,9 @@ export function createAgentEngine(options: AgentEngineOptions): AgentEngine {
         if (phase === 'active') settle(outcome);
       };
       let interrupted = false;
-      /** The events that came before the turn was known are handled: only then may a stop reach Codex, once. */
-      let replayed = false;
+      let earlyEventsReplayed = false;
       const interrupt = () => {
-        if (!replayed || phase !== 'active' || interrupted) return;
+        if (!earlyEventsReplayed || phase !== 'active' || interrupted) return;
         interrupted = true;
         conn.request('turn/interrupt', { threadId, turnId }, requestTimeout).catch(() => {});
       };
@@ -734,7 +733,7 @@ export function createAgentEngine(options: AgentEngineOptions): AgentEngine {
           } else if (pending.kind === 'request') logDeclinedApproval(pending.method, pending.params);
           else handle(pending.method, pending.params);
         }
-        replayed = true;
+        earlyEventsReplayed = true;
         for (const waiting of waitingCalls.splice(0)) waiting(true);
       };
       const namesOtherThread = (params: unknown) => {

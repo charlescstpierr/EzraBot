@@ -34,7 +34,6 @@ if (scenario === 'mcp-immortal' && procDir && unmasked) {
   writeFileSync(join(procDir, '4194999', 'stat'), `4194999 (mcp) S ${process.pid} ${Array<string>(17).fill('0').join(' ')} 12345 0 0\n`);
 }
 
-// `MINO_TEST_SLOW_EXIT=<file>`: each process appends its PID there and takes 200 ms to end after SIGTERM, as Codex may.
 const slowExit = process.env.MINO_TEST_SLOW_EXIT;
 if (slowExit) {
   appendFileSync(slowExit, `${process.pid}\n`);
@@ -63,8 +62,7 @@ const answers = new Map<string | number, { count: number; settle: (answer: Recor
 const fragileReports = new Set<string>();
 const unsubscribed = new Set<string>();
 const NO_ANSWER = Symbol('no answer');
-/** The id of the last `turn/start`, for a scenario that answers it late. */
-let turnStartId: unknown = null;
+let lastTurnStartId: unknown = null;
 
 const MODELS = [
   { id: 'fake-sol', displayName: 'Fake Sol', hidden: false, isDefault: true, supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'high' }], defaultReasoningEffort: 'low', serviceTiers: [{ id: 'priority', name: 'Fast', description: '2x' }] },
@@ -554,7 +552,7 @@ function handle(method: string, params: Record<string, unknown>): unknown {
       }
       if (scenario === 'late-turn-answer') {
         const threadId = String(params.threadId);
-        const held = turnStartId;
+        const held = lastTurnStartId;
         setInterval(() => {}, 1000);
         process.on('SIGTERM', () => {
           send({ id: held, result: { turn: { id: 'turn-late', status: 'inProgress', items: [] } } });
@@ -610,7 +608,7 @@ createInterface({ input: process.stdin }).on('line', line => {
     return;
   }
   if (message.id === undefined) return;
-  if (message.method === 'turn/start') turnStartId = message.id;
+  if (message.method === 'turn/start') lastTurnStartId = message.id;
   if (process.env.MINO_TEST_RPC_PROBE) appendFileSync(process.env.MINO_TEST_RPC_PROBE, message.method + '\n');
   try {
     const result = handle(message.method, isRecord(message.params) ? message.params : {});

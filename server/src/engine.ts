@@ -193,7 +193,6 @@ export function serviceNamespace(description: string, specs: readonly ToolSpec[]
 const AgentDeltaSchema = z.object({ threadId: z.string(), turnId: z.string(), itemId: z.string(), delta: z.string() });
 const AGENT_DELTA = 'item/agentMessage/delta';
 const ErrorEventSchema = z.object({ threadId: z.string(), willRetry: z.boolean(), error: z.object({ codexErrorInfo: z.unknown().optional() }) });
-/** `inProgress` is a valid `TurnStatus` too, but it ends nothing. */
 export const EndedTurnStatusSchema = z.enum(['completed', 'interrupted', 'failed']);
 const TurnCompletedSchema = z.object({
   threadId: z.string(),
@@ -587,8 +586,7 @@ export function createCodexEngine(options: EngineOptions): Engine {
         received.set(delta.itemId, text);
         onText?.({ threadId, turnId: delta.turnId, itemId: delta.itemId, text, final: false });
       };
-      /** The events that came before the turn was known are handled: only then may a stop reach Codex, once. */
-      let replayed = false;
+      let earlyEventsReplayed = false;
       const knowTurn = (id: string) => {
         turnId = id;
         resolveTurnKnownOrSettled();
@@ -596,7 +594,7 @@ export function createCodexEngine(options: EngineOptions): Engine {
           if (settled) return;
           handle(pending.method, pending.params);
         }
-        replayed = true;
+        earlyEventsReplayed = true;
       };
 
       const acceptItem = (method: string, event: z.infer<typeof ItemEventSchema>) => {
@@ -649,7 +647,7 @@ export function createCodexEngine(options: EngineOptions): Engine {
       };
       let interrupted = false;
       const interrupt = () => {
-        if (!replayed || settled || interrupted) return;
+        if (!earlyEventsReplayed || settled || interrupted) return;
         interrupted = true;
         conn.request('turn/interrupt', { threadId, turnId }, requestTimeout).catch(() => {});
       };
