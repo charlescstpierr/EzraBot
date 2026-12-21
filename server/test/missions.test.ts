@@ -699,7 +699,7 @@ test('without a readable process listing, a check Codex answered after the stop 
   } finally { await h.close(); h.box.cleanup(); }
 });
 
-for (const stage of ['initial', 'final']) test(`an unknown stop of the ${stage} observation stays unknown after the next observation succeeds`, async () => {
+for (const stage of ['initial', 'final']) test(`an unknown stop of the ${stage} observation ${stage === 'initial' ? 'starts no turn and says so' : 'stays unknown'} after the next observation succeeds`, async () => {
   const h = harness(stage === 'initial' ? 'slow-initial-observe' : 'slow-observe', sandbox(), 'missions.sqlite', undefined, { procRoot: join(tmpdir(), `mino-no-proc-${stage}-${process.pid}-${Date.now()}`) });
   try {
     const projectId = h.addProject('true');
@@ -710,9 +710,10 @@ for (const stage of ['initial', 'final']) test(`an unknown stop of the ${stage} 
     assert.ok(existsSync(held));
     assert.ok(h.say({ type: 'mission.stop', missionId: created.id }).ok);
     const result = await h.settle(created.id, ended);
-    assert.equal(result?.status, 'interrupted');
-    assert.equal(result?.attempts[0]?.state, 'interrupted');
-    assert.equal(result?.attempts[0]?.errorCode, 'unknown_result');
+    const outcome = stage === 'initial' ? { state: 'failed', code: 'tools_alive' } : { state: 'interrupted', code: 'unknown_result' };
+    assert.equal(result?.status, outcome.state);
+    assert.equal(result?.attempts[0]?.state, outcome.state);
+    assert.equal(result?.attempts[0]?.errorCode, outcome.code);
     assert.match(result?.attempts[0]?.errorMessage ?? '', /n’a pas pu vérifier que les outils/);
     assert.equal(result?.can.accept, null);
     assert.equal(result?.attempts[0]?.observed?.error, null, 'a later successful observation does not confirm the earlier stop');

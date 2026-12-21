@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { AgentCommandSchema, type CheckView, type LeadIdentity, type ObservedView } from '../src/agent-protocol.js';
@@ -760,4 +761,242 @@ test('a step resume replayed after its stop in the queue adds nothing, and a com
     assert.equal(step?.status, 'interrupted');
     assert.equal(r.missions.claimNext(), null);
   } finally { r.close(); r.b.cleanup(); }
+});
+
+const FIXED = () => '2026-12-21T00:00:00.000Z';
+
+/** A step is done, then the lead turn or Mino’s final check ends without a confirmed result, with what Mino observed after it. */
+function unknownOnRoot(r: ReturnType<typeof registry>, which: 'lead' | 'final') {
+  const rootId = r.coordinated();
+  r.turn(r.claim(), decision({ title: 'Étape', goal: 'Teste.' }), 'thread-lead');
+  const step = r.claim();
+  r.turn(step, 'Conforme.', 'thread-step');
+  if (which === 'final') r.turn(r.claim(), decision({ kind: 'finish', summary: 'S', limits: 'L', evidence: [{ childId: step.missionId, attemptId: step.attemptId }] }), 'thread-lead');
+  const last = r.claim();
+  assert.equal(last.kind, which);
+  const seen = { ...observed, status: ['?? effet-inconnu.txt'] };
+  if (which === 'lead') {
+    r.missions.bindThread(last, 'thread-lead', 'fake-sol', 'low');
+    assert.ok(r.missions.depart(last).ok);
+    r.missions.bindTurn(last, 'turn-lead-unknown');
+    assert.equal(r.missions.finish(last, { kind: 'interrupted', message: 'MARQUEUR_INCONNU' }), 'interrupted');
+    r.missions.setObserved(last.attemptId, seen);
+  } else {
+    assert.equal(r.missions.finish(last, { kind: 'completed', finalText: null, threadId: '', turnId: '' }), 'verifying');
+    assert.equal(r.missions.verified(last, { check: null, observed: seen, end: 'unknown', message: 'MARQUEUR_INCONNU' }), 'interrupted');
+  }
+  return { rootId, stepId: step.missionId };
+}
+
+for (const how of ['a resume stopped in the queue', 'a stop during the check'] as const) {
+  test(`after Mino’s final check ended unknown, ${how} keeps the result unknown for the PC, the phone and the routines`, () => {
+    const r = registry();
+    try {
+      const { rootId, final } = toFinal(r);
+      if (how === 'a stop during the check') assert.ok(r.say({ type: 'mission.stop', missionId: rootId }).ok);
+      assert.equal(r.missions.verified(final, { check: null, observed, end: 'unknown', message: 'Contrôle sans confirmation.' }), 'interrupted');
+      if (how === 'a resume stopped in the queue') {
+        assert.ok(r.say({ type: 'mission.resume', missionId: rootId }).ok);
+        assert.ok(r.say({ type: 'mission.stop', missionId: rootId }).ok);
+      }
+      const root = r.missions.detail(rootId);
+      assert.equal(root?.status, 'interrupted');
+      assert.equal(r.missions.view().missions.find(m => m.id === rootId)?.status, 'interrupted');
+      assert.equal(missionOrigins(r.missions).find(m => m.missionId === rootId)?.status, 'interrupted');
+      assert.equal(root?.can.resume, true, 'the person may still wake the lead explicitly');
+      assert.equal(r.missions.claimNext(), null);
+    } finally { r.close(); r.b.cleanup(); }
+  });
+}
+
+for (const which of ['final', 'lead'] as const) {
+  test(`while ${which === 'final' ? 'Mino’s final check' : 'the lead turn'} has an unknown result, no step continues, is reviewed or resumed; the lead may be woken`, () => {
+    const r = registry();
+    try {
+      const { rootId, stepId } = unknownOnRoot(r, which);
+      const step = r.missions.detail(stepId);
+      assert.deepEqual([step?.can.continue, step?.can.review, step?.can.resume], [false, false, false]);
+      for (const type of ['mission.continue', 'mission.review', 'mission.resume']) assert.equal(r.say({ type, missionId: stepId }).ok, false, type);
+      assert.equal(r.missions.claimNext(), null, 'no step and no wake starts');
+      assert.equal(r.missions.detail(rootId)?.can.resume, true);
+    } finally { r.close(); r.b.cleanup(); }
+  });
+
+  test(`the person’s explicit wake after ${which === 'final' ? 'Mino’s final check' : 'a lead turn'} ended unknown gives the lead the uncertainty and what Mino observed, after two restarts`, () => {
+    const b = box();
+    const first = registry(b, 'm.sqlite', FIXED);
+    const { rootId } = unknownOnRoot(first, which);
+    first.close();
+    for (let restart = 0; restart < 2; restart += 1) {
+      const again = openMissions({ path: join(b.dataDir, 'm.sqlite'), minoRoot: b.minoRoot, dataDir: b.dataDir, home: b.home, admission: admissionIn(b.dataDir), now: FIXED });
+      try {
+        again.recoverInterrupted();
+        assert.equal(again.claimNext(), null);
+        if (restart === 1) {
+          assert.ok(again.dispatch({ type: 'mission.resume', requestId: 'req-dossier-wake', missionId: rootId }, deps).ok);
+          const wake = again.claimNext();
+          assert.equal(wake?.kind, 'lead');
+          assert.match(wake?.input ?? '', /réveillé explicitement/);
+          assert.ok(wake?.input.includes('MARQUEUR_INCONNU'), 'the lead learns the result is unknown');
+          assert.ok(wake?.input.includes('effet-inconnu.txt'), 'the lead sees what Mino observed after it');
+        }
+      } finally { again.close(); }
+    }
+    b.cleanup();
+  });
+}
+
+test('a step that ends unknown after a goal change stops the lead wake already queued at once; the step stays resumable', () => {
+  const r = registry();
+  try {
+    const rootId = r.coordinated();
+    r.turn(r.claim(), decision({ title: 'Étape', goal: 'Applique la correction.' }), 'thread-lead');
+    const step = r.claim();
+    r.missions.bindThread(step, 'thread-step', 'fake-sol', 'low');
+    assert.ok(r.missions.depart(step).ok);
+    r.missions.bindTurn(step, 'turn-step');
+    assert.ok(r.say({ type: 'mission.revise', missionId: rootId, goal: GOAL_V2, start: true }).ok);
+    assert.equal(r.missions.finish(step, { kind: 'interrupted', message: 'Coupure simulée.' }), 'interrupted');
+    const root = r.missions.detail(rootId);
+    assert.deepEqual([root?.attempts.at(-1)?.kind, root?.attempts.at(-1)?.state], ['lead', 'stopped']);
+    assert.equal(root?.status, 'waiting');
+    assert.deepEqual(r.missions.view().queue, []);
+    assert.equal(r.missions.detail(step.missionId)?.can.resume, true);
+    assert.ok(r.say({ type: 'mission.resume', missionId: step.missionId }).ok);
+    const again = r.claim();
+    assert.equal(again.kind, 'resume');
+    assert.equal(again.sandbox, 'read-only', 'a step of the old goal is only inspected');
+  } finally { r.close(); r.b.cleanup(); }
+});
+
+test('a registry written before this fix: a goal-change wake queued before Mino’s final check ended unknown never starts, over two restarts with the same clock', () => {
+  const b = box();
+  const first = registry(b, 'm.sqlite', FIXED);
+  const { rootId, final } = toFinal(first);
+  assert.ok(first.say({ type: 'mission.revise', missionId: rootId, goal: GOAL_V2, start: true }).ok);
+  assert.equal(first.missions.verified(final, { check: null, observed, end: 'unknown' }), 'interrupted');
+  first.close();
+  const db = new DatabaseSync(join(b.dataDir, 'm.sqlite'));
+  try {
+    // What an earlier version left: the wake still queued, and no meta entry beyond the ones it knew.
+    db.exec("UPDATE attempts SET state='queued', ended_at=NULL, error_message=NULL WHERE kind='lead' AND state='stopped'");
+    db.exec("DELETE FROM meta WHERE key NOT IN ('generation','view_rev')");
+  } finally { db.close(); }
+  for (let restart = 0; restart < 2; restart += 1) {
+    const again = openMissions({ path: join(b.dataDir, 'm.sqlite'), minoRoot: b.minoRoot, dataDir: b.dataDir, home: b.home, admission: admissionIn(b.dataDir), now: FIXED });
+    try {
+      again.recoverInterrupted();
+      assert.equal(again.claimNext(), null, 'the old wake does not start');
+      const root = again.detail(rootId);
+      assert.deepEqual(root?.attempts.slice(-2).map(a => [a.kind, a.state]), [['final', 'interrupted'], ['lead', 'stopped']]);
+      assert.equal(root?.can.resume, true);
+    } finally { again.close(); }
+  }
+  b.cleanup();
+});
+
+for (const request of ['revise', 'note', 'resume'] as const) {
+  test(`a ${request} asked after Mino’s final check ended unknown wakes the lead, even after two restarts with the same clock`, () => {
+    const b = box();
+    const first = registry(b, 'm.sqlite', FIXED);
+    const { rootId, final } = toFinal(first);
+    assert.equal(first.missions.verified(final, { check: null, observed, end: 'unknown' }), 'interrupted');
+    const asked = request === 'revise' ? first.say({ type: 'mission.revise', missionId: rootId, goal: GOAL_V2, start: true })
+      : request === 'note' ? first.say({ type: 'mission.continue', missionId: rootId, note: 'Note après le contrôle.' })
+      : first.say({ type: 'mission.resume', missionId: rootId });
+    assert.ok(asked.ok, JSON.stringify(asked));
+    first.close();
+    for (let restart = 0; restart < 2; restart += 1) {
+      const again = openMissions({ path: join(b.dataDir, 'm.sqlite'), minoRoot: b.minoRoot, dataDir: b.dataDir, home: b.home, admission: admissionIn(b.dataDir), now: FIXED });
+      try {
+        again.recoverInterrupted();
+        const last = again.detail(rootId)?.attempts.at(-1);
+        assert.deepEqual([last?.kind, last?.state], ['lead', 'queued']);
+        if (restart === 1) assert.equal(again.claimNext()?.kind, 'lead');
+      } finally { again.close(); }
+    }
+    b.cleanup();
+  });
+}
+
+test('closing Mino after the observation that follows a step’s check returned decides nothing and queues no wake, over two restarts', async () => {
+  const r = registry();
+  const engine = createAgentEngine({ command: process.execPath, args: [fixture, 'edit'], tmpDir: join(r.b.dataDir, 'agent-tmp'), clientVersion: 'test', interruptGraceMs: 300 });
+  let checked = false;
+  let reads = 0;
+  let closing: Promise<void> | undefined;
+  const worker = createAgentWorker({ missions: r.missions, sandbox: null, engine: {
+    ...engine,
+    exec: async input => {
+      const outcome = await engine.exec(input);
+      if (input.argv[0] === 'true' && outcome.kind === 'exited') checked = true;
+      else if (checked && input.argv[0] === 'git' && outcome.kind === 'exited' && ++reads === 3) closing = worker.close();
+      return outcome;
+    },
+  } });
+  let stepId = '';
+  try {
+    const rootId = r.coordinated();
+    r.turn(r.claim(), decision({ title: 'Étape', goal: 'Écris result.txt.' }), 'thread-lead');
+    stepId = r.missions.detail(rootId)?.children[0]?.id ?? '';
+    worker.kick();
+    await worker.idle();
+    assert.ok(closing, 'the three reads of the observation returned before it was recorded');
+    await closing;
+    const step = r.missions.detail(stepId)?.attempts.at(-1);
+    assert.equal(step?.state, 'verifying', 'nothing is decided once Mino closes');
+    assert.ok(step?.observed?.status.some(line => line.includes('result.txt')), 'what Mino observed is kept');
+    assert.deepEqual(r.missions.view().queue, [], 'no wake is queued');
+  } finally { await worker.close(); await engine.close(); r.close(); }
+  for (let restart = 0; restart < 2; restart += 1) {
+    const again = openMissions({ path: join(r.b.dataDir, 'missions.sqlite'), minoRoot: r.b.minoRoot, dataDir: r.b.dataDir, home: r.b.home, admission: admissionIn(r.b.dataDir) });
+    try {
+      again.recoverInterrupted();
+      assert.equal(again.claimNext(), null, 'nothing starts by itself');
+      const step = again.detail(stepId)?.attempts.at(-1);
+      assert.equal(step?.state, 'interrupted');
+      assert.ok(step?.observed?.status.some(line => line.includes('result.txt')));
+    } finally { again.close(); }
+  }
+  r.b.cleanup();
+});
+
+test('closing Mino during its final check records the confirmed stop of the check, over two restarts', async () => {
+  const r = registry();
+  assert.ok(r.say({ type: 'project.update', projectId: r.projectId, checkCommand: 'slow' }).ok);
+  const engine = createAgentEngine({ command: process.execPath, args: [fixture, 'edit'], tmpDir: join(r.b.dataDir, 'agent-tmp'), clientVersion: 'test', interruptGraceMs: 300 });
+  let checking: () => void = () => {};
+  const started = new Promise<void>(resolve => { checking = resolve; });
+  const worker = createAgentWorker({ missions: r.missions, sandbox: null, engine: {
+    ...engine,
+    exec: input => {
+      if (input.argv[0] === 'slow') checking();
+      return engine.exec(input);
+    },
+  } });
+  let rootId = '';
+  try {
+    rootId = r.coordinated();
+    r.turn(r.claim(), decision({ title: 'Étape', goal: 'Teste.' }), 'thread-lead');
+    const step = r.claim();
+    r.turn(step, 'Conforme.', 'thread-step');
+    r.turn(r.claim(), decision({ kind: 'finish', summary: 'S', limits: 'L', evidence: [{ childId: step.missionId, attemptId: step.attemptId }] }), 'thread-lead');
+    worker.kick();
+    await started;
+    await worker.close();
+    const final = r.missions.detail(rootId)?.attempts.at(-1);
+    assert.deepEqual([final?.kind, final?.state], ['final', 'stopped']);
+    assert.equal(final?.check?.error, 'Contrôle arrêté avant sa fin.');
+  } finally { await worker.close(); await engine.close(); r.close(); }
+  for (let restart = 0; restart < 2; restart += 1) {
+    const again = openMissions({ path: join(r.b.dataDir, 'missions.sqlite'), minoRoot: r.b.minoRoot, dataDir: r.b.dataDir, home: r.b.home, admission: admissionIn(r.b.dataDir) });
+    try {
+      again.recoverInterrupted();
+      assert.equal(again.claimNext(), null);
+      const root = again.detail(rootId);
+      assert.deepEqual([root?.attempts.at(-1)?.kind, root?.attempts.at(-1)?.state], ['final', 'stopped']);
+      assert.equal(root?.status, 'waiting');
+    } finally { again.close(); }
+  }
+  r.b.cleanup();
 });

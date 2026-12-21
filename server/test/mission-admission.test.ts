@@ -10,7 +10,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_POLICY } from '../src/admission.js';
 import type { AdmissionPolicy } from '../src/admission-protocol.js';
-import { createAgentEngine } from '../src/agent-engine.js';
+import { createAgentEngine, type AgentEngine, type AgentRunInput, type AgentRunOutcome, type ExecInput, type ExecOutcome } from '../src/agent-engine.js';
 import type { ObservedView } from '../src/agent-protocol.js';
 import { createAgentWorker } from '../src/agent-worker.js';
 import { loadMascots } from '../src/domain.js';
@@ -394,3 +394,120 @@ test('after a fatal registry write, the worker writes nothing more and the depar
   assert.equal(real.received('turn/start'), 1);
   rmSync(box.base, { recursive: true, force: true });
 });
+
+test('a restored missions registry: a stop asked before any claim keeps the attempt that may have left unknown, over two restarts', () => {
+  const box = sandbox();
+  let open = registries(box);
+  const missionId = created(open.missions, box);
+  open.close();
+  const backup = join(box.base, 'missions-before-the-claim.sqlite');
+  copyFileSync(box.missionsDb, backup);
+  open = registries(box);
+  assert.deepEqual(open.missions.depart(claimed(open.missions)), { ok: true });
+  open.close();
+  copyFileSync(backup, box.missionsDb);
+  for (const companion of ['-wal', '-shm']) rmSync(box.missionsDb + companion, { force: true });
+
+  open = registries(box);
+  open.missions.dispatch({ type: 'mission.stop', requestId: rid(), missionId });
+  for (let restart = 0; restart < 3; restart += 1) {
+    if (restart) open = registries(box);
+    const attempt = lastAttempt(open.missions, missionId);
+    assert.equal(attempt.state, 'interrupted');
+    assert.doesNotMatch(attempt.errorMessage ?? '', /aucune action/);
+    assert.equal(attempt.startedAt, null, 'no start time is invented');
+    assert.equal(open.missions.detail(missionId)?.status, 'interrupted');
+    assert.equal(open.missions.claimNext(), null);
+    open.close();
+    assert.deepEqual(reservations(box.chatDb).map(row => row.state), ['unknown']);
+  }
+  rmSync(box.base, { recursive: true, force: true });
+});
+
+test('a restored missions registry: the lead turn that may have left counts in the shared budget and among the turns without usage', () => {
+  const box = sandbox();
+  const bot = { bot: () => ({ botId: 'nova', name: 'Nova', shape: 'cloud', color: '#5b7bd5' }), origin: () => null };
+  let open = registries(box);
+  const project = open.missions.dispatch({ type: 'project.add', requestId: rid(), path: box.project, checkCommand: '' });
+  assert.ok(project.ok);
+  const root = open.missions.dispatch({ type: 'mission.create', requestId: rid(), projectId: project.id, goal: 'Coordonne.', model: null, effort: null, mode: 'coordinated', leadBotId: 'nova' }, bot);
+  assert.ok(root.ok, JSON.stringify(root));
+  open.close();
+  const backup = join(box.base, 'missions-before-the-claim.sqlite');
+  copyFileSync(box.missionsDb, backup);
+  open = registries(box);
+  assert.deepEqual(open.missions.depart(claimed(open.missions)), { ok: true });
+  open.close();
+  copyFileSync(backup, box.missionsDb);
+  for (const companion of ['-wal', '-shm']) rmSync(box.missionsDb + companion, { force: true });
+
+  for (let restart = 0; restart < 2; restart += 1) {
+    open = registries(box);
+    assert.equal(open.missions.claimNext(), null);
+    const detail = open.missions.detail(root.id);
+    assert.deepEqual(detail?.attempts.map(a => [a.kind, a.state, a.startedAt]), [['lead', 'interrupted', null]]);
+    assert.deepEqual(detail?.tree, { used: 1, max: detail?.maxAttempts }, 'the departed turn uses the shared budget');
+    assert.deepEqual(detail?.tokens, { total: 0, unknownAttempts: 1 }, 'its usage is unknown, not zero');
+    open.close();
+  }
+  rmSync(box.base, { recursive: true, force: true });
+});
+
+/** An attempt that left and ended without a confirmed result, with what Mino observed after it, then a resume queued. */
+function unknownThenResume(missions: Missions, box: Box): string {
+  const missionId = created(missions, box);
+  const first = claimed(missions);
+  assert.deepEqual(missions.depart(first), { ok: true });
+  missions.bindTurn(first, 'turn-1');
+  assert.equal(missions.finish(first, { kind: 'interrupted', message: 'Réponse perdue.' }), 'interrupted');
+  missions.setObserved(first.attemptId, { ...OBSERVED, status: ['?? effet-premier-essai.txt'] });
+  assert.ok(missions.dispatch({ type: 'mission.resume', requestId: rid(), missionId }).ok);
+  return missionId;
+}
+const gitAnswers = async (input: ExecInput): Promise<ExecOutcome> => ({ kind: 'exited', exitCode: 0, stdout: input.argv.includes('rev-parse') ? 'abc\n' : '', stderr: '' });
+
+for (const end of ['closing before the permit', 'an unknown initial observation'] as const) {
+  test(`a resume that never left after ${end} keeps the first attempt’s unknown result and what Mino observed, over two restarts`, async () => {
+    const box = sandbox();
+    let open = registries(box);
+    const missionId = unknownThenResume(open.missions, box);
+    let runs = 0;
+    let running: () => void = () => {};
+    const reached = new Promise<void>(resolve => { running = resolve; });
+    const engine = {
+      exec: end === 'closing before the permit' ? gitAnswers : async (): Promise<ExecOutcome> => ({ kind: 'unknown', message: 'Lecture Git interrompue.' }),
+      run: async (input: AgentRunInput): Promise<AgentRunOutcome> => {
+        runs += 1;
+        running();
+        await new Promise(resolve => input.signal.addEventListener('abort', resolve));
+        const departure = input.depart();
+        assert.equal(departure.ok, false);
+        return { kind: 'failed', code: 'admission_refused', message: departure.ok ? '' : departure.reason, effects: false };
+      },
+    } as unknown as AgentEngine;
+    const worker = createAgentWorker({ missions: open.missions, engine, sandbox: null });
+    try {
+      worker.kick();
+      if (end === 'closing before the permit') await reached;
+      else await worker.idle();
+      await worker.close();
+      assert.equal(runs, end === 'closing before the permit' ? 1 : 0);
+      assert.equal(lastAttempt(open.missions, missionId).state, 'failed', 'the resume is known not to have left');
+    } finally { await worker.close(); open.close(); }
+    assert.deepEqual(reservations(box.chatDb).map(row => row.state), ['unknown', 'released']);
+    for (let restart = 0; restart < 2; restart += 1) {
+      open = registries(box);
+      assert.equal(lastAttempt(open.missions, missionId).state, 'failed');
+      assert.equal(open.missions.detail(missionId)?.status, 'interrupted');
+      assert.equal(open.missions.claimNext(), null);
+      if (restart === 1) {
+        assert.ok(open.missions.dispatch({ type: 'mission.resume', requestId: rid(), missionId }).ok);
+        const next = claimed(open.missions);
+        assert.match(next.input, /n° 1\) s’est terminée sans confirmation de résultat \(interrupted\)/);
+        assert.ok(next.input.includes('effet-premier-essai.txt'), 'the next request carries the first attempt’s observation');
+      }
+      open.close();
+    }
+    rmSync(box.base, { recursive: true, force: true });
+  });
+}

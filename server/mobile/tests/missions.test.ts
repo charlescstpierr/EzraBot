@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { RemoteError, scope, type Transport } from '../src/controller';
 import { createMissionsClient, missionDrafts } from '../src/missions/client';
-import { backTarget, budgetLine, coordinationActions, decisionOutcome, draftKey, group, leadSays, lines, minoSays, plain } from '../src/missions/present';
+import { backTarget, budgetLine, coordinationActions, decisionOutcome, draftKey, group, latestWork, leadSays, lines, minoSays, plain } from '../src/missions/present';
 import type { AgentEventView, AttemptView, DecisionView, MissionDetail } from '../src/generated/agent-protocol';
 
 const session = { kind: 'cookie' as const, url: 'https://pc.example:4319', spaceId: 'space', deviceId: '9d6ec9ba-f35f-4b3b-b9f1-a0ae9e517004' };
@@ -150,4 +150,14 @@ test('a handoff retains its request identity after a lost answer and another tap
   assert.notEqual(requests[1], requests[2], 'a deliberately changed request has its own identity');
   await client.send(command);
   assert.equal(requests[0], requests[3], 'the original request still replays its receipt');
+});
+
+test('the phone shows the work whose result stands: a resume that never left does not hide the unknown attempt before it', () => {
+  const stoppedInQueue = attempt({ id: 'att_2', n: 2, kind: 'resume', state: 'stopped', threadId: null, turnId: null, finalText: null, errorMessage: 'Arrêtée avant son démarrage : aucune action n’a eu lieu.' });
+  for (const observed of [{ git: true, head: null, status: ['?? CONSTAT'], diffStat: '', at: '', error: null, changedDuringAttempt: [] }, null]) {
+    const unknown = attempt({ state: 'interrupted', finalText: null, errorMessage: 'Réponse perdue.', observed });
+    assert.equal(latestWork(mission({ status: 'interrupted', attempts: [unknown, stoppedInQueue] }))?.id, 'att_1');
+  }
+  const left = attempt({ id: 'att_2', n: 2, kind: 'resume', state: 'stopped', turnId: 'turn-2', errorMessage: 'Arrêt confirmé par Codex.' });
+  assert.equal(latestWork(mission({ status: 'stopped', attempts: [attempt({ state: 'interrupted' }), left] }))?.id, 'att_2', 'a resume that left replaces it');
 });
