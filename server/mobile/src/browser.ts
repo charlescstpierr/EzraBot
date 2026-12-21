@@ -35,8 +35,8 @@ export function createBrowserAccess(cache: Cache, origin: string, fetcher: typeo
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
       const value: unknown = await response.json().catch((error: unknown) => {
-        if (!(error instanceof SyntaxError)) throw error;
         if (!response.ok) return null;
+        if (!(error instanceof SyntaxError)) throw error;
         throw new RemoteError(response.status, 'invalid_reply', 'La réponse du PC est illisible.');
       });
       if (!response.ok) {

@@ -528,7 +528,13 @@ export class Controller {
     this.wipe = { owner: old, instructionOnDisk, message };
     this.connection = { kind: "revoked", message: "Effacement en cours." };
     this.emit();
-    await this.finishWipe();
+    try {
+      await this.finishWipe();
+    } catch (error) {
+      this.connection = { kind: "revoked", message: UNREADABLE };
+      this.emit();
+      throw error;
+    }
   }
   private async finishWipe() {
     const wipe = this.wipe;
@@ -536,8 +542,6 @@ export class Controller {
     try {
       await erasePairing(this.storage, wipe, (raw, owner) => this.storage.writeSecret(raw, owner));
     } catch {
-      this.connection = { kind: "revoked", message: UNREADABLE };
-      this.emit();
       throw Error(UNREADABLE);
     }
     this.wipe = null;
@@ -581,9 +585,13 @@ export class Controller {
   boot() {
     return this.serial(() => this.load());
   }
-  recover() {
+  recover(purpose: "cleanup" | "access" = "cleanup") {
     return this.serial(async () => {
-      if (this.bootFailure || this.wipe) await this.load();
+      if (this.wipe && purpose === "access") return this.finishWipe();
+      if (this.bootFailure || this.wipe) {
+        const localOnly = purpose === "cleanup" && this.connection.kind === "revoked";
+        await this.load(localOnly ? "local" : undefined);
+      }
     });
   }
   private async readStored(mode?: "local"): Promise<Stored | null> {
@@ -625,11 +633,11 @@ export class Controller {
   private resetStored(stored: Exclude<Stored, { kind: "identity" }>) {
     return stored.kind === "erase" ? this.reset(ERASED, stored.owner, true) : this.reset(INVALID, stored.owner);
   }
-  private async load() {
-    const finishingErase = this.wipe !== null;
+  private async load(mode?: "local") {
+    const localOnly = this.wipe !== null || mode === "local";
     await this.finishWipe();
     this.bootFailure = null;
-    const stored = await this.readStored(finishingErase ? "local" : undefined);
+    const stored = await this.readStored(localOnly ? "local" : undefined);
     if (!stored) return;
     if (stored.kind !== "identity") {
       await this.resetStored(stored);
@@ -729,7 +737,7 @@ export class Controller {
   }
   requestBrowserAccess(claim: () => Promise<BrowserSession>) {
     return this.exclusive("claim", async () => {
-      await this.recover();
+      await this.recover("access");
       if (this.connection.kind === "revoked") await this.boot();
       if (this.connection.kind !== "pairing" && this.connection.kind !== "online")
         await this.connectBrowser(await claim());
