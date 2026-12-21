@@ -9,6 +9,7 @@ import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createAgentEngine, type AgentEngineOptions } from '../src/agent-engine.js';
+import type { TurnTools } from '../src/engine.js';
 import { createAgentRoutes } from '../src/agent-http.js';
 import { createAgentWorker } from '../src/agent-worker.js';
 import { missionOrigins } from '../src/routines.js';
@@ -502,6 +503,89 @@ test('late turn notifications cannot release an ambiguous run before its connect
     assert.equal(check.kind, 'exited', 'the next command uses a fresh connection');
     assert.equal(existsSync(join(h.box.project, 'request-during-close.txt')), false, 'no command reused the closing connection');
   } finally { await h.close(); h.box.cleanup(); }
+});
+
+async function runAlone(scenario: string, options: { stopOnTurn?: true; tools?: TurnTools } = {}) {
+  const h = harness(scenario, sandbox(), 'missions.sqlite', 300, { turnTimeoutMs: 3000, ...(options.tools ? { dynamicTools: true } : {}) });
+  const seen = { turns: [] as string[], events: [] as string[], usage: [] as number[] };
+  const controller = new AbortController();
+  try {
+    const outcome = await h.engine.run({
+      cwd: h.box.project, sandbox: 'workspace-write', threadId: null, model: null, effort: null, developerInstructions: '', input: 'Travail',
+      signal: controller.signal, depart: () => ({ ok: true }), ...(options.tools ? { tools: options.tools } : {}),
+      onThread() {}, onTurn: id => { seen.turns.push(id); if (options.stopOnTurn) controller.abort(); }, onEvent: event => seen.events.push(JSON.stringify(event)), onActivity() {}, onUsage: usage => seen.usage.push(usage.total),
+    });
+    return { outcome, seen };
+  } finally { await h.close(); h.box.cleanup(); }
+}
+
+test('only the turn named in the answer to turn/start reports, spends and ends the attempt; another turn that ends first changes nothing', async () => {
+  const { outcome, seen } = await runAlone('turn-stale');
+  assert.equal(outcome.kind, 'completed', JSON.stringify(outcome));
+  if (outcome.kind !== 'completed') return;
+  assert.match(outcome.finalText ?? '', /OBJECTIF_V1/);
+  assert.notEqual(outcome.turnId, 'turn-stale');
+  assert.deepEqual(seen.turns, [outcome.turnId]);
+  assert.ok(seen.events.every(event => !event.includes('PÉRIMÉ')), seen.events.join('\n'));
+  assert.equal(seen.usage.at(-1), 170, 'only the usage of the requested turn is counted');
+
+  const h = harness('turn-stale');
+  try {
+    const created = h.say({ type: 'mission.create', projectId: h.addProject(), goal: 'Écrire result.txt', model: null, effort: null });
+    assert.ok(created.ok);
+    const mission = await h.settle(created.id, s => s === 'review');
+    assert.match(mission?.attempts[0]?.finalText ?? '', /OBJECTIF_V1/);
+    assert.ok(mission?.events.every(event => !JSON.stringify(event).includes('PÉRIMÉ')));
+  } finally { await h.close(); h.box.cleanup(); }
+});
+
+test('a refused turn/start ends the attempt as refused even when another turn of the thread reported and ended first', async () => {
+  const { outcome, seen } = await runAlone('turn-stale-refused');
+  assert.equal(outcome.kind, 'failed', JSON.stringify(outcome));
+  assert.equal(outcome.kind === 'failed' ? outcome.code : '', 'turn_refused');
+  assert.deepEqual(seen.turns, []);
+  assert.ok(seen.events.every(event => !event.includes('PÉRIMÉ')));
+});
+
+test('the requested turn that ends before the answer to turn/start still completes the attempt once that answer names it', async () => {
+  const { outcome, seen } = await runAlone('turn-early-end');
+  assert.equal(outcome.kind, 'completed', JSON.stringify(outcome));
+  if (outcome.kind !== 'completed') return;
+  assert.match(outcome.finalText ?? '', /OBJECTIF_V1/);
+  assert.deepEqual(seen.turns, [outcome.turnId]);
+  assert.ok(seen.events.some(event => event.includes('file_change')));
+  assert.equal(seen.usage.at(-1), 170);
+});
+
+test('a blank turn id in the answer to turn/start leaves the result unknown, and nothing of that turn is taken', async () => {
+  const { outcome, seen } = await runAlone('turn-blank');
+  assert.equal(outcome.kind, 'interrupted', JSON.stringify(outcome));
+  assert.deepEqual(seen.turns, []);
+  assert.deepEqual(seen.events, []);
+  assert.deepEqual(seen.usage, []);
+});
+
+test('a stop interrupts only the turn named in the answer to turn/start, never another turn of the thread', async () => {
+  const probe = join(mkdtempSync(join(tmpdir(), 'mino-interrupt-')), 'interrupts.log');
+  process.env.MINO_TEST_INTERRUPT_PROBE = probe;
+  try {
+    const { outcome, seen } = await runAlone('turn-stale-hang', { stopOnTurn: true });
+    assert.equal(outcome.kind, 'stopped', JSON.stringify(outcome));
+    assert.equal(seen.turns.length, 1);
+    assert.notEqual(seen.turns[0], 'turn-stale');
+    assert.deepEqual([...new Set(readFileSync(probe, 'utf8').trim().split('\n'))], seen.turns);
+  } finally { delete process.env.MINO_TEST_INTERRUPT_PROBE; }
+});
+
+test('a read requested by another turn before the answer to turn/start is never run', async () => {
+  const calls: unknown[] = [];
+  const tools: TurnTools = {
+    specs: [{ name: 'read_note', description: 'Lecture synthétique de test.', inputSchema: { type: 'object', properties: {} } }],
+    async call(call) { calls.push(call); return { success: true, text: 'LECTURE' }; },
+  };
+  const { outcome } = await runAlone('turn-stale-read', { tools });
+  assert.equal(outcome.kind, 'completed', JSON.stringify(outcome));
+  assert.deepEqual(calls, []);
 });
 
 for (const scenario of ['turn-silent', 'turn-garbled']) {

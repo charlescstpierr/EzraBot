@@ -114,6 +114,17 @@ const STREAMED = JSON.stringify({ reply: 'Plan prêt 🌱.', deliverable: { titl
 
 const REPLY = JSON.stringify({ reply: 'Bonjour depuis le faux moteur.', deliverable: null });
 
+const STALE_TURN = 'turn-stale';
+const MAIL = { to: 'personne@exemple.invalid', subject: 'Bonjour', body: 'Texte synthétique du faux moteur.' };
+
+/** Another turn of the same thread starts and speaks, then ends when `ends`, all before the answer to turn/start. */
+function staleTurn(threadId: string, ends: boolean) {
+  notify('turn/started', { threadId, turn: { id: STALE_TURN, status: 'inProgress', items: [] } });
+  agentMessage(threadId, STALE_TURN, JSON.stringify({ reply: 'RÉPONSE_PÉRIMÉE', deliverable: null }));
+  usage(threadId, STALE_TURN, 9000);
+  if (ends) notify('turn/completed', { threadId, turn: { id: STALE_TURN, status: 'completed', error: null, items: [] } });
+}
+
 function ask(id: string | number, method: string, params: unknown): Promise<Record<string, unknown>> {
   return new Promise(settle => {
     answers.set(id, { count: 0, settle });
@@ -138,6 +149,8 @@ const TOOL_SCENARIOS = new Set(['tool-call', 'tool-call-number-id', 'tool-call-e
   'tool-call-owned-namespace', 'tool-call-no-namespace', 'tool-item-foreign-namespace', 'tool-item-no-namespace', 'tool-call-wrong-turn', 'tool-call-wrong-thread', 'tool-call-namespace', 'tool-call-unknown-tool', 'tool-item-foreign', 'tool-then-approval',
   /** Calls a service tool even though Mino registered none on this thread. */
   'tool-call-unoffered',
+  /** Another turn of the thread starts and calls a registered tool before the answer to turn/start. */
+  'stale-tool-call',
   /**
    * Calls, one after the other in the same turn, the tools the request names after « appels : », then quotes every answer.
    * « puis échoue » before them ends the turn failed instead, and « puis attends » leaves it running.
@@ -251,6 +264,16 @@ function startTurn(params: Record<string, unknown>) {
     : null;
   if (scenario === 'usage-before-wrong-turn') usage(threadId, 'turn-elsewhere', 9000);
   if (scenario === 'early-item') agentMessage(threadId, turnId, REPLY);
+  if (scenario.startsWith('stale-')) staleTurn(threadId, scenario === 'stale-turn' || scenario === 'stale-turn-refused');
+  if (scenario === 'stale-tool-call') void ask('outil-périmé', 'item/tool/call', { threadId, turnId: STALE_TURN, callId: 'call-stale', namespace: 'ezrabot_services', tool: threadTools.get(threadId)?.[0], arguments: MAIL });
+  if (scenario === 'stale-turn-refused') throw new Error('turn refused');
+  if (scenario === 'early-end' || scenario === 'blank-turn') {
+    const answered = scenario === 'blank-turn' ? '  ' : turnId;
+    notify('turn/started', { threadId, turn: { id: answered, status: 'inProgress', items: [] } });
+    agentMessage(threadId, answered, REPLY);
+    complete(threadId, answered, 'completed');
+    return { turn: { id: answered, status: 'inProgress', items: [] } };
+  }
   setTimeout(() => {
     notify('turn/started', { threadId, turn: { id: turnId, status: 'inProgress', items: [] } });
     if (TOOL_SCENARIOS.has(scenario)) {
@@ -266,6 +289,8 @@ function startTurn(params: Record<string, unknown>) {
         agentMessage(threadId, 'turn-elsewhere', JSON.stringify({ reply: 'WRONG_TURN_ACCEPTED', deliverable: { title: 'Foreign', body: 'OTHER_TURN_BODY' } }));
         notify('item/completed', { threadId, item: { type: 'agentMessage', id: 'missing-turn', text: 'MISSING_TURN' } });
         return complete(threadId, turnId, 'completed');
+      case 'stale-turn':
+      case 'blank-thread':
       case 'reply':
         agentMessage(threadId, turnId, JSON.stringify({ reply: 'Bonjour depuis le faux moteur.', deliverable: null }));
         return complete(threadId, turnId, 'completed');
@@ -333,6 +358,7 @@ function startTurn(params: Record<string, unknown>) {
         }, 10);
         return;
       }
+      case 'stale-turn-hang':
       case 'hang':
       case 'slow':
         return;
@@ -385,6 +411,7 @@ function handle(method: string, params: Record<string, unknown>): unknown {
       const threadId = `thread-${Date.now()}-${serverRequestId++}`;
       threadTools.set(threadId, functions.map((tool: unknown) => isRecord(tool) ? String(tool.name) : ''));
       if (scenario === 'no-model') return { thread: { id: threadId } };
+      if (scenario === 'blank-thread') return { thread: { id: '  ' }, model: params.model, modelProvider: 'openai', serviceTier: null };
       return { thread: { id: threadId }, model: scenario === 'model-swap' ? 'fake-other' : params.model, modelProvider: 'openai', serviceTier: null };
     }
     case 'thread/unsubscribe': {
@@ -407,6 +434,7 @@ function handle(method: string, params: Record<string, unknown>): unknown {
       return startTurn(params);
     }
     case 'turn/interrupt': {
+      if (process.env.MINO_TEST_INTERRUPT_PROBE) appendFileSync(process.env.MINO_TEST_INTERRUPT_PROBE, `${String(params.turnId)}\n`);
       const turn = activeTurn;
       if (turn) {
         setTimeout(() => {

@@ -84,6 +84,16 @@ function usage(threadId: string, turnId: string, total: number) {
   notify('thread/tokenUsage/updated', { threadId, turnId, tokenUsage: { last: b, total: b, modelContextWindow: 1000 } });
 }
 
+const STALE_TURN = 'turn-stale';
+
+/** Another turn of the same thread starts, reports and spends, then ends when `ends`, all before the answer to turn/start. */
+function staleTurn(threadId: string, ends: boolean) {
+  notify('turn/started', { threadId, turn: { id: STALE_TURN, status: 'inProgress', items: [] } });
+  item('item/completed', threadId, STALE_TURN, { type: 'agentMessage', id: 'a0', text: 'RAPPORT_PÉRIMÉ' });
+  usage(threadId, STALE_TURN, 9000);
+  if (ends) notify('turn/completed', { threadId, turn: { id: STALE_TURN, status: 'completed', error: null, items: [] } });
+}
+
 function runTurn(threadId: string, turnId: string, cwd: string, text: string) {
   notify('turn/started', { threadId, turn: { id: turnId, status: 'inProgress', items: [] } });
   const command = { type: 'commandExecution', id: 'c1', command: 'node --test', cwd, status: 'inProgress', exitCode: null, durationMs: null, aggregatedOutput: null };
@@ -192,6 +202,20 @@ input.on('line', line => {
       turnCwd.set(threadId, cwd);
       active = { threadId, turnId };
       if (scenario === 'turn-late-close') return;
+      if (scenario.startsWith('turn-stale') || scenario === 'turn-early-end' || scenario === 'turn-blank') {
+        const text = JSON.stringify((params.input as unknown[])[0] ?? '');
+        if (scenario === 'turn-early-end' || scenario === 'turn-blank') {
+          const answered = scenario === 'turn-blank' ? '  ' : turnId;
+          runTurn(threadId, answered, cwd, text);
+          return reply({ turn: { id: answered, status: 'inProgress', items: [] } });
+        }
+        staleTurn(threadId, scenario === 'turn-stale' || scenario === 'turn-stale-refused');
+        if (scenario === 'turn-stale-read') send({ id: serverId++, method: 'item/tool/call', params: { threadId, turnId: STALE_TURN, callId: 'call-stale', namespace: 'ezrabot_services', tool: 'read_note', arguments: {} } });
+        if (scenario === 'turn-stale-refused') return send({ id: message.id, error: { code: -32600, message: 'refused' } });
+        reply({ turn: { id: turnId, status: 'inProgress', items: [] } });
+        if (scenario !== 'turn-stale-hang') setTimeout(() => runTurn(threadId, turnId, cwd, text), 5);
+        return;
+      }
       if (scenario === 'turn-silent' || scenario === 'turn-garbled') {
         writeFileSync(join(cwd, 'effect.txt'), 'the turn acted\n');
         tool(cwd, 'tool-after.txt');
@@ -220,6 +244,7 @@ input.on('line', line => {
       return;
     }
     case 'turn/interrupt': {
+      if (process.env.MINO_TEST_INTERRUPT_PROBE) appendFileSync(process.env.MINO_TEST_INTERRUPT_PROBE, `${String(params.turnId)}\n`);
       reply({});
       if (scenario === 'deaf' || !active) return;
       notify('turn/completed', { threadId: active.threadId, turn: { id: active.turnId, status: 'interrupted', error: null, items: [] } });

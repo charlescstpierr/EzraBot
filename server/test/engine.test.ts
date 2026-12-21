@@ -293,6 +293,53 @@ test('a turn the App Server refuses never reports a turn id, so nothing is calle
   assert.deepEqual(seen.texts, []);
 });
 
+test('only the turn named in the answer to turn/start can reply: another turn that speaks and ends first is never accepted', async () => {
+  for (const scenario of ['stale-turn', 'stale-turn-refused']) {
+    const { outcome, seen } = await observe(scenario);
+    assert.equal(failureCode(outcome), 'rpc_refused', scenario);
+    assert.equal(seen.turns.includes('turn-stale'), false, scenario);
+    assert.equal(seen.turns.length, scenario === 'stale-turn' ? 1 : 0, scenario);
+    for (const text of seen.texts) assert.doesNotMatch(text.text, /PÉRIMÉE/, scenario);
+  }
+});
+
+test('the requested turn that ends before the answer to turn/start still replies once that answer names it', async () => {
+  const { outcome, seen } = await observe('early-end');
+  assert.equal(outcome.kind, 'succeeded');
+  if (outcome.kind !== 'succeeded') return;
+  assert.equal(outcome.reply.reply, 'Bonjour depuis le faux moteur.');
+  assert.deepEqual(seen.turns, [outcome.turnId]);
+  assert.equal(seen.texts.at(-1)?.turnId, outcome.turnId);
+  assert.equal(seen.texts.at(-1)?.final, true);
+});
+
+test('a blank thread or turn id is refused before Mino binds it or shows any text', async () => {
+  for (const scenario of ['blank-thread', 'blank-turn']) {
+    const { outcome, seen } = await observe(scenario);
+    assert.equal(failureCode(outcome), 'rpc_refused', scenario);
+    assert.equal(seen.threads.length, scenario === 'blank-thread' ? 0 : 1, scenario);
+    assert.deepEqual(seen.turns, [], scenario);
+    assert.deepEqual(seen.texts, [], scenario);
+  }
+});
+
+test('a cancellation interrupts only the turn named in the answer to turn/start, never another turn of the thread', async () => {
+  const probe = join(mkdtempSync(join(tmpdir(), 'mino-interrupt-')), 'interrupts.log');
+  process.env.MINO_TEST_INTERRUPT_PROBE = probe;
+  const engine = engineFor('stale-turn-hang');
+  const turns: string[] = [];
+  const controller = new AbortController();
+  try {
+    const outcome = await engine.run({ turn, choice: defaultChoice, signal: controller.signal, depart: () => ({ ok: true }), onStage: () => {}, onThread: () => {}, onTurn: id => { turns.push(id); controller.abort(); } });
+    assert.equal(outcome.kind, 'cancelled', outcome.kind === 'failed' ? outcome.code : outcome.kind);
+    assert.equal(turns.length, 1);
+    assert.deepEqual([...new Set(readFileSync(probe, 'utf8').trim().split('\n'))], turns);
+  } finally {
+    delete process.env.MINO_TEST_INTERRUPT_PROBE;
+    await engine.close();
+  }
+});
+
 test('two engine instances run two turns at the same time, each on its own connection', async () => {
   const chat = engineFor('reply');
   const doc = engineFor('stream');
@@ -368,6 +415,12 @@ test('a tool call for another turn, another thread, a namespace or an unregister
     assert.equal(failureCode(await runWithTools(scenario, tools)), 'request_refused', scenario);
     assert.equal(calls.length, 0, scenario);
   }
+});
+
+test('a tool call of another turn that arrives before the answer to turn/start is refused without reaching the gateway', async () => {
+  const { calls, tools } = gateway();
+  assert.equal(failureCode(await runWithTools('stale-tool-call', tools)), 'request_refused');
+  assert.deepEqual(calls, []);
 });
 
 test('with tools registered, a native approval request is still refused and a foreign tool item still blocks the turn', async () => {
