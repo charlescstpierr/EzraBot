@@ -31,10 +31,10 @@ const ACTIVE_SQL = [...ACTIVE].map(state => `'${state}'`).join(',');
  * before acting; that is an instruction, not a barrier, so a step may still be repeated.
  */
 const RESUMABLE: ReadonlySet<AttemptState> = new Set(['interrupted', 'stopped', 'failed']);
-/** An attempt that may have acted and has no observation yet. Its one parameter is `OBSERVATION_CUT`, the mark of a cut observation from an older version. */
-const UNOBSERVED_SQL = `(observed IS NULL OR CASE WHEN json_valid(observed)
-  THEN json_extract(observed, '$.error') = ? AND json_extract(observed, '$.status') = '[]' END)
-  AND (state='interrupted' OR (state IN ('stopped','failed') AND (turn_id IS NOT NULL OR check_result IS NOT NULL)))`;
+const LEGACY_CUT_OBSERVATION = `CASE WHEN json_valid(observed)
+  THEN json_extract(observed, '$.error') = ? AND json_extract(observed, '$.status') = '[]' END`;
+const STOPPED_AFTER_WORK = "state IN ('stopped','failed') AND (turn_id IS NOT NULL OR check_result IS NOT NULL)";
+const UNOBSERVED_SQL = `(observed IS NULL OR ${LEGACY_CUT_OBSERVATION}) AND (state='interrupted' OR (${STOPPED_AFTER_WORK}))`;
 
 function mayHaveActed(attempt: Pick<AttemptView, 'state' | 'turnId'>): boolean {
   return attempt.turnId !== null || attempt.state === 'completed' || attempt.state === 'interrupted';
@@ -895,30 +895,35 @@ export function openMissions(options: {
     ].join('\n');
   }
 
-  function promptFor(mission: Row, attempt: Row, project: Row): string {
-    const goalRev = n(attempt, 'goal_rev');
-    const goal = goalText(s(mission, 'id'), goalRev);
-    const kind = pick(attempt, 'kind', ATTEMPT_KINDS);
+  function promptHistory(mission: Row, attempt: Row) {
     const previous = all('SELECT * FROM attempts WHERE mission_id=? AND n<? ORDER BY n', s(mission, 'id'), n(attempt, 'n')).map(attemptView);
     const work = previous.filter(a => a.kind !== 'review');
     const lastWork = standingAttempt(work);
     const standing = standingAttempt(previous);
     const lastReview = standing?.kind === 'review' ? standing : undefined;
-    const retryReview = kind === 'review' && lastReview?.state === 'interrupted';
+    const interruptedReview = lastReview?.state === 'interrupted' ? lastReview : undefined;
+    const acted = work.findLast(mayHaveActed);
+    return { work, lastWork, lastReview, interruptedReview, acted, resumed: acted ?? work.at(-1) };
+  }
+
+  function promptFor(mission: Row, attempt: Row, project: Row): string {
+    const goalRev = n(attempt, 'goal_rev');
+    const goal = goalText(s(mission, 'id'), goalRev);
+    const kind = pick(attempt, 'kind', ATTEMPT_KINDS);
+    const { work, lastWork, lastReview, interruptedReview, acted, resumed } = promptHistory(mission, attempt);
+    const retryReview = kind === 'review' && interruptedReview !== undefined;
     const parentId = sn(mission, 'parent_id');
     const reconcile = parentId !== null && (kind === 'resume' || retryReview) && !currentChild(mission, requireMission(parentId));
     const head = header(mission, project, goalRev, goal, reconcile);
     if (kind === 'start') return head;
     if (kind === 'review') {
-      return [head, '', ...(retryReview ? [`La relecture précédente n° ${lastReview.n} a un résultat inconnu. Avant de poursuivre la relecture, inspecte l’état réel du dossier. Ne rejoue aucune modification.`, 'État observé après cette relecture :', observedLines(lastReview.observed)] : []), 'Relis les changements actuels du dossier par rapport à cet objectif. Ne modifie rien.',
+      return [head, '', ...(retryReview ? [`La relecture précédente n° ${interruptedReview.n} a un résultat inconnu. Avant de poursuivre la relecture, inspecte l’état réel du dossier. Ne rejoue aucune modification.`, 'État observé après cette relecture :', observedLines(interruptedReview.observed)] : []), 'Relis les changements actuels du dossier par rapport à cet objectif. Ne modifie rien.',
         'Changements observés par Mino :', observedLines(lastWork?.observed ?? null), lastWork?.observed?.diffStat ?? '',
         'Réponds : conforme ou non, problèmes précis (fichier et raison), risques, tests manquants.'].join('\n');
     }
-    const acted = work.findLast(mayHaveActed);
     const basis = kind === 'resume' ? acted : lastWork;
     const changed = basis && basis.goalRev !== goalRev ? `\nL’objectif a changé depuis ta tentative précédente (version ${basis.goalRev}). Seule la version ${goalRev} compte maintenant.` : '';
     if (kind === 'resume') {
-      const latest = work.at(-1);
       const afterActed = laterAttemptSummary(work, acted);
       const outcome = !acted ? afterActed || 'Aucune tentative précédente n’est partie : aucun tour n’a été envoyé.'
         : [acted.state === 'interrupted'
@@ -930,7 +935,7 @@ export function openMissions(options: {
         reconcile
           ? 'La personne a changé l’objectif de la mission coordonnée depuis cette étape. Cette reprise est en lecture seule : inspecte l’état réel du dossier (par exemple git status et git diff), rapporte ce qui a été fait de cette étape et ce qui diverge de l’objectif actuel. Ne modifie rien et ne refais rien.'
           : 'Avant toute action, inspecte l’état réel du dossier (par exemple git status et git diff). Ne refais pas une étape déjà faite.',
-        'État observé par Mino après cette tentative :', observedLines((acted ?? latest)?.observed ?? null)].join('\n');
+        'État observé par Mino après cette tentative :', observedLines(resumed?.observed ?? null)].join('\n');
     }
     const note = sn(attempt, 'note');
     const fromLead = sn(attempt, 'trigger')?.startsWith('decision:') ?? false;
@@ -938,17 +943,13 @@ export function openMissions(options: {
       note ? `${fromLead ? 'Consigne du responsable' : 'Précision de la personne'} :\n${note}` : 'Continue jusqu’à ce que l’objectif soit atteint.'].filter(Boolean).join('\n');
   }
 
-  /** The earlier attempts whose observation the prompt of this attempt quotes. */
   function quotedAttempts(mission: Row, attempt: Row): AttemptView[] {
     const kind = pick(attempt, 'kind', ATTEMPT_KINDS);
     if (kind === 'lead') return [unresolvedTurn(s(mission, 'id'))].filter(a => a !== undefined);
     if (kind !== 'resume' && kind !== 'review') return [];
-    const previous = all('SELECT * FROM attempts WHERE mission_id=? AND n<? ORDER BY n', s(mission, 'id'), n(attempt, 'n')).map(attemptView);
-    const work = previous.filter(a => a.kind !== 'review');
-    if (kind === 'resume') return [work.findLast(mayHaveActed) ?? work.at(-1)].filter(a => a !== undefined);
-    const standing = standingAttempt(previous);
-    const retried = standing?.kind === 'review' && standing.state === 'interrupted' ? standing : undefined;
-    return [retried, standingAttempt(work)].filter(a => a !== undefined);
+    const { resumed, interruptedReview, lastWork } = promptHistory(mission, attempt);
+    const quoted = kind === 'resume' ? [resumed] : [interruptedReview, lastWork];
+    return quoted.filter(a => a !== undefined);
   }
 
   function inputFor(mission: Row, attempt: Row, project: Row): string | null {
@@ -1312,7 +1313,6 @@ export function openMissions(options: {
       const row = get('SELECT p.path FROM attempts a JOIN missions m ON m.id=a.mission_id JOIN projects p ON p.id=m.project_id WHERE a.id=?', attemptId);
       return row ? s(row, 'path') : null;
     },
-    /** The attempts whose observation the prompt of this one quotes and Mino has not made yet. */
     unobservedQuotes(attemptId: string): string[] {
       const attempt = get('SELECT * FROM attempts WHERE id=?', attemptId);
       if (!attempt) return [];
@@ -1320,7 +1320,6 @@ export function openMissions(options: {
       return all(`SELECT id FROM attempts WHERE id IN (SELECT value FROM json_each(?)) AND ${UNOBSERVED_SQL}`, JSON.stringify(quoted), OBSERVATION_CUT)
         .map(row => s(row, 'id'));
     },
-    /** The claim with its prompt written again, from the observations Mino has now. */
     requote(claim: AttemptClaim): AttemptClaim {
       const attempt = get('SELECT * FROM attempts WHERE id=?', claim.attemptId);
       if (!attempt || !this.owns(claim)) return claim;
