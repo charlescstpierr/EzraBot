@@ -10,9 +10,11 @@ import {
   PairStatusSchema,
   type Command,
   type BrowserSession,
+  type MobileEngine,
   type MobileSnapshot,
   type PairGrant,
 } from "./generated/mobile-protocol";
+import type { EngineKind } from "./generated/protocol";
 import type { ProfilePhoto } from "./profile";
 
 export type Connection =
@@ -224,6 +226,16 @@ function share<T>(prev: unknown, next: T): T {
     for (const key in next) out[key] = prev[key];
   }
   return out as T;
+}
+function refreshEngineSettings(previous: MobileSnapshot, incoming: MobileSnapshot): MobileSnapshot {
+  const engine = share(previous.engine, incoming.engine);
+  const pins = new Map(incoming.bots.map((bot) => [bot.id, bot.engine]));
+  const bots = previous.bots.map((bot) => {
+    const pin = pins.get(bot.id);
+    return pin === bot.engine ? bot : { ...bot, engine: pin };
+  });
+  if (engine === previous.engine && bots.every((bot, i) => bot === previous.bots[i])) return previous;
+  return { ...previous, engine, bots };
 }
 const rowText = new WeakMap<object, string>();
 /** Snapshot rows are never mutated, so the text of a row kept by share() can be reused. */
@@ -521,12 +533,12 @@ export class Controller {
       throw new RemoteError(409, "space_mismatch", "Base différente");
     const previous = this.local.snapshot;
     if (previous && snapshot.rev <= previous.rev) {
-      if (
-        snapshot.rev === previous.rev &&
-        share(previous.engine, snapshot.engine) !== previous.engine
-      ) {
-        this.local = { ...this.local, snapshot: { ...previous, engine: snapshot.engine } };
-        await this.save();
+      if (snapshot.rev === previous.rev) {
+        const next = refreshEngineSettings(previous, snapshot);
+        if (next !== previous) {
+          this.local = { ...this.local, snapshot: next };
+          await this.save();
+        }
       }
       this.syncPhoto();
       return;
@@ -714,6 +726,19 @@ export class Controller {
         if (this.current(flight)) await this.fail(error);
       });
     }
+  }
+  async pinnedCatalog(botId: string, engine: EngineKind, signal?: AbortSignal): Promise<MobileEngine> {
+    const secret = this.secret;
+    const current = () => {
+      if (signal?.aborted) throw Error("Requête annulée.");
+      if (!secret || this.secret !== secret || this.local.snapshot?.bots.find((bot) => bot.id === botId)?.engine !== engine)
+        throw Error("Le moteur de ce Bot a changé. Rouvrez ses réglages.");
+      return secret;
+    };
+    const url = `/m/catalog/pinned?botId=${encodeURIComponent(botId)}&engine=${engine}`;
+    const reply = await this.transport(current().session, url, undefined, signal);
+    current();
+    return MobileSnapshotSchema.shape.engine.parse(reply);
   }
   enqueue(command: Command, sentDraft?: Draft) {
     return this.serial(async () => {

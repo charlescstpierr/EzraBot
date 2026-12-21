@@ -58,9 +58,9 @@ test('the model settings of a Bot offer the default catalog only when it follows
   assert.equal(settingsEngine(view, mino, null), codex, 'a PC that sends no pin');
   assert.equal(settingsEngine(view, { ...mino, engine: null }, null), codex);
   const claude = { ...mino, engine: 'claude' as const };
-  const read = { spaceId: 's', botId: 'mino', engine: 'claude', catalog: opus };
+  const read = { spaceId: 's', botId: 'mino', engine: 'claude' as const, catalog: opus };
   assert.equal(settingsEngine(view, claude, read), opus);
-  for (const other of [null, { ...read, engine: 'codex' }, { ...read, botId: 'nova' }, { ...read, spaceId: 'autre' }]) {
+  for (const other of [null, { ...read, engine: 'codex' as const }, { ...read, botId: 'nova' }, { ...read, spaceId: 'autre' }]) {
     assert.deepEqual(settingsEngine(view, claude, other), { state: 'starting' }, JSON.stringify(other));
   }
 });

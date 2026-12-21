@@ -162,6 +162,7 @@ const PHONE_ROUTES = [
   '/m/browser/logout',
   '/m/browser/session',
   '/m/catalog',
+  '/m/catalog/pinned?botId=absent&engine=claude',
   '/m/commands',
   '/m/pair/claim',
   '/m/pair/status',

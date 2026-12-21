@@ -540,6 +540,7 @@
         "DeviceSession": "export type DeviceSession = z.infer<typeof DeviceSessionSchema>;",
         "MobileBot": "export type MobileBot = MobileSnapshot[\"bots\"][number];",
         "MobileCheckin": "export type MobileCheckin = NonNullable<MobileSnapshot[\"checkin\"]>;",
+        "MobileEngine": "export type MobileEngine = MobileSnapshot[\"engine\"];",
         "MobileRoutine": "export type MobileRoutine = NonNullable<MobileSnapshot[\"routines\"]>[number];",
         "MobileSnapshot": "export type MobileSnapshot = z.infer<typeof MobileSnapshotSchema>;",
         "MobileSubscription": "export type MobileSubscription = NonNullable<MobileSnapshot[\"events\"]>[\"subscriptions\"][number];",
@@ -13971,6 +13972,98 @@
         "web": "404 not_found « Introuvable. » CORS https://web.invalid"
       }
     },
+    "/m/catalog/pinned?botId=absent&engine=claude": {
+      "DELETE": {
+        "anonyme": "401 device_unauthorized",
+        "appareil": "404 not_found « Introuvable. »",
+        "autre-origine": "403 origin_refused",
+        "en-attente": "403 pairing_pending",
+        "hôte-étranger": "421 host_refused",
+        "même-origine": "404 not_found « Introuvable. »",
+        "safari": "404 not_found « Introuvable. »",
+        "safari-accès": "404 not_found « Introuvable. »",
+        "safari-accès-origine": "404 not_found « Introuvable. »",
+        "safari-autre-origine": "403 origin_refused",
+        "safari-cross-site": "403 browser_request_refused",
+        "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
+        "safari-sans-origine": "404 not_found « Introuvable. »",
+        "sans-espace": "409 space_mismatch",
+        "web": "404 not_found « Introuvable. » CORS https://web.invalid"
+      },
+      "GET": {
+        "anonyme": "401 device_unauthorized",
+        "appareil": "404 unknown_bot « Ce Bot n’existe pas. »",
+        "autre-origine": "403 origin_refused",
+        "en-attente": "403 pairing_pending",
+        "hôte-étranger": "421 host_refused",
+        "même-origine": "404 unknown_bot « Ce Bot n’existe pas. »",
+        "safari": "404 unknown_bot « Ce Bot n’existe pas. »",
+        "safari-accès": "404 unknown_bot « Ce Bot n’existe pas. »",
+        "safari-accès-origine": "404 unknown_bot « Ce Bot n’existe pas. »",
+        "safari-autre-origine": "403 origin_refused",
+        "safari-cross-site": "403 browser_request_refused",
+        "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 unknown_bot « Ce Bot n’existe pas. »",
+        "safari-sans-origine": "404 unknown_bot « Ce Bot n’existe pas. »",
+        "sans-espace": "409 space_mismatch",
+        "web": "404 unknown_bot « Ce Bot n’existe pas. » CORS https://web.invalid"
+      },
+      "PATCH": {
+        "anonyme": "401 device_unauthorized",
+        "appareil": "404 not_found « Introuvable. »",
+        "autre-origine": "403 origin_refused",
+        "en-attente": "403 pairing_pending",
+        "hôte-étranger": "421 host_refused",
+        "même-origine": "404 not_found « Introuvable. »",
+        "safari": "404 not_found « Introuvable. »",
+        "safari-accès": "404 not_found « Introuvable. »",
+        "safari-accès-origine": "404 not_found « Introuvable. »",
+        "safari-autre-origine": "403 origin_refused",
+        "safari-cross-site": "403 browser_request_refused",
+        "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
+        "safari-sans-origine": "404 not_found « Introuvable. »",
+        "sans-espace": "409 space_mismatch",
+        "web": "404 not_found « Introuvable. » CORS https://web.invalid"
+      },
+      "POST": {
+        "anonyme": "401 device_unauthorized",
+        "appareil": "404 not_found « Introuvable. »",
+        "autre-origine": "403 origin_refused",
+        "en-attente": "403 pairing_pending",
+        "hôte-étranger": "421 host_refused",
+        "même-origine": "404 not_found « Introuvable. »",
+        "safari": "404 not_found « Introuvable. »",
+        "safari-accès": "404 not_found « Introuvable. »",
+        "safari-accès-origine": "404 not_found « Introuvable. »",
+        "safari-autre-origine": "403 origin_refused",
+        "safari-cross-site": "403 browser_request_refused",
+        "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
+        "safari-sans-origine": "403 origin_refused",
+        "sans-espace": "409 space_mismatch",
+        "web": "404 not_found « Introuvable. » CORS https://web.invalid"
+      },
+      "PUT": {
+        "anonyme": "401 device_unauthorized",
+        "appareil": "404 not_found « Introuvable. »",
+        "autre-origine": "403 origin_refused",
+        "en-attente": "403 pairing_pending",
+        "hôte-étranger": "421 host_refused",
+        "même-origine": "404 not_found « Introuvable. »",
+        "safari": "404 not_found « Introuvable. »",
+        "safari-accès": "404 not_found « Introuvable. »",
+        "safari-accès-origine": "404 not_found « Introuvable. »",
+        "safari-autre-origine": "403 origin_refused",
+        "safari-cross-site": "403 browser_request_refused",
+        "safari-et-jeton": "400 ambiguous_credentials",
+        "safari-origine": "404 not_found « Introuvable. »",
+        "safari-sans-origine": "404 not_found « Introuvable. »",
+        "sans-espace": "409 space_mismatch",
+        "web": "404 not_found « Introuvable. » CORS https://web.invalid"
+      }
+    },
     "/m/commands": {
       "DELETE": {
         "anonyme": "401 device_unauthorized",
@@ -20705,6 +20798,26 @@
               "deletion": {
                 "$ref": "DeletionCountsSchema"
               },
+              "engine": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "codex",
+                      "claude",
+                      "openai",
+                      "anthropic",
+                      "gemini",
+                      "local",
+                      "xai",
+                      "compatible"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "id": {
                 "type": "string"
               },
@@ -25948,6 +26061,7 @@
         ".bots[].deletion.subscriptions": "number",
         ".bots[].deletion.tasks": "number",
         ".bots[].deletion.waiting": "number",
+        ".bots[].engine": "null",
         ".bots[].id": "string",
         ".bots[].instructions": "string",
         ".bots[].memories": "array",

@@ -35,21 +35,19 @@ async function fixture(memory?: { workspacePrefix: string }, events?: { transpor
   const dir = mkdtempSync(join(tmpdir(), 'mino-device-'));
   execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', join(dir, 'key.pem'), '-out', join(dir, 'cert.pem'), '-days', '1', '-subj', '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1,DNS:localhost'], { stdio: 'ignore' });
   const cert = readFileSync(join(dir, 'cert.pem'), 'utf8'); const key = readFileSync(join(dir, 'key.pem'), 'utf8');
-  // As `main.ts`: a Bot can be pinned only to an engine of the router, read at each use.
-  let routed: EngineRouter | undefined;
-  const engines = { default: 'codex' as const, configured: () => routed?.kinds ?? ['codex' as const], tools: ['codex' as const] };
-  const store = openStore({ path: join(dir, 'app.sqlite'), mascots: loadMascots(join(root, 'assets/mascots.json')), engines, ...(memory ? { memory } : {}), ...(events ? { events } : {}) });
   const engine: Engine = {
     status: () => ({ state: 'ready', account: 'chatgpt', models: [{ id: 'test', displayName: 'Test', isDefault: true, efforts: ['low'], defaultEffort: 'low', speeds: [] }] }),
     catalog: async () => engine.status(), close: async () => {}, onUsage: () => () => {},
     run: async input => { const id = randomUUID(); input.onThread('thread_' + id); input.onTurn('turn_' + id); const departure = input.depart(); if (!departure.ok) return { kind: 'failed', code: 'admission_refused', message: departure.reason }; return { kind: 'succeeded', reply: { reply: 'Réponse de contrôle', deliverable: { title: 'Plan Boréal', body: 'Budget 8 000 €' } }, used: { model: 'test', effort: 'low', speed: 'standard' }, threadId: 'thread_' + id, turnId: 'turn_' + id }; },
   };
+  const served = deviceEngine?.(engine) ?? engine;
+  const routed = isRouter(served) ? served : undefined;
+  const engines = { default: 'codex' as const, configured: () => routed?.kinds ?? ['codex' as const], tools: ['codex' as const] };
+  const store = openStore({ path: join(dir, 'app.sqlite'), mascots: loadMascots(join(root, 'assets/mascots.json')), engines, ...(memory ? { memory } : {}), ...(events ? { events } : {}) });
   const worker = createWorker({ store, engines: { chat: engine, doc: engine } });
   const devicePort = await port(); const localPort = await port();
   const url = `https://127.0.0.1:${devicePort}`; const localUrl = `http://127.0.0.1:${localPort}`;
   const devices = openDevices({ path: join(dir, 'devices.sqlite'), spaceId: store.view().spaceId, publicUrl: url });
-  const served = deviceEngine?.(engine) ?? engine;
-  if (isRouter(served)) routed = served;
   const server = createDeviceServer({ store, worker, engine: served, devices, publicUrl: url, cert, key, longPollMs: 300 });
   const localServer = createHttpServer({ sessions: pcSession(localPort).sessions, store, worker, engine, devices, port: localPort, root, csrfToken: 'local-test-token' });
   await Promise.all([
@@ -242,7 +240,6 @@ test('a phone reads the view and the command replies when the default engine is 
   } finally { await f.close(); }
 });
 
-/** A second engine for the router of a fixture. Its catalog waits for `release` when `hold` is set. */
 function pinnedEngine() {
   let hold: Promise<void> | null = null;
   let release = () => {};
@@ -254,7 +251,6 @@ function pinnedEngine() {
   };
   return {
     engine,
-    /** Holds the next catalog reads. Resolves once the server reads it; `release` lets the read end. */
     hold(): { read: Promise<void>; release: () => void } {
       hold = new Promise<void>(r => { release = () => { hold = null; r(); }; });
       return { read: new Promise<void>(r => { reading = r; }), release: () => release() };

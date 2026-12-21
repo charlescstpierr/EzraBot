@@ -110,8 +110,7 @@ const READERS: readonly (readonly [RegExp, Reader])[] = [
   [/^POST \/api\/devices\/pairings$/, all(PAIR_GRANT_READ)],
   [/^POST \/api\/devices\/browser-window$/, all(BROWSER_WINDOW_SCHEMA)],
   [/^GET \/m\/view$/, all(MobileSnapshotSchema)],
-  // `pinnedCatalog` in `mobile/src/controller.ts` reads a pinned engine's catalog with the engine of the view.
-  [/^GET \/m\/catalog$/, all(MobileSnapshotSchema.shape.engine)],
+  [/^GET \/m\/catalog\/pinned$/, all(MobileSnapshotSchema.shape.engine)],
   [/^POST \/m\/commands$/, all(MobileReplySchema)],
   [/^(POST \/m\/pair\/claim|GET \/m\/pair\/status)$/, all(PairStatusSchema)],
   [/^(GET \/m\/browser\/session|POST \/m\/browser\/claim)$/, all(BROWSER_STATUS_READ)],
