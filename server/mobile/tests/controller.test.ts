@@ -1977,12 +1977,13 @@ test("a late view during sign-out does not fetch the profile photo or allow a ca
 test("failure to store a command refusal reports the disk failure and keeps the refusal in memory", async () => {
   const f = fixture();
   let posts = 0;
-  const phone = new Controller(f.storage, async (_session, path) => {
+  const send: Transport = async (_session, path) => {
     if (path !== "/m/commands") return f.snapshot;
     posts++;
     failOnce(f.storage, "write", cacheKey);
     return { ok: false, message: "Commande refusée." };
-  });
+  };
+  const phone = new Controller(f.storage, send);
   await phone.boot();
   await phone.refresh();
   await phone.enqueue({ ...command, attachments: [] });
@@ -1990,4 +1991,42 @@ test("failure to store a command refusal reports the disk failure and keeps the 
   assert.equal(phone.local.queue[0]?.state, "refused");
   assert.equal(posts, 1);
   assert.deepEqual(phone.connection, { kind: "offline", message: "Accès aux données locales impossible. Relancez l’application." });
+  await phone.refresh();
+  assert.deepEqual(phone.connection, { kind: "online" });
+  const restarted = new Controller(f.storage, send);
+  await restarted.boot();
+  assert.equal(restarted.local.queue[0]?.state, "refused");
+  await restarted.refresh();
+  assert.equal(posts, 1);
+});
+
+test("a failed read on the first verified view reports local storage and keeps the held drafts and queue", async () => {
+  const p = await cachedPhone();
+  p.edit((cache) => { cache.snapshot.purged = null; });
+  const phone = p.phone();
+  await phone.boot();
+  failOnce(p.f.storage, "read", draftsKey);
+  await phone.refresh();
+  assert.deepEqual(phone.connection, { kind: "offline", message: "Accès aux données locales impossible. Relancez l’application." });
+  assert.deepEqual(p.sent, []);
+  await phone.refresh();
+  assert.deepEqual(p.sent, p.bytes);
+  assert.equal(phone.local.drafts.mino?.text, "Récent");
+});
+
+test("a failed local activation write is explained and the next active status persists the pairing", async () => {
+  const f = fixture();
+  const claim = { pairingId: deviceId, secret: "b".repeat(64), deviceId, deviceName: "Phone", deviceToken: session.token };
+  await f.storage.writeSecret(JSON.stringify({ session, claim }));
+  const write = f.storage.writeSecret;
+  f.storage.writeSecret = async () => { f.storage.writeSecret = write; throw Error("EIO"); };
+  const phone = new Controller(f.storage, async (_session, path) =>
+    path.startsWith("/m/pair/") ? { state: "active", deviceId, spaceId: session.spaceId, confirmCode: "123456" } : f.snapshot);
+  await phone.boot();
+  await phone.refresh();
+  assert.deepEqual(phone.connection, { kind: "offline", message: "Accès aux données locales impossible. Relancez l’application." });
+  assert.deepEqual(JSON.parse(f.getSecret()!).claim, claim);
+  await phone.refresh();
+  assert.equal(JSON.parse(f.getSecret()!).claim, null);
+  assert.equal(phone.local.snapshot?.rev, 1);
 });

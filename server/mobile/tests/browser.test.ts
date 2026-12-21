@@ -862,3 +862,67 @@ test('an explicit unpaired reply clears the old warning even if the sign-out POS
   assert.deepEqual(phone.connection, { kind: 'unpaired' });
   assert.equal(c.values.size, 0);
 });
+
+test('an interrupted erase with no writes still checks for an existing session before asking for access', async () => {
+  const c = pairedDisk();
+  c.values.set(draftsScope(otherSession), JSON.stringify({ mino: { text: 'Espace B', mentions: [] } }));
+  const { write, remove } = c;
+  c.write = c.remove = async () => { throw Error('EIO'); };
+  const calls: string[] = [];
+  const { phone, access } = phoneOn(c, path => {
+    calls.push(path);
+    return path === '/m/browser/session' ? switched() : new Response('{}', { status: 429 });
+  });
+  await assert.rejects(phone.boot(), { message: storageMessage });
+  Object.assign(c, { write, remove });
+  await requestAccess(phone, access);
+  assert.deepEqual(calls, ['/m/browser/session', '/m/browser/session']);
+  assert.deepEqual(oldKeys(c), []);
+  assert.equal(phone.local.drafts.mino?.text, 'Espace B');
+});
+
+test('cleanup works offline and clears the local error even without a saved erase instruction', async () => {
+  for (const removed of [true, false]) {
+    const c = pairedDisk();
+    const { write, remove } = c;
+    c.write = async () => { throw Error('EIO'); };
+    c.remove = async key => {
+      if (removed && key === identityKey) return remove(key);
+      throw Error('EIO');
+    };
+    const replies = [unavailable, unpaired];
+    let calls = 0;
+    const { phone } = phoneOn(c, () => { calls++; return (replies.shift() ?? down)(); });
+    await assert.rejects(phone.boot(), /Panne transitoire/);
+    await phone.refresh();
+    assert.deepEqual(phone.connection, { kind: 'revoked', message: storageMessage });
+    Object.assign(c, { write, remove });
+    await phone.recover();
+    assert.equal(calls, 2);
+    assert.equal(c.values.size, 0);
+    assert.doesNotMatch(JSON.stringify(phone.connection), /impossible/);
+  }
+});
+
+test('if a refused sign-out discovers a revocation, a failed cleanup stays visible', async () => {
+  const c = pairedDisk();
+  const replies = [unavailable, response, unpaired];
+  const { phone, access } = phoneOn(c, path => path === '/m/browser/session' ? (replies.shift() ?? down)() : unavailable());
+  await assert.rejects(phone.boot(), /Panne transitoire/);
+  c.remove = async () => { throw Error('EIO'); };
+  await assert.rejects(phone.disconnectBrowser(access.forget), /Panne transitoire/);
+  assert.deepEqual(phone.connection, { kind: 'revoked', message: storageMessage });
+});
+
+for (const [reason, reply, expected] of [
+  ['another computer', () => Response.json({ state: 'active', session: { ...session, url: 'https://autre.example' }, confirmCode: '271828', expiresAt: '2027-01-01T00:00:00Z' }), /autre ordinateur/],
+  ['unknown status', () => response('unknown'), /réponse du PC est illisible/],
+  ['invalid JSON', () => new Response('{'), /réponse du PC est illisible/],
+] as const) test(`a session reply with ${reason} explains the refusal and keeps the cache closed`, async () => {
+  const c = pairedDisk();
+  const before = [...c.values];
+  const { phone } = phoneOn(c, reply);
+  await assert.rejects(phone.boot(), expected);
+  assert.deepEqual(phone.local.drafts, {});
+  assert.deepEqual([...c.values], before);
+});
