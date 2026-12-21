@@ -264,7 +264,9 @@ test('a gesture refused in its final guard after the lease held is no departure:
   const s = serverWith(app, {
     beforeGo: () => {
       if (!endTurn) return;
-      for (const work of s.store.view().works) s.store.dispatch({ type: 'work.cancel', requestId: randomUUID(), workId: work.id }, { activeWorkIds: [], entry: 'pc' });
+      for (const work of s.store.view().works) {
+        s.store.dispatch({ type: 'work.cancel', requestId: randomUUID(), workId: work.id }, { activeWorkIds: [], entry: 'pc' });
+      }
     },
   });
   const lastDeparture = async () => {
