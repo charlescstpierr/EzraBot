@@ -3,7 +3,7 @@ import type { DesktopSettings } from './desktop-settings';
 import { pilotMenuItems } from './desktop-pilot-app';
 import type { DesktopPilot, PilotKind } from './desktop-pilot';
 import { shareMenuItems } from './desktop-share';
-import { widgetMenuItems } from './mode-widget';
+import { widgetMenuItems } from './desktop-widget';
 import type { ShareKind, WindowShare } from './window-share';
 
 export type ServerStatus = { kind: 'starting' } | { kind: 'ready'; port: number } | { kind: 'restarting' } | { kind: 'stopped' };

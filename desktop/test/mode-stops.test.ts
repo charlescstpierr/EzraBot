@@ -3,11 +3,13 @@ import { EventEmitter } from 'node:events';
 import { test } from 'node:test';
 import type { BrowserWindow, IpcMainInvokeEvent } from 'electron';
 import { serveModeWindow } from '../src/desktop-mode';
+import { createDesktopPilot, type IndicatorEvents, type PilotStop } from '../src/desktop-pilot';
 import { BROWSER_DRIVER, type StopMessage } from '../src/desktop-stop';
-import { createDriverLease } from '../src/driver-lease';
+import { createDriverLease, type StopAuthority } from '../src/driver-lease';
 import { NOTICES } from '../src/dictation';
 import { createModeStops } from '../src/mode-stops';
-import { widgetDrawing, type WidgetState, type WidgetWindowEvents } from '../src/mode-widget';
+import { WIDGET_COMMANDS, widgetDrawing, type WidgetState, type WidgetWindowEvents } from '../src/mode-widget';
+import type { PilotCommand, PilotHelperCallbacks } from '../src/pilot-helper';
 import { fakeMic, sound } from './dictation-audio';
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -64,6 +66,50 @@ function fakeServer() {
   };
 }
 
+/**
+ * « Agir sur mon bureau » on the app's stop point, as desktop-pilot-app.ts wires it, with a fake « Le Bot agit » window
+ * and a fake helper. The helper exits on the turn after it is told to stop, so « Arrêt… » shows before « Fermé ».
+ */
+function desktopPilot(authority: StopAuthority, onChange: () => void) {
+  const seen = { sent: [] as PilotCommand[], ended: [] as PilotStop[], indicators: 0, stops: 0 };
+  let helper: PilotHelperCallbacks | null = null;
+  let indicator: IndicatorEvents | null = null;
+  const pilot = createDesktopPilot({
+    authority,
+    unsupported: () => null,
+    openIndicator: events => {
+      seen.indicators++;
+      indicator = events;
+      return { acting: () => {}, close: () => {} };
+    },
+    spawnHelper: callbacks => {
+      helper = callbacks;
+      return {
+        send: command => { seen.sent.push(command); return true; },
+        stop: () => { setImmediate(() => callbacks.onExit({ code: 0, protocol: false })); },
+        kill: () => {},
+      };
+    },
+    onChange,
+    onEnded: reason => seen.ended.push(reason),
+    log: () => {},
+  });
+  return {
+    pilot, seen,
+    /** The menu's « Agir sur mon bureau… », up to GNOME's dialog. */
+    consent() {
+      pilot.start();
+      indicator?.ready();
+      helper?.onMessage({ event: 'consenting' });
+    },
+    /** The person said yes in GNOME and the first image came: the session's instance. */
+    acting() {
+      helper?.onMessage({ event: 'started', width: 1920, height: 1080, logicalWidth: 1280, logicalHeight: 720, shortcut: true });
+      return pilot.session()!.instance;
+    },
+  };
+}
+
 /** The app's desktop mode as main.ts wires it, with a fake widget window and the window's lock and sleep. */
 function app() {
   const server = fakeServer();
@@ -93,6 +139,8 @@ function app() {
       },
       share: { kind: () => 'idle', start: () => {}, stop: () => {} },
       shareAvailable: () => true,
+      // Every stop the widget asks of the pilot is counted, even one the pilot would ignore.
+      pilot: { kind: () => desk.pilot.kind(), stop: reason => { desk.seen.stops++; desk.pilot.stop(reason); } },
       openThread: () => {},
       defer: run => run(),
     },
@@ -100,6 +148,7 @@ function app() {
     onEnded: () => {},
   });
   mode.attach(server.link);
+  const desk = desktopPilot(stops.authority, () => widget.toolsChanged());
   const power = new EventEmitter();
   const contents = new EventEmitter();
   const handlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
@@ -112,7 +161,7 @@ function app() {
   });
   const drawing = () => widgetDrawing(windows.at(-1)!.shown.at(-1)!);
   return {
-    server, mode, widget, stops, power, windows, drawing, mic, logs, returned, dictated, texts, dictation,
+    server, mode, widget, stops, power, windows, drawing, mic, logs, returned, dictated, texts, dictation, desk,
     /** The chat opens the mode; the widget's page says it listens. */
     async enter() {
       assert.equal((await mode.enter('nova', 'nova')).ok, true);
@@ -238,4 +287,101 @@ test('« Envoyer » in the widget sends only the final draft it showed: main ref
   press('send-draft', a.drawing().draft.text);
   assert.deepEqual(a.dictated, ['bonjour Pixel note ceci']);
   assert.deepEqual([a.mic.mic.closes, a.dictation.view().listening], [1, false], 'the microphone closed before the page got the draft');
+});
+
+const CLICK = { kind: 'click', x: 10, y: 20, button: 'left', count: 1 } as const;
+const agir = (a: ReturnType<typeof app>) => a.drawing().details.find(line => line.label === 'Agir')?.value;
+
+test('the widget’s « Agir » line and activity follow the desktop pilot; « Arrêter le Bot » shows only while it waits for GNOME or acts', async () => {
+  const a = app();
+  await a.enter();
+  assert.deepEqual([agir(a), a.drawing().status, a.drawing().stopPilot], ['Fermé', 'Prêt', false], 'idle: no session, no button');
+
+  a.desk.consent();
+  assert.deepEqual([agir(a), a.drawing().status, a.drawing().stopPilot], ['Accord GNOME demandé…', 'Prêt', true]);
+  a.desk.acting();
+  assert.deepEqual([agir(a), a.drawing().activity, a.drawing().status, a.drawing().stopPilot], ['Le Bot agit sur le bureau', 'acting', 'Agit…', true]);
+  a.widget.report({ generation: 1, activity: 'replying', reply: 'Je clique sur Envoyer.' });
+  assert.equal(a.drawing().status, 'Agit…', 'a reply of the thread does not hide that the Bot acts');
+
+  a.windows.at(-1)!.events.command('stop-pilot');
+  assert.deepEqual([agir(a), a.drawing().status, a.drawing().stopPilot], ['Arrêt…', 'Répond…', false], 'the stop shows in the same turn');
+  await until(() => a.desk.pilot.kind() === 'idle');
+  assert.deepEqual([agir(a), a.drawing().stopPilot], ['Fermé', false]);
+  a.widget.report({ generation: 1, activity: 'acting', reply: '' });
+  assert.equal(a.drawing().status, 'Répond…', 'the chat page cannot claim « Agit… »');
+});
+
+test('« Arrêter le Bot » in the widget ends the pilot’s session only: no command after it; the mode, the turn and the microphone go on', async () => {
+  const a = app();
+  await a.enter();
+  a.desk.consent();
+  const instance = a.desk.acting();
+  const before = a.stops.authority.grant();
+  const sent = a.server.sent.length;
+
+  a.windows.at(-1)!.events.command('stop-pilot');
+  assert.deepEqual(await a.desk.pilot.gesture(instance, CLICK), { outcome: 'refused', reason: 'no_session' });
+  assert.deepEqual(await a.desk.pilot.frame(instance), { ok: false, reason: 'no_session' });
+  await until(() => a.desk.pilot.kind() === 'idle');
+  assert.deepEqual(await a.desk.pilot.gesture(instance, CLICK), { outcome: 'refused', reason: 'no_session' });
+  assert.deepEqual(a.desk.seen.sent, [], 'no command reached the helper after the stop');
+  assert.deepEqual(a.desk.seen.ended, ['user'], 'the same stop as its menu item and Ctrl+Alt+B: no message to the person');
+
+  assert.deepEqual(a.stops.authority.grant(), before, 'no revocation: the other drivers and the task’s authorization are untouched');
+  assert.equal(a.server.sent.slice(sent).filter(message => message.type === 'desktop:stop').length, 0, 'the turn goes on');
+  assert.deepEqual([a.windows.at(-1)!.closed, a.drawing().stopping, a.drawing().status], [false, false, 'Prêt'], 'the mode stays open');
+  assert.deepEqual([a.mic.mic.opens, a.mic.mic.closes], [0, 0], 'the microphone is untouched');
+});
+
+test('a forged « Arrêter le Bot » with no session does nothing, and no widget command opens a session', async () => {
+  const a = app();
+  await a.enter();
+  a.windows.at(-1)!.events.command('stop-pilot');
+  assert.equal(a.desk.seen.stops, 0, 'with no session the button is hidden: main refuses its command');
+
+  a.desk.consent();
+  a.desk.acting();
+  a.desk.pilot.stop('user');
+  await until(() => a.desk.pilot.kind() === 'idle');
+  a.windows.at(-1)!.events.command('stop-pilot');
+  assert.equal(a.desk.seen.stops, 0, 'nor after a session ended elsewhere');
+
+  for (const command of WIDGET_COMMANDS) a.windows.at(-1)?.events.command(command);
+  assert.deepEqual([a.desk.seen.indicators, a.desk.pilot.kind()], [1, 'idle'], 'only the menu opened a session');
+});
+
+test('after the red square, « Interrompre la réponse » or « Reprendre la main » while the Bot acts, no state from main shows « Arrêter le Bot » again', async () => {
+  for (const command of ['stop', 'interrupt', 'takeover'] as const) {
+    const a = app();
+    await a.enter();
+    a.desk.consent();
+    a.desk.acting();
+    a.widget.report({ generation: 1, activity: 'replying', reply: '' });
+    const window = a.windows.at(-1)!;
+    const from = window.shown.length;
+
+    window.events.command(command);
+    await until(() => window.closed || !a.drawing().stopping);
+    const shown = window.shown.slice(from).map(state => widgetDrawing(state).stopPilot);
+    assert.ok(shown.length > 0, `${command}: main answered`);
+    assert.deepEqual(shown.filter(Boolean), [], `${command} ends the pilot’s session too: the page hid the button on the click, and main keeps it hidden`);
+  }
+});
+
+test('the red square while the Bot acts stops the pilot through the stop contract, then ends the mode', async () => {
+  const a = app();
+  await a.enter();
+  a.desk.consent();
+  const instance = a.desk.acting();
+
+  a.windows.at(-1)!.events.command('stop');
+  assert.equal(a.desk.pilot.kind(), 'stopping', 'the revocation reached the desktop driver in the same turn');
+  assert.deepEqual([agir(a), a.drawing().status], ['Arrêt…', 'Arrêt demandé']);
+  assert.deepEqual(await a.desk.pilot.gesture(instance, CLICK), { outcome: 'refused', reason: 'no_session' });
+  await until(() => a.windows.at(-1)!.closed && a.desk.pilot.kind() === 'idle');
+  assert.deepEqual(a.desk.seen.sent, [], 'no command reached the helper after the stop');
+  assert.deepEqual(a.desk.seen.ended, ['quit']);
+  assert.deepEqual(a.server.quits().map(stop => stop.ref), [REF(1)], 'one quit, as for any other end of the mode');
+  assert.equal(a.desk.seen.stops, 0, 'the authority stopped the pilot, not a second stop of the widget');
 });

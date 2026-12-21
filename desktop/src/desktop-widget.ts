@@ -3,10 +3,11 @@ import { app, ipcMain, Menu, type IpcMainEvent, type MenuItemConstructorOptions,
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { MODE_CHANNELS } from './desktop-mode';
+import type { DesktopPilot } from './desktop-pilot';
 import { dictationElectron } from './desktop-dictation';
 import { shareMenuItems, shareUnavailable } from './desktop-share';
 import { createModeStops, type ModeStops } from './mode-stops';
-import { widgetMenuItems, type ModeWidget } from './mode-widget';
+import type { ModeWidget } from './mode-widget';
 import { openWidgetWindow } from './widget-window';
 import type { WindowShare } from './window-share';
 
@@ -18,6 +19,17 @@ function symbols(): string {
     : resolve(__dirname, '../../../server/assets/symbols.svg');
   symbolSheet ??= readFileSync(file, 'utf8');
   return symbolSheet;
+}
+
+/**
+ * In the window's menu bar and the tray: without AppIndicator, GNOME shows no tray icon. With no mode open,
+ * « Afficher le widget » opens the mode on the thread shown in the window, as its button would.
+ */
+export function widgetMenuItems(active: boolean, handlers: { show(): void; stop(): void }): MenuItemConstructorOptions[] {
+  return [
+    { label: '&Afficher le widget', accelerator: 'Ctrl+Alt+W', click: () => handlers.show() },
+    { label: 'A&rrêter le mode bureau', enabled: active, click: () => handlers.stop() },
+  ];
 }
 
 export type DesktopWidget = ModeWidget & {
@@ -32,7 +44,8 @@ export function createModeAndWidget(options: {
   icon: string;
   env: NodeJS.ProcessEnv;
   headless: boolean;
-  share(): WindowShare | null;
+  /** The window share and the desktop pilot, once they exist. */
+  tools(): { share: WindowShare; pilot: DesktopPilot } | null;
   /** The main window's page, while it exists. */
   page(): WebContents | null;
   showWindow(via: string): void;
@@ -48,12 +61,14 @@ export function createModeAndWidget(options: {
     env: options.env, packaged: app.isPackaged, desktopDir: resolve(__dirname, '../..'), consent: () => options.consent(),
     page: () => options.page(), trusted: event => options.trusted(event), ipcMain, log: options.log,
   });
+  const tools = () => options.tools();
   const { mode, widget, stops, dictation } = createModeStops({
     log: options.log,
     dictation: electron.deps,
     widget: {
       open: (face, events) => openWidgetWindow({ icon: options.icon, symbols: symbols(), face, events }),
-      share: { kind: () => options.share()?.kind() ?? 'idle', start: () => options.share()?.start(), stop: reason => options.share()?.stop(reason) },
+      share: { kind: () => tools()?.share.kind() ?? 'idle', start: () => tools()?.share.start(), stop: reason => tools()?.share.stop(reason) },
+      pilot: { kind: () => tools()?.pilot.kind() ?? 'idle', stop: reason => tools()?.pilot.stop(reason) },
       shareAvailable: () => shareUnavailable(options.headless, options.env) === null,
       openThread: () => options.showWindow('widget'),
     },
