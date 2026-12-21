@@ -495,6 +495,17 @@ test('after the answer, the watch starts again only once the pointer rests, from
   assert.equal(await ended(pilot), 'human');
 });
 
+test('the watch is on again before the Bot’s next gesture: a move right after the pause ends the session', async t => {
+  if (skip) return t.skip(skip);
+  const { pilot } = await paused();
+  desktop!.act('human 100 40');
+  const id = pilot.resume();
+  await pilot.next('armed', m => m.id === id);
+  desktop!.act('human 300 40');
+  assert.equal(await ended(pilot), 'human');
+  assert.equal(notifies(desktop!.calls()).length, 1);
+});
+
 test('a mouse that never rests after the answer ends the session at the limit, and nothing leaves', async t => {
   if (skip) return t.skip(skip);
   const { pilot } = await paused();

@@ -169,9 +169,9 @@ test('the draft is the keyboard: real keys edit it and reach main, main’s echo
 
 test('the pilot’s question says what the Bot wants, with « Refuser » and « Confirmer »; a press before they open, or begun before, confirms nothing', async () => {
   const seen = await widget('question');
-  const { card, early, focused, closed, contrast, after } = seen.page as {
+  const { card, pressed, early, focused, closed, contrast, after } = seen.page as {
     card: Page & { text: string; role: string; label: string; disabled: boolean[]; animation: string; muted: boolean };
-    early: number; focused: string; closed: Page; contrast: boolean; after: Page;
+    pressed: boolean; early: number; focused: string; closed: Page; contrast: boolean; after: Page;
   };
   assert.deepEqual(seen.questions, ['q1'], 'the page tells main once that the person can see the question');
   assert.deepEqual([card.role, card.label], ['group', 'Le Bot demande votre accord : Envoyer']);
@@ -181,6 +181,7 @@ test('the pilot’s question says what the Bot wants, with « Refuser » and « 
   assert.ok(card.buttons.includes('stop') && card.buttons.includes('stop-pilot') && card.stopInside, 'both stops stay in view');
   assert.ok(!card.buttons.includes('open-thread'), 'the panel makes room for the question');
   assert.deepEqual([card.unnamed, card.disabled, card.animation, card.muted], [[], [true, true], 'none', true]);
+  assert.equal(pressed, true);
   assert.equal(early, 0, 'a click while they are closed, and one that began then, decide nothing');
   assert.notEqual(focused, 'confirm');
   assert.deepEqual(seen.decisions, [['q1', true]], 'one answer, however many clicks');
@@ -198,4 +199,13 @@ test('keyboard: a question leaves the focus where it was, « Refuser » comes be
   assert.ok(page.buttons.includes('refuse') && page.buttons.includes('confirm'), 'the question shows even when the widget is an icon');
   assert.deepEqual(order.slice(-2), ['refuse', 'confirm']);
   assert.deepEqual([seen.decisions, seen.commands], [[['q1', false]], []]);
+});
+
+test('« Le Bot agit » says that the mouse stops the Bot, except while a question waits', async () => {
+  const [acting, asking, after] = (await widget('indicator')).page as string[];
+  assert.match(acting!, /Bougez la souris pour reprendre la main/);
+  assert.match(asking!, /votre souris n’arrête pas le Bot/);
+  assert.doesNotMatch(asking!, /Bougez la souris/);
+  assert.match(asking!, /Ctrl\+Alt\+B arrête aussi le Bot/, 'the stops that still work stay on screen');
+  assert.equal(after, acting);
 });

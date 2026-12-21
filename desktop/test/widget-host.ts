@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path';
 import type { DictationView } from '../src/dictation';
 import type { WidgetCommand, WidgetState } from '../src/mode-widget';
 import type { QuestionView } from '../src/pilot-confirm';
+import { openPilotIndicator } from '../src/pilot-indicator';
 import { openWidgetWindow } from '../src/widget-window';
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -76,8 +77,32 @@ async function emulate(contents: WebContents, features: { name: string; value: s
   await contents.debugger.sendCommand('Emulation.setEmulatedMedia', { features });
 }
 
+/** What « Le Bot agit » says while the Bot acts, while a question waits, then after it. */
+async function indicatorTexts(): Promise<string[]> {
+  let ready = false;
+  const indicator = openPilotIndicator(join(__dirname, '../assets/ezrabot.png'), { ready: () => { ready = true; }, stop: () => undefined });
+  await until(() => ready);
+  const { webContents } = BrowserWindow.getAllWindows()[0]!;
+  const texts: string[] = [];
+  const note = async () => {
+    await sleep(100);
+    texts.push(String(await read(webContents, "document.querySelector('main').innerText")));
+  };
+  indicator.acting({ width: 800, height: 450, logicalWidth: 800, logicalHeight: 450, shortcut: true, instance: 'fictive' });
+  await note();
+  for (const on of [true, false]) {
+    indicator.asking(on);
+    await note();
+  }
+  return texts;
+}
+
 async function run(): Promise<void> {
   let stranger: BrowserWindow | null = null;
+  if (scenario === 'indicator') {
+    seen.page = await indicatorTexts();
+    return report();
+  }
   if (scenario === 'stranger') {
     stranger = new BrowserWindow({ show: false, webPreferences: { nodeIntegration: true, contextIsolation: false, sandbox: false } });
     await stranger.loadURL('data:text/html,<p>autre');
@@ -248,6 +273,9 @@ async function run(): Promise<void> {
     await sleep(150);
     const [x, y] = await read(contents, "(() => { const r = document.getElementById('confirm').getBoundingClientRect(); return [Math.round(r.x + 20), Math.round(r.y + 20)]; })()") as [number, number];
     contents.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
+    // Input and messages reach the page by two ways: the press must be there before the buttons open.
+    let pressed = false;
+    for (let i = 0; i < 100 && !pressed; i++) pressed = await read(contents, "document.documentElement.matches(':active')") as boolean;
     asking({ kind: 'open' });
     await sleep(200);
     contents.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
@@ -265,7 +293,7 @@ async function run(): Promise<void> {
     const contrast = await read(contents, "getComputedStyle(document.getElementById('question-gesture')).color === getComputedStyle(document.getElementById('question-summary')).color");
     widget.show(state({ view: 'panel', pilot: 'acting' }));
     await sleep(200);
-    return { card, early, focused, closed, contrast, after: await read(contents, PAGE) };
+    return { card, pressed, early, focused, closed, contrast, after: await read(contents, PAGE) };
   }
 
   /** From the icon: the focus the person had stays theirs, Tab goes to « Refuser » first, and Échap refuses. */

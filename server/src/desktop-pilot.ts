@@ -260,7 +260,7 @@ function turnLive({ store }: GatewayOptions, claim: Claim, signal?: AbortSignal)
   return !signal?.aborted && store.browserTurn(claim) && store.attemptRunning(claim.attemptId) && store.holds(claim.attemptId);
 }
 
-/** `approval`: the question the person said yes to, already spent. Null for an ordinary gesture, which ends an approval still waiting. */
+/** `approval`: the question the person said yes to, null for an ordinary gesture. The first gesture that leaves ends the approval, whatever it is. */
 async function sendGesture(link: Link, claim: Claim, raw: unknown, approval: string | null, signal?: AbortSignal): Promise<DesktopGestureReply> {
   const { store, channel } = link.options;
   if (link.confirmation.state === 'asking') return NOT_SENT(REFUSED_TEXT.confirming!);
@@ -352,7 +352,6 @@ async function sendApproved(link: Link, claim: Claim, approval: string, signal?:
   if (confirmation.state !== 'approved' || confirmation.approval !== approval || confirmation.attemptId !== claim.attemptId) {
     return NOT_SENT(REFUSED_TEXT.approval!);
   }
-  link.confirmation = { state: 'free' };
   if (confirmation.instance !== link.instance || Date.now() >= confirmation.expiresAt) return NOT_SENT(REFUSED_TEXT.approval!);
   return sendGesture(link, claim, confirmation.gesture, approval, signal);
 }
