@@ -2279,3 +2279,161 @@ test('stopping a read-only resume of an old step keeps the question about the cu
     rmSync(box.base, { recursive: true, force: true });
   }
 });
+
+for (const refused of [true, false]) {
+  test(`a resume after a queued stop attaches no observation to the unstarted attempt${refused ? ' and quotes the refused request' : ''}`, async () => {
+    const box = sandbox();
+    const open = registries(box);
+    const { missions } = open;
+    const missionId = created(missions, box);
+    const resume = () => assert.ok(missions.dispatch({ type: 'mission.resume', requestId: rid(), missionId }).ok);
+    if (refused) {
+      const first = claimed(missions);
+      assert.ok(missions.depart(first).ok);
+      missions.finish(first, { kind: 'failed', code: 'turn_refused', message: 'Tour refusé.', effects: false });
+      resume();
+    }
+    assert.ok(missions.dispatch({ type: 'mission.stop', requestId: rid(), missionId }).ok);
+    resume();
+    let prompt = '';
+    const worker = createAgentWorker({ missions, sandbox: null, engine: {
+      exec: async (input: ExecInput): Promise<ExecOutcome> => input.argv.includes('status')
+        ? { kind: 'exited', exitCode: 0, stdout: FOUND, stderr: '' } : gitAnswers(input),
+      run: async (input: AgentRunInput) => {
+        prompt = input.input;
+        return { kind: 'stopped', threadId: null, turnId: null };
+      },
+    } as unknown as AgentEngine });
+    try {
+      worker.kick();
+      await worker.idle();
+      const attempts = missions.detail(missionId)?.attempts;
+      assert.equal(attempts?.at(-2)?.startedAt, null);
+      assert.equal(attempts?.at(-2)?.observed, null);
+      assert.equal(prompt.includes(FOUND), refused);
+      if (refused) assert.deepEqual(attempts?.[0]?.observed?.status, [FOUND]);
+    } finally {
+      await worker.close();
+      open.close();
+      rmSync(box.base, { recursive: true, force: true });
+    }
+  });
+}
+
+test('closing as a final check is claimed records a stop before its command', async () => {
+  const box = sandbox();
+  const open = registries(box);
+  const missionId = missionWithFinalCheckQueued(open.missions, box);
+  const worker = createAgentWorker({ missions: open.missions, sandbox: null, engine: {
+    exec: async () => assert.fail('Commande après fermeture'),
+    run: async () => assert.fail('Tour après fermeture'),
+  } as unknown as AgentEngine });
+  open.missions.onChange(() => {
+    if (lastAttempt(open.missions, missionId).state === 'running') void worker.close();
+  });
+  try {
+    worker.kick();
+    await worker.idle();
+    const attempt = lastAttempt(open.missions, missionId);
+    assert.equal(attempt.state, 'stopped');
+    assert.match(attempt.errorMessage ?? '', /avant le contrôle/);
+  } finally {
+    await worker.close();
+    open.close();
+    rmSync(box.base, { recursive: true, force: true });
+  }
+});
+
+test('a final check cancelled while connecting never runs or claims a file', async () => {
+  const box = sandbox();
+  const open = registries(box);
+  const missionId = missionWithFinalCheckQueued(open.missions, box);
+  const probe = join(box.dataDir, 'rpc.log');
+  process.env.MINO_TEST_RPC_PROBE = probe;
+  const engine = createAgentEngine({ command: process.execPath, args: [fixture, 'edit'], tmpDir: join(box.dataDir, 'agent-tmp'), clientVersion: 'test' });
+  let reads = 0;
+  const worker = createAgentWorker({ missions: open.missions, sandbox: null, engine: {
+    ...engine,
+    exec: async input => {
+      if (input.argv[0] === 'verifie') {
+        const result = engine.exec(input);
+        assert.ok(open.missions.dispatch({ type: 'mission.stop', requestId: rid(), missionId }).ok);
+        worker.sync();
+        return result;
+      }
+      const stdout = input.argv.includes('status') && ++reads > 1 ? FOUND : '';
+      return { kind: 'exited', exitCode: 0, stdout, stderr: '' };
+    },
+  } });
+  try {
+    worker.kick();
+    await worker.idle();
+    const attempt = lastAttempt(open.missions, missionId);
+    assert.equal(attempt.state, 'stopped');
+    assert.doesNotMatch(readFileSync(probe, 'utf8'), /command\/exec/);
+    assert.deepEqual(attempt.observed?.status, [FOUND]);
+    assert.deepEqual(attempt.observed?.changedDuringAttempt, []);
+    assert.match(attempt.errorMessage ?? '', /avant le contrôle/);
+    assert.equal(attempt.check, null);
+  } finally {
+    await worker.close();
+    await engine.close();
+    delete process.env.MINO_TEST_RPC_PROBE;
+    open.close();
+    rmSync(box.base, { recursive: true, force: true });
+  }
+});
+
+test('a new goal without a wake still says when the shared budget is used up', () => {
+  const box = sandbox();
+  const open = registries(box);
+  const { missions } = open;
+  try {
+    const missionId = coordinatedRoot(missions, box);
+    const max = missions.detail(missionId)?.tree?.max ?? 0;
+    assert.ok(max > 0);
+    for (let i = 0; i < max; i++) {
+      if (i > 0) assert.ok(missions.dispatch({ type: 'mission.resume', requestId: rid(), missionId }).ok);
+      const lead = claimed(missions);
+      assert.ok(missions.depart(lead).ok);
+      missions.finish(lead, { kind: 'stopped', threadId: 't', turnId: 'turn-' + i });
+    }
+    assert.ok(missions.dispatch({ type: 'mission.revise', requestId: rid(), missionId, goal: 'Second objectif.', start: false }, nova).ok);
+    const detail = missions.detail(missionId);
+    assert.equal(detail?.can.resume, false);
+    assert.match(detail?.waiting ?? '', /version 2/);
+    assert.match(detail?.waiting ?? '', /Budget commun atteint/);
+  } finally {
+    open.close();
+    rmSync(box.base, { recursive: true, force: true });
+  }
+});
+
+test('a final check stopped before choosing a runner does not look for Podman', async () => {
+  const box = sandbox();
+  rmSync(join(box.project, '.git'), { recursive: true, force: true });
+  const open = registries(box);
+  const missionId = missionWithFinalCheckQueued(open.missions, box);
+  let probes = 0;
+  open.missions.onChange(() => {
+    if (lastAttempt(open.missions, missionId).state === 'verifying') {
+      assert.ok(open.missions.dispatch({ type: 'mission.stop', requestId: rid(), missionId }).ok);
+    }
+  });
+  const worker = createAgentWorker({ missions: open.missions, sandbox: {
+    status: async () => { probes++; return { state: 'ready', image: 'test' }; },
+    exec: async () => assert.fail('Commande dans le conteneur'),
+    sweep: async () => 'dead',
+    close: async () => {},
+  }, engine: { exec: async () => assert.fail('Commande dans Codex') } as unknown as AgentEngine });
+  try {
+    worker.kick();
+    await worker.idle();
+    assert.equal(lastAttempt(open.missions, missionId).state, 'stopped');
+    assert.equal(probes, 0);
+  } finally {
+    await worker.close();
+    open.close();
+    rmSync(box.base, { recursive: true, force: true });
+  }
+});

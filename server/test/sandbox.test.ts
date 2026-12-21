@@ -465,3 +465,13 @@ test('in a linked git worktree the observation runs in Codex, says why, and sees
   assert.equal(linked.length, 1, 'said once');
   assert.equal(linked[0]?.runner, 'codex-fallback');
 });
+
+test('cancelling a command during the Podman readiness check starts no container', async () => {
+  const fake = fakePodman();
+  const sandbox = createPodmanSandbox({ image: 'alpine:3', instanceId: 'unit', podman: fake.podman });
+  const stop = new AbortController();
+  const result = sandbox.exec(input(workspace(), { signal: stop.signal }));
+  stop.abort();
+  assert.equal((await result).kind, 'cancelled');
+  assert.equal(fake.calls.some(call => call[0] === 'run'), false);
+});
