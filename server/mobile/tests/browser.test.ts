@@ -679,3 +679,22 @@ test('a pairing saved for another origin is erased, even offline, and nothing is
   assert.notEqual(phone.connection.kind, 'pairing');
   assert.deepEqual([...c.values.keys()], []);
 });
+
+for (const reply of [response, down]) {
+  test(`a browser identity replaced during a session check cannot redirect the phone (${reply.name})`, async () => {
+    const c = pairedDisk();
+    const sent: string[] = [];
+    const { phone } = phoneOn(c, () => {
+      c.values.set(identityKey, JSON.stringify({ session: { ...session, url: 'https://autre.example' }, claim: null }));
+      return reply();
+    }, async (s, path) => {
+      sent.push(`${s.url}${path}`);
+      throw Error('offline');
+    });
+    await phone.boot();
+    await phone.refresh();
+    assert.deepEqual(sent, []);
+    assert.deepEqual([...c.values.keys()], []);
+    assert.deepEqual(phone.local.drafts, {});
+  });
+}
