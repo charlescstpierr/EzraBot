@@ -1259,7 +1259,7 @@ export function openStore(options: StoreOptions): Store {
     policy,
     (budget, utcDay) => (budget in RATES ? usageLedger.usdMicrosOnUtcDay(budget as PricedEngineKind, utcDay) : null),
   );
-  const gestures = createGestureReceipts({ get, run, transaction, now, newId }, admission);
+  const gestures = createGestureReceipts({ get, all, run, transaction, now, newId }, admission);
   const channels = createChannelLedger({ get, all, run, now, transaction });
   const engineSettings = options.engines ?? { default: 'codex', configured: ['codex'], tools: ['codex'] };
   const listOf = (list: readonly EngineKind[] | (() => readonly EngineKind[])) => (typeof list === 'function' ? list() : list);

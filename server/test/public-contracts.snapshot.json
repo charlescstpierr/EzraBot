@@ -6475,6 +6475,170 @@
         "session-inconnue": "401"
       }
     },
+    "/api/desktop/gestures": {
+      "DELETE": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "GET": {
+        "anonyme": "403 « Session expirée. Rechargez la page. »",
+        "autre-site": "403 « Origine refusée. »",
+        "cadre": "403 « Session expirée. Rechargez la page. »",
+        "cadre-autre-site": "403 « Session expirée. Rechargez la page. »",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "403 « Origine refusée. »",
+        "jeton-sans-origine": "200",
+        "navigation": "403 « Session expirée. Rechargez la page. »",
+        "page": "200",
+        "page-localhost": "200",
+        "page-texte": "200",
+        "sans-jeton": "403 « Session expirée. Rechargez la page. »",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "PATCH": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "POST": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "PUT": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      }
+    },
+    "/api/desktop/gestures/unlock": {
+      "DELETE": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "GET": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "PATCH": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "POST": {
+        "anonyme": "403 « Origine refusée. »",
+        "autre-site": "403 « Origine refusée. »",
+        "cadre": "403 « Origine refusée. »",
+        "cadre-autre-site": "403 « Origine refusée. »",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "403 « Origine refusée. »",
+        "jeton-sans-origine": "403 « Origine refusée. »",
+        "navigation": "403 « Origine refusée. »",
+        "page": "422",
+        "page-localhost": "422",
+        "page-texte": "415",
+        "sans-jeton": "403 « Session expirée. Rechargez la page. »",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "PUT": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      }
+    },
     "/api/desktop/logs/open": {
       "DELETE": {
         "anonyme": "405",
@@ -25769,6 +25933,17 @@
         ".channels[].state": "string",
         ".channels[].unknownOutboxCount": "number",
         ".ok": "boolean true"
+      },
+      "status": 200
+    },
+    "/api/desktop/gestures": {
+      "items": {
+        "receipts": 0
+      },
+      "shape": {
+        ".": "object",
+        ".ok": "boolean true",
+        ".receipts": "array"
       },
       "status": 200
     },

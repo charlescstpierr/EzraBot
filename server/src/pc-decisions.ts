@@ -68,6 +68,8 @@ export const DECISION_ROUTES: readonly RegExp[] = [
   // Budgets, tokens and services.
   /^\/api\/integrations\/config(?:\/remove)?$/,
   /^\/api\/desktop\/settings$/,
+  // The unlock of a desktop gesture with no reliable answer (#444): it lets the Bot act on the desktop again.
+  /^\/api\/desktop\/gestures\/unlock$/,
   // The reads an event subscription may use.
   /^\/api\/events\/commands$/,
   // The person's photo, which the Bots' pages show.
@@ -91,6 +93,7 @@ export const OPEN_ROUTES: readonly RegExp[] = [
   /^\/api\/providers\/config\/(?:decision\/check|refresh)$/, /^\/api\/integrations\/config\/podman\/check$/, /^\/api\/desktop\/logs\/open$/,
   // Reads, and the sign-in of this browser.
   /^\/api\/(?:view|stream|catalog|diagnostics|export|session|channels|devices|memory\/provenance)$/,
+  /^\/api\/desktop\/gestures$/,
   /^\/api\/skills(?:\/(?!approve$|revoke$|drafts)[^/]+)?$/,
   /^\/api\/agents\/(?:catalog|view|missions\/[^/]+)$/,
   /^\/api\/tools\/(?:audit|available|callback|catalog)$/, /^\/api\/providers\/oauth\/xai\/status$/,
