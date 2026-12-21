@@ -23,7 +23,6 @@ import {
   type ChannelHttpResult,
   type ChannelInboundMessage,
   type ChannelMessageHandler,
-  type ChannelReceiptBook,
   type ChannelSendResult,
   type ChannelTarget,
 } from './channel-adapter.js';
@@ -43,8 +42,7 @@ export interface SlackAdapterOptions {
   now?: () => Date;
   /** When given, an event whose `authorizations` name another installation is ignored. */
   installation?: SlackInstallation;
-  /** In-memory receipts by default. A consumer that deduplicates on its own durable receipts passes its own. */
-  receipts?: ChannelReceiptBook;
+  receiptOwner?: 'adapter' | 'runtime';
 }
 
 /** The installation the bot token belongs to, from `auth.test`. Null fields were not given. */
@@ -270,19 +268,19 @@ export function createSlackAdapter(options: SlackAdapterOptions): SlackAdapter {
    * On abort the queue gets `socketCloseTimeoutMs` to drain. A handler failure stops the queue and rejects `connect`.
    */
   async function connect(onMessage: ChannelMessageHandler, signal: AbortSignal): Promise<void> {
-    const receipts = options.receipts ?? new ChannelReceipts();
+    const receipts = options.receiptOwner === 'runtime' ? null : new ChannelReceipts();
     const failed = new AbortController();
     const stop = AbortSignal.any([signal, failed.signal]);
     let handlerError: unknown;
     let closed = false;
     let queue = Promise.resolve();
     const enqueue = (item: ChannelInboundMessage) => {
-      if (receipts.has(item)) return;
+      if (receipts?.has(item)) return;
       queue = queue.then(async () => {
-        if (closed || failed.signal.aborted || receipts.has(item)) return;
+        if (closed || failed.signal.aborted || receipts?.has(item)) return;
         try {
           await onMessage(item);
-          receipts.remember(item);
+          receipts?.remember(item);
         } catch (error) {
           handlerError = error;
           failed.abort();

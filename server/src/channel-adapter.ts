@@ -302,9 +302,6 @@ export function waitOrAbort(ms: number, signal: AbortSignal): Promise<void> {
 export const receiptKey = (message: Pick<ChannelInboundMessage, 'adapter' | 'accountId' | 'updateId'>) =>
   JSON.stringify([message.adapter, message.accountId, message.updateId]);
 
-/** What an adapter checks before handing a message over, and records once it is handed over. */
-export type ChannelReceiptBook = Pick<ChannelReceipts, 'has' | 'remember'>;
-
 /** In-memory receipts keyed by `(adapter, account, updateId)`, oldest forgotten first. The durable copy belongs to the store. */
 export class ChannelReceipts {
   readonly #seen = new Set<string>();

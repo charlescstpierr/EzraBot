@@ -23,7 +23,6 @@ import {
   type ChannelInboundMessage,
   type ChannelMessageHandler,
   type ChannelPollResult,
-  type ChannelReceiptBook,
   type ChannelSendResult,
   type ChannelTarget,
 } from './channel-adapter.js';
@@ -228,8 +227,7 @@ export interface PollingLoopOptions {
   cursor: () => string | null;
   onMessage: ChannelMessageHandler;
   saveCursor: (cursor: string) => void | Promise<void>;
-  /** In-memory receipts by default. A consumer that deduplicates on its own durable receipts passes its own. */
-  receipts?: ChannelReceiptBook;
+  receiptOwner?: 'adapter' | 'runtime';
   signal: AbortSignal;
   backoffMs?: { initial: number; max: number };
   onError?: (error: ChannelRequestError, retryInMs: number) => void;
@@ -242,16 +240,16 @@ export interface PollingLoopOptions {
  */
 export async function runTelegramPollingLoop(options: PollingLoopOptions): Promise<void> {
   const { initial, max } = options.backoffMs ?? CHANNEL_LIMITS.backoffMs;
-  const receipts = options.receipts ?? new ChannelReceipts();
+  const receipts = options.receiptOwner === 'runtime' ? null : new ChannelReceipts();
   let delay = initial;
   while (!options.signal.aborted) {
     try {
       const cursor = options.cursor();
       const { items, nextCursor } = await options.adapter.poll(cursor, options.signal);
       for (const item of items) {
-        if (receipts.has(item)) continue;
+        if (receipts?.has(item)) continue;
         await options.onMessage(item);
-        receipts.remember(item);
+        receipts?.remember(item);
       }
       if (nextCursor !== null && nextCursor !== cursor) await options.saveCursor(nextCursor);
       delay = initial;

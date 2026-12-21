@@ -9,7 +9,6 @@ import {
   type ChannelAllowlist,
   type ChannelInboundMessage,
   type ChannelKind,
-  type ChannelReceiptBook,
   type ChannelSendResult,
 } from './channel-adapter.js';
 import { channelReplyKey, type ChannelLedger } from './channel-ledger.js';
@@ -123,7 +122,6 @@ type Slot = {
   refused: string | null;
   /** Start and stop of one channel run one after the other, in call order. */
   chain: Promise<unknown>;
-  /** The account the tokens opened, once identified. Kept across a stop, forgotten when the tokens change. */
   accountId: string | null;
 };
 
@@ -181,10 +179,7 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
   };
   const settingsOf = (kind: ChannelKind) => ledger.settings(kind) ?? { enabled: true, botId: null, allowlist: null };
   const pending = new Set<Promise<void>>();
-  /** Receipt keys of the messages handed over whose work has not ended. */
   const inFlight = new Set<string>();
-  /** The runtime deduplicates on the ledger itself: an adapter's own receipts would hide a message the ledger released or never kept. */
-  const noAdapterReceipts: ChannelReceiptBook = { has: () => false, remember: () => undefined };
   /** Set by `stop()`: from then on no channel starts again. */
   let closing = false;
 
@@ -246,7 +241,6 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
       const reply: ChannelReply = (text) => guard.send(target, text, channelReplyKey(message.updateId), signal);
       inFlight.add(key);
       // The loop never waits for a reply: a slow turn must not block polling or the Slack acknowledgements.
-      // A reply abandoned by a stop, or a refused message, leaves no receipt: a later redelivery may still answer it.
       const work = Promise.resolve()
         .then(() => options.onMessage(message, reply, signal))
         .then(() => { if (!signal.aborted) ledger.remember(message); })
@@ -279,7 +273,7 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
           ...(options.pollTimeoutSeconds === undefined ? {} : { pollTimeoutSeconds: options.pollTimeoutSeconds }),
         });
         return runTelegramPollingLoop({
-          adapter, cursor: () => ledger.cursor(kind, accountId), receipts: noAdapterReceipts,
+          adapter, cursor: () => ledger.cursor(kind, accountId), receiptOwner: 'runtime',
           onMessage: deliver(adapter, new ChannelOutboxGuard(adapter, outbox), config.allowlist, signal),
           saveCursor: (cursor) => ledger.saveCursor(kind, accountId, cursor), signal, onError, ...backoff,
         });
@@ -295,7 +289,7 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
         if (identity === null) return;
         slots[kind].accountId = identity.accountId;
         const adapter = createSlackAdapter({
-          ...connection, ...backoff, onError, accountId: identity.accountId, installation: identity.installation, receipts: noAdapterReceipts,
+          ...connection, ...backoff, onError, accountId: identity.accountId, installation: identity.installation, receiptOwner: 'runtime',
           allowedChannelIds: config.allowlist.chatIds, allowedUserIds: config.allowlist.userIds,
           ...(config.botUserId ? { botUserId: config.botUserId } : {}),
         });

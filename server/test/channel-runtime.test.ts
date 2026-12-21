@@ -121,7 +121,6 @@ function frame(opcode: number, payload: Buffer): Buffer {
 
 const SLACK_IDENTITY = { ok: true, url: 'https://synth.slack.com/', team: 'Synth', user: 'ezrabot', team_id: 'T0RUN', user_id: 'U0RUNBOT', bot_id: 'B0RUNBOT' };
 
-/** A local Slack Web API plus a minimal RFC 6455 Socket Mode peer (short frames only). `onSocket` gets the app token that opened it. */
 async function fakeSlack(
   onSocket: (send: (value: unknown) => void, appAuthorization: string) => void,
   postStatus: (attempt: number) => number = () => 200,
@@ -711,8 +710,7 @@ function closing(t: TestContext) {
   };
 }
 
-/** `numbered`: the reply is only `#<turn>`, so each real turn is told apart without echoing any context. */
-function threadSetup(store = openLocalStore(), numbered = false) {
+function threadSetup(store = openLocalStore(), replyWithTurnNumber = false) {
   const engine = echoEngine();
   const counter = { turns: 0 };
   const counted: Engine = {
@@ -720,7 +718,7 @@ function threadSetup(store = openLocalStore(), numbered = false) {
     run: async (input) => {
       const turn = ++counter.turns;
       const outcome = await engine.run(input);
-      return numbered && outcome.kind === 'succeeded' ? { ...outcome, reply: { ...outcome.reply, reply: `#${turn}` } } : outcome;
+      return replyWithTurnNumber && outcome.kind === 'succeeded' ? { ...outcome, reply: { ...outcome.reply, reply: `#${turn}` } } : outcome;
     },
   };
   const worker = createWorker({ store, engines: { chat: counted, doc: counted } });
@@ -1006,7 +1004,6 @@ const tgFailFirst = () => {
   return (_call: TgCall, res: ServerResponse) => (attempts++ === 0 ? reply(res, 502, { ok: false, description: 'Bad Gateway' }) : reply(res, 200, { ok: true, result: { message_id: 300 + attempts } }));
 };
 
-/** Successive server lives on one SQLite file: each opens the store, starts the channels, runs `step`, then closes it all. */
 function lives(path: string, channels: () => ChannelEnvConfig, cut = false) {
   let turns = 0;
   return {
@@ -1247,7 +1244,6 @@ test('Telegram : seuls les envois incertains du compte identifié sont comptés 
   }), (server) => server.close());
   const { store, worker } = threadSetup(keep(openLocalStore(), (opened) => opened.close()));
   keep(worker, (opened) => opened.close());
-  // The environment's API base stays in force once the tokens are removed: no call leaves this machine.
   const runtime = keep(createChannelRuntime({ config: telegram(tg.url), onMessage: createThreadReplyHandler({ store, worker }), ...FAST, ledger: store.channels }), (opened) => opened.stop());
   const a = { adapter: 'telegram' as const, accountId: '987654321', updateId: '940' };
   const b = { adapter: 'telegram' as const, accountId: '123456780', updateId: '10' };
