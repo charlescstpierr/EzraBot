@@ -236,6 +236,7 @@ for (const [engine, withdrawal] of inFlight) {
     const received = [...lab.model.requests.slice(1), ...repliesOf(lab.store, workId)].join('\n');
     assert.ok(!received.includes(MARK), 'the raw result never reached the model');
     assert.match(received, WITHDRAWN_TEXT);
+    assert.partialDeepStrictEqual(executionOf(lab.store, workId), { grantWithdrawn: true });
     assert.doesNotMatch(received, /réessa|relance/i, 'nothing invites the model to read again');
     assert.equal(workState(lab.store, workId), 'done');
     assertReceiptKept(lab, workId);
@@ -268,6 +269,7 @@ for (const [engine, change] of legitimate) {
     UNRELATED[change](lab.store);
     open();
     await settled(lab);
+    assert(!Object.hasOwn(executionOf(lab.store, workId), 'grantWithdrawn'));
     assert.ok([...lab.model.requests.slice(1), ...repliesOf(lab.store, workId)].join('\n').includes(MARK));
     assertReceiptKept(lab, workId);
   });
@@ -400,12 +402,35 @@ for (const withdrawal of WITHDRAWAL_NAMES) {
     await until(() => lab.seen.keys === 1, 'clé en renouvellement');
     assert.equal(executionOf(lab.store, workId).report, 'running');
     WITHDRAWALS[withdrawal](lab.store);
+    const pending = executionOf(lab.store, workId);
     open();
+    assert.partialDeepStrictEqual(pending, { grantWithdrawn: true });
     await settled(lab);
     assertReportClosed(lab, workId);
     await assertNextTurnRuns(lab);
   });
 }
+
+test('la carte distingue un compte rendu déjà annulé du droit retiré ensuite', async (t) => {
+  const lab = await openLab(t, { steps: [...PROPOSES] });
+  const { workId, approve } = await proposeReadForApproval(lab);
+  const { wait, open } = gate();
+  lab.model.hold.answer = wait;
+  approve();
+  await until(() => lab.model.requests.some(request => request.includes(MARK)), 'compte rendu parti');
+  const command = { type: 'work.cancel', requestId: randomUUID(), workId } as const;
+  const cancelled = lab.store.dispatch(command, { activeWorkIds: lab.worker.activeWorkIds, entry: 'pc' });
+  lab.worker.sync();
+  open();
+  await settled(lab);
+  assert(cancelled.ok);
+  const before = executionOf(lab.store, workId);
+  assert.equal(before.report, 'suppressed');
+  revoke(lab.store);
+  const after = executionOf(lab.store, workId);
+  assert.deepEqual(after, { ...before, grantWithdrawn: true });
+  assert.equal(lab.model.requests.filter(request => request.includes(MARK)).length, 1);
+});
 
 test('un compte rendu en échec se ferme au retrait, et sa relance est refusée avec la raison', async (t) => {
   const lab = await openLab(t, { steps: [...PROPOSES, { status: 500 }] });
