@@ -25,8 +25,8 @@ console.log(info.trimEnd().split('\n').map(line => `# ${line}`).join('\n'));
 check(/^ Package: ezrabot$/m.test(info) && /^ Architecture: amd64$/m.test(info) && new RegExp(`^ Version: ${version}$`, 'm').test(info), 'dpkg-deb -I : ezrabot amd64');
 check(/^ Depends: .*libnss3/m.test(info), 'dépendances système déclarées');
 const depends = execFileSync('dpkg-deb', ['--field', deb, 'Depends'], { encoding: 'utf8' }).split(/[,|]/).map(name => name.trim());
-for (const name of ['python3-gi', 'python3-pil', 'gir1.2-gstreamer-1.0', 'gstreamer1.0-pipewire', 'gstreamer1.0-plugins-base']) {
-  check(depends.includes(name), `partage de fenêtre : dépendance ${name}`);
+for (const name of ['python3-gi', 'python3-pil', 'gir1.2-gstreamer-1.0', 'gstreamer1.0-pipewire', 'gstreamer1.0-plugins-base', 'libpipewire-0.3-0t64']) {
+  check(depends.includes(name), `partage et pilote du bureau : dépendance ${name}`);
 }
 
 const listing = execFileSync('dpkg-deb', ['-c', deb], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
@@ -36,6 +36,7 @@ for (const path of [
   './opt/ezrabot/ezrabot', './opt/ezrabot/chrome-sandbox', './opt/ezrabot/resources/app/dist/src/main.js',
   './opt/ezrabot/resources/app/dist/src/preload.js', './opt/ezrabot/resources/app/dist/src/server-guard.js',
   './opt/ezrabot/resources/app/dist/src/share-preview-preload.js', './opt/ezrabot/resources/app/helper/window-share.py',
+  './opt/ezrabot/resources/app/helper/desktop-pilot.py', './opt/ezrabot/resources/app/dist/src/pilot-indicator-preload.js',
   './opt/ezrabot/resources/app/dist/src/widget-preload.js', './opt/ezrabot/resources/server/assets/symbols.svg',
   './opt/ezrabot/resources/server/dist/src/main.js', './opt/ezrabot/resources/server/dist/web/react-app.js',
   './opt/ezrabot/resources/server/dist/web/react-app.css',
@@ -62,6 +63,12 @@ const control = mkdtempSync(join(tmpdir(), 'ezrabot-deb-control-'));
 execFileSync('dpkg-deb', ['-e', deb, control]);
 const postinst = readFileSync(join(control, 'postinst'), 'utf8');
 check(postinst.includes('chmod 4755 /opt/ezrabot/chrome-sandbox') && postinst.includes('chown root:root /opt/ezrabot/chrome-sandbox'), 'postinst : chrome-sandbox root 4755');
+
+// The packaged pilot loads Python's GLib and libpipewire, then refuses outside GNOME Wayland before it reaches any bus.
+const pilot = execFileSync('/usr/bin/python3', ['-I', '-B', join(root, 'opt/ezrabot/resources/app/helper/desktop-pilot.py')],
+  { env: { PATH: '/usr/bin:/bin' }, input: '', maxBuffer: 1024 * 1024 });
+check(pilot.subarray(5).toString() === '{"event": "ended", "reason": "not-gnome-wayland"}' && pilot[4] === 0x4a,
+  'pilote du bureau : dépendances chargées, refus hors de GNOME Wayland');
 
 const entry = readFileSync(join(root, 'usr/share/applications/ezrabot.desktop'), 'utf8');
 try {

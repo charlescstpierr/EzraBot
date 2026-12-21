@@ -1,5 +1,5 @@
-// A private stand-in for a GNOME desktop, for the sharing tests: its own session bus, the fake ScreenCast
-// portal and, when asked, its own PipeWire with two synthetic windows. Nothing reaches the person's session:
+// A private stand-in for a GNOME desktop, for the sharing and pilot tests: its own session bus, the fake ScreenCast
+// portal or the fake RemoteDesktop portal (fake-pilot-portal.py), and, when asked, its own PipeWire with synthetic windows. Nothing reaches the person's session:
 // every process gets a new XDG_RUNTIME_DIR and DBUS_SESSION_BUS_ADDRESS, WirePlumber runs its `policy`
 // profile, which opens no audio, video or Bluetooth device.
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
@@ -66,7 +66,7 @@ function nodes(env) {
  * Starts the private desktop. `env` is the environment the share helper (or Electron) gets: private bus,
  * GNOME Wayland identity, private runtime folder. `portal(scenario)` (re)starts the fake portal.
  */
-export async function startPrivateDesktop({ pipewire }) {
+export async function startPrivateDesktop({ pipewire, windows = true }) {
   // A socket path must stay under 108 bytes: the runtime folder is short, in the system temporary folder.
   const runtime = mkdtempSync(join(tmpdir(), 'ezshare-'));
   const env = {
@@ -76,8 +76,8 @@ export async function startPrivateDesktop({ pipewire }) {
     DBUS_SESSION_BUS_ADDRESS: `unix:path=${join(runtime, 'bus')}`, XDG_SESSION_TYPE: 'wayland', XDG_CURRENT_DESKTOP: 'ubuntu:GNOME',
   };
   const children = [];
-  const start = (file, args) => {
-    const child = spawn(file, args, { env, stdio: ['ignore', 'pipe', 'ignore'], detached: true });
+  const start = (file, args, input = 'ignore') => {
+    const child = spawn(file, args, { env, stdio: [input, 'pipe', 'ignore'], detached: true });
     children.push(child);
     return child;
   };
@@ -92,8 +92,10 @@ export async function startPrivateDesktop({ pipewire }) {
       start('pipewire', []);
       await waitFor(() => existsSync(join(runtime, 'pipewire-0')), 5000, 'PipeWire privé');
       start('wireplumber', ['-p', 'policy']);
-      for (const args of SOURCES) start('gst-launch-1.0', args);
-      ids = await waitFor(() => nodes(env), 10_000, 'fenêtres synthétiques');
+      if (windows) {
+        for (const args of SOURCES) start('gst-launch-1.0', args);
+        ids = await waitFor(() => nodes(env), 10_000, 'fenêtres synthétiques');
+      }
     }
   } catch (error) {
     await stopAll(runtime, children);
@@ -106,22 +108,33 @@ export async function startPrivateDesktop({ pipewire }) {
     /** The portal calls seen so far. */
     calls: () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)) : []),
     async portal(scenario) {
-      if (portal && portal.exitCode === null) {
-        portal.kill('SIGKILL');
-        await new Promise(resolve => portal.once('exit', resolve));
-      }
-      rmSync(log, { force: true });
-      portal = start('/usr/bin/python3', ['-I', '-W', 'ignore::DeprecationWarning', join(here, 'fake-portal.py'), scenario, log, String((scenario === 'static' ? ids?.static : ids?.demo) ?? 42)]);
-      let ready = '';
-      portal.stdout.on('data', chunk => { ready += chunk; });
-      const current = portal;
-      await waitFor(() => ready.includes('ready') || current.exitCode !== null, 5000, 'faux portail');
-      if (current.exitCode !== null) throw new Error(`faux portail sorti (${current.exitCode})`);
+      await replace(['fake-portal.py', scenario, log, String((scenario === 'static' ? ids?.static : ids?.demo) ?? 42)]);
+    },
+    /** (Re)starts the fake RemoteDesktop portal. `act(line)` plays a person or GNOME: `human X Y`, `shortcut`, `gnome-stop`… */
+    async pilotPortal(scenario) {
+      await replace(['fake-pilot-portal.py', scenario, log], 'pipe');
+    },
+    act(line) {
+      portal?.stdin?.write(`${line}\n`);
     },
     /** Processes still using this runtime folder: none must outlive stop(). */
     census: () => census(runtime),
     stop: () => stopAll(runtime, children),
   };
+
+  async function replace([script, ...args], input = 'ignore') {
+    if (portal && portal.exitCode === null) {
+      portal.kill('SIGKILL');
+      await new Promise(resolve => portal.once('exit', resolve));
+    }
+    rmSync(log, { force: true });
+    portal = start('/usr/bin/python3', ['-I', '-W', 'ignore::DeprecationWarning', join(here, script), ...args], input);
+    let ready = '';
+    portal.stdout.on('data', chunk => { ready += chunk; });
+    const current = portal;
+    await waitFor(() => ready.includes('ready') || current.exitCode !== null, 5000, 'faux portail');
+    if (current.exitCode !== null) throw new Error(`faux portail sorti (${current.exitCode})`);
+  }
 }
 
 async function stopAll(runtime, children) {

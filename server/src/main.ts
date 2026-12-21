@@ -30,13 +30,13 @@ import { withMemoryCapabilities } from './memory-ledger.js';
 import { createMemoryDesk } from './memory-desk.js';
 import type { IpcChannel } from './provider-key.js';
 import { takeDesktopBridges } from './desktop-bridge.js';
-import { createDesktopModeRegistry, serveDesktopModeIpc, type DesktopModeChannel } from './desktop-mode.js';
+import { serveDesktopApp } from './desktop-app.js';
 import { createIntegrationsDesk, readIntegrationsSettings } from './integrations-config.js';
 import { createIntegrationsRuntime, type IntegrationsParts } from './integrations-runtime.js';
 import { createProviderDesk, providerSwitch } from './provider-config.js';
 import { createXaiOAuthDesk } from './provider-oauth.js';
 import { createActionDesk } from './tool-desk.js';
-import { BudgetConfigError, envBudgetNames, policyFromEnv, withApiCapabilities, withReadCapabilities } from './admission.js';
+import { BudgetConfigError, envBudgetNames, policyFromEnv, withApiCapabilities, withDesktopCapability, withReadCapabilities } from './admission.js';
 import { ROUTINE_LIMITS } from './protocol.js';
 import { EventIngressConfigError, createEventIngress, takeEventIngressConfig } from './event-ingress.js';
 import { McpConfigError, createMcpHub, takeMcpConfig } from './mcp-client.js';
@@ -181,7 +181,8 @@ const vaultProviderKeyPromise = envProviderKey ? Promise.resolve(null) : keyStor
 const policy = (() => {
   try {
     const declared = withApiCapabilities(withReadCapabilities(policyFromEnv(process.env.MINO_BUDGETS), { webSearch: webSearch !== null, browser: browser !== null }), apiKinds);
-    return honcho ? withMemoryCapabilities(declared) : declared;
+    // The desktop pilot's right to act exists only beside the desktop app, which owns the GNOME session.
+    return withDesktopCapability(honcho ? withMemoryCapabilities(declared) : declared, desktopBridge.available);
   } catch (error) {
     if (error instanceof BudgetConfigError) fail(error.message);
     throw error;
@@ -257,20 +258,7 @@ const live = createLiveHub({ rev: store.rev });
 store.onChange(() => live.publishRev(store.rev));
 // A setting changed from the tray: the next revision tells an open page to read the desktop settings again.
 desktopBridge.onSettingsChanged(() => store.touch());
-// The desktop mode lives only beside the desktop app that asks for it on the private channel, and ends with that channel.
-const modeChannel: DesktopModeChannel | undefined = ipcChannel && desktopBridge.available
-  ? { send: message => process.connected && process.send!(message), on: (event, listener) => { process.on(event, listener); } }
-  : undefined;
-const desktopMode = modeChannel ? createDesktopModeRegistry({
-  spaceId: store.spaceId,
-  conversation: (botId, threadId) => store.liveConversation(botId, threadId),
-  onEnd: (generation, reason) => modeChannel.send({ type: 'desktop:mode:ended', generation, reason }),
-}) : undefined;
-if (modeChannel && desktopMode) {
-  serveDesktopModeIpc(modeChannel, desktopMode);
-  store.onChange(() => desktopMode.sweep());
-  process.once('disconnect', () => desktopMode.end('link'));
-}
+const desktopApp = ipcChannel && desktopBridge.available ? serveDesktopApp(store, log) : undefined;
 const providerDesk = createProviderDesk({
   dataDir, keyStore, fromEnv: apiProviders, decisionFromEnv, xaiOAuth: xaiOAuthConfig, log,
   ...providerSwitch({ routers: [engine, docEngine], admission: store.admission }),
@@ -418,7 +406,7 @@ const server = createHttpServer({
   xaiOAuth,
   integrationsConfig: integrationsDesk,
   desktopBridge,
-  ...(desktopMode ? { desktopMode } : {}),
+  ...(desktopApp ? { desktopMode: desktopApp.mode } : {}),
   csrfToken: randomBytes(32).toString('hex'),
   sessions: pcSessions,
 });

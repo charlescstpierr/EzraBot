@@ -1,5 +1,5 @@
 // docs/desktop.md#widget-du-mode-bureau
-import { app, Menu, type WebContents } from 'electron';
+import { app, Menu, type MenuItemConstructorOptions, type WebContents } from 'electron';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { createDesktopMode, MODE_CHANNELS, type DesktopMode } from './desktop-mode';
@@ -21,8 +21,8 @@ function symbols(): string {
 export type DesktopWidget = ModeWidget & {
   /** For the tray and the menu bar: « Afficher le widget » and « Arrêter le mode bureau ». */
   menu: { show(): void; stop(): void };
-  /** The window's menu bar: « Partage » and « Mode bureau », built again when either changes. */
-  setMenu(share: WindowShare): void;
+  /** The window's menu bar: « Partage », then « Mode bureau » with the widget and the pilot's items. Built again when one changes. */
+  setMenu(share: WindowShare, pilot: MenuItemConstructorOptions[]): void;
 };
 
 /** The desktop mode of the main window and its widget: the widget opens with each session and closes with it. */
@@ -75,10 +75,10 @@ export function createModeAndWidget(options: {
   return { mode, widget: {
     ...widget,
     menu,
-    setMenu(share) {
+    setMenu(share, pilot) {
       Menu.setApplicationMenu(Menu.buildFromTemplate([
         { label: '&Partage', submenu: shareMenuItems(share.kind(), share) },
-        { label: '&Mode bureau', submenu: widgetMenuItems(widget.state() !== null, menu) },
+        { label: '&Mode bureau', submenu: [...widgetMenuItems(widget.state() !== null, menu), { type: 'separator' }, ...pilot] },
       ]));
     },
   } };
