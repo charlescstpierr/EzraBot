@@ -18,7 +18,7 @@ import { MobileSnapshotSchema } from '../src/mobile-protocol.js';
 import type { Command, DispatchOutcome } from '../src/protocol.js';
 import { openStore, type Store } from '../src/store.js';
 import { createWorker } from '../src/worker.js';
-import { closeServer, fakeSlack, fakeTelegram, listen, until } from './fixtures/channel-fakes.js';
+import { closeServer, fakeSlack, fakeTelegram, listen, reply as answer, until } from './fixtures/channel-fakes.js';
 import { sse, startFakeProvider, type Scripted } from './fixtures/fake-provider.js';
 import { pcSession, sessionFetch } from './fixtures/pc-session.js';
 import { mkdtempSync } from './fixtures/temp.js';
@@ -48,8 +48,11 @@ const personalIn = (value: unknown) => markersIn(value).filter(key => PERSONAL.i
 type ModelBody = { messages?: unknown; tools?: unknown[] };
 type Model = Awaited<ReturnType<typeof startFakeProvider>>;
 
-/** Answers each turn with the markers it received, so a reply shows what reached the model. A gated marker waits for `gate`. */
-const echoModel = (requests: () => Model['requests'], gated?: { marker: Marker; gate: Promise<void> }): Scripted[] =>
+/**
+ * Answers each turn with the markers it received, so a reply shows what reached the model. A gated marker waits for `gate`.
+ * `padding` goes before the markers, so a long reply carries them in its last part.
+ */
+const echoModel = (requests: () => Model['requests'], gated?: { marker: Marker; gate: Promise<void> }, padding = ''): Scripted[] =>
   Array.from({ length: 40 }, () => ({
     get pauseBefore() {
       return gated && markersIn((requests().at(-1)?.body as ModelBody).messages).includes(gated.marker) ? 0 : -1;
@@ -57,7 +60,7 @@ const echoModel = (requests: () => Model['requests'], gated?: { marker: Marker; 
     gate: gated?.gate ?? Promise.resolve(),
     get events() {
       const seen = markersIn((requests().at(-1)?.body as ModelBody).messages);
-      const reply = { reply: `ÉCHO ${seen.map(key => MARK[key]).join(' ')}`, deliverable: null };
+      const reply = { reply: `${padding}ÉCHO ${seen.map(key => MARK[key]).join(' ')}`, deliverable: null };
       return [
         sse({ choices: [{ index: 0, delta: { content: JSON.stringify(reply) } }] }),
         sse({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }),
@@ -310,14 +313,15 @@ test('après la migration 34, personne n’est désigné : une ancienne demande 
 const FAST = { backoffMs: { initial: 10, max: 20 }, pollTimeoutSeconds: 0 };
 const TG_TOKEN = `${IDS.telegram.accounts[0]}:DESIGNATION-secret_token`;
 
-async function platformOf(adapter: ChannelKind) {
+async function platformOf(adapter: ChannelKind, onSend = () => {}) {
   const { owner, peer } = IDS[adapter];
   const allowlist = `user:${owner} user:${peer}`;
   const env: ChannelEnvConfig = { telegram: null, slack: null, allowInsecureLoopbackForTest: true };
   let n = 0;
   if (adapter === 'telegram') {
     const updates: unknown[] = [];
-    const fake = await fakeTelegram({ updates });
+    let sent = 0;
+    const fake = await fakeTelegram({ updates, send: (_call, res) => (onSend(), answer(res, 200, { ok: true, result: { message_id: 9000 + ++sent } })) });
     const tg = takeChannelConfig({ EZRABOT_TELEGRAM_TOKEN: TG_TOKEN, EZRABOT_TELEGRAM_ALLOWLIST: allowlist, EZRABOT_TELEGRAM_API_BASE: fake.url }).telegram;
     return {
       config: { ...env, telegram: tg },
@@ -329,7 +333,7 @@ async function platformOf(adapter: ChannelKind) {
       close: fake.close,
     };
   }
-  const fake = await fakeSlack(() => {});
+  const fake = await fakeSlack(() => {}, () => (onSend(), 200));
   const slack = takeChannelConfig({ EZRABOT_SLACK_APP_TOKEN: 'xapp-1-A0DESIGN-secret', EZRABOT_SLACK_BOT_TOKEN: 'xoxb-1-design-secret', EZRABOT_SLACK_ALLOWLIST: allowlist, EZRABOT_SLACK_API_BASE: fake.api }).slack;
   return {
     config: { ...env, slack },
@@ -381,6 +385,116 @@ async function designateAndAsk(runtime: ChannelRuntime, space: Space, model: Mod
     const delivered = platform.deliveries().slice(before);
     assert.deepEqual(delivered.map(delivery => [delivery.chat, order(markersIn(delivery.text))]), [[IDS[adapter].direct(IDS[adapter][sender]), order(expected)]]);
   }
+}
+
+for (const adapter of ['telegram', 'slack'] as const) {
+  test(`${adapter} : un retrait puis une nouvelle désignation ne rendent pas le contexte personnel à une demande admise avant le retrait`, async (t) => {
+    let open = () => {};
+    const gate = new Promise<void>(resolve => { open = resolve; });
+    const model = await startFakeProvider(echoModel(() => model.requests, { marker: 'flight', gate }));
+    t.after(model.close);
+    const path = freshPath();
+    let space = openSpace(t, path, model);
+    await personalSide(space);
+    const signal = new AbortController().signal;
+    const withdrawThenRestore = () => {
+      designate(space.store, adapter, 0, []);
+      designate(space.store, adapter, 0, ['owner']);
+    };
+    const queuedFor = (text: string) => {
+      const queued = recorder();
+      const idle = createThreadReplyHandler({ store: space.store, worker: { sync() {} }, botFor: () => BOT, replyTimeoutMs: 8_000 });
+      const waiting = Promise.resolve(idle(inbound(adapter, 0, 'owner', text), queued.reply, signal));
+      return { queued, waiting, shown: () => until(() => space.store.view().messages.some(message => message.text.includes(text)), 'demande en file') };
+    };
+    designate(space.store, adapter, 0, ['owner']);
+
+    const kept = queuedFor(MARK.owner2);
+    await kept.shown();
+    designate(space.store, adapter, 0, ['owner', 'peer']);
+    space.worker.kick();
+    await kept.waiting;
+    assert.deepEqual(personalIn(kept.queued.sent).sort(), [...PERSONAL].sort(), 'designating someone else keeps the owner’s queued request personal');
+
+    const answered = inbound(adapter, 0, 'owner', MARK.owner);
+    const first = recorder();
+    await handlerOf(space)(answered, first.reply, signal);
+    await space.worker.idle();
+
+    const later = queuedFor(MARK.queued);
+    await later.shown();
+    withdrawThenRestore();
+    const asked = model.requests.length;
+    space.worker.kick();
+    await assert.rejects(later.waiting, /Réponse retenue/);
+    assert.deepEqual(personalIn(model.requests.slice(asked).map(request => (request.body as ModelBody).messages)), [],
+      'a request queued before the withdrawal stays outside the personal context once restored');
+
+    const flying = inbound(adapter, 0, 'owner', MARK.flight);
+    const flight = recorder();
+    const running = Promise.resolve(handlerOf(space)(flying, flight.reply, signal));
+    await until(() => model.requests.some(request => markersIn((request.body as ModelBody).messages).includes('flight')), 'tour en cours');
+    withdrawThenRestore();
+    open();
+    await assert.rejects(running, /Réponse retenue/);
+    await space.worker.idle();
+
+    await assert.rejects(Promise.resolve(handlerOf(space)(answered, first.reply, signal)), /Rejeu refusé/);
+    await assert.rejects(Promise.resolve(handlerOf(space)(flying, flight.reply, signal)), /Rejeu refusé/);
+    await space.close();
+    space = openSpace(t, path, model);
+    await assert.rejects(Promise.resolve(handlerOf(space)(flying, flight.reply, signal)), /Rejeu refusé/, 'after a restart too');
+    assert.deepEqual([first.sent.length, later.queued.sent, flight.sent], [1, [], []], 'nothing written before the withdrawal goes out');
+
+    const back = await exchange(space, model, inbound(adapter, 0, 'owner', MARK.back));
+    assert.deepEqual(back.received.flat().filter(key => PERSONAL.includes(key)).sort(), [...PERSONAL].sort(),
+      'a new request after the restoration is personal again');
+    assert.equal(back.sent.length, 1);
+  });
+
+  test(`${adapter} : un retrait entre deux morceaux d’une longue réponse arrête l’envoi et laisse l’envoi incertain visible`, async (t) => {
+    let posts = 0;
+    let card = '';
+    const runtime: { current?: ChannelRuntime } = {};
+    const platform = await platformOf(adapter, () => {
+      posts += 1;
+      if (posts === 1) assert.ok(runtime.current?.designate(adapter, card, []));
+    });
+    t.after(platform.close);
+    const model = await startFakeProvider(echoModel(() => model.requests, undefined, `${'a'.repeat(4_200)} `));
+    t.after(model.close);
+    const space = openSpace(t, freshPath(), model);
+    await personalSide(space);
+    let finished = () => {};
+    const handled = new Promise<void>(resolve => { finished = resolve; });
+    const handler = handlerOf(space);
+    runtime.current = createChannelRuntime({
+      config: platform.config, ledger: space.store.channels, ...FAST,
+      onMessage: async (message, send, signal) => {
+        try {
+          await handler(message, send, signal);
+        } finally {
+          finished();
+        }
+      },
+    });
+    try {
+      await runtime.current.start();
+      const status = () => runtime.current?.status().find(row => row.kind === adapter);
+      await until(() => status()?.accountRef != null && platform.listening(), 'compte vérifié et connexion ouverte');
+      card = status()?.accountRef ?? '';
+      assert.ok(runtime.current.designate(adapter, card, [IDS[adapter].owner]));
+      platform.fire(IDS[adapter].owner, MARK.owner);
+      await handled;
+      assert.equal(posts, 1, 'no part leaves after the withdrawal');
+      assert.deepEqual(platform.deliveries().map(delivery => personalIn(delivery.text)), [[]]);
+      await until(() => status()?.lastError != null, 'erreur visible');
+      assert.match(status()?.lastError ?? '', /Réponse interrompue/);
+      assert.equal(status()?.unknownOutboxCount, 1, 'the cut reply stays uncertain and is never sent again on its own');
+    } finally {
+      await runtime.current.stop();
+    }
+  });
 }
 
 test('/api/channels/:channel/personal désigne sur le compte vérifié de la carte, refuse noms et cartes périmées, et ne suit pas un autre compte', async (t) => {
