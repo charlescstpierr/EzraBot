@@ -90,6 +90,10 @@ class EnergySegmenter implements Segmenter {
   private speaking = false;
   private onset = 0;
   private quiet = 0;
+  /** Voiced blocks in a row. */
+  private run = 0;
+  /** This pause already sent its phrase. */
+  private paused = false;
   private heard = false;
   private blocks = 0;
   /** The last segment sent was cut inside speech: the next one starts at that cut. */
@@ -140,6 +144,8 @@ class EnergySegmenter implements Segmenter {
       this.speaking = true;
       this.heard = true;
       this.quiet = 0;
+      this.run = this.onset;
+      this.paused = false;
       this.current = this.lead.slice(-(SEGMENTER.leadBlocks + this.onset));
       this.lead = [];
       out.push({ kind: 'speech' });
@@ -151,11 +157,19 @@ class EnergySegmenter implements Segmenter {
 
   private inSpeech(block: Block, out: SegmenterEvent[]): void {
     this.current.push(block);
-    this.quiet = block.voiced ? 0 : this.quiet + 1;
+    this.run = block.voiced ? this.run + 1 : 0;
+    // In a pause, a voiced run shorter than an onset is a click or noise at the threshold, as before speech: the pause goes on.
+    if (block.voiced && (this.quiet === 0 || this.run >= SEGMENTER.onsetBlocks)) {
+      this.quiet = 0;
+      this.paused = false;
+    } else {
+      this.quiet++;
+    }
     const pending = this.current.some(part => part.voiced);
-    if (this.quiet === blocksOf(SEGMENTER.pauseMs) && pending) {
+    if (!this.paused && !block.voiced && this.quiet >= blocksOf(SEGMENTER.pauseMs) && pending) {
       this.cut(this.current, false, out);
       this.current = [];
+      this.paused = true;
     } else if (pending && this.current.length * BLOCK_MS >= SEGMENTER.maxSegmentMs) {
       const at = quietest(this.current);
       this.cut(this.current.slice(0, at), true, out);

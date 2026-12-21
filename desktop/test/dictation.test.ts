@@ -33,6 +33,20 @@ test('the segmenter sends each phrase at its pause, ends the utterance after the
   assert.deepEqual(flushed.flush().map(event => event.kind), ['segment', 'end'], 'a stop sends what was said');
 });
 
+test('noise that flickers at the threshold after the last word does not hold the microphone open: the utterance ends 600 ms after speech', () => {
+  // After the voice, the room's noise crosses the threshold one block at a time, as in a quiet recording near -55 dB.
+  const flicker = Array.from({ length: 40 }, () => [{ silence: 80 }, { noise: 20, db: -20 }] as const).flat();
+  const { blocks, speechEnd } = sound([{ silence: 200 }, { word: 'bonjour' }, { word: 'Pixel' }, ...flicker]);
+  const segmenter = createSegmenter();
+  const ends = blocks.flatMap((block, i) => segmenter.push(block).filter(event => event.kind === 'end').map(() => i));
+  assert.equal(ends.length, 1, 'one utterance');
+  assert.ok(ends[0]! - speechEnd < 600 / 20 + 2, `the end comes 600 ms after the voice, not after the noise: ${(ends[0]! - speechEnd) * 20} ms`);
+  const resumed = sound([{ silence: 200 }, { word: 'bonjour' }, { silence: 300 }, { word: 'Pixel' }, { silence: 700 }]).blocks;
+  const again = createSegmenter();
+  const kinds = resumed.flatMap(block => again.push(block)).map(event => event.kind);
+  assert.deepEqual(kinds, ['speech', 'segment', 'segment', 'end'], 'a real word after a pause still resumes the utterance');
+});
+
 test('a long run of speech is cut at its quietest block, and the words at a cut inside speech are kept once', () => {
   const run = segments([{ silence: 200 }, ...Array.from({ length: 12 }, (_, i) => ({ word: (['bonjour', 'je', 'voudrais'] as const)[i % 3]!, ms: 300 })), { silence: 700 }]);
   const cuts = run.filter(event => event.kind === 'segment');
