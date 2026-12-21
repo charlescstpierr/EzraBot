@@ -250,6 +250,8 @@ export const CommandSchema = z.discriminatedUnion('type', [
     reviewerBotId: id.optional(),
     /** Marks a message sent from desktop mode; the ephemeral proof travels in `x-mino-desktop-mode`. */
     desktopMode: z.literal(true).optional(),
+    /** The person dictated this text in the desktop-mode widget, read it and sent it. Only with `desktopMode`: it grants nothing. */
+    dictated: z.literal(true).optional(),
   }),
   z.strictObject({
     type: z.literal('message.send'),

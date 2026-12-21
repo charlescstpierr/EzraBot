@@ -1,11 +1,12 @@
 import { dialog, powerMonitor, type MenuItemConstructorOptions } from 'electron';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { createDesktopPilot, pilotEndedMessage, pilotUnsupported, type DesktopPilot, type PilotKind } from './desktop-pilot';
+import { createDesktopPilot, pilotEndedMessage, pilotUnsupported, type DesktopPilot, type PilotKind, type PilotSession } from './desktop-pilot';
 import { createDesktopShare } from './desktop-share';
+import type { StopAuthority } from './driver-lease';
 import { spawnPilotHelper } from './pilot-helper';
 import { openPilotIndicator } from './pilot-indicator';
-import { pilotState, servePilotLink, type PilotLink } from './pilot-link';
+import { holdServerLink, type PilotLink } from './pilot-link';
 import type { WindowShare } from './window-share';
 
 const PYTHON = '/usr/bin/python3';
@@ -19,6 +20,8 @@ export type DesktopToolsOptions = {
   log: (event: Record<string, unknown>) => void;
   /** The server's private channel, when it already runs. */
   link: PilotLink | null;
+  /** The person's stop point: the pilot is its `desktop` driver. */
+  authority: StopAuthority;
   /** The share or the pilot changed: the tray and the window's menu bar show it. */
   onChange: () => void;
 };
@@ -40,18 +43,16 @@ export function pilotMenuItems(kind: PilotKind, pilot: Pick<DesktopPilot, 'start
   ];
 }
 
-function createDesktopPilotApp(options: DesktopToolsOptions, onChange: () => void, link: () => PilotLink | null): DesktopPilot {
+function createDesktopPilotApp(options: DesktopToolsOptions, onChange: (kind: PilotKind, session: PilotSession | null) => void): DesktopPilot {
   const pilot = createDesktopPilot({
+    authority: options.authority,
     unsupported: () => {
       if (options.headless) return 'no-indicator';
       return pilotUnsupported(process.platform, options.env) ?? (existsSync(PYTHON) && existsSync(SCRIPT) ? null : 'missing-dependency');
     },
     openIndicator: events => openPilotIndicator(options.icon, events),
     spawnHelper: callbacks => spawnPilotHelper({ file: PYTHON, args: ['-I', SCRIPT] }, options.env, callbacks),
-    onChange: (_kind, session) => {
-      onChange();
-      link()?.send(pilotState(session));
-    },
+    onChange,
     onEnded: reason => {
       const message = pilotEndedMessage(reason);
       if (message) void dialog.showMessageBox({ type: 'info', title: 'EzraBot', message: 'Le Bot a cessé d’agir sur le bureau', detail: message });
@@ -64,24 +65,22 @@ function createDesktopPilotApp(options: DesktopToolsOptions, onChange: () => voi
 }
 
 export function createDesktopTools(options: DesktopToolsOptions): DesktopTools {
-  let link: PilotLink | null = null;
-  let detach: (() => void) | null = null;
   const share = createDesktopShare(options);
-  const pilot = createDesktopPilotApp(options, options.onChange, () => link);
+  const server = holdServerLink(() => tools.pilot, options.log);
+  const pilot = createDesktopPilotApp(options, (kind, session) => {
+    options.onChange();
+    server.changed(kind, session);
+  });
   const tools: DesktopTools = {
     share, pilot,
     attach(next) {
-      detach?.();
-      link = next;
-      detach = next ? servePilotLink(tools.pilot, next, options.log) : null;
+      server.attach(next);
       if (!next) tools.pilot.stop('server-lost');
     },
     async dispose() {
       await tools.pilot.dispose();
       await tools.share.dispose();
-      detach?.();
-      detach = null;
-      link = null;
+      server.attach(null);
     },
   };
   tools.attach(options.link);

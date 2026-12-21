@@ -56,9 +56,8 @@ export function isJpeg(payload: Buffer): boolean {
   return payload.length > 4 && payload[0] === 0xff && payload[1] === 0xd8 && payload[payload.length - 2] === 0xff && payload[payload.length - 1] === 0xd9;
 }
 
-function isHeader(kind: number | undefined, length: number): boolean {
-  return (kind === KIND_EVENT && length <= MAX_EVENT) || (kind === KIND_FRAME && length <= MAX_FRAME);
-}
+/** The largest payload of each kind a helper may send. */
+const SHARE_SIZES: Readonly<Record<number, number>> = { [KIND_EVENT]: MAX_EVENT, [KIND_FRAME]: MAX_FRAME };
 
 function parseMessage(kind: number | undefined, payload: Buffer): HelperMessage | null {
   if (kind === KIND_EVENT) return parseEvent(payload);
@@ -71,13 +70,15 @@ export function createMessageReader(onMessage: (message: HelperMessage) => void)
 }
 
 /**
- * Splits a helper's framed output: a 4-byte big-endian length, a kind byte (J for a JSON event, F for a JPEG image),
- * then the payload. `parse` turns one payload into a message, or null to refuse it. Returns false, and keeps refusing,
+ * Splits a helper's framed output: a 4-byte big-endian length, a kind byte (J for a JSON event, F for a JPEG image;
+ * `sizes` names the kinds a helper may send and their largest payload), then the payload. `parse` turns one payload
+ * into a message, or null to refuse it. Returns false, and keeps refusing,
  * once the stream is malformed.
  */
 export function createFrameReader<T>(
   parse: (kind: number | undefined, payload: Buffer) => T | null,
   onMessage: (message: T) => void,
+  sizes: Readonly<Record<number, number>> = SHARE_SIZES,
 ): (chunk: Buffer) => boolean {
   let pending: Buffer = Buffer.alloc(0);
   let broken = false;
@@ -87,7 +88,7 @@ export function createFrameReader<T>(
     while (pending.length >= HEADER) {
       const length = pending.readUInt32BE(0);
       const kind = pending[4];
-      broken = !isHeader(kind, length);
+      broken = kind === undefined || length > (sizes[kind] ?? -1);
       if (broken || pending.length < HEADER + length) break;
       const message = parse(kind, Buffer.from(pending.subarray(HEADER, HEADER + length)));
       pending = pending.subarray(HEADER + length);

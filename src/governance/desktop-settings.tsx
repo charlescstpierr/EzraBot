@@ -10,10 +10,16 @@ import {
   saveDesktopSettings,
 } from "./integrations-api";
 
-const CHOICES: readonly [keyof DesktopSettings, string][] = [
+const CHOICES: readonly [keyof DesktopSettings, string, string?][] = [
   ["keepInBackground", "Rester en arrière-plan à la fermeture"],
   ["notifications", "Notifications système"],
   ["startAtLogin", "Démarrer à la connexion"],
+  [
+    "localDictation",
+    "Dictée locale dans le widget du mode bureau",
+    "Le micro s’ouvre seulement quand vous choisissez « Dicter ». Le son reste sur ce PC : " +
+      "le moteur Parakeet de Baruch le transcrit, et rien ne part sans « Envoyer ». Décochez pour arrêter la dictée.",
+  ],
 ];
 
 /**
@@ -48,7 +54,7 @@ export function DesktopSettingsPanel({ rev }: { rev: number }) {
   return (
     <section className="ez-desktop" aria-label="Application de bureau">
       <h3>Application de bureau</h3>
-      {CHOICES.map(([key, label]) => (
+      {CHOICES.map(([key, label, hint]) => (
         <label key={key} className="ez-gov-check">
           <input
             type="checkbox"
@@ -69,6 +75,7 @@ export function DesktopSettingsPanel({ rev }: { rev: number }) {
             }}
           />
           {label}
+          {hint && <small className="ez-desktop-hint">{hint}</small>}
         </label>
       ))}
       {view.logsDir && (

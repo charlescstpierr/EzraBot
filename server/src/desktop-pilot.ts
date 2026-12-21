@@ -18,6 +18,9 @@ export const DESKTOP_SESSION_ID = 'gnome';
 export const PILOT_MESSAGES = {
   gesture: 'desktop:pilot:gesture', result: 'desktop:pilot:result', frame: 'desktop:pilot:frame', image: 'desktop:pilot:image', state: 'desktop:pilot:state',
 } as const;
+/** The desktop app's pilot states, repeated from desktop/src/desktop-pilot.ts. Only `idle` means no helper can send input. */
+export const PILOT_KINDS = ['idle', 'consenting', 'acting', 'stopping'] as const;
+export type PilotKind = (typeof PILOT_KINDS)[number];
 /** A gesture waits this long for the desktop app's answer, longer than the app's own limit on the helper. */
 export const PILOT_ANSWER_MS = 20_000;
 
@@ -72,6 +75,12 @@ export type DesktopGestureReply = { ok: boolean; receiptId: string | null; state
 export type DesktopPilotGateway = {
   /** The GNOME session the person approved, or null. */
   instance(): string | null;
+  /**
+   * The pilot may send real input to this desktop: GNOME's consent pending, gestures possible, or a stop not finished. A click
+   * on the PC may then be the Bot's, so the person's decisions wait (pc-decisions.ts). True until the desktop app first says,
+   * and for good once its link is lost while the pilot was not idle: this server never hears from that app again.
+   */
+  busy(): boolean;
   gesture(claim: Claim, gesture: unknown, signal?: AbortSignal): Promise<DesktopGestureReply>;
   /** The newest image of the screen of the open session. It moves nothing, so it needs no receipt. */
   frame(signal?: AbortSignal): Promise<DesktopFrame>;
@@ -91,7 +100,9 @@ const ImageSchema = z.discriminatedUnion('ok', [
   }).strict(),
   z.object({ type: z.literal(PILOT_MESSAGES.image), id: z.string(), ok: z.literal(false), reason: z.string().max(64) }).strict(),
 ]);
-const StateSchema = z.looseObject({ type: z.literal(PILOT_MESSAGES.state), instance: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).nullable() });
+const StateSchema = z.looseObject({
+  type: z.literal(PILOT_MESSAGES.state), kind: z.enum(PILOT_KINDS), instance: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).nullable(),
+});
 
 type Result = z.infer<typeof ResultSchema>;
 type Image = z.infer<typeof ImageSchema>;
@@ -109,6 +120,8 @@ const NO_RIGHT = 'ce serveur n’accorde pas le droit d’agir sur le bureau (de
 const NO_SESSION = 'aucune session de contrôle n’est ouverte dans GNOME.';
 const REFUSED_TEXT: Record<string, string> = {
   human: 'la personne a repris la souris. Le Bot s’arrête.',
+  held: 'la personne a repris la main sur le PC.',
+  expired: 'le droit d’agir sur le PC a expiré.',
   stopped: 'le contrôle du bureau s’est arrêté.',
   busy: 'un autre geste est en cours.',
   no_session: NO_SESSION,
@@ -142,10 +155,12 @@ type GatewayOptions = {
   answerMs?: number;
 };
 
-/** What the gateway's two calls share: the open GNOME session and the answers still awaited, by request id. */
+/** What the gateway's two calls share: the pilot's state, the open GNOME session and the answers still awaited, by request id. */
 type Link = {
   options: GatewayOptions;
   answerMs: number;
+  /** Null until the desktop app's first state. */
+  kind: PilotKind | null;
   instance: string | null;
   closed: boolean;
   answers: Map<string, (answer: Answer) => void>;
@@ -215,12 +230,15 @@ async function readFrame(link: Link, signal?: AbortSignal): Promise<DesktopFrame
 }
 
 export function createDesktopPilotGateway(options: GatewayOptions): DesktopPilotGateway {
-  const link: Link = { options, answerMs: options.answerMs ?? PILOT_ANSWER_MS, instance: null, closed: false, answers: new Map(), images: new Map() };
+  const link: Link = {
+    options, answerMs: options.answerMs ?? PILOT_ANSWER_MS, kind: null, instance: null, closed: false, answers: new Map(), images: new Map(),
+  };
   const listener = (raw: unknown) => {
     const state = StateSchema.safeParse(raw);
     if (state.success) {
+      link.kind = state.data.kind;
       link.instance = state.data.instance;
-      options.log?.({ event: 'desktop-pilot-session', open: link.instance !== null });
+      options.log?.({ event: 'desktop-pilot-session', kind: link.kind, open: link.instance !== null });
       return;
     }
     const result = ResultSchema.safeParse(raw);
@@ -234,8 +252,10 @@ export function createDesktopPilotGateway(options: GatewayOptions): DesktopPilot
   options.channel.on(listener);
   return {
     instance: () => link.instance,
+    busy: () => link.kind !== 'idle',
     gesture: (claim, raw, signal) => sendGesture(link, claim, raw, signal),
     frame: signal => readFrame(link, signal),
+    /** Keeps the last state: once the link is lost, nothing tells this server that a session ended. */
     close() {
       link.closed = true;
       link.instance = null;

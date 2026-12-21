@@ -54,7 +54,7 @@ function setup(t: TestContext, options: { policy?: AdmissionPolicy; answerMs?: n
   return {
     dir, store, gateway, sent, logs, hear, rows, claimFor,
     receipts: () => receipts,
-    open: (instance = 'consentement-1') => hear({ type: PILOT_MESSAGES.state, instance, width: 1920, height: 1080 }),
+    open: (instance = 'consentement-1') => hear({ type: PILOT_MESSAGES.state, kind: 'acting', instance, width: 1920, height: 1080 }),
     /** Answers the last gesture the gateway sent. */
     answer(outcome: string, reason: string) {
       const last = sent.filter(m => m.type === PILOT_MESSAGES.gesture).at(-1)!;
@@ -113,7 +113,7 @@ test('nothing is reserved or sent without the right, without an open GNOME sessi
   const claim = s.claimFor('Clique');
   assert.equal((await s.gateway.gesture(claim, { kind: 'move', x: 1, y: 1 })).state, 'not_sent', 'no session yet');
   s.open();
-  s.hear({ type: PILOT_MESSAGES.state, instance: null });
+  s.hear({ type: PILOT_MESSAGES.state, kind: 'idle', instance: null });
   assert.match((await s.gateway.gesture(claim, { kind: 'move', x: 1, y: 1 })).text, /aucune session/);
   s.open();
   for (const gesture of [{ kind: 'shell', command: 'ls' }, { kind: 'type', text: 'a\tb' }, { kind: 'click', x: 1, y: 1, button: 'right', count: 2 }, { kind: 'move', x: -1, y: 0 }]) {
@@ -166,6 +166,18 @@ test('a refused gesture leaves the work free to go on', async t => {
   s.answer('done', 'sent');
   assert.equal((await second).state, 'unverified');
   assert.deepEqual(receiptsOf(s).map(r => r.state), ['refused', 'unverified']);
+});
+
+test('a gesture the pilot refuses under the stop contract tells the Bot why, in French', async t => {
+  const s = setup(t);
+  s.open();
+  const claim = s.claimFor('Clique');
+  for (const [reason, text] of [['held', 'la personne a repris la main sur le PC.'], ['expired', 'le droit d’agir sur le PC a expiré.']]) {
+    const gesture = s.gateway.gesture(claim, { kind: 'move', x: 1, y: 1 });
+    await s.flush();
+    s.answer('refused', reason!);
+    assert.equal((await gesture).text, `Geste refusé : ${text} Rien n’a été fait.`);
+  }
 });
 
 test('one gesture at a time per work, and a gesture from an ended turn never leaves', async t => {

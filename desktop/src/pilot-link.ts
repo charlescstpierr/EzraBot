@@ -2,10 +2,11 @@
  * The pilot's half of the private IPC channel with the server. The server asks for a gesture once it holds the right to act
  * and wrote the receipt `sent`; this side runs it on the current GNOME session only and answers with what happened. The
  * server also asks for the newest image of the screen, which goes back once, in memory, never to a file or a log. This side
- * tells the server, unasked, which session is open, so the server refuses a gesture before reserving anything when none is.
+ * tells the server, unasked, the pilot's state and which session is open. The server refuses a gesture before reserving anything
+ * when none is, and refuses the person's decisions on the PC while the state is not `idle`: a click may then be the Bot's.
  * docs/desktop.md#agir-sur-mon-bureau
  */
-import { parseGesture, type DesktopPilot, type PilotSession } from './desktop-pilot';
+import { parseGesture, type DesktopPilot, type PilotKind, type PilotSession } from './desktop-pilot';
 
 /** Repeated in server/src/desktop-pilot.ts: the two packages share no module. */
 export const PILOT_MESSAGES = {
@@ -20,10 +21,11 @@ export type PilotLink = {
 
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
 
-export function pilotState(session: PilotSession | null): Record<string, unknown> {
+/** `idle` only once the helper is gone: no input can leave any more. */
+export function pilotState(kind: PilotKind, session: PilotSession | null): Record<string, unknown> {
   return session
-    ? { type: PILOT_MESSAGES.state, instance: session.instance, width: session.width, height: session.height }
-    : { type: PILOT_MESSAGES.state, instance: null };
+    ? { type: PILOT_MESSAGES.state, kind, instance: session.instance, width: session.width, height: session.height }
+    : { type: PILOT_MESSAGES.state, kind, instance: null };
 }
 
 async function serveFrame(pilot: DesktopPilot, link: PilotLink, id: string, instance: unknown): Promise<void> {
@@ -62,6 +64,31 @@ export function servePilotLink(pilot: DesktopPilot, link: PilotLink, log: (event
     });
   };
   link.on(listener);
-  link.send(pilotState(pilot.session()));
+  link.send(pilotState(pilot.kind(), pilot.session()));
   return () => link.off(listener);
+}
+
+/**
+ * The server's link as the app holds it. A new link hears the pilot's state at once, then each change, until the next `attach`:
+ * the server refuses the person's decisions on the PC while the state is not `idle` (#443).
+ */
+export type ServerLink = {
+  attach(next: PilotLink | null): void;
+  /** The pilot's `onChange`. */
+  changed(kind: PilotKind, session: PilotSession | null): void;
+};
+
+export function holdServerLink(pilot: () => DesktopPilot, log: (event: Record<string, unknown>) => void): ServerLink {
+  let link: PilotLink | null = null;
+  let detach: (() => void) | null = null;
+  return {
+    attach(next) {
+      detach?.();
+      link = next;
+      detach = next ? servePilotLink(pilot(), next, log) : null;
+    },
+    changed(kind, session) {
+      link?.send(pilotState(kind, session));
+    },
+  };
 }
