@@ -72,7 +72,7 @@ export function commandAllowed(state: WidgetState, command: WidgetCommand): bool
     case 'interrupt': return !state.stopping && (state.activity === 'thinking' || state.activity === 'replying');
     case 'takeover': return !state.stopping && !state.held;
     case 'restore': return !state.stopping && state.held;
-    case 'stop-pilot': return pilotStoppable(state.pilot);
+    case 'stop-pilot': return !state.stopping && pilotStoppable(state.pilot);
     default: return true;
   }
 }

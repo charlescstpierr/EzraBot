@@ -351,6 +351,24 @@ test('a forged « Arrêter le Bot » with no session does nothing, and no widget
   assert.deepEqual([a.desk.seen.indicators, a.desk.pilot.kind()], [1, 'idle'], 'only the menu opened a session');
 });
 
+test('after the red square, « Interrompre la réponse » or « Reprendre la main » while the Bot acts, no state from main shows « Arrêter le Bot » again', async () => {
+  for (const command of ['stop', 'interrupt', 'takeover'] as const) {
+    const a = app();
+    await a.enter();
+    a.desk.consent();
+    a.desk.acting();
+    a.widget.report({ generation: 1, activity: 'replying', reply: '' });
+    const window = a.windows.at(-1)!;
+    const from = window.shown.length;
+
+    window.events.command(command);
+    await until(() => window.closed || !a.drawing().stopping);
+    const shown = window.shown.slice(from).map(state => widgetDrawing(state).stopPilot);
+    assert.ok(shown.length > 0, `${command}: main answered`);
+    assert.deepEqual(shown.filter(Boolean), [], `${command} ends the pilot’s session too: the page hid the button on the click, and main keeps it hidden`);
+  }
+});
+
 test('the red square while the Bot acts stops the pilot through the stop contract, then ends the mode', async () => {
   const a = app();
   await a.enter();
