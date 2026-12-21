@@ -1009,3 +1009,320 @@ test('after a resumed step settles the unknown step, a lead wake that may have l
   }
   rmSync(box.base, { recursive: true, force: true });
 });
+
+const storedColumn = (path: string, attemptId: string, column: 'check_result' | 'observed'): string | null => {
+  const db = new DatabaseSync(path, { readOnly: true });
+  try {
+    const value = db.prepare(`SELECT ${column} AS value FROM attempts WHERE id=?`).get(attemptId)?.value;
+    return typeof value === 'string' ? value : null;
+  } finally {
+    db.close();
+  }
+};
+const checkResult = (check: { exitCode: number | null; output: string; error: string | null } | null) => check && { exitCode: check.exitCode, output: check.output, error: check.error };
+
+/** A coordinated mission whose finish decision queued Mino's final check: a lead turn, one checked step, then the lead's finish. */
+function finalQueued(missions: Missions, box: Box): string {
+  const project = missions.dispatch({ type: 'project.add', requestId: rid(), path: box.project, checkCommand: 'verifie' });
+  assert.ok(project.ok);
+  const root = missions.dispatch({ type: 'mission.create', requestId: rid(), projectId: project.id, goal: 'Coordonne.', model: null, effort: null, mode: 'coordinated', leadBotId: 'nova' }, nova);
+  assert.ok(root.ok, JSON.stringify(root));
+  const passed = (kind: AttemptClaim['kind'], finalText: string) => {
+    const claim = claimed(missions);
+    assert.equal(claim.kind, kind);
+    departed(missions, claim);
+    assert.equal(missions.finish(claim, { kind: 'completed', finalText, threadId: 'x', turnId: 'y' }), 'verifying');
+    const check = claim.checkCommand ? { command: claim.checkCommand, exitCode: 0, output: 'OK', at: OBSERVED.at, error: null } : null;
+    assert.equal(missions.verified(claim, { check, observed: OBSERVED, end: 'done' }), 'completed');
+    return claim;
+  };
+  passed('lead', decision({ title: 'Étape', goal: 'Écris un rapport.' }));
+  const step = passed('start', 'RAPPORT');
+  passed('lead', decision({ kind: 'finish', summary: 'Synthèse.', evidence: [{ childId: step.missionId, attemptId: step.attemptId }] }));
+  assert.equal(lastAttempt(missions, root.id).kind, 'final');
+  return root.id;
+}
+
+for (const variant of ['a direct mission whose check fails', 'a coordinated final check that fails', 'a direct mission whose check is unknown', 'a direct mission without check'] as const) {
+  test(`closing Mino during the observation after ${variant}: the registry keeps the check from its end, never as the mission's end, and never replays it, over two restarts`, async () => {
+    const box = sandbox();
+    let open = registries(box);
+    const final = variant.startsWith('a coordinated');
+    const missionId = final ? finalQueued(open.missions, box) : created(open.missions, box);
+    if (!final && !variant.endsWith('without check')) {
+      assert.ok(open.missions.dispatch({ type: 'project.update', requestId: rid(), projectId: open.missions.detail(missionId)?.projectId ?? '', checkCommand: 'verifie' }).ok);
+    }
+    const expected = variant.endsWith('without check') ? null
+      : variant.endsWith('is unknown') ? { exitCode: null, output: '', error: 'Contrôle sans confirmation.' }
+        : { exitCode: 7, output: 'ERREUR DE CONTRÔLE CONFIRMÉE', error: null };
+    let status = final ? '?? fait-par-le-tour.txt\n' : '';
+    const git = async (input: ExecInput): Promise<ExecOutcome> => ({ kind: 'exited', exitCode: 0, stdout: input.argv.includes('rev-parse') ? 'abc\n' : input.argv.includes('status') ? status : '', stderr: '' });
+    let turnEnded = false;
+    let checks = 0;
+    let during: { attemptId: string; stored: string | null; state: string; shown: unknown; status: string | undefined } | undefined;
+    let closing: Promise<void> | undefined;
+    const worker: ReturnType<typeof createAgentWorker> = createAgentWorker({ missions: open.missions, sandbox: null, engine: {
+      exec: async (input: ExecInput): Promise<ExecOutcome> => {
+        if (input.argv[0] === 'verifie') {
+          checks += 1;
+          return variant.endsWith('is unknown') ? { kind: 'unknown', message: 'Contrôle sans confirmation.' } : { kind: 'exited', exitCode: 7, stdout: 'ERREUR DE CONTRÔLE CONFIRMÉE', stderr: '' };
+        }
+        if (input.argv.includes('status') && (turnEnded || checks > 0)) {
+          const attempt = lastAttempt(open.missions, missionId);
+          const snapshot = join(box.base, 'pendant-le-constat.sqlite');
+          copyMissions(box.missionsDb, snapshot);
+          during ??= { attemptId: attempt.id, stored: storedColumn(snapshot, attempt.id, 'check_result'), state: attempt.state, shown: attempt.check, status: open.missions.detail(missionId)?.status };
+          closing ??= worker.close();
+          await untilAborted(input.signal);
+          return { kind: 'cancelled' };
+        }
+        if (input.signal.aborted) return { kind: 'cancelled' };
+        return git(input);
+      },
+      run: async (input: AgentRunInput): Promise<AgentRunOutcome> => {
+        assert.equal(input.depart().ok, true);
+        input.onTurn('turn-1');
+        status = '?? fait-par-le-tour.txt\n';
+        turnEnded = true;
+        return { kind: 'completed', finalText: 'RAPPORT', threadId: 't', turnId: 'turn-1' };
+      },
+    } as unknown as AgentEngine });
+    let attempts = 0;
+    let attemptId = '';
+    try {
+      worker.kick();
+      await worker.idle();
+      await closing;
+      assert.ok(during, 'Mino closed during the observation after the work');
+      assert.deepEqual(checkResult(during.stored === null ? null : JSON.parse(during.stored)), expected, 'the check is on disk as soon as it ends, before the observation');
+      assert.equal(during.state, 'verifying');
+      assert.equal(during.shown, null, 'the check is not shown as the end of the mission while Mino observes');
+      assert.equal(during.status, 'running');
+      assert.equal(checks, expected === null ? 0 : 1);
+      attempts = open.missions.detail(missionId)?.attempts.length ?? 0;
+      attemptId = during.attemptId;
+    } finally {
+      await worker.close();
+      open.close();
+    }
+    for (let restart = 0; restart < 2; restart += 1) {
+      const stored = storedColumn(box.missionsDb, attemptId, 'check_result');
+      assert.deepEqual(checkResult(stored === null ? null : JSON.parse(stored)), expected, 'the registry still holds the check before this reopening');
+      open = registries(box);
+      let observations = 0;
+      const again = createAgentWorker({ missions: open.missions, sandbox: null, engine: {
+        exec: (input: ExecInput) => {
+          if (input.argv[0] !== 'git') return assert.fail('the check is never replayed');
+          assert.equal(input.sandbox, 'read-only');
+          if (input.argv.includes('status')) observations += 1;
+          return git(input);
+        },
+        run: () => assert.fail('nothing starts after a restart'),
+      } as unknown as AgentEngine });
+      again.kick();
+      await again.idle();
+      await again.close();
+      const attempt = lastAttempt(open.missions, missionId);
+      assert.equal(attempt.id, attemptId);
+      assert.equal(attempt.state, 'interrupted');
+      assert.deepEqual(checkResult(attempt.check), expected);
+      assert.deepEqual(attempt.observed?.status, ['?? fait-par-le-tour.txt']);
+      assert.deepEqual(attempt.observed?.changedDuringAttempt, []);
+      assert.equal(observations, restart === 0 ? 1 : 0);
+      assert.equal(open.missions.detail(missionId)?.attempts.length, attempts, 'nothing is decided, woken or queued');
+      assert.equal(open.missions.claimNext(), null);
+      open.close();
+    }
+    rmSync(box.base, { recursive: true, force: true });
+  });
+}
+
+test('an observation an earlier version stored although git was cut short is redone once at the next start, without attributing files and without touching other observations', async () => {
+  const box = sandbox();
+  let open = registries(box);
+  const missionId = created(open.missions, box);
+  const projectId = open.missions.detail(missionId)?.projectId ?? '';
+  const first = claimed(open.missions);
+  open.missions.setBaseline(first, []);
+  departed(open.missions, first);
+  assert.equal(open.missions.finish(first, { kind: 'completed', finalText: 'RAPPORT', threadId: 'x', turnId: 'y' }), 'verifying');
+  const cancelledCheck = { command: ['verifie'], exitCode: null, output: '', at: OBSERVED.at, error: 'Contrôle arrêté avant sa fin.' };
+  assert.equal(open.missions.verified(first, { check: cancelledCheck, observed: null, end: 'cancelled' }), 'stopped');
+  const others = ['git error', 'listing', 'malformed'].map(name => {
+    const other = open.missions.dispatch({ type: 'mission.create', requestId: rid(), projectId, goal: `Autre mission : ${name}.`, model: null, effort: null });
+    assert.ok(other.ok, JSON.stringify(other));
+    const claim = claimed(open.missions);
+    open.missions.setBaseline(claim, []);
+    departed(open.missions, claim);
+    assert.equal(open.missions.finish(claim, { kind: 'stopped', threadId: 'x', turnId: 'y' }), 'stopped');
+    return claim.attemptId;
+  });
+  open.close();
+  const legacy = { ...OBSERVED, error: 'Constat arrêté avant sa fin.' };
+  const kept = [
+    JSON.stringify({ ...OBSERVED, error: 'git status a échoué dans ce dossier, lancé par Mino dans le bac à sable en lecture seule.' }),
+    JSON.stringify({ ...OBSERVED, status: ['?? ancien.txt'] }),
+    '{"error":"Constat arrêté avant sa fin.","status":[',
+  ];
+  const db = new DatabaseSync(box.missionsDb);
+  try {
+    db.prepare('UPDATE attempts SET observed=? WHERE id=?').run(JSON.stringify(legacy), first.attemptId);
+    others.forEach((attemptId, i) => db.prepare('UPDATE attempts SET observed=? WHERE id=?').run(kept[i] ?? null, attemptId));
+  } finally {
+    db.close();
+  }
+  for (let restart = 0; restart < 2; restart += 1) {
+    open = registries(box);
+    let observations = 0;
+    const worker = createAgentWorker({ missions: open.missions, sandbox: null, engine: {
+      exec: async (input: ExecInput): Promise<ExecOutcome> => {
+        assert.equal(input.argv[0], 'git', 'the check is never replayed');
+        assert.equal(input.sandbox, 'read-only');
+        if (input.argv.includes('status')) observations += 1;
+        return { kind: 'exited', exitCode: 0, stdout: input.argv.includes('rev-parse') ? 'abc\n' : input.argv.includes('status') ? '?? apres-fermeture.txt\n?? tour.txt\n' : '', stderr: '' };
+      },
+      run: () => assert.fail('nothing starts'),
+    } as unknown as AgentEngine });
+    worker.kick();
+    await worker.idle();
+    await worker.close();
+    const attempt = open.missions.detail(missionId)?.attempts.find(a => a.id === first.attemptId);
+    assert.equal(attempt?.state, 'stopped');
+    assert.equal(attempt?.observed?.error, null);
+    assert.deepEqual(attempt?.observed?.status, ['?? apres-fermeture.txt', '?? tour.txt']);
+    assert.deepEqual(attempt?.observed?.changedDuringAttempt, [], 'no file is attributed to the attempt');
+    assert.deepEqual(attempt?.check, cancelledCheck, 'the cancelled check stays');
+    assert.equal(attempt?.finalText, 'RAPPORT');
+    assert.equal(observations, restart === 0 ? 1 : 0, 'git runs once, for the cut observation only');
+    open.close();
+    assert.deepEqual(others.map(id => storedColumn(box.missionsDb, id, 'observed')), kept, 'other observations, a git error and unreadable data stay as they are');
+  }
+  open = registries(box);
+  assert.ok(open.missions.dispatch({ type: 'mission.resume', requestId: rid(), missionId }).ok);
+  const resume = claimed(open.missions);
+  assert.equal(resume.missionId, missionId);
+  assert.match(resume.input, /\?\? apres-fermeture\.txt/);
+  assert.doesNotMatch(resume.input, /Constat arrêté avant sa fin/);
+  open.close();
+  rmSync(box.base, { recursive: true, force: true });
+});
+
+for (const end of ['failed', 'stopped'] as const) {
+  test(`a ${end} turn whose observation stays unknown is observed once per start, before the first departure, not before every claim of another mission`, async () => {
+    const box = sandbox();
+    let open = registries(box);
+    const a = created(open.missions, box);
+    const first = claimed(open.missions);
+    open.missions.setBaseline(first, []);
+    departed(open.missions, first);
+    const outcome: AgentRunOutcome = end === 'failed' ? { kind: 'failed', code: 'turn_failed', message: 'Le tour a échoué.', effects: true } : { kind: 'stopped', threadId: 'x', turnId: 'y' };
+    assert.equal(open.missions.finish(first, outcome), end);
+    const elsewhere = join(box.home, 'projets', 'autre');
+    mkdirSync(join(elsewhere, '.git'), { recursive: true });
+    const other = open.missions.dispatch({ type: 'project.add', requestId: rid(), path: elsewhere, checkCommand: '' });
+    assert.ok(other.ok, JSON.stringify(other));
+    const order: string[] = [];
+    const engine = {
+      exec: async (input: ExecInput): Promise<ExecOutcome> => {
+        if (input.argv.includes('status')) order.push(input.cwd === box.project ? 'A' : 'autre');
+        if (input.cwd === box.project) return { kind: 'unknown', message: 'Codex n’a pas confirmé la fin de git.' };
+        return { kind: 'exited', exitCode: 0, stdout: input.argv.includes('rev-parse') ? 'abc\n' : input.argv.includes('status') ? '?? autre.txt\n' : '', stderr: '' };
+      },
+      run: async (input: AgentRunInput): Promise<AgentRunOutcome> => {
+        order.push('tour');
+        assert.equal(input.depart().ok, true);
+        input.onTurn('turn-b');
+        return { kind: 'stopped', threadId: 't', turnId: 'turn-b' };
+      },
+    } as unknown as AgentEngine;
+    const queued = (goal: string) => {
+      const mission = open.missions.dispatch({ type: 'mission.create', requestId: rid(), projectId: other.id, goal, model: null, effort: null });
+      assert.ok(mission.ok, JSON.stringify(mission));
+      return mission.id;
+    };
+    let worker = createAgentWorker({ missions: open.missions, sandbox: null, engine });
+    const others: string[] = [];
+    for (let kick = 1; kick <= 3; kick += 1) {
+      others.push(queued(`Mission B${kick}.`));
+      worker.kick();
+      await worker.idle();
+    }
+    assert.equal(order.filter(step => step === 'A').length, 1, 'the unknown observation is not redone before each claim');
+    assert.equal(order[0], 'A', 'it runs before the first departure');
+    const ended = queued('Mission terminée hors du travailleur.');
+    const late = claimed(open.missions);
+    assert.equal(late.missionId, ended);
+    open.missions.setBaseline(late, []);
+    departed(open.missions, late);
+    assert.equal(open.missions.finish(late, { kind: 'stopped', threadId: 'x', turnId: 'y' }), 'stopped');
+    worker.kick();
+    await worker.idle();
+    await worker.close();
+    assert.deepEqual(lastAttempt(open.missions, ended).observed?.status, ['?? autre.txt'], 'an attempt that ended since this start is still observed');
+    assert.deepEqual(others.map(id => lastAttempt(open.missions, id).observed?.status), others.map(() => ['?? autre.txt']), 'the observations after each turn stay');
+    assert.equal(order.filter(step => step === 'A').length, 1);
+    assert.equal(lastAttempt(open.missions, a).observed, null, 'an unknown observation stays unknown');
+    assert.equal(lastAttempt(open.missions, a).state, end);
+    open.close();
+    open = registries(box);
+    order.length = 0;
+    worker = createAgentWorker({ missions: open.missions, sandbox: null, engine });
+    queued('Mission après redémarrage.');
+    worker.kick();
+    await worker.idle();
+    await worker.close();
+    assert.deepEqual(order, ['A', 'autre', 'tour', 'autre'], 'the next start tries the unknown observation again, before the first departure');
+    assert.equal(lastAttempt(open.missions, a).observed, null);
+    open.close();
+    rmSync(box.base, { recursive: true, force: true });
+  });
+}
+
+for (const first of ['stopped by Codex', 'failed after acting', 'interrupted', 'stopped before leaving'] as const) {
+  test(`after a first attempt ${first}, then a resume stopped before leaving, the next resume names the attempt that may have acted and its own observation`, () => {
+    const box = sandbox();
+    const open = registries(box);
+    const missionId = created(open.missions, box);
+    const stoppedBeforeLeaving = (claim: AttemptClaim) => {
+      assert.ok(open.missions.dispatch({ type: 'mission.stop', requestId: rid(), missionId }).ok);
+      assert.equal(open.missions.finish(claim, { kind: 'stopped', threadId: null, turnId: null }), 'stopped');
+      assert.equal(lastAttempt(open.missions, missionId).errorMessage, 'Arrêtée avant son départ : aucun tour n’a été envoyé.');
+    };
+    const one = claimed(open.missions);
+    open.missions.setBaseline(one, []);
+    if (first === 'stopped before leaving') stoppedBeforeLeaving(one);
+    else {
+      departed(open.missions, one);
+      const outcome: AgentRunOutcome = first === 'stopped by Codex' ? { kind: 'stopped', threadId: 'x', turnId: 'y' }
+        : first === 'failed after acting' ? { kind: 'failed', code: 'turn_failed', message: 'Le tour a échoué.', effects: true }
+          : { kind: 'interrupted', message: 'Réponse perdue.' };
+      open.missions.finish(one, outcome);
+    }
+    open.missions.setObserved(one.attemptId, { ...OBSERVED, status: ['?? effet-essai-1.txt'], changedDuringAttempt: ['?? effet-essai-1.txt'] });
+    assert.ok(open.missions.dispatch({ type: 'mission.resume', requestId: rid(), missionId }).ok);
+    const two = claimed(open.missions);
+    stoppedBeforeLeaving(two);
+    open.missions.setObserved(two.attemptId, { ...OBSERVED, status: ['?? vu-apres-essai-2.txt'] });
+    const status = open.missions.detail(missionId)?.status;
+    assert.equal(status, first === 'interrupted' ? 'interrupted' : 'stopped');
+    assert.ok(open.missions.dispatch({ type: 'mission.resume', requestId: rid(), missionId }).ok, 'the resume stays allowed');
+    const input = claimed(open.missions).input;
+    assert.match(input, /Avant toute action, inspecte l’état réel du dossier/, 'the precautions stay');
+    assert.doesNotMatch(input, /\(n° 2\)/, 'the resume that never left is not presented as having acted');
+    if (first === 'stopped before leaving') {
+      assert.match(input, /aucun tour n’a été envoyé/);
+      assert.doesNotMatch(input, /ont pu être appliquées|sans confirmation de résultat/, 'no risk is invented');
+      assert.match(input, /\?\? vu-apres-essai-2\.txt/);
+    } else {
+      const acted = input.split('\n').find(line => line.includes('ont pu être appliquées')) ?? '';
+      assert.match(acted, /n° 1\b/, 'the attempt that may have acted is named with its number');
+      assert.match(input, /\?\? effet-essai-1\.txt/, 'with its own observation');
+      assert.doesNotMatch(input, /vu-apres-essai-2/);
+      if (first === 'interrupted') assert.match(input, /n° 1\) s’est terminée sans confirmation de résultat \(interrupted\)/);
+      else assert.doesNotMatch(input, /sans confirmation de résultat/, 'a confirmed end is not called unconfirmed');
+    }
+    assert.equal(open.missions.detail(missionId)?.status, 'running');
+    open.close();
+    rmSync(box.base, { recursive: true, force: true });
+  });
+}
