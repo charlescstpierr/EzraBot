@@ -182,32 +182,42 @@ test("la carte suit l’identification du compte, puis refuse l’autorisation d
   for (const secret of TOKENS) expect(html).not.toContain(secret);
 });
 
-test("la carte retrouve la réponse bloquée après une panne pendant l’identification", async ({
-  page,
-}) => {
-  await control("/qa/hold");
-  const otherError = "Le coffre de test est indisponible.";
-  await page.route("**/api/integrations/config", (route) =>
-    route.fulfill({ status: 503, json: { ok: false, message: otherError } }),
-  );
-  let reads = 0;
-  await page.route("**/api/channels", (route) => {
-    if (++reads !== 2) return route.continue();
-    return route.fulfill({
+for (const [failure, response] of [
+  [
+    "une panne",
+    {
       status: 503,
       json: { ok: false, message: "Canal temporairement indisponible." },
+    },
+  ],
+  ["une réponse incomplète", { status: 200, body: '{"ok":' }],
+] as const) {
+  test(`la carte retrouve la réponse bloquée après ${failure} pendant l’identification`, async ({
+    page,
+  }) => {
+    await control("/qa/hold");
+    const otherError = "Le coffre de test est indisponible.";
+    await page.route("**/api/integrations/config", (route) =>
+      route.fulfill({ status: 503, json: { ok: false, message: otherError } }),
+    );
+    let reads = 0;
+    await page.route("**/api/channels", (route) => {
+      if (++reads !== 2) return route.continue();
+      return route.fulfill(response);
     });
+    await openChannels(page);
+    const telegram = page.getByRole("article", { name: "Canal Telegram" });
+    await expect(telegram.getByText("En marche")).toBeVisible();
+    await control("/qa/identify");
+    await expect(telegram.getByText(/réponse bloquée/)).toBeVisible();
+    await expect(page.getByRole("alert")).toHaveText(otherError);
+    expect(reads).toBeGreaterThanOrEqual(3);
   });
-  await openChannels(page);
-  const telegram = page.getByRole("article", { name: "Canal Telegram" });
-  await expect(telegram.getByText("En marche")).toBeVisible();
-  await control("/qa/identify");
-  await expect(telegram.getByText(/réponse bloquée/)).toBeVisible();
-  await expect(page.getByRole("alert")).toHaveText(otherError);
-  expect(reads).toBeGreaterThanOrEqual(3);
-});
+}
 
-test("la première lecture des canaux reprend après une coupure", async ({ page }) => {
+test("la première lecture des canaux reprend après une coupure", async ({
+  page,
+}) => {
   await control("/qa/hold");
   let reads = 0;
   await page.route("**/api/channels", (route) =>
@@ -222,7 +232,9 @@ test("la première lecture des canaux reprend après une coupure", async ({ page
   await expect(page.getByText(/Nouvelle tentative en cours/)).toHaveCount(0);
 });
 
-test("la carte affiche le refus du PC même si le coffre est indisponible", async ({ page }) => {
+test("la carte affiche le refus du PC même si le coffre est indisponible", async ({
+  page,
+}) => {
   await control("/qa/hold");
   const expired = "Session PC expirée.";
   const vault = "Coffre indisponible.";
@@ -243,7 +255,9 @@ test("la carte affiche le refus du PC même si le coffre est indisponible", asyn
   await control("/qa/identify");
 });
 
-test("la carte oublie la panne de lecture quand le canal redémarre", async ({ page }) => {
+test("la carte oublie la panne de lecture quand le canal redémarre", async ({
+  page,
+}) => {
   await control("/qa/hold");
   let reads = 0;
   await page.route("**/api/channels", (route) =>
