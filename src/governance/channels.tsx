@@ -58,10 +58,14 @@ export function Channels({
   const [integrations, setIntegrations] =
     useState<IntegrationsConfigView | null>(null);
   const [configError, setConfigError] = useState("");
-  const [actionError, setActionError] = useState("");
+  const [actionError, setActionError] = useState<{
+    kind: ChannelStatus["kind"];
+    message: string;
+  } | null>(null);
   const [readError, setReadError] = useState("");
-  const credentialsRevision = useRef(0);
-  const [busy, setBusy] = useState<ChannelStatus["kind"] | null>(null);
+  const credentialsRevision = useRef({ telegram: 0, slack: 0 });
+  const [busy, setBusy] = useState<ChannelStatus["kind"] | "outdated" | null>(null);
+  const pauseReading = busy !== null && busy !== "outdated";
   useEffect(() => {
     const controller = new AbortController();
     const failed = (failure: unknown) => {
@@ -79,7 +83,7 @@ export function Channels({
     const identifying = read.channels?.some(
       (channel) => channel.running && channel.accountRef === null,
     );
-    if (busy || read.mode === "refused" || (read.mode === "follow" && !identifying)) return;
+    if (pauseReading || read.mode === "refused" || (read.mode === "follow" && !identifying)) return;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     async function readAccount() {
@@ -103,13 +107,15 @@ export function Channels({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [busy, read, showChannels]);
-  const notice = [...new Set([configError, actionError, readError])].filter(Boolean).join(" ");
+  }, [pauseReading, read, showChannels]);
+  const notice = [...new Set([configError, actionError?.message, readError])].filter(Boolean).join(" ");
   /** New tokens start or stop a channel: its status is read again at once. */
-  function credentialsSaved(view: IntegrationsConfigView) {
-    credentialsRevision.current++;
+  function credentialsSaved(kind: ChannelStatus["kind"], view: IntegrationsConfigView) {
+    const previous = credentialsRevision.current;
+    credentialsRevision.current = { ...previous, [kind]: previous[kind] + 1 };
+    setBusy((current) => current === kind ? "outdated" : current);
     setIntegrations(view);
-    setActionError("");
+    setActionError((error) => error?.kind === kind ? null : error);
     setReadError("");
     setRead((current) => ({ ...current, mode: "now" }));
   }
@@ -120,13 +126,14 @@ export function Channels({
     const revision = credentialsRevision.current;
     setBusy(kind);
     if (read.mode !== "refused") setReadError("");
-    setActionError("");
+    setActionError(null);
     try {
       const channels = await request();
       if (revision === credentialsRevision.current) showChannels(channels);
     } catch (failure) {
+      if (revision[kind] !== credentialsRevision.current[kind]) return;
+      setActionError({ kind, message: failure instanceof Error ? failure.message : "Échec." });
       if (revision !== credentialsRevision.current) return;
-      setActionError(failure instanceof Error ? failure.message : "Échec.");
       if (!(failure instanceof ChannelRequestRefused) || failure.status === 409) {
         setRead((current) => ({ ...current, mode: "now" }));
       } else if (failure.status === 401 || failure.status === 403) {
@@ -190,7 +197,7 @@ export function Channels({
                 <Credentials
                   kind={channel.kind}
                   view={integrations.channels}
-                  onView={credentialsSaved}
+                  onView={(view) => credentialsSaved(channel.kind, view)}
                 />
               )}
               <p className="ez-gov-figure">
