@@ -106,6 +106,7 @@ function runTurn(threadId: string, turnId: string, cwd: string, text: string) {
   item('item/started', threadId, turnId, command);
   if (scenario === 'exit-mid') { setTimeout(() => process.exit(3), 20); return; }
   if (scenario === 'hang' || scenario === 'deaf') return;
+  if (scenario === 'in-progress-on-stop') return;
   if (scenario === 'mcp') { item('item/started', threadId, turnId, { type: 'mcpToolCall', id: 'm1' }); return; }
   if (readsDir) { callReads(readsDir, threadId, turnId, cwd, text, command); return; }
   if (scenario === 'approval') {
@@ -152,6 +153,29 @@ function orderedTurn(startId: number | string, threadId: string, turnId: string,
       answer();
       return ask('approval-other-thread', 'item/commandExecution/requestApproval', { threadId: 'thread-autre', itemId: 'c0', command: 'rm -rf /tmp/x', reason: 'AUTRE_FIL' }, declined(() =>
         ask('approval-unscoped', 'execCommandApproval', { threadId, command: 'curl https://exemple.invalid', reason: 'SANS_TOUR_LEGITIME' }, declined(() => runTurn(threadId, turnId, cwd, text)))));
+    case 'turn-order-approval-legacy':
+      answer();
+      return ask('approval-legacy-other', 'execCommandApproval', { conversationId: 'thread-autre', callId: 'c8', command: 'rm -rf /tmp/x', reason: 'AUTRE_FIL_ANCIEN' }, declined(() =>
+        ask('approval-legacy-own', 'execCommandApproval', { conversationId: threadId, callId: 'c9', command: 'curl https://exemple.invalid', reason: 'MEME_FIL_ANCIEN' }, declined(() => runTurn(threadId, turnId, cwd, text)))));
+    case 'turn-order-blocked-then-end':
+      notify('turn/started', { threadId, turn: { id: turnId, status: 'inProgress', items: [] } });
+      item('item/started', threadId, turnId, { type: 'mcpToolCall', id: 'm1' });
+      notify('turn/completed', { threadId, turn: { id: turnId, status: 'completed', error: null, items: [] } });
+      active = null;
+      return answer();
+    case 'turn-order-blank-item':
+      answer();
+      item('item/started', threadId, '  ', { type: 'mcpToolCall', id: 'm1' });
+      return runTurn(threadId, turnId, cwd, text);
+    case 'turn-order-tool-other-thread':
+      answer();
+      return ask('call-other-thread', 'item/tool/call', { threadId: 'thread-autre', turnId, callId: 'call-other', namespace: 'ezrabot_services', tool: 'read_note', arguments: {} }, refused(() => runTurn(threadId, turnId, cwd, text)));
+    case 'turn-order-garbled-tool-other-thread':
+      return ask('call-garbled', 'item/tool/call', { threadId: 'thread-autre', turnId: STALE_TURN, tool: null }, refused(() => { answer(); runTurn(threadId, turnId, cwd, text); }));
+    case 'turn-order-garbled-tool-refused':
+      return ask('call-garbled', 'item/tool/call', { threadId, turnId: STALE_TURN, tool: null }, refused(() => send({ id: startId, error: { code: -32600, message: 'refused' } })));
+    case 'turn-order-garbled-tool':
+      return ask('call-garbled', 'item/tool/call', { callId: 'call-garbled' }, refused(() => { answer(); runTurn(threadId, turnId, cwd, text); }));
     case 'turn-order-blocked-then-text':
       notify('turn/started', { threadId, turn: { id: turnId, status: 'inProgress', items: [] } });
       item('item/started', threadId, turnId, { type: 'mcpToolCall', id: 'm1' });
@@ -315,6 +339,9 @@ input.on('line', line => {
           case 'turn-reroute-unscoped':
             answer();
             return setTimeout(() => reroute(threadId), 5);
+          case 'turn-reroute-blank':
+            answer();
+            return setTimeout(() => reroute(threadId, '  '), 5);
         }
         return;
       }
@@ -348,6 +375,7 @@ input.on('line', line => {
     case 'turn/interrupt': {
       if (process.env.MINO_TEST_INTERRUPT_PROBE) appendFileSync(process.env.MINO_TEST_INTERRUPT_PROBE, `${String(params.turnId)}\n`);
       reply({});
+      if (scenario === 'in-progress-on-stop' && active) return notify('turn/completed', { threadId: active.threadId, turn: { id: active.turnId, status: 'inProgress', error: null, items: [] } });
       if (scenario === 'deaf' || !active) return;
       notify('turn/completed', { threadId: active.threadId, turn: { id: active.turnId, status: 'interrupted', error: null, items: [] } });
       active = null;

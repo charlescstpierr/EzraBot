@@ -234,3 +234,20 @@ test('usage of a turn Mino never confirmed binds no turn and counts on no attemp
     }
   }
 });
+
+test('the usage of the confirmed turn stays on its attempt when an unreadable end of that turn arrives before the answer to turn/start, in chat and in documents', async () => {
+  for (const document of [false, true]) {
+    const mino = app('malformed-end-early-usage');
+    try {
+      const workId = mino.send('Bonjour', document);
+      const view = await eventually(() => {
+        const current = mino.store.view();
+        return current.works.find(w => w.id === workId && w.state === 'failed') ? current : null;
+      }, 'unreadable end refused');
+      assert.match(attempt(view, workId)?.turnId ?? '', /^turn-/, document ? 'document' : 'chat');
+      assert.equal(attempt(view, workId)?.usage?.total.total, 770, document ? 'document' : 'chat');
+    } finally {
+      await mino.stop();
+    }
+  }
+});

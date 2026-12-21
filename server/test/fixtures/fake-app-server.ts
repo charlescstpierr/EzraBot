@@ -34,6 +34,13 @@ if (scenario === 'mcp-immortal' && procDir && unmasked) {
   writeFileSync(join(procDir, '4194999', 'stat'), `4194999 (mcp) S ${process.pid} ${Array<string>(17).fill('0').join(' ')} 12345 0 0\n`);
 }
 
+// `MINO_TEST_SLOW_EXIT=<file>`: each process appends its PID there and takes 200 ms to end after SIGTERM, as Codex may.
+const slowExit = process.env.MINO_TEST_SLOW_EXIT;
+if (slowExit) {
+  appendFileSync(slowExit, `${process.pid}\n`);
+  process.on('SIGTERM', () => setTimeout(() => process.exit(0), 200));
+}
+
 const envProbe = process.env.MINO_TEST_ENV_PROBE;
 if (envProbe) writeFileSync(envProbe, JSON.stringify(Object.keys(process.env).filter(name => /composio|honcho|web_search|brave|tavily|^(?:OPENAI|ANTHROPIC|GEMINI)_API_KEY$|^MINO_(?:OPENAI|ANTHROPIC|GEMINI)_BASE_URL$/i.test(name))));
 
@@ -56,6 +63,8 @@ const answers = new Map<string | number, { count: number; settle: (answer: Recor
 const fragileReports = new Set<string>();
 const unsubscribed = new Set<string>();
 const NO_ANSWER = Symbol('no answer');
+/** The id of the last `turn/start`, for a scenario that answers it late. */
+let turnStartId: unknown = null;
 
 const MODELS = [
   { id: 'fake-sol', displayName: 'Fake Sol', hidden: false, isDefault: true, supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'high' }], defaultReasoningEffort: 'low', serviceTiers: [{ id: 'priority', name: 'Fast', description: '2x' }] },
@@ -142,6 +151,33 @@ function replyBeforeStandardTurn(threadId: string, turnId: string): { turn: { id
     case 'malformed-end-early':
       agentMessage(threadId, turnId, REPLY);
       notify('turn/completed', { threadId, turn: { id: turnId } });
+      return answer(turnId);
+    case 'malformed-end-then-text':
+      agentMessage(threadId, turnId, REPLY);
+      notify('turn/completed', { threadId, turn: { id: turnId } });
+      agentMessage(threadId, turnId, JSON.stringify({ reply: 'APRES_FIN_ILLISIBLE', deliverable: null }));
+      return answer(turnId);
+    case 'malformed-end-early-usage':
+      agentMessage(threadId, turnId, REPLY);
+      usage(threadId, turnId, 700);
+      notify('turn/completed', { threadId, turn: { id: turnId } });
+      return answer(turnId);
+    case 'blocked-then-malformed-end':
+      notify('item/started', { threadId, turnId, item: { type: 'commandExecution', id: 'c1', command: 'ls' } });
+      notify('turn/completed', { threadId, turn: { id: turnId } });
+      return answer(turnId);
+    case 'reroute-then-malformed-end':
+      reroute(threadId, turnId);
+      notify('turn/completed', { threadId, turn: { id: turnId } });
+      return answer(turnId);
+    case 'blocked-then-end':
+      notify('item/started', { threadId, turnId, item: { type: 'commandExecution', id: 'c1', command: 'ls' } });
+      complete(threadId, turnId, 'completed');
+      return answer(turnId);
+    case 'blank-end-then-end':
+      agentMessage(threadId, turnId, REPLY);
+      notify('turn/completed', { threadId, turn: { id: '   ' } });
+      complete(threadId, turnId, 'completed');
       return answer(turnId);
     case 'malformed-end-after-end':
       agentMessage(threadId, turnId, REPLY);
@@ -422,6 +458,21 @@ function startTurn(params: Record<string, unknown>) {
         }, 10);
         return;
       }
+      case 'reroute-blank':
+        return reroute(threadId, '  ');
+      case 'blank-turn-item':
+        notify('item/started', { threadId, turnId: '  ', item: { type: 'commandExecution', id: 'c1', command: 'ls' } });
+        agentMessage(threadId, turnId, REPLY);
+        return complete(threadId, turnId, 'completed');
+      case 'malformed-end-midturn':
+      case 'end-in-progress':
+      case 'end-unknown-status': {
+        agentMessage(threadId, turnId, REPLY);
+        const status = { 'malformed-end-midturn': {}, 'end-in-progress': { status: 'inProgress' }, 'end-unknown-status': { status: 'paused' } }[scenario];
+        notify('turn/completed', { threadId, turn: { id: turnId, ...status } });
+        return;
+      }
+      case 'end-in-progress-on-interrupt':
       case 'malformed-end-on-interrupt':
       case 'malformed-foreign-end-on-interrupt':
       case 'stale-turn-hang':
@@ -497,6 +548,22 @@ function handle(method: string, params: Record<string, unknown>): unknown {
       if (scenario === 'usage-then-refuse' || scenario === 'usage-then-exit') usage(String(params.threadId), 'turn-unanswered', 400);
       if (scenario === 'usage-then-exit') process.exit(3);
       if (scenario === 'reject-turn' || scenario === 'usage-then-refuse') throw new Error('turn refused');
+      if (scenario === 'usage-then-silent') {
+        usage(String(params.threadId), 'turn-unanswered', 400);
+        return NO_ANSWER;
+      }
+      if (scenario === 'late-turn-answer') {
+        const threadId = String(params.threadId);
+        const held = turnStartId;
+        setInterval(() => {}, 1000);
+        process.on('SIGTERM', () => {
+          send({ id: held, result: { turn: { id: 'turn-late', status: 'inProgress', items: [] } } });
+          agentMessage(threadId, 'turn-late', REPLY);
+          complete(threadId, 'turn-late', 'completed');
+          setTimeout(() => process.exit(0), 100);
+        });
+        return NO_ANSWER;
+      }
       if (scenario === 'turn-start-silent') {
         if (process.env.MINO_TEST_PID_PROBE) writeFileSync(process.env.MINO_TEST_PID_PROBE, String(process.pid));
         return NO_ANSWER;
@@ -509,6 +576,10 @@ function handle(method: string, params: Record<string, unknown>): unknown {
       if (process.env.MINO_TEST_INTERRUPT_PROBE) appendFileSync(process.env.MINO_TEST_INTERRUPT_PROBE, `${String(params.turnId)}\n`);
       if (scenario === 'foreign-end-on-interrupt') notify('turn/completed', { threadId: String(params.threadId), turn: { id: STALE_TURN, status: 'completed', error: null, items: [] } });
       if (scenario === 'foreign-end-deaf' || scenario === 'foreign-end-on-interrupt') return {};
+      if (scenario === 'end-in-progress-on-interrupt') {
+        notify('turn/completed', { threadId: String(params.threadId), turn: { id: String(params.turnId), status: 'inProgress', error: null, items: [] } });
+        return {};
+      }
       if (scenario === 'malformed-end-on-interrupt' || scenario === 'malformed-foreign-end-on-interrupt') {
         notify('turn/completed', { threadId: String(params.threadId), turn: { id: scenario === 'malformed-end-on-interrupt' ? String(params.turnId) : STALE_TURN } });
         return {};
@@ -539,6 +610,7 @@ createInterface({ input: process.stdin }).on('line', line => {
     return;
   }
   if (message.id === undefined) return;
+  if (message.method === 'turn/start') turnStartId = message.id;
   if (process.env.MINO_TEST_RPC_PROBE) appendFileSync(process.env.MINO_TEST_RPC_PROBE, message.method + '\n');
   try {
     const result = handle(message.method, isRecord(message.params) ? message.params : {});

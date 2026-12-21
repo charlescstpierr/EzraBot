@@ -604,7 +604,7 @@ test('an error, a declined approval or a model change announced for another turn
     assert.equal(rerouted.outcome.kind, 'completed', JSON.stringify(rerouted.outcome));
     assert.equal(existsSync(probe), false, 'no turn was interrupted');
   } finally { delete process.env.MINO_TEST_INTERRUPT_PROBE; }
-  for (const scenario of ['turn-reroute-own', 'turn-reroute-unscoped']) {
+  for (const scenario of ['turn-reroute-own', 'turn-reroute-unscoped', 'turn-reroute-blank']) {
     const { outcome } = await runAlone(scenario);
     assert.equal(outcome.kind === 'failed' && outcome.code, 'model_changed', scenario);
   }
@@ -675,6 +675,53 @@ test('a tool that was not offered is refused at once and never runs; it stops th
   const own = await runAlone('turn-order-own-tool', { tools });
   assert.equal(own.outcome.kind === 'failed' && own.outcome.code, 'blocked_tool', JSON.stringify(own.outcome));
   assert.ok(own.seen.events.some(event => event.includes('unoffered_tool')), own.seen.events.join('\n'));
+  assert.deepEqual(calls, []);
+});
+
+test('a legacy approval names its thread by conversationId: it is declined at once and journaled only for this thread', async () => {
+  const { outcome, seen } = await runAlone('turn-order-approval-legacy');
+  assert.equal(outcome.kind, 'completed', JSON.stringify(outcome));
+  assert.ok(seen.events.every(event => !event.includes('AUTRE_FIL_ANCIEN')), seen.events.join('\n'));
+  assert.ok(seen.events.some(event => event.includes('MEME_FIL_ANCIEN')), seen.events.join('\n'));
+});
+
+test('a stop replayed with the end of the confirmed turn sends no interrupt: the refusal or the stop stays, and that turn already ended', async () => {
+  const probe = join(mkdtempSync(join(tmpdir(), 'mino-interrupt-')), 'interrupts.log');
+  process.env.MINO_TEST_INTERRUPT_PROBE = probe;
+  try {
+    const blocked = await runAlone('turn-order-blocked-then-end', { lingerMs: 100 });
+    assert.equal(blocked.outcome.kind === 'failed' && blocked.outcome.code, 'blocked_tool', JSON.stringify(blocked.outcome));
+    const stopped = await runAlone('turn-early-end', { stopOnTurn: true, lingerMs: 100 });
+    assert.equal(stopped.outcome.kind, 'stopped', JSON.stringify(stopped.outcome));
+    assert.equal(existsSync(probe), false, 'both turns had already ended');
+  } finally { delete process.env.MINO_TEST_INTERRUPT_PROBE; }
+});
+
+test('a blank turn id never proves that a forbidden item belongs to another turn', async () => {
+  const { outcome, seen } = await runAlone('turn-order-blank-item');
+  assert.equal(outcome.kind === 'failed' && outcome.code, 'blocked_tool', JSON.stringify(outcome));
+  assert.ok(seen.events.some(event => event.includes('mcpToolCall')), seen.events.join('\n'));
+});
+
+test('an end still in progress never confirms a stop: the attempt stays unknown and its connection is closed', async () => {
+  const { outcome } = await runAlone('in-progress-on-stop', { stopOnTurn: true });
+  assert.equal(outcome.kind, 'interrupted', JSON.stringify(outcome));
+});
+
+test('a tool call refused for another thread, or for another turn before the start is refused, never enters the journal; one Mino cannot place still blocks the confirmed turn', async () => {
+  const { calls, tools } = readNote();
+  for (const scenario of ['turn-order-tool-other-thread', 'turn-order-garbled-tool-other-thread']) {
+    const { outcome, seen } = await runAlone(scenario, { tools });
+    assert.equal(outcome.kind, 'completed', `${scenario}: ${JSON.stringify(outcome)}`);
+    assert.ok(seen.events.every(event => !event.includes('blocked_tool')), `${scenario}: ${seen.events.join('\n')}`);
+  }
+  const refused = await runAlone('turn-order-garbled-tool-refused', { tools });
+  assert.equal(refused.outcome.kind === 'failed' && refused.outcome.code, 'turn_refused', JSON.stringify(refused.outcome));
+  assert.deepEqual(refused.seen.events, []);
+  const unplaced = await runAlone('turn-order-garbled-tool', { tools });
+  assert.equal(unplaced.outcome.kind === 'failed' && unplaced.outcome.code, 'blocked_tool', JSON.stringify(unplaced.outcome));
+  assert.deepEqual(unplaced.seen.turns.length, 1);
+  assert.ok(unplaced.seen.events.some(event => event.includes('blocked_tool')), unplaced.seen.events.join('\n'));
   assert.deepEqual(calls, []);
 });
 
