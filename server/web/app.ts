@@ -920,11 +920,20 @@ function intro(bot: BotView | undefined, detail: string, botId = ''): HTMLDivEle
   return element;
 }
 
-function userElement(message: MessageView): HTMLElement {
+function channelLabel(message: MessageView): string {
+  if (!message.threadId || message.threadId === message.threadBotId) return '';
+  const thread = botById(message.threadBotId)?.threads?.find(t => t.id === message.threadId);
+  if (!thread?.room) return '';
+  return `${thread.privateChat ? 'Conversation privée' : 'Salon'} · ${thread.title}`;
+}
+
+function userElement(message: MessageView, source: string): HTMLElement {
   const element = make('div', 'user-message');
   element.dataset.role = 'user';
   const bot = botById(message.botId);
-  element.setAttribute('aria-label', `Votre message à ${bot?.name ?? 'un bot'}`);
+  const recipient = bot?.name ?? 'un bot';
+  element.setAttribute('aria-label', source ? `${source} → ${recipient}` : `Votre message à ${recipient}`);
+  if (source) element.append(make('small', 'message-source', source));
   const text = make('span', 'message-text');
   let at = 0;
   for (const span of message.mentions) {
@@ -999,12 +1008,13 @@ function htmlView(options: { resource: string; title: string; source: HTMLElemen
   return holder;
 }
 
-function assistantElement(message: MessageView): HTMLElement {
+function assistantElement(message: MessageView, source: string): HTMLElement {
   const bot = botById(message.botId);
   const element = make('div', 'assistant-message');
   element.dataset.role = 'assistant';
-  element.setAttribute('aria-label', `Message de ${botName(message.botId, 'votre bot')}`);
-  element.append(intro(bot, '', message.botId));
+  const author = `Message de ${botName(message.botId, 'votre bot')}`;
+  element.setAttribute('aria-label', source ? `${author} · ${source}` : author);
+  element.append(intro(bot, source, message.botId));
   if (message.taskStep) element.append(stepTag(message.taskStep, message.workId));
   const work = workById(message.workId);
   if (htmlDocument(message.text) && !work?.versions.some(v => htmlDocument(v.body))) {
@@ -1349,8 +1359,9 @@ function threadEntries(threadBotId = activeId): Entry[] {
   const botSig = (id: string) => JSON.stringify(botById(id) ? [botById(id)?.name, botById(id)?.shape, botById(id)?.color] : null);
   for (const message of view.messages.filter(m => m.threadBotId === threadBotId)) {
     const work = workById(message.workId);
+    const source = channelLabel(message);
     if (message.role === 'user') {
-      entries.push({ key: `user:${message.id}`, sig: botSig(message.botId), build: () => userElement(message) });
+      entries.push({ key: `user:${message.id}`, sig: botSig(message.botId) + source, build: () => userElement(message, source) });
       const task = view.tasks.find(t => t.requestMessageId === message.id);
       if (task) {
         entries.push({ key: `task:${task.id}`, sig: taskCardSig(task), build: () => taskCard(task) });
@@ -1365,7 +1376,7 @@ function threadEntries(threadBotId = activeId): Entry[] {
       }
     } else {
       const models = view.engine.state === 'ready' ? view.engine.models.length : 0;
-      entries.push({ key: `assistant:${message.id}`, sig: botSig(message.botId) + models, build: () => assistantElement(message) });
+      entries.push({ key: `assistant:${message.id}`, sig: botSig(message.botId) + models + source, build: () => assistantElement(message, source) });
       if (work?.versions.length && !work.taskId) {
         entries.push({
           key: `card:${work.id}`,
@@ -2045,7 +2056,11 @@ function showSearch(): void {
         const row = make('button', 'search-hit-row');
         row.type = 'button';
         row.setAttribute('role', 'listitem');
-        const where = hit.target.kind === 'version' ? `livrable · version ${hit.target.n}` : hit.target.role === 'user' ? 'vous' : 'réponse';
+        const { target } = hit;
+        const msg = target.kind === 'message' ? view?.messages.find(m => m.id === target.messageId) : undefined;
+        const source = msg && channelLabel(msg);
+        const where = target.kind === 'version' ? `livrable · version ${target.n}`
+          : source || (target.role === 'user' ? 'vous' : 'réponse');
         const head = make('small', '', `${botName(hit.botId)} · ${where} · ${formatDate(hit.createdAt)}`);
         const snippet = make('span');
         snippet.append(hit.snippet.before, make('mark', '', hit.snippet.match), hit.snippet.after);
