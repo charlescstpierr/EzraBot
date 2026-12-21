@@ -1564,6 +1564,7 @@ test('dès l’appel de setCredentials ou removeCredentials, rien n’est compt�
   assert.deepEqual([card().unknownOutboxCount, card().accountRef], [0, null], 'dès l’appel, la carte ne montre plus le compte A');
   assert.equal(typeof refA, 'string');
   assert.equal(runtime.releaseUnknown('telegram', refA!), null, 'avant même la file des opérations');
+  assert.equal(runtime.releaseUnknown('telegram', undefined as unknown as string), null, 'sans compte affiché, une référence absente ne libère rien');
   await Promise.resolve();
   assert.equal(card().unknownOutboxCount, 0, 'après une micro-tâche');
   const back = runtime.setCredentials({ kind: 'telegram', token: TG_TOKEN });
@@ -1585,6 +1586,7 @@ test('dès l’appel de setCredentials ou removeCredentials, rien n’est compt�
   assert.deepEqual(blockedA(), ['unknown', true]);
 
   await runtime.setCredentials({ kind: 'telegram', token: TG_TOKEN });
+  await runtime.startChannel('telegram');
   await until(() => card().unknownOutboxCount === 1, 'compte A identifié une troisième fois');
   await runtime.stopChannel('telegram');
   assert.ok(runtime.releaseUnknown('telegram', card().accountRef!), 'le même compte arrêté normalement reste libérable');

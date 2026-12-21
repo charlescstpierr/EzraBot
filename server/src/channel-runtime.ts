@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   ChannelConfigError,
   ChannelOutboxGuard,
@@ -122,7 +122,10 @@ type Slot = {
   refused: string | null;
   /** Start and stop of one channel run one after the other, in call order. */
   chain: Promise<unknown>;
-  accountId: string | null;
+  /** The identified account and its card reference. Kept by a stop from the PC, forgotten when the tokens change. */
+  account: { id: string; ref: string } | null;
+  /** Token changes called and not finished yet. While one is pending, no account is shown, counted or released. */
+  replacing: number;
 };
 
 export type ChannelRuntimeOptions = {
@@ -149,8 +152,8 @@ export type ChannelRuntime = {
    * is no live character.
    */
   configure(kind: ChannelKind, change: { allowlist?: ChannelAllowlist; botId?: string | null }): Promise<ChannelStatus | null>;
-  /** The operator action: each send that ended `unknown` for the channel's identified account may be tried once more. */
-  releaseUnknown(kind: ChannelKind): ChannelStatus;
+  /** The operator action: each `unknown` send of the shown account may be tried once more. Null, releasing nothing, for another `accountRef`. */
+  releaseUnknown(kind: ChannelKind, accountRef: string): ChannelStatus | null;
   /**
    * Replaces the tokens saved from the PC: stops the running adapter, then starts it again with the new tokens when the
    * channel is enabled and its allowlist is not empty. The allowlist stays the saved one, else the environment's.
@@ -166,10 +169,10 @@ export type ChannelRuntime = {
  * through one `ChannelOutboxGuard` per channel.
  */
 export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRuntime {
-  const slots: Record<ChannelKind, Slot> = {
-    telegram: { config: options.config.telegram, running: null, lastError: null, failed: false, refused: null, chain: Promise.resolve(), accountId: null },
-    slack: { config: options.config.slack, running: null, lastError: null, failed: false, refused: null, chain: Promise.resolve(), accountId: null },
-  };
+  const fresh = (config: ChannelConfig | null): Slot => ({
+    config, running: null, lastError: null, failed: false, refused: null, chain: Promise.resolve(), account: null, replacing: 0,
+  });
+  const slots: Record<ChannelKind, Slot> = { telegram: fresh(options.config.telegram), slack: fresh(options.config.slack) };
   const { ledger } = options;
   /** The environment seeds the allowlist; once saved from the PC, the saved list wins. Tokens come from the environment or from the PC's vault. */
   const configOf = (kind: ChannelKind): ChannelConfig | null => {
@@ -199,8 +202,23 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
     return slots[kind].refused;
   };
 
+  /** Stops the channel, forgets what its old tokens learned, then runs `step`. Counted from the call: no queued step shows the old account. */
+  function replace(kind: ChannelKind, step: (slot: Slot) => ChannelStatus | Promise<ChannelStatus>): Promise<ChannelStatus> {
+    const slot = slots[kind];
+    slot.replacing += 1;
+    return serial(kind, async () => {
+      await stopNow(kind);
+      Object.assign(slot, { account: null, refused: null, failed: false, lastError: null });
+      return step(slot);
+    }).finally(() => { slot.replacing -= 1; });
+  }
+
+  const shownAccount = (kind: ChannelKind) => (slots[kind].replacing > 0 ? null : slots[kind].account);
+  const identified = (slot: Slot, id: string) => { if (slot.account?.id !== id) slot.account = { id, ref: randomUUID() }; };
+
   function statusOf(kind: ChannelKind): ChannelStatus {
     const slot = slots[kind];
+    const account = shownAccount(kind);
     const reason = disabledReason(kind);
     const settings = settingsOf(kind);
     const allowlist = configOf(kind)?.allowlist ?? settings.allowlist ?? { chatIds: [], userIds: [] };
@@ -216,25 +234,28 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
       lastError: slot.lastError,
       enabled: settings.enabled,
       botId: settings.botId,
-      unknownOutboxCount: slot.accountId === null ? 0 : ledger.unknownCount(kind, slot.accountId),
+      unknownOutboxCount: account === null ? 0 : ledger.unknownCount(kind, account.id),
+      accountRef: account?.ref ?? null,
     };
   }
 
-  function record(kind: ChannelKind, error: unknown, fatal: boolean): void {
+  /** Records an error of one run, redacted with that run's tokens. Once the run is stopped, its errors are dropped. */
+  const recorder = (kind: ChannelKind, config: ChannelConfig, signal: AbortSignal) => (error: unknown, fatal: boolean) => {
+    if (signal.aborted) return;
     const slot = slots[kind];
-    slot.lastError = boundedReason(errorText(error), slot.config ? secretsOf(slot.config) : []);
+    slot.lastError = boundedReason(errorText(error), secretsOf(config));
     if (fatal) slot.failed = true;
     options.log?.({ event: 'channel', kind, state: fatal ? 'error' : 'retry', reason: slot.lastError });
-  }
+  };
 
-  function deliver(adapter: ChannelAdapter, guard: ChannelOutboxGuard, allowlist: ChannelAllowlist, signal: AbortSignal) {
+  function deliver(adapter: ChannelAdapter, guard: ChannelOutboxGuard, allowlist: ChannelAllowlist, signal: AbortSignal, record: ReturnType<typeof recorder>) {
     return (message: ChannelInboundMessage) => {
       // The adapter filters already; a second check keeps the runtime fail-closed whatever the adapter does.
       if (message.adapter !== adapter.kind || !isAllowedChannelSender(allowlist, message)) return;
       const key = receiptKey(message);
       if (inFlight.has(key)) return;
       if (ledger.seen(message)) {
-        if (ledger.staleReceipt(message)) record(adapter.kind, new Error(STALE_RECEIPT), false);
+        if (ledger.staleReceipt(message)) record(new Error(STALE_RECEIPT), false);
         return;
       }
       const target = { chatId: message.chatId, threadKey: message.threadKey, replyToMessageId: message.messageId };
@@ -244,7 +265,7 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
       const work = Promise.resolve()
         .then(() => options.onMessage(message, reply, signal))
         .then(() => { if (!signal.aborted) ledger.remember(message); })
-        .catch((error: unknown) => record(adapter.kind, error, false))
+        .catch((error: unknown) => record(error, false))
         .finally(() => {
           inFlight.delete(key);
           pending.delete(work);
@@ -257,7 +278,8 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
     const outbox = ledger.outbox(kind, secretsOf(config));
     const controller = new AbortController();
     const signal = controller.signal;
-    const onError = (error: Error) => record(kind, error, false);
+    const record = recorder(kind, config, signal);
+    const onError = (error: Error) => record(error, false);
     const insecure = options.config.allowInsecureLoopbackForTest;
     let done: Promise<void>;
     if (config.kind === 'telegram') {
@@ -266,7 +288,7 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
       const identify = createTelegramIdentity({ ...connection, onError, ...backoff });
       done = identify(signal).then((accountId) => {
         if (accountId === null) return;
-        slots[kind].accountId = accountId;
+        identified(slots[kind], accountId);
         const adapter = createTelegramAdapter({
           ...connection, accountId,
           allowedChatIds: config.allowlist.chatIds, allowedUserIds: config.allowlist.userIds,
@@ -274,7 +296,7 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
         });
         return runTelegramPollingLoop({
           adapter, cursor: () => ledger.cursor(kind, accountId), receiptOwner: 'runtime',
-          onMessage: deliver(adapter, new ChannelOutboxGuard(adapter, outbox), config.allowlist, signal),
+          onMessage: deliver(adapter, new ChannelOutboxGuard(adapter, outbox), config.allowlist, signal, record),
           saveCursor: (cursor) => ledger.saveCursor(kind, accountId, cursor), signal, onError, ...backoff,
         });
       });
@@ -287,21 +309,19 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
       const identify = createSlackIdentity({ ...connection, onError, ...backoff });
       done = identify(signal).then((identity) => {
         if (identity === null) return;
-        slots[kind].accountId = identity.accountId;
+        identified(slots[kind], identity.accountId);
         const adapter = createSlackAdapter({
           ...connection, ...backoff, onError, accountId: identity.accountId, installation: identity.installation, receiptOwner: 'runtime',
           allowedChannelIds: config.allowlist.chatIds, allowedUserIds: config.allowlist.userIds,
           ...(config.botUserId ? { botUserId: config.botUserId } : {}),
         });
-        return adapter.connect(deliver(adapter, new ChannelOutboxGuard(adapter, outbox), config.allowlist, signal), signal);
+        return adapter.connect(deliver(adapter, new ChannelOutboxGuard(adapter, outbox), config.allowlist, signal, record), signal);
       });
     }
     const running: Running = {
       controller,
-      done: done.then(
-        () => undefined,
-        (error: unknown) => { if (!signal.aborted) record(kind, error, true); },
-      ).finally(() => { if (slots[kind].running === running) slots[kind].running = null; }),
+      done: done.then(() => undefined, (error: unknown) => record(error, true))
+        .finally(() => { if (slots[kind].running === running) slots[kind].running = null; }),
     };
     return running;
   }
@@ -356,36 +376,22 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
       if (slots[kind].running) await stopNow(kind);
       return settingsOf(kind).enabled ? startNow(kind) : statusOf(kind);
     }),
-    releaseUnknown(kind) {
-      const { accountId } = slots[kind];
-      if (accountId !== null) ledger.releaseUnknown(kind, accountId);
+    releaseUnknown(kind, accountRef) {
+      const account = shownAccount(kind);
+      if (!account || account.ref !== accountRef) return null;
+      ledger.releaseUnknown(kind, account.id);
       return statusOf(kind);
     },
-    setCredentials: (credentials) => serial(credentials.kind, async () => {
+    setCredentials: (credentials) => replace(credentials.kind, (slot) => {
       const { kind } = credentials;
-      await stopNow(kind);
-      const slot = slots[kind];
-      slot.accountId = null;
       const base = slot.config ?? options.config.defaults?.[kind] ?? { allowlist: { chatIds: [], userIds: [] } };
       const shared = { allowlist: base.allowlist, ...(base.apiBaseUrl ? { apiBaseUrl: base.apiBaseUrl } : {}) };
       slot.config = credentials.kind === 'telegram'
         ? { kind: 'telegram', token: credentials.token, ...shared }
         : { kind: 'slack', appToken: credentials.appToken, botToken: credentials.botToken, ...(credentials.botUserId ? { botUserId: credentials.botUserId } : {}), ...shared };
-      slot.refused = null;
-      slot.failed = false;
-      slot.lastError = null;
       return settingsOf(kind).enabled ? startNow(kind) : statusOf(kind);
     }),
-    removeCredentials: (kind) => serial(kind, async () => {
-      await stopNow(kind);
-      const slot = slots[kind];
-      slot.accountId = null;
-      slot.config = null;
-      slot.refused = null;
-      slot.failed = false;
-      slot.lastError = null;
-      return statusOf(kind);
-    }),
+    removeCredentials: (kind) => replace(kind, (slot) => { slot.config = null; return statusOf(kind); }),
   };
 }
 

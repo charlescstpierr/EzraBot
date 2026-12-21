@@ -100,6 +100,7 @@ const channel = (
   enabled: false,
   botId: null,
   unknownOutboxCount: 0,
+  accountRef: null,
   ...change,
 });
 

@@ -553,9 +553,14 @@ export const configureChannel = (
   kind: ChannelStatus["kind"],
   change: { allowlist?: string[]; botId?: string | null },
 ) => channelsFetch(`/api/channels/${kind}/config`, change);
-/** The operator action: each send whose outcome is uncertain may be tried once more. */
-export const releaseUnknownSends = (kind: ChannelStatus["kind"]) =>
-  channelsFetch(`/api/channels/${kind}/release-unknown`, {});
+/**
+ * The operator action: each send whose outcome is uncertain may be tried once more. `accountRef` names the account the
+ * card shows; the server refuses it, and releases nothing, once the channel has another account.
+ */
+export const releaseUnknownSends = (
+  kind: ChannelStatus["kind"],
+  accountRef: string,
+) => channelsFetch(`/api/channels/${kind}/release-unknown`, { accountRef });
 /**
  * The AI providers configured on this PC. A key leaves only in the body of a save request:
  * nothing here keeps it, and no answer ever contains it.

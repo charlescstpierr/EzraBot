@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { ChannelConfigError } from './channel-adapter.js';
-import { ChannelConfigBodySchema } from './channel-protocol.js';
+import { ChannelConfigBodySchema, ChannelReleaseBodySchema } from './channel-protocol.js';
 import { CHANNEL_KINDS, parseChannelAllowlist, type ChannelRuntime } from './channel-runtime.js';
 
 export type ChannelRouteOptions = {
@@ -21,7 +21,8 @@ const ACTION = /^\/api\/channels\/([a-z]{1,20})\/(start|stop|config|release-unkn
 
 /**
  * `GET /api/channels`, then `POST /api/channels/:channel/` `start`, `stop`, `config` (allowlist and character) and
- * `release-unknown` (each uncertain send may be tried once more), for the PC only.
+ * `release-unknown` (each uncertain send of the account named by the card's `accountRef` may be tried once more), for
+ * the PC only.
  * Returns `false` for any other path. Statuses carry no token and no full identifier.
  */
 export async function handleChannelRoute(options: ChannelRouteOptions): Promise<boolean> {
@@ -42,8 +43,13 @@ export async function handleChannelRoute(options: ChannelRouteOptions): Promise<
   if (!runtime) return refuse(options, 503, 'Les canaux externes ne sont pas disponibles.');
   if (match[2] === 'start') await runtime.startChannel(kind);
   else if (match[2] === 'stop') await runtime.stopChannel(kind);
-  else if (match[2] === 'release-unknown') runtime.releaseUnknown(kind);
-  else {
+  else if (match[2] === 'release-unknown') {
+    const body = ChannelReleaseBodySchema.safeParse(await options.readJson(req));
+    if (!body.success) return refuse(options, 400, 'Référence du compte manquante. Rien n’a été libéré.');
+    if (!runtime.releaseUnknown(kind, body.data.accountRef)) {
+      return refuse(options, 409, 'Le compte du canal a changé depuis l’affichage de la carte. Rien n’a été libéré : vérifiez la carte relue.');
+    }
+  } else {
     const body = ChannelConfigBodySchema.safeParse(await options.readJson(req));
     if (!body.success) return refuse(options, 400, 'Réglages de canal invalides.');
     const { allowlist: entries, botId } = body.data;

@@ -18,6 +18,11 @@ export const ChannelStatusSchema = z.strictObject({
   botId: z.string().max(200).nullable(),
   /** Sends whose outcome is uncertain. Each blocks its reply until the operator releases it. */
   unknownOutboxCount: z.number().int().nonnegative(),
+  /**
+   * An opaque random reference to the identified account, drawn again at each new identification and kept in memory
+   * only. Null before identification and from the moment the tokens change. A release must send it back.
+   */
+  accountRef: z.string().max(100).nullable(),
 });
 export type ChannelStatus = z.infer<typeof ChannelStatusSchema>;
 export type ChannelState = ChannelStatus['state'];
@@ -33,3 +38,6 @@ export const ChannelConfigBodySchema = z.strictObject({
   botId: z.string().min(1).max(200).nullable().optional(),
 }).refine((body) => body.allowlist !== undefined || body.botId !== undefined);
 export type ChannelConfigBody = z.infer<typeof ChannelConfigBodySchema>;
+
+/** `POST /api/channels/:channel/release-unknown`: the account reference of the card the operator acts on. */
+export const ChannelReleaseBodySchema = z.strictObject({ accountRef: z.string().min(1).max(100) });

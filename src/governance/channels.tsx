@@ -30,6 +30,8 @@ const TRANSPORT: Record<ChannelStatus["kind"], string> = {
   telegram: "Connexion sortante seulement, aucune adresse publique.",
   slack: "Connexion sortante seulement, aucune adresse publique.",
 };
+/** How often a card reads the channels again while a running channel has not identified its account yet. */
+const IDENTIFYING_READ_MS = 1_000;
 const STATES: Record<ChannelStatus["state"], string> = {
   unconfigured: "Non configuré",
   disabled: "Désactivé",
@@ -41,7 +43,8 @@ const STATES: Record<ChannelStatus["state"], string> = {
 /**
  * Telegram and Slack, read from `/api/channels`. The page never receives a token or a full identifier: it can save or
  * remove the tokens, replace the whole allowlist, aim the channel at a character, and release the sends whose outcome
- * is uncertain. A token field is emptied as soon as it is sent.
+ * is uncertain. A token field is emptied as soon as it is sent. While a running channel identifies its account, the
+ * channels are read again until it is known.
  */
 export function Channels({
   bots,
@@ -63,12 +66,33 @@ export function Channels({
     fetchIntegrationsConfig(controller.signal).then(setIntegrations, failed);
     return () => controller.abort();
   }, []);
-  /** New tokens start or stop a channel: its status is read again at once. */
-  function credentialsSaved(view: IntegrationsConfigView) {
-    setIntegrations(view);
+  const identifying =
+    channels?.some(
+      (channel) => channel.running && channel.accountRef === null,
+    ) ?? false;
+  useEffect(() => {
+    if (!identifying) return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      fetchChannels(controller.signal).then(setChannels, (failure: unknown) => {
+        if (!controller.signal.aborted)
+          setError(failure instanceof Error ? failure.message : "Échec.");
+      });
+    }, IDENTIFYING_READ_MS);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [identifying, channels]);
+  function readChannels() {
     fetchChannels().then(setChannels, (failure: unknown) =>
       setError(failure instanceof Error ? failure.message : "Échec."),
     );
+  }
+  /** New tokens start or stop a channel: its status is read again at once. */
+  function credentialsSaved(view: IntegrationsConfigView) {
+    setIntegrations(view);
+    readChannels();
   }
   async function act(
     kind: ChannelStatus["kind"],
@@ -85,6 +109,15 @@ export function Channels({
     } finally {
       setBusy(null);
     }
+  }
+  /** A refused release leaves its message and reads the cards again, so the operator checks the account now shown. */
+  async function release({ kind, accountRef }: ChannelStatus) {
+    if (
+      accountRef &&
+      (await act(kind, () => releaseUnknownSends(kind, accountRef)))
+    )
+      return;
+    readChannels();
   }
   async function replaceAllowlist(
     event: FormEvent<HTMLFormElement>,
@@ -174,11 +207,7 @@ export function Channels({
                   <button
                     className="outline"
                     disabled={busy !== null}
-                    onClick={() =>
-                      void act(channel.kind, () =>
-                        releaseUnknownSends(channel.kind),
-                      )
-                    }
+                    onClick={() => void release(channel)}
                   >
                     Autoriser une nouvelle tentative
                   </button>

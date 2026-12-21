@@ -325,6 +325,7 @@
       },
       "values": {
         "ChannelConfigBodySchema": "[zod ChannelConfigBodySchema]",
+        "ChannelReleaseBodySchema": "[zod ChannelReleaseBodySchema]",
         "ChannelStatusSchema": "[zod ChannelStatusSchema]",
         "ChannelsReplySchema": "[zod ChannelsReplySchema]"
       }
@@ -1735,6 +1736,7 @@
         ".": "object",
         ".channels": "array",
         ".channels[]": "object",
+        ".channels[].accountRef": "null",
         ".channels[].allowlistCount": "number",
         ".channels[].botId": "null",
         ".channels[].configured": "boolean",
@@ -1751,28 +1753,13 @@
       "status": 200
     },
     "POST /api/channels/telegram/release-unknown": {
-      "items": {
-        "channels": 2
-      },
-      "schema": "valide",
+      "items": {},
       "shape": {
         ".": "object",
-        ".channels": "array",
-        ".channels[]": "object",
-        ".channels[].allowlistCount": "number",
-        ".channels[].botId": "null",
-        ".channels[].configured": "boolean",
-        ".channels[].enabled": "boolean",
-        ".channels[].kind": "string",
-        ".channels[].lastError": "null",
-        ".channels[].maskedAllowlist": "array",
-        ".channels[].reason": "string",
-        ".channels[].running": "boolean",
-        ".channels[].state": "string",
-        ".channels[].unknownOutboxCount": "number",
-        ".ok": "boolean true"
+        ".message": "string",
+        ".ok": "boolean false"
       },
-      "status": 200
+      "status": 409
     },
     "POST /api/channels/telegram/stop": {
       "items": {
@@ -1783,6 +1770,7 @@
         ".": "object",
         ".channels": "array",
         ".channels[]": "object",
+        ".channels[].accountRef": "null",
         ".channels[].allowlistCount": "number",
         ".channels[].botId": "null",
         ".channels[].configured": "boolean",
@@ -5547,8 +5535,8 @@
         "jeton-autre-site": "403 « Origine refusée. »",
         "jeton-sans-origine": "403 « Origine refusée. »",
         "navigation": "403 « Origine refusée. »",
-        "page": "200",
-        "page-localhost": "200",
+        "page": "400",
+        "page-localhost": "400",
         "page-texte": "415",
         "sans-jeton": "403 « Session expirée. Rechargez la page. »",
         "sans-session": "401",
@@ -5875,8 +5863,8 @@
         "jeton-autre-site": "403 « Origine refusée. »",
         "jeton-sans-origine": "403 « Origine refusée. »",
         "navigation": "403 « Origine refusée. »",
-        "page": "200",
-        "page-localhost": "200",
+        "page": "400",
+        "page-localhost": "400",
         "page-texte": "415",
         "sans-jeton": "403 « Session expirée. Rechargez la page. »",
         "sans-session": "401",
@@ -15423,9 +15411,34 @@
       },
       "type": "object"
     },
+    "ChannelReleaseBodySchema": {
+      "additionalProperties": false,
+      "properties": {
+        "accountRef": {
+          "maxLength": 100,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "accountRef"
+      ],
+      "type": "object"
+    },
     "ChannelStatusSchema": {
       "additionalProperties": false,
       "properties": {
+        "accountRef": {
+          "anyOf": [
+            {
+              "maxLength": 100,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "allowlistCount": {
           "maximum": 9007199254740991,
           "minimum": 0,
@@ -15504,6 +15517,7 @@
         }
       },
       "required": [
+        "accountRef",
         "allowlistCount",
         "botId",
         "configured",
@@ -25341,6 +25355,7 @@
         ".": "object",
         ".channels": "array",
         ".channels[]": "object",
+        ".channels[].accountRef": "null",
         ".channels[].allowlistCount": "number",
         ".channels[].botId": "null",
         ".channels[].configured": "boolean",

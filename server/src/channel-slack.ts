@@ -40,13 +40,18 @@ export interface SlackAdapterOptions {
   backoffMs?: { initial: number; max: number };
   onError?: (error: ChannelRequestError, retryInMs: number) => void;
   now?: () => Date;
-  /** When given, an event whose `authorizations` name another installation is ignored. */
+  /** When given, an event that carries `authorizations` is handed over only if one of them names this installation. */
   installation?: SlackInstallation;
   receiptOwner?: 'adapter' | 'runtime';
 }
 
-/** The installation the bot token belongs to, from `auth.test`. Null fields were not given. */
-export type SlackInstallation = { teamId: string | null; enterpriseId: string | null; enterpriseInstall: boolean; userId: string | null };
+/**
+ * The installation the bot token belongs to, from `auth.test`: a workspace, possibly in an organization, or a whole
+ * organization when `is_enterprise_install` is true. `userId` is the bot user.
+ */
+export type SlackInstallation =
+  | { scope: 'workspace'; teamId: string; enterpriseId: string | null; userId: string }
+  | { scope: 'enterprise'; enterpriseId: string; userId: string };
 
 export interface SlackAdapter extends ChannelAdapter {
   readonly kind: 'slack';
@@ -64,9 +69,11 @@ const SLACK_ID = /^[A-Z][A-Z0-9]{1,40}$/;
 const ApiReply = z.object({ ok: z.boolean(), error: z.string().optional(), url: z.string().optional(), ts: z.string().optional() });
 const SlackId = z.string().regex(SLACK_ID).nullish();
 const AuthTest = z.object({
-  ok: z.literal(true), team_id: SlackId, enterprise_id: SlackId, user_id: SlackId, bot_id: SlackId, is_enterprise_install: z.boolean().optional(),
+  ok: z.literal(true), team_id: SlackId, enterprise_id: SlackId, user_id: SlackId, is_enterprise_install: z.boolean().optional(),
 });
-const Authorization = z.object({ enterprise_id: z.string().nullish(), team_id: z.string().nullish(), user_id: z.string().nullish() });
+const Authorization = z.object({
+  enterprise_id: z.string().nullish(), team_id: z.string().nullish(), user_id: z.string().nullish(), is_enterprise_install: z.boolean().nullish(),
+});
 const SocketEnvelope = z.object({ type: z.string(), envelope_id: z.string().max(200).optional(), payload: z.unknown().optional() });
 const SlackMessage = z.object({
   event_id: z.string().max(200).optional(),
@@ -135,8 +142,8 @@ function slackApi(options: SlackConnection) {
 
 /**
  * Asks `auth.test`, with the bot token, which installation and bot user the token posts as, as `identifyWithRetry`
- * does. The account is the workspace (or organization) and the bot user (or bot): a new token of the same installation
- * keeps it.
+ * does. The account is the workspace, or the organization of an org-wide install, and the bot user: a new token of the
+ * same installation keeps it. Without `user_id`, or without the identifier of its scope, the channel opens no socket.
  */
 export function createSlackIdentity(options: SlackConnection & {
   backoffMs?: { initial: number; max: number };
@@ -153,13 +160,10 @@ export function createSlackIdentity(options: SlackConnection & {
       throw new ChannelRequestError(reason('réponse illisible'), true, result.retryAfterMs);
     }
     const me = AuthTest.safeParse(result.json).data;
-    const team = me?.team_id ?? me?.enterprise_id;
-    const bot = me?.user_id ?? me?.bot_id;
-    if (result.status !== 200 || !me || !team || !bot) throw new ChannelRequestError(reason('identité de l’installation illisible'), false);
-    const installation: SlackInstallation = {
-      teamId: me.team_id ?? null, enterpriseId: me.enterprise_id ?? null, enterpriseInstall: me.is_enterprise_install === true, userId: me.user_id ?? null,
-    };
-    return { accountId: `${team}:${bot}`, installation };
+    if (result.status !== 200 || !me) throw new ChannelRequestError(reason('identité de l’installation illisible'), false);
+    const installation = installationOf(me, (missing) => { throw new ChannelRequestError(reason(missing), false); });
+    const scope = installation.scope === 'enterprise' ? installation.enterpriseId : installation.teamId;
+    return { accountId: `${scope}:${installation.userId}`, installation };
   }
 
   return (signal) => identifyWithRetry(authTest, signal, { secrets: api.secrets, backoffMs: options.backoffMs, onError: options.onError });
@@ -188,8 +192,9 @@ export function createSlackAdapter(options: SlackAdapterOptions): SlackAdapter {
   function toInbound(payload: unknown, envelopeId: string): ChannelInboundMessage | null {
     const parsed = SlackMessage.safeParse(payload);
     if (!parsed.success) return null;
-    const { event, authorizations = [] } = parsed.data;
-    if (!authorizations.every(ownInstallation)) return null;
+    const { event, authorizations } = parsed.data;
+    const own = options.installation;
+    if (own && authorizations !== undefined && !authorizations.some((claim) => namesInstallation(claim, own))) return null;
     if (event.subtype !== undefined || event.bot_id !== undefined || event.user === options.botUserId) return null;
     if (!isAllowedChannelSender(allowlist, { chatId: event.channel, senderId: event.user })) return null;
     return {
@@ -205,14 +210,6 @@ export function createSlackAdapter(options: SlackAdapterOptions): SlackAdapter {
       receivedAt: now().toISOString(),
       untrusted: true,
     };
-  }
-
-  /** Only `authorizations` name the installation: the top-level `team_id` and `event.team` may name the author's workspace in a shared channel. */
-  function ownInstallation(claim: z.infer<typeof Authorization>): boolean {
-    const own = options.installation;
-    if (!own) return true;
-    const agrees = (claimed: string | null | undefined, known: string | null) => claimed == null || known === null || claimed === known;
-    return agrees(claim.enterprise_id, own.enterpriseId) && (own.enterpriseInstall || agrees(claim.team_id, own.teamId)) && agrees(claim.user_id, own.userId);
   }
 
   /** Resolves once the socket is closed, or `socketCloseTimeoutMs` after asking it to close. Never waits for `onMessage`. */
@@ -367,6 +364,28 @@ export function createSlackAdapter(options: SlackAdapterOptions): SlackAdapter {
   }
 
   return { kind: 'slack', accountId, connect, send };
+}
+
+function installationOf(me: z.infer<typeof AuthTest>, refuse: (missing: string) => never): SlackInstallation {
+  if (!me.user_id) return refuse('user_id absent, le bot n’est pas identifié');
+  if (me.is_enterprise_install) {
+    if (!me.enterprise_id) return refuse('enterprise_id absent pour une installation d’organisation');
+    return { scope: 'enterprise', enterpriseId: me.enterprise_id, userId: me.user_id };
+  }
+  if (!me.team_id) return refuse('team_id absent pour une installation d’espace');
+  return { scope: 'workspace', teamId: me.team_id, enterpriseId: me.enterprise_id ?? null, userId: me.user_id };
+}
+
+/**
+ * Only `authorizations` name the installation that receives an event: the top-level `team_id` and `event.team` may
+ * name the author's workspace in a shared channel. A workspace matches on `team_id`, an organization on
+ * `enterprise_id`. A contrary `is_enterprise_install`, organization or bot user refuses the claim.
+ */
+function namesInstallation(claim: z.infer<typeof Authorization>, own: SlackInstallation): boolean {
+  if (claim.is_enterprise_install != null && claim.is_enterprise_install !== (own.scope === 'enterprise')) return false;
+  if (claim.user_id != null && claim.user_id !== own.userId) return false;
+  if (own.scope === 'enterprise') return claim.enterprise_id === own.enterpriseId;
+  return claim.team_id === own.teamId && (claim.enterprise_id == null || claim.enterprise_id === own.enterpriseId);
 }
 
 function settleWithin(work: Promise<void>, ms: number): Promise<void> {
