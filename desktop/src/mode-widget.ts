@@ -226,6 +226,17 @@ function act(state: WidgetState, command: WidgetCommand, deps: ModeWidgetDeps): 
   }
 }
 
+/** Builds the window. A missing symbol sheet or a window that cannot be built fails now, not after the wait for ready. */
+function openWindow(deps: ModeWidgetDeps, face: WidgetFace, events: WidgetWindowEvents): WidgetWindow | null {
+  try {
+    return deps.open(face, events);
+  } catch (error) {
+    deps.log({ event: 'widget-open-failed', error: error instanceof Error ? error.name : 'unknown' });
+    events.failed();
+    return null;
+  }
+}
+
 /** The one owner of the widget: one window per desktop-mode session, closed with it. */
 export function createModeWidget(deps: ModeWidgetDeps): ModeWidget {
   const readyMs = deps.readyMs ?? WIDGET_READY_MS;
@@ -285,16 +296,7 @@ export function createModeWidget(deps: ModeWidgetDeps): ModeWidget {
       timer.unref?.();
       const open = { state: firstState(face, generation, deps), window: null as WidgetWindow | null, ready: false, timer };
       current = open;
-      defer(() => {
-        if (current !== open) return;
-        // A missing symbol sheet or a window that cannot be built ends the mode now, not after the wait for ready.
-        try {
-          open.window = deps.open(face, eventsFor(generation));
-        } catch (error) {
-          deps.log({ event: 'widget-open-failed', generation, error: error instanceof Error ? error.name : 'unknown' });
-          end(generation, 'widget-failed');
-        }
-      });
+      defer(() => { if (current === open) open.window = openWindow(deps, face, eventsFor(generation)); });
     },
     ended(generation) {
       if (current?.state.generation === generation) close();

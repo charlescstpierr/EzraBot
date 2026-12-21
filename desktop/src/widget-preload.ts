@@ -47,7 +47,8 @@ document.addEventListener('DOMContentLoaded', () => {
   const buttons = Object.fromEntries(['face', 'stop', 'more', 'share-stop', 'share-start', 'open-thread', 'to-icon']
     .map(id => [id, byId(id)])) as Record<string, HTMLElement | null>;
   const [name, thread, activity, reply, details, live] = ['name', 'thread', 'activity', 'reply', 'details', 'live'].map(byId);
-  if (!root || !name || !thread || !activity || !reply || !details || !live || Object.values(buttons).some(button => !(button instanceof HTMLButtonElement))) return;
+  const allButtons = Object.values(buttons).every(button => button instanceof HTMLButtonElement);
+  if (!root || !name || !thread || !activity || !reply || !details || !live || !allButtons) return;
   const button = (id: string) => buttons[id] as HTMLButtonElement;
 
   let drawn: WidgetDrawing | null = null;
