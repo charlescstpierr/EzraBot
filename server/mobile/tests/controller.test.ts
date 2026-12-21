@@ -1690,3 +1690,56 @@ test("a revocation whose local erase fails ends the refresh without an error, sa
     assert.equal(p.f.getSecret(), null, step);
   }
 });
+
+for (const ok of [false, true]) {
+  test(`a draft cleanup error cannot rearm a command the PC ${ok ? "accepted" : "refused"}`, async () => {
+    const f = fixture();
+    const next = { ...f.snapshot, rev: 2, purged: { botIds: ["nova"], workIds: [] } };
+    const read = f.storage.read;
+    let fail = false;
+    let posts = 0;
+    f.storage.read = async (key) => {
+      if (fail && key.endsWith(":drafts")) {
+        fail = false;
+        throw Error("EIO");
+      }
+      return read(key);
+    };
+    const transport: Transport = async (_session, _path, body) => {
+      if (!body) return posts ? next : f.snapshot;
+      posts++;
+      fail = true;
+      return ok
+        ? { ok, replayed: false, result: { kind: "message", messageId: "m", workId: "w" }, view: next }
+        : { ok, message: "Refus du PC", view: next };
+    };
+    const phone = new Controller(f.storage, transport);
+    await phone.boot();
+    await phone.enqueue({ ...command, attachments: [] });
+    await phone.refresh();
+    assert.equal(phone.connection.kind, "offline");
+    const restored = new Controller(f.storage, transport);
+    await restored.boot();
+    await restored.refresh();
+    assert.equal(posts, 1);
+    assert.deepEqual(restored.local.queue.map((p) => p.state), ok ? [] : ["refused"]);
+  });
+}
+
+test("an interrupted credential erase finishes without having to read a draft", async () => {
+  const p = await cachedPhone();
+  const phone = p.phone();
+  await phone.boot();
+  failSecretWipeOnce(p.f.storage);
+  await assert.rejects(phone.forget(), /EIO/);
+  const read = p.f.storage.read;
+  p.f.storage.read = async (key) => {
+    if (key.endsWith(":drafts")) throw Error("EIO");
+    return read(key);
+  };
+  const after = p.phone();
+  await after.boot();
+  assert.equal(after.connection.kind, "revoked");
+  assert.equal(p.f.getSecret(), null);
+  assert.equal(p.f.data.size, 0);
+});

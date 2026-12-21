@@ -191,3 +191,33 @@ test('a refused cache whose drafts removal was interrupted is refused again afte
     assert.equal(c.values.size, 0, refusal);
   }
 });
+
+test('a browser sign-out cannot restart a send while it recovers the session', async () => {
+  const c = cache();
+  let reads = 0;
+  let started!: () => void;
+  let release!: () => void;
+  const signingOut = new Promise<void>(resolve => { started = resolve; });
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  const access = createBrowserAccess(c, session.url, async path => {
+    if (path === '/m/browser/session') return ++reads === 1 ? unavailable() : response();
+    assert.equal(path, '/m/browser/logout');
+    started();
+    await pending;
+    return new Response('{}');
+  });
+  const calls: string[] = [];
+  const phone = new Controller({ ...c, readSecret: access.readSecret, writeSecret: access.writeSecret }, async (_session, path) => {
+    calls.push(path);
+    throw Error('Unexpected request during browser sign-out');
+  });
+  await assert.rejects(phone.boot(), /Panne transitoire/);
+  const done = disconnect(phone, access);
+  await signingOut;
+  const refresh = phone.refresh();
+  await new Promise<void>(resolve => setImmediate(resolve));
+  release();
+  await Promise.all([done, refresh]);
+  assert.deepEqual(calls, []);
+  assert.equal(phone.connection.kind, 'revoked');
+});
