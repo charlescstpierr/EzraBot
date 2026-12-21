@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { DEFAULT_POLICY, policyFromEnv, BudgetConfigError, type ReservationRequest } from '../src/admission.js';
+import { DEFAULT_POLICY, policyFromEnv, BudgetConfigError, withReadCapabilities, type ReservationRequest } from '../src/admission.js';
 import type { AdmissionPolicy } from '../src/admission-protocol.js';
 import { loadMascots, type EngineOutcome } from '../src/domain.js';
 import { createCodexEngine, type Engine, type RunInput } from '../src/engine.js';
@@ -214,6 +214,24 @@ test('a capability the server never declared, or without a budget, admits no cal
       assert.deepEqual([result.ok, result.ok ? '' : result.code], [false, 'not_configured'], capability);
       assert.match(result.ok ? '' : result.message, /aucun plafond configuré.*Aucun appel n’est parti/);
     }
+  } finally {
+    store.close();
+  }
+});
+
+test('the right to act in the browser is its own capability on the browser budget: declared with the reads, and spent by both', () => {
+  const declared = withReadCapabilities(DEFAULT_POLICY, { webSearch: false, browser: true });
+  assert.equal(declared.capabilities['browser.read']?.budget, 'browser');
+  assert.equal(declared.capabilities['browser.act']?.budget, 'browser', 'a gesture is declared with the browser, on the same budget');
+  assert.equal(withReadCapabilities(DEFAULT_POLICY, { webSearch: true, browser: false }).capabilities['browser.act'], undefined, 'no browser, no gesture');
+  const policy: AdmissionPolicy = { ...declared, budgets: { ...declared.budgets, browser: { callsPerDay: 2 } } };
+  const store = openStore({ path: join(tempDir(), 'mino.sqlite'), mascots, policy });
+  try {
+    const page = (id: string, capability: string) => request(id, { capability, target: { kind: 'service', id, revision: 'v1' } });
+    assert.equal(store.admission.reserve(page('lecture', 'browser.read')).ok, true);
+    assert.equal(store.admission.reserve(page('geste', 'browser.act')).ok, true, 'a gesture takes a slot of its own');
+    const third = store.admission.reserve(page('geste-2', 'browser.act'));
+    assert.deepEqual([third.ok, third.ok ? '' : third.code], [false, 'calls_exhausted'], 'a read and a gesture share one daily ceiling');
   } finally {
     store.close();
   }

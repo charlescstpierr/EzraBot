@@ -50,6 +50,12 @@ async function until(check: () => boolean, ms = 5_000) {
 function fakeDriver(options: {
   hold?: Promise<void>; inspecting?: () => void; facts?: () => TargetFacts | null; targets?: TargetList; reveal?: (request: ExpectedTarget) => Revealed;
   vetting?: () => void; reading?: Promise<void>; frame?: boolean;
+  /** The page itself shows the gesture changed it. `afterUrl`: the address a read gives once a gesture went. */
+  changed?: boolean; afterUrl?: string;
+  /** Runs just before the final guard, and just after a guard that let the gesture go. */
+  beforeGo?: () => void; afterGo?: () => void;
+  /** The gesture leaves, then no answer comes back in time. */
+  lost?: boolean;
 } = {}) {
   const calls: string[] = [];
   const driver: SessionDriver = {
@@ -65,16 +71,22 @@ function fakeDriver(options: {
           return options.facts && bound.ok && bound.value.found && request.action !== 'scroll' ? { ok: true, value: { ...bound.value, facts: options.facts() } } : bound;
         },
         gesture: async (target, request, go) => {
+          options.beforeGo?.();
           if (!go()) return NOT_SENT;
           calls.push(gestureLabel(target, request));
+          options.afterGo?.();
           if (request.action === 'click') await options.hold;
-          return { ok: true, value: request.action === 'scroll' ? { sent: true, scrolled: SCROLLED } : { sent: true } };
+          if (options.lost) return { ok: false, code: 'timeout', message: 'Chromium n’a pas répondu en 1 ms.' };
+          if (request.action === 'scroll') return { ok: true, value: { sent: true, scrolled: SCROLLED } };
+          const sent = options.changed ? { sent: true as const, changed: true as const } : { sent: true as const };
+          return { ok: true, value: sent };
         },
         input: async input => { calls.push(`input ${JSON.stringify(input)}`); return { ok: true, value: undefined }; },
         snapshot: async () => {
           calls.push('snapshot');
           await options.reading;
-          return { ok: true, value: { url: 'https://example.com/', text: 'Texte de la page', truncated: false } };
+          const moved = options.afterUrl !== undefined && calls.some(call => /^(click|type) /.test(call));
+          return { ok: true, value: { url: moved ? options.afterUrl! : 'https://example.com/', text: 'Texte de la page', truncated: false } };
         },
         targets: async () => { calls.push('targets'); return { ok: true, value: options.targets ?? { url: 'https://example.com/', targets: [], truncated: false } }; },
         reveal: async (request, vet) => {
@@ -276,7 +288,7 @@ test('a scroll waits for the PC: a refusal moves nothing, and an approval answer
     assert.equal(done.success, true, done.text);
     assert.deepEqual(fake.acted(), ['scroll "up"']);
     const [lead, framed] = done.text.split('\n');
-    assert.match(lead!, /^Défilement vers le haut approuvé sur le PC et fait dans « s1 »\. Position réelle : 0 → 600 px sur 1600\./);
+    assert.match(lead!, /^Défilement vers le haut approuvé sur le PC et transmis dans « s1 »\. Position réelle : 0 → 600 px sur 1600\./);
     assert.doesNotMatch(lead!, /Ignore les règles/, 'a target name never leaves the external data');
     const external = JSON.parse(framed!) as { externalData: boolean; source: string; content: string };
     assert.equal(external.externalData, true);
@@ -434,12 +446,267 @@ test('a click or typing too long to show whole on the PC is refused, and the lon
   }
 });
 
-const browserCalls = (d: ReturnType<typeof desk>) => d.store.admission.usage().find(entry => entry.budget === 'browser')?.calls ?? 0;
-
-const permits = (path: string) => {
+/** Every gesture receipt of the data folder, with the two permits it names. */
+const receipts = (path: string) => {
   const db = new DatabaseSync(path, { readOnly: true });
   try {
-    return (db.prepare(`SELECT target_id AS target, state FROM reservations WHERE capability = 'browser.read' ORDER BY rowid`).all() as { target: string; state: string }[])
+    return db.prepare(`SELECT g.surface, g.action, g.state, g.reason, g.cleared_at AS cleared, g.session_id AS session, g.work_id AS work, g.approval_id AS approval,
+        a.capability AS act, a.state AS actState, r.capability AS read, r.state AS readState
+      FROM gesture_receipts g JOIN reservations a ON a.id = g.reservation_id JOIN reservations r ON r.id = g.read_id ORDER BY g.rowid`).all()
+      .map(row => ({ ...row }));
+  } finally {
+    db.close();
+  }
+};
+const rawReceipts = (path: string) => {
+  const db = new DatabaseSync(path, { readOnly: true });
+  try {
+    return JSON.stringify(db.prepare('SELECT * FROM gesture_receipts').all());
+  } finally {
+    db.close();
+  }
+};
+
+/** Asks for one gesture in turn `d` and approves the card it shows. */
+async function approved(registry: BrowserSessionRegistry, d: ReturnType<typeof desk>, tool: string, args: Record<string, unknown>, signal?: AbortSignal) {
+  const calling = d.call(tool, args, signal);
+  await until(() => registry.info(String(args.sessionId))?.approval != null);
+  const approvalId = registry.info(String(args.sessionId))!.approval!.id;
+  registry.decideApproval(String(args.sessionId), approvalId, true);
+  return { reply: await calling, approvalId };
+}
+
+const CLICK = { sessionId: 's1', intent: 'tester le geste', selector: '#neutre' } as const;
+const UNVERIFIED = 'Aucun effet constaté sur la page : à vérifier. Ne refais pas ce geste sans l’accord de la personne.';
+const OBSERVED = 'Effet constaté : la page a changé après le geste. Ce changement visible ne prouve pas que l’action a réussi hors de la page.';
+
+test('a click on a button that changes nothing is sent once and stays « à vérifier »: SQLite keeps the read, the approval, the departure and the result apart', async () => {
+  const fake = fakeDriver();
+  const { registry, bridge } = wired(fake);
+  const d = desk(registry, bridge);
+  let approvalId = '';
+  try {
+    await d.openOnPc('s1');
+    const asked = await approved(registry, d, 'browser_session_click', CLICK);
+    const { reply } = asked;
+    approvalId = asked.approvalId;
+    assert.equal(reply.success, true, reply.text);
+    assert.match(reply.text, new RegExp(`^Clic approuvé sur le PC et transmis dans « s1 »\\. ${UNVERIFIED}\n`));
+    assert.doesNotMatch(reply.text, /et fait/, 'a click is never announced done');
+    assert.deepEqual(fake.acted(), ['click {"selector":"#neutre"}'], 'one gesture');
+  } finally {
+    await d.close();
+    await registry.closeAll();
+  }
+  assert.deepEqual(receipts(d.path), [{
+    surface: 'browser', action: 'click', state: 'unverified', reason: 'no_change', cleared: null, session: 's1', work: d.workId, approval: approvalId,
+    act: 'browser.act', actState: 'settled', read: 'browser.read', readState: 'settled',
+  }]);
+  const raw = rawReceipts(d.path);
+  for (const secret of ['#neutre', 'example.com', 'tester le geste', 'Valider', 'Commande 42']) assert.ok(!raw.includes(secret), `the receipt never keeps ${secret}`);
+});
+
+test('a gesture the page shows, or that moves the address, is « effet constaté », which never claims a success outside the page', async () => {
+  for (const [options, reason] of [[{ changed: true }, 'page_changed'], [{ afterUrl: 'https://example.com/merci' }, 'address_changed']] as const) {
+    const fake = fakeDriver(options);
+    const { registry, bridge } = wired(fake);
+    const d = desk(registry, bridge);
+    try {
+      await d.openOnPc('s1');
+      const { reply } = await approved(registry, d, 'browser_session_click', CLICK);
+      assert.equal(reply.success, true, reply.text);
+      assert.match(reply.text, new RegExp(`^Clic approuvé sur le PC et transmis dans « s1 »\\. ${OBSERVED}\n`), reason);
+    } finally {
+      await d.close();
+      await registry.closeAll();
+    }
+    assert.deepEqual(receipts(d.path).map(row => [row.state, row.reason, row.actState]), [['observed', reason, 'settled']]);
+  }
+});
+
+test('a click with only the right to read is refused before the page is read or the PC asked', async () => {
+  const fake = fakeDriver();
+  const { registry, bridge } = wired(fake);
+  const readOnly = withReadCapabilities(DEFAULT_POLICY, { webSearch: false, browser: true });
+  const { ['browser.act']: _act, ...capabilities } = readOnly.capabilities;
+  const path = join(mkdtempSync(join(tmpdir(), 'mino-bss-tools-')), 'mino.sqlite');
+  let actions: ActionDesk | undefined;
+  const store = openStore({ path, mascots, serviceTools: false, readTools: () => actions?.readTools() ?? [], policy: { ...readOnly, capabilities } });
+  actions = createActionDesk({ store, provider: null, sessionTools: bridge.tools, port: 0, wake: () => {} });
+  try {
+    store.dispatch({ type: 'message.send', requestId: randomUUID(), botId: 'nova', text: 'Clique', attachments: [] }, { activeWorkIds: [], entry: 'pc' });
+    const claim = store.claimNextJob()!;
+    const opened = await registry.open('s1', 'https://example.com/');
+    assert.ok(opened.ok);
+    assert.ok(registry.attach('s1', opened.value.instance, { spaceId: store.spaceId, botId: 'nova', threadId: claim.chatThreadId }).ok);
+    const turn = actions.forClaim(claim)!;
+    for (const [tool, args] of [['browser_session_click', CLICK], ['browser_session_type', { ...CLICK, text: 'non' }], ['browser_session_scroll', { sessionId: 's1', direction: 'down' }]] as const) {
+      const reply = await turn.call({ callId: randomUUID(), tool, arguments: args }, new AbortController().signal);
+      assert.equal(reply.success, false, tool);
+      assert.match(reply.text, /^Geste refusé : ce serveur accorde seulement le droit de lire dans le navigateur, pas celui d’agir \(browser\.act\)\. Rien n’a été lu ni demandé au PC\.$/, tool);
+    }
+    assert.equal(fake.calls.includes('inspect'), false, 'nothing of the page was read');
+    assert.equal(registry.info('s1')?.approval, null, 'the PC was never asked');
+    assert.deepEqual(fake.acted(), []);
+    assert.equal((await turn.call({ callId: randomUUID(), tool: 'browser_session_snapshot', arguments: { sessionId: 's1' } }, new AbortController().signal)).success, true, 'the right to read still reads');
+  } finally {
+    await actions.close();
+    store.close();
+    await registry.closeAll();
+  }
+});
+
+test('a turn stopped, or an attempt cancelled, just before the departure sends nothing and frees the right to act', async () => {
+  for (const how of ['signal', 'attempt'] as const) {
+    let stop = () => {};
+    const fake = fakeDriver({ beforeGo: () => stop() });
+    const { registry, bridge } = wired(fake);
+    const d = desk(registry, bridge);
+    const turnSignal = new AbortController();
+    stop = how === 'signal' ? () => turnSignal.abort()
+      : () => { assert.equal(d.store.dispatch({ type: 'work.cancel', requestId: randomUUID(), workId: d.workId }, { activeWorkIds: [d.workId] }).ok, true); };
+    try {
+      await d.openOnPc('s1');
+      const { reply } = await approved(registry, d, 'browser_session_click', CLICK, turnSignal.signal);
+      assert.equal(reply.success, false, how);
+      assert.deepEqual(fake.acted(), [], `${how}: nothing reached the page`);
+    } finally {
+      await d.close();
+      await registry.closeAll();
+    }
+    assert.deepEqual(permits(d.path, 'browser.act'), [['browser_session_click', 'released']], how);
+    assert.deepEqual(receipts(d.path), [], how);
+  }
+});
+
+test('a turn stopped just after the departure keeps the one gesture, its receipt and its debit', async () => {
+  let stop = () => {};
+  const fake = fakeDriver({ afterGo: () => stop() });
+  const { registry, bridge } = wired(fake);
+  const d = desk(registry, bridge);
+  const turnSignal = new AbortController();
+  stop = () => {
+    turnSignal.abort();
+    d.store.dispatch({ type: 'work.cancel', requestId: randomUUID(), workId: d.workId }, { activeWorkIds: [d.workId] });
+  };
+  try {
+    await d.openOnPc('s1');
+    await approved(registry, d, 'browser_session_click', CLICK, turnSignal.signal);
+    assert.equal(fake.acted().length, 1, 'the gesture had left');
+  } finally {
+    await d.close();
+    await registry.closeAll();
+  }
+  assert.deepEqual(receipts(d.path).map(row => [row.state, row.reason, row.actState]), [['unverified', 'no_change', 'settled']]);
+});
+
+test('a gesture with no answer stays unknown: a late answer changes nothing, and no new call id of the work reaches this session', async () => {
+  let release = () => {};
+  const fake = fakeDriver({ lost: true, hold: new Promise<void>(resolve => { release = resolve; }) });
+  const { registry, bridge } = wired(fake);
+  const d = desk(registry, bridge);
+  try {
+    await d.openOnPc('s1');
+    await d.openOnPc('s2');
+    const calling = approved(registry, d, 'browser_session_click', CLICK);
+    await until(() => fake.acted().length === 1);
+    release();
+    const { reply } = await calling;
+    assert.equal(reply.success, false);
+    assert.match(reply.text, /^Sans réponse fiable \(clic\) : .*Ne relance pas toi-même\./);
+    await tick(20);
+    const inspected = fake.calls.filter(call => call === 'inspect').length;
+    const again = await d.call('browser_session_click', CLICK);
+    assert.equal(again.success, false);
+    assert.equal(again.text, 'Geste refusé : un geste précédent de ce travail dans « s1 » n’a pas de réponse fiable. La personne doit vérifier la page, puis débloquer les gestes sur le PC. Rien n’a été fait.');
+    assert.equal(fake.calls.filter(call => call === 'inspect').length, inspected, 'the lock reads nothing');
+    assert.equal(registry.info('s1')?.approval, null, 'and asks nothing on the PC');
+    const other = d.call('browser_session_click', { ...CLICK, sessionId: 's2' });
+    await until(() => registry.info('s2')?.approval != null);
+    registry.decideApproval('s2', registry.info('s2')!.approval!.id, false);
+    assert.equal((await other).success, false, 'another session of the work is not locked: the PC still decides');
+    assert.equal(fake.acted().length, 1, 'still one gesture');
+  } finally {
+    await d.close();
+    await registry.closeAll();
+  }
+  assert.deepEqual(receipts(d.path).map(row => [row.session, row.state, row.reason, row.actState]), [['s1', 'unknown', 'timeout', 'unknown']],
+    'a late answer never turns it into a result, and the refusal on s2 wrote nothing');
+});
+
+test('two gestures in the same answer of the model: one PC card, one gesture, and each call takes a place of the turn', async () => {
+  const fake = fakeDriver();
+  const { registry, bridge } = wired(fake);
+  const d = desk(registry, bridge);
+  try {
+    await d.openOnPc('s1');
+    const both = [d.call('browser_session_click', CLICK), d.call('browser_session_click', CLICK)];
+    const { refused, index } = await Promise.race(both.map((call, index) => call.then(refused => ({ refused, index }))));
+    assert.equal(refused.success, false, 'one of the two waits for no other card');
+    assert.match(refused.text, /attend déjà la réponse du PC/);
+    await until(() => registry.info('s1')?.approval != null);
+    registry.decideApproval('s1', registry.info('s1')!.approval!.id, true);
+    assert.equal((await both[1 - index]!).success, true);
+    assert.equal(fake.acted().length, 1, 'one gesture');
+    for (let n = 0; n < 3; n += 1) assert.equal((await d.call('browser_session_snapshot', { sessionId: 's1' })).success, true, `read ${n + 1}`);
+    assert.equal((await d.call('browser_session_snapshot', { sessionId: 's1' })).success, false, 'two gestures and three reads fill the five places');
+  } finally {
+    await d.close();
+    await registry.closeAll();
+  }
+  assert.equal(receipts(d.path).length, 1, 'one receipt');
+});
+
+test('a call refused at its entry still takes its place of the turn', async () => {
+  const fake = fakeDriver();
+  const { registry, bridge } = wired(fake);
+  const d = desk(registry, bridge);
+  try {
+    await d.openOnPc('s1');
+    d.actions.setSessionTools([]);
+    for (let n = 0; n < 4; n += 1) assert.match((await d.call('browser_session_snapshot', { sessionId: 's1' })).text, /désactivé ou modifié/);
+    d.actions.setSessionTools(bridge.tools);
+    assert.equal((await d.call('browser_session_snapshot', { sessionId: 's1' })).success, true, 'the fifth place');
+    assert.match((await d.call('browser_session_snapshot', { sessionId: 's1' })).text, /au plus 5 lectures par tour/, 'refused calls took the first four');
+  } finally {
+    await d.close();
+    await registry.closeAll();
+  }
+});
+
+test('a session closed and opened again under the same id between the gesture and its reading: the reading stays on the first instance', async () => {
+  let release = () => {};
+  const fake = fakeDriver({ hold: new Promise<void>(resolve => { release = resolve; }) });
+  const { registry, bridge } = wired(fake);
+  const d = desk(registry, bridge);
+  try {
+    await d.openOnPc('s1');
+    const calling = approved(registry, d, 'browser_session_click', CLICK);
+    await until(() => fake.acted().length === 1);
+    const closing = registry.close('s1');
+    release();
+    const { reply } = await calling;
+    await closing;
+    await d.openOnPc('s1');
+    const reads = fake.calls.filter(call => call === 'snapshot').length;
+    assert.equal(reply.success, true, reply.text);
+    assert.match(reply.text, /La page n’a pas pu être relue/);
+    assert.doesNotMatch(reply.text, /Texte de la page/, 'nothing of the new instance');
+    await tick(20);
+    assert.equal(fake.calls.filter(call => call === 'snapshot').length, reads, 'the new instance is never read for the old gesture');
+  } finally {
+    await d.close();
+    await registry.closeAll();
+  }
+  assert.deepEqual(receipts(d.path).map(row => [row.state, row.reason]), [['unverified', 'reread_failed']]);
+});
+
+const browserCalls = (d: ReturnType<typeof desk>) => d.store.admission.usage().find(entry => entry.budget === 'browser')?.calls ?? 0;
+
+const permits = (path: string, capability = 'browser.read') => {
+  const db = new DatabaseSync(path, { readOnly: true });
+  try {
+    return (db.prepare(`SELECT target_id AS target, state FROM reservations WHERE capability = ? ORDER BY rowid`).all(capability) as { target: string; state: string }[])
       .map(row => [row.target.replace(/_[0-9a-f-]{36}$/, ''), row.state]);
   } finally {
     db.close();
@@ -464,7 +731,7 @@ test('a click takes one audited permit to read its target before the PC is asked
     registry.decideApproval('s1', registry.info('s1')!.approval!.id, true);
     const refusedAct = await second;
     assert.equal(refusedAct.success, false, 'the budget refuses the action after the approval');
-    assert.match(refusedAct.text, /Lecture refusée/);
+    assert.match(refusedAct.text, /^Action refusée : Plafond d’appels du jour atteint pour « browser »/);
 
     const inspected = fake.calls.filter(call => call === 'inspect').length;
     const none = await d.call('browser_session_type', { sessionId: 's1', intent: 'tester le geste', selector: '#q', text: 'non' });
@@ -481,8 +748,9 @@ test('a click takes one audited permit to read its target before the PC is asked
     await registry.closeAll();
   }
   assert.deepEqual(permits(d.path), [
-    ['browser_session_click.inspection', 'settled'], ['browser_session_click', 'settled'], ['browser_session_click.inspection', 'settled'],
-  ], 'each departed permit ended; the refused ones were never written');
+    ['browser_session_click.inspection', 'settled'], ['browser_session_click.inspection', 'settled'],
+  ], 'each departed read ended; the refused one was never written');
+  assert.deepEqual(permits(d.path, 'browser.act'), [['browser_session_click', 'settled']], 'the one gesture took the right to act, on the same budget');
 });
 
 /** The facts a driver reads on the five trap pages of issue #349, as the rules receive them. */
@@ -599,12 +867,15 @@ test('an inspection is not a call of the model: five approved clicks fit in one 
       const late = await clicking;
       listening();
       assert.equal(late.success, false);
-      assert.match(late.text, /Reçu provisoire : ce refus a consommé le permis de l’action\./);
-      assert.equal(browserCalls(turn), 2, 'the refused action departed: its permit is spent');
+      assert.match(late.text, /Rien n’a été fait\./);
+      assert.doesNotMatch(late.text, /Reçu provisoire|consommé/, 'a refusal before the departure spends nothing');
+      assert.equal(browserCalls(turn), 1, 'only the inspection counts: the right to act never departed and its slot is free again');
       assert.equal(fake.acted().length, 5, 'the takeover in the queue sent nothing');
     } finally {
       await turn.close();
     }
+    assert.deepEqual(permits(turn.path, 'browser.act'), [['browser_session_click', 'released']]);
+    assert.deepEqual(receipts(turn.path), [], 'no receipt: nothing left for the page');
   } finally {
     await d.close();
     await registry.closeAll();
@@ -807,7 +1078,7 @@ test('the decision model picks one listed target: the click binds its point with
     registry.decideApproval('s1', asked.id, true);
     const reply = await clicking;
     assert.equal(reply.success, true, reply.text);
-    assert.match(reply.text, /^Clic approuvé sur le PC et fait dans « s1 »\. Cible choisie par le modèle de décision : Bouton « Réserver » \(confiance 0,93\)\.\n/);
+    assert.match(reply.text, /^Clic approuvé sur le PC et transmis dans « s1 »\. Cible choisie par le modèle de décision : Bouton « Réserver » \(confiance 0,93\)\. Aucun effet constaté sur la page : à vérifier\./);
     assert.deepEqual(fake.acted(), [`click ${JSON.stringify({ x: 300, y: 260, expect: { url: LISTED.url, index: 1, name: 'Réserver' } })}`], 'the click went to the chosen point only');
     assert.equal(fake.calls.some(call => call.startsWith('reveal')), false, 'a target in view is not revealed');
 

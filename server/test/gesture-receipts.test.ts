@@ -1,0 +1,72 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { countingDriver, crashServer } from './fixtures/gesture-crash.js';
+import { mkdtempSync } from './fixtures/temp.js';
+
+const child = fileURLToPath(new URL('./fixtures/gesture-crash.js', import.meta.url));
+const lines = (file: string) => readFileSync(file, 'utf8').split('\n').filter(Boolean).length;
+
+/** Read and write, so a database a killed process left recovers its log first. Only while no store holds it. */
+function rows(path: string, sql: string) {
+  const db = new DatabaseSync(path);
+  try {
+    return db.prepare(sql).all().map(row => ({ ...row }));
+  } finally {
+    db.close();
+  }
+}
+
+/** Starts the child, waits until its gesture left the page, then kills it with no chance to write anything else. */
+async function killAfterGesture(path: string, effects: string): Promise<void> {
+  const run = spawn(process.execPath, [child, path, effects], { stdio: ['ignore', 'pipe', 'inherit'] });
+  const exited = new Promise<void>(resolve => run.once('exit', () => resolve()));
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('the child never sent its gesture')), 20_000);
+    run.stdout.on('data', (chunk: Buffer) => {
+      if (!chunk.toString().includes('sent')) return;
+      clearTimeout(timer);
+      resolve();
+    });
+    run.once('exit', code => reject(new Error(`the child stopped first (${code})`)));
+  });
+  run.kill('SIGKILL');
+  await exited;
+}
+
+test('a server killed after a gesture left: on restart its receipt is unknown, the effect counts once, and nothing is sent again', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mino-gesture-crash-'));
+  const path = join(dir, 'mino.sqlite');
+  const effects = join(dir, 'effects.txt');
+  writeFileSync(effects, '');
+  await killAfterGesture(path, effects);
+  assert.equal(lines(effects), 1, 'the page counted one click');
+  assert.deepEqual(rows(path, `SELECT state FROM gesture_receipts`), [{ state: 'sent' }], 'the receipt was written before the gesture left');
+
+  const [work] = rows(path, `SELECT work_id AS id FROM gesture_receipts`) as { id: string }[];
+  const server = crashServer(path, countingDriver(effects));
+  try {
+    server.store.recoverInterrupted();
+    const retried = server.store.dispatch({ type: 'work.retry', requestId: randomUUID(), workId: work!.id }, { activeWorkIds: [], entry: 'pc' });
+    assert.equal(retried.ok, true, JSON.stringify(retried));
+    const { call } = await server.turn('s1');
+    const again = await call('browser_session_click', { sessionId: 's1', intent: 'envoyer le formulaire de test', selector: '#envoyer' });
+    assert.equal(again.success, false, 'the retried work cannot click again in that session');
+    assert.match(again.text, /^Geste refusé : un geste précédent de ce travail dans « s1 » n’a pas de réponse fiable\./);
+    assert.equal(lines(effects), 1, 'no new gesture after the restart');
+  } finally {
+    await server.actions.close();
+    server.store.close();
+    await server.registry.closeAll();
+  }
+  assert.deepEqual(rows(path, `SELECT g.surface, g.action, g.state, g.reason, a.capability AS act, a.state AS actState
+    FROM gesture_receipts g JOIN reservations a ON a.id = g.reservation_id`), [
+    { surface: 'browser', action: 'click', state: 'unknown', reason: 'restart', act: 'browser.act', actState: 'unknown' },
+  ], 'a departure without an end became unknown at restart, and keeps its debit');
+});
