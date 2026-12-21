@@ -260,7 +260,20 @@ test("la carte oublie la panne de lecture quand le canal redémarre", async ({ p
   const telegram = page.getByRole("article", { name: "Canal Telegram" });
   const retry = page.getByText(/Nouvelle tentative en cours/);
   await (await interruption).finished();
-  await telegram.getByRole("button", { name: "Arrêter" }).click();
+  let finishStop!: () => void;
+  const stopped = new Promise<void>((resolve) => {
+    finishStop = resolve;
+  });
+  await page.route("**/api/channels/telegram/stop", async (route) => {
+    await stopped;
+    await route.continue();
+  });
+  const stop = telegram.getByRole("button", { name: "Arrêter" });
+  await stop.click();
+  await expect(stop).toBeDisabled();
+  const whileStopping = await retry.count();
+  finishStop();
+  expect(whileStopping).toBe(0);
   await expect(telegram.getByText("Arrêté")).toBeVisible();
   await expect(retry).toHaveCount(0);
   await page.unroute("**/api/channels");
