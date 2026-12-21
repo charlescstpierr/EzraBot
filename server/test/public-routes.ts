@@ -74,6 +74,8 @@ export const PC_ROUTES = [
   '/api/channels/telegram/start',
   '/api/channels/telegram/stop',
   '/api/commands',
+  '/api/desktop/gestures',
+  '/api/desktop/gestures/unlock',
   '/api/desktop/logs/open',
   '/api/desktop/settings',
   '/api/devices',
@@ -274,7 +276,7 @@ const PC_VIEWS: Record<string, View> = {
   '/api/skills': {}, '/api/skills/:skill': {},
   '/api/browser-sessions': {},
   '/api/tools/rules': {}, '/api/tools/audit': {},
-  '/api/desktop/settings': {},
+  '/api/desktop/settings': {}, '/api/desktop/gestures': {},
   '/api/providers/config': { standIn: true }, '/api/integrations/config': { standIn: true },
 };
 const PHONE_VIEWS: Record<string, View> = {
