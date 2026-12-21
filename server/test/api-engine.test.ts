@@ -264,6 +264,76 @@ test('a refused key, an unknown model, a refused departure and a timeout each fa
   }, { turnTimeoutMs: 200 });
 });
 
+test('each request takes its permit once its key is ready, in the tick it leaves: a refused key, a cancel or a lost admission during the wait spends none', async () => {
+  const answer: Scripted = { events: [openaiText(REPLY), openaiStop(), sse('[DONE]')] };
+  const toolTurn: Scripted = { events: [openaiCall('call_1', '{"query":"q"}'), openaiStop('tool_calls'), sse('[DONE]')] };
+  const sent = ['key1', 'depart', 'turn', 'fetch'];
+  const cases = [
+    { name: 'refused key', afterRead: false, fault: 'refused', code: 'unauthorized', log: ['key1'] },
+    { name: 'cancel during the key wait', afterRead: false, fault: 'cancelled', code: 'cancelled', log: ['key1'] },
+    { name: 'admission lost during the key wait', afterRead: false, fault: 'revoked', code: 'admission_refused', log: ['key1', 'depart refused'] },
+    { name: 'ready key', afterRead: false, fault: null, code: 'succeeded', log: sent },
+    { name: 'no continuation permit source', afterRead: true, fault: 'missing', code: 'admission_refused', log: sent },
+    { name: 'refused key after a read', afterRead: true, fault: 'refused', code: 'unauthorized', log: [...sent, 'key2'] },
+    { name: 'cancel during the key wait after a read', afterRead: true, fault: 'cancelled', code: 'cancelled', log: [...sent, 'key2'] },
+    { name: 'admission lost during the key wait after a read', afterRead: true, fault: 'revoked', code: 'admission_refused', log: [...sent, 'key2', 'continue1 refused'] },
+    { name: 'ready key after a read', afterRead: true, fault: null, code: 'succeeded', log: [...sent, 'key2', 'continue1', 'fetch'] },
+  ] as const;
+  const realFetch = globalThis.fetch;
+  for (const { name, afterRead, fault, code, log: expected } of cases) {
+    const fake = await startFakeProvider(afterRead ? [toolTurn, answer] : [answer]);
+    const controller = new AbortController();
+    const log: string[] = [];
+    let keys = 0;
+    let admitted = true;
+    let permitTick = false;
+    const engine = createApiEngine({
+      provider: 'xai', apiKey: '', baseUrl: fake.baseUrl,
+      getApiKey: async () => {
+        keys += 1;
+        log.push(`key${keys}`);
+        await new Promise(setImmediate);
+        if (keys === (afterRead ? 2 : 1)) {
+          if (fault === 'refused') throw new Error('renouvellement refusé');
+          if (fault === 'cancelled') controller.abort();
+          if (fault === 'revoked') admitted = false;
+        }
+        return KEY;
+      },
+    });
+    const permit = (what: string) => {
+      if (!admitted) {
+        log.push(`${what} refused`);
+        return { ok: false as const, reason: 'Ce travail a changé pendant l’attente.' };
+      }
+      log.push(what);
+      permitTick = true;
+      queueMicrotask(() => { permitTick = false; });
+      return { ok: true as const };
+    };
+    globalThis.fetch = (...args) => {
+      log.push(permitTick ? 'fetch' : 'fetch after the permit tick');
+      return realFetch(...args);
+    };
+    const { seen, input } = harness({ depart: () => permit('depart'), continueTurn: round => permit(`continue${round}`), onTurn: () => log.push('turn') });
+    try {
+      const request = input(controller.signal);
+      if (fault === 'missing') delete request.continueTurn;
+      const outcome = await engine.run({ ...request, ...(afterRead ? { tools: searchTool(seen) } : {}) });
+      assert.equal(outcome.kind === 'failed' ? outcome.code : outcome.kind, code, name);
+      assert.deepEqual(log, expected, name);
+      assert.equal(fake.requests.length, log.filter(step => step === 'fetch').length, `${name}: one request per permit taken`);
+      if (fault === 'refused') {
+        assert.equal(outcome.kind === 'failed' && /rien envoyé/.test(outcome.message), !afterRead, `${name}: says nothing left only when nothing did`);
+      }
+    } finally {
+      globalThis.fetch = realFetch;
+      await engine.close();
+      await fake.close();
+    }
+  }
+});
+
 test('a further request of the turn waits for its own permit: refused, it never leaves and no answer is kept', async () => {
   const toolTurn = { events: [openaiCall('call_1', '{"query":"q"}'), openaiStop('tool_calls'), openaiUsage(10, 2), sse('[DONE]')] };
   await withProvider('openai', [toolTurn, { events: [openaiText(REPLY), openaiStop(), sse('[DONE]')] }], async (engine, fake) => {

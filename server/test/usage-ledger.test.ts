@@ -326,6 +326,48 @@ test('each request of a tool loop reserves its own slot: a spent budget stops th
   }
 });
 
+test('a request takes its slot once its key is ready: a refused key keeps no slot, and a key wait past UTC midnight leaves on no stale one', async () => {
+  const cases = [
+    { name: 'refused key', scripts: [openaiReply(20, 5)], at: 1, fault: 'refused', requests: 0, rows: ['released 2026-12-10'] },
+    { name: 'refused key after a read', scripts: [openaiToolCall, openaiReply(20, 5)], at: 2, fault: 'refused', requests: 1, rows: ['settled 2026-12-10'] },
+    { name: 'key wait past midnight', scripts: [openaiReply(20, 5)], at: 1, fault: 'midnight', requests: 0, rows: ['released 2026-12-10'] },
+    { name: 'renewal after a read crosses midnight', scripts: [openaiToolCall, openaiReply(20, 5)], at: 2, fault: 'midnight', requests: 2, rows: ['settled 2026-12-10', 'settled 2026-12-11'] },
+  ] as const;
+  for (const { name, scripts, at, fault, requests, rows } of cases) {
+    const time = steppingClock('2026-12-10T23:59:59.000Z');
+    const fake = await startFakeProvider([...scripts]);
+    const path = tempPath();
+    const store = open(path, { ...WITH_OPENAI, now: time.now });
+    let keys = 0;
+    const getApiKey = async () => {
+      keys += 1;
+      if (keys === at) {
+        if (fault === 'refused') throw new Error('renouvellement refusé');
+        time.set('2026-12-11T00:00:01.000Z');
+      }
+      return KEY;
+    };
+    const codex = fakeCodex();
+    const router = createEngineRouter({ defaultKind: 'codex', capacity: 2, engines: { codex, openai: createApiEngine({ provider: 'openai', apiKey: '', getApiKey, baseUrl: fake.baseUrl }) } });
+    const worker = createWorker({ store, engines: { chat: router, doc: codex }, tools: searchTools });
+    try {
+      ok(pin(store, 'nova', 'openai'));
+      say(store, 'nova');
+      worker.kick();
+      await worker.idle();
+      assert.equal(lastAttempt(store, 'nova')?.state, requests === 2 ? 'succeeded' : 'failed', name);
+      assert.equal(fake.requests.length, requests, `${name}: requests that left`);
+    } finally {
+      await worker.close();
+      await router.close();
+      store.close();
+      await fake.close();
+    }
+    const kept = raw(path, db => db.prepare(`SELECT state, day FROM reservations WHERE capability = 'openai.chat' ORDER BY rowid`).all().map(row => `${String(row.state)} ${String(row.day)}`));
+    assert.deepEqual(kept, rows, `${name}: one slot per request that left, none for the rest`);
+  }
+});
+
 test('stopping the worker while a provider streams still keeps the usage row of the accepted request', async () => {
   const fake = await startFakeProvider([{ events: [sse({ choices: [{ index: 0, delta: { content: '{"re' } }] })], hang: true }]);
   const path = tempPath();

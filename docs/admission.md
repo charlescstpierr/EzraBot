@@ -120,13 +120,17 @@ Si la valeur est invalide, le serveur refuse de démarrer et dit pourquoi. Au d�
 ## Vie d'une réservation
 
 1. `reserved` : la place est prise. Une transaction a vérifié le plafond.
-2. `started` : le permis est utilisé. Le moteur le prend dans le même instant que la requête `turn/start`. Pour Composio, il est pris dans la transaction qui écrit `dispatching`, avant l'envoi. Pour une lecture web ou de page, il est pris avec la ligne d'audit, avant l'appel. Pour une lecture MCP, il est pris avec la ligne d'audit, après la relecture `tools/list` et avant `tools/call`.
+2. `started` : le permis est utilisé. Codex le prend au moment de la requête `turn/start`. Claude Code le prend avant le lancement de sa commande. Pour Composio, il est pris dans la transaction qui écrit `dispatching`, avant l'envoi. Pour une lecture web ou de page, il est pris avec la ligne d'audit, avant l'appel. Pour une lecture MCP, il est pris avec la ligne d'audit, après la relecture `tools/list` et avant `tools/call`.
 3. `settled` : l'appel a une fin enregistrée.
 
 Deux autres fins existent :
 
 - `released` : le permis n'a jamais servi. La place est rendue.
 - `unknown` : le permis a servi et aucune fin n'est enregistrée. La place reste prise.
+
+Pour une requête API, le moteur attend la clé puis prend le permis juste avant l'envoi au modèle. Si la clé est refusée ou si la demande est annulée pendant cette attente, la place est rendue. Le renouvellement de la connexion peut avoir lieu avant un refus du permis. Il ne transmet pas le contenu du tour.
+
+Après une lecture, chaque nouvelle requête API réserve sa place au moment du départ, sur le budget du jour UTC en cours. Si elle échoue avant de partir, les requêtes précédentes restent comptées.
 
 Le permis est refusé si le travail est annulé, si un arrêt est demandé, ou si l'objectif a changé depuis la réservation. Un permis utilisé ne se redonne pas. La base refuse tout retour en arrière.
 
