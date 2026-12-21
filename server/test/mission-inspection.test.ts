@@ -1364,3 +1364,39 @@ test('a delayed wake cannot cover a later attempt of a step that the root has no
     ok(open.missions.dispatch({ ...protocol.resumeCommand(detail(open.missions, rootId)), requestId: rid() }, nova));
   } finally { open.close(); rmSync(box.base, { recursive: true, force: true }); }
 });
+
+for (const action of ['mission.resume', 'mission.continue'] as const) {
+  test(`an older ${action} naming only the lead cannot cover a step retried after an accord`, () => {
+    const box = sandbox();
+    const open = registries(box);
+    try {
+      const m = open.missions;
+      const { rootId, unknownId } = unknownLead(m, box);
+      grant(m, rootId);
+      const inspection = leadInspection(m, rootId, unknownId, STEP);
+      ok(authorize(m, rootId, inspection));
+      completed(m, claimed(m), decision({ title: 'Étape après accord', goal: 'Faire le bilan.' }));
+      const step = claimed(m);
+      const fail = (claim: AttemptClaim) => {
+        departed(m, claim);
+        m.finish(claim, { kind: 'failed', code: 'turn_failed', message: 'Échec.', effects: true });
+      };
+      fail(step);
+      const shown = detail(m, rootId);
+      const stale = {
+        type: action, missionId: rootId, requestId: rid(), attemptId: shown.attempts.at(-1)?.id,
+        ...(action === 'mission.continue' ? { note: 'Oui' } : {})
+      };
+      ok(resume(m, step.missionId));
+      fail(claimed(m));
+      const current = detail(m, rootId);
+      assert.equal(current.attempts.at(-1)?.id, stale.attemptId);
+      assert.notEqual(shown.tree?.used, current.tree?.used);
+      const result = refused(m.dispatch(stale, nova));
+      if (!result.ok) assert.equal(result.code, 'stale');
+      assert.equal(m.claimNext(), null);
+      ok(m.dispatch({ ...stale, requestId: rid(), treeUsed: current.tree?.used }, nova));
+      assert.equal(claimed(m).sandbox, 'read-only');
+    } finally { open.close(); rmSync(box.base, { recursive: true, force: true }); }
+  });
+}

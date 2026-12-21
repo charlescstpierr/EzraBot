@@ -406,7 +406,7 @@ function MissionContent({
   const [error, setError] = useState("");
   const [refresh, setRefresh] = useState(0);
   const [editing, setEditing] = useState<"continue" | "revise" | null>(null);
-  const [note, setNote] = useState("");
+  const [draft, setDraft] = useState<ReturnType<typeof continueCommand> | null>(null);
   const [goal, setGoal] = useState("");
   const [start, setStart] = useState(false);
   const command = useMissionCommand(port);
@@ -445,7 +445,7 @@ function MissionContent({
     const result = await command.send(input);
     if (result?.kind === "accepted") {
       setEditing(null);
-      setNote("");
+      setDraft(null);
     }
     if (result) setRefresh((value) => value + 1);
   }
@@ -505,7 +505,7 @@ function MissionContent({
               afterRetry={(result) => {
                 if (result.kind === "accepted") {
                   setEditing(null);
-                  setNote("");
+                  setDraft(null);
                 }
                 setRefresh((value) => value + 1);
               }}
@@ -517,7 +517,8 @@ function MissionContent({
                   event.preventDefault();
                   if (editing === "continue" && mission.can.continue)
                     void send({
-                      ...continueCommand(mission, note.trim()),
+                      ...(draft ?? continueCommand(mission, "")),
+                      note: draft?.note.trim() ?? "",
                       requestId: uid(),
                     });
                   if (editing === "revise" && mission.can.revise && goal.trim())
@@ -543,8 +544,8 @@ function MissionContent({
                       Précision pour Mino
                       <textarea
                         maxLength={AGENT_LIMITS.noteChars}
-                        value={note}
-                        onChange={(event) => setNote(event.target.value)}
+                        value={draft?.note ?? ""}
+                        onChange={(event) => setDraft(continueCommand(mission, event.target.value))}
                       />
                     </label>
                   ) : (

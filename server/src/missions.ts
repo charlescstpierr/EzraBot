@@ -1021,6 +1021,14 @@ export function openMissions(options: {
     wake(root, `child:${attemptId}`);
   }
 
+  function staleTree(missionId: string, shown: number | undefined): boolean {
+    const mission = requireMission(missionId);
+    if (shown !== undefined) return shown !== treeUsed(rootIdOf(mission));
+    if (!isRoot(mission) || unresolvedTurn(missionId)) return false;
+    const attempts = treeRows(missionId);
+    return attempts.at(-1)?.mission_id !== missionId && attempts.some(row => row.inspects !== null);
+  }
+
   function staleResume(mission: Row, attempts: AttemptView[], shownAttemptId: string | undefined): string | null {
     if (shownAttemptId !== undefined) return shownAttemptId === attempts.at(-1)?.id ? null : RESUME_MOVED_ON;
     const onlyReads = unresolvedTurn(s(mission, 'id')) !== undefined || ofOldGoal(mission);
@@ -1150,7 +1158,7 @@ export function openMissions(options: {
         }
         return resume(command.missionId, command.requestId);
       case 'mission.resume':
-        if (command.treeUsed !== undefined && command.treeUsed !== treeUsed(sn(requireMission(command.missionId), 'parent_id') ?? command.missionId)) {
+        if (staleTree(command.missionId, command.treeUsed)) {
           throw new Refusal('stale', RESUME_MOVED_ON);
         }
         return resume(command.missionId, command.requestId, command.attemptId);
@@ -1162,7 +1170,7 @@ export function openMissions(options: {
         if (command.type === 'mission.continue') {
           const latest = attempts.at(-1)?.id;
           const changed = command.attemptId === undefined ? attempts.some(a => a.inspects) : command.attemptId !== latest;
-          if (changed || (command.treeUsed !== undefined && command.treeUsed !== treeUsed(sn(mission, 'parent_id') ?? command.missionId))) {
+          if (changed || staleTree(command.missionId, command.treeUsed)) {
             throw new Refusal('stale', 'Cette précision ne correspond plus à l’essai affiché. Rouvrez la mission avant de la renvoyer.');
           }
         }
