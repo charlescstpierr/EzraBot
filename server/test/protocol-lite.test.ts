@@ -390,6 +390,7 @@ test('protocol-lite parseAgentCommand matches AgentCommandSchema across all 11 v
     { type: 'mission.review', requestId: req, missionId: 'm1' },
     { type: 'mission.accept', requestId: req, missionId: 'm1', attemptId: 'a1' },
     { type: 'mission.budget', requestId: req, missionId: 'm1' },
+    { type: 'mission.authorize', requestId: req, missionId: 'm1', inspectionId: 'a2' },
     // Invalid cases
     { type: 'project.add', requestId: 'short', path: '/repo' },
     { type: 'project.add', requestId: req, path: '   ' },
@@ -399,6 +400,9 @@ test('protocol-lite parseAgentCommand matches AgentCommandSchema across all 11 v
     { type: 'mission.create', requestId: req, projectId: 'p1', goal: 'Ok', model: null, effort: null, origin: { messageId: 'm1', extra: 1 } },
     { type: 'mission.revise', requestId: req, missionId: 'm1', goal: 'Ok', start: 'yes' },
     { type: 'mission.accept', requestId: req, missionId: 'm1' },
+    { type: 'mission.authorize', requestId: req, missionId: 'm1' },
+    { type: 'mission.authorize', requestId: req, missionId: 'm1', inspectionId: 'a2', attemptId: 'a2' },
+    { type: 'mission.authorize', requestId: req, missionId: 'm1', inspectionId: 'a 2' },
     { type: 'unknown', requestId: req },
     null,
   ];

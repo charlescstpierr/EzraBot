@@ -6,7 +6,7 @@ import type { MissionCommand, MissionDrafts, MissionPage, MissionsClient } from 
 import { Coordination } from './Coordination';
 import { Evidence } from './Evidence';
 import { useMissionFollowup } from './use-followup';
-import { attemptTitle, backTarget, defaultLead, draftKey, group, latestReview, latestWork, lines, minoSays, plain, STATUS, tokens } from './present';
+import { attemptTitle, backTarget, defaultLead, draftKey, group, inspectionReport, latestReview, latestWork, lines, minoSays, plain, STATUS, tokens } from './present';
 import { T } from '../theme';
 
 export type Voice = { name: string; shape: string; color: string };
@@ -333,12 +333,21 @@ function Actions({ m, busy, note, setNote, goalDraft, setGoalDraft, clearSentNot
   const id = m.id;
   const work = latestWork(m);
   const acceptId = m.can.accept;
+  const inspection = m.attempts.find(a => a.id === m.can.authorize);
   const budgetOut = m.attemptsUsed >= m.maxAttempts && !m.can.stop;
   return (
     <View style={{ marginTop: 14, gap: 4 }}>
       {acceptId && <Button title="Valider ce résultat" solid disabled={busy} onPress={() => void act({ type: 'mission.accept', missionId: id, attemptId: acceptId })} />}
       {m.can.stop && <Button title="Arrêter" disabled={busy} onPress={() => void act({ type: 'mission.stop', missionId: id })} />}
-      {m.can.resume && <Button title="Reprendre après vérification" solid={!acceptId} disabled={busy} onPress={() => void act({ type: 'mission.resume', missionId: id })} />}
+      {inspection && (
+        <View style={st.goalBox}>
+          <Text style={s.label}>Constat en lecture seule · essai {inspection.n}</Text>
+          <Text style={s.text} selectable>{inspectionReport(inspection)}</Text>
+          <Text style={s.muted}>Rien n’a été écrit pendant ce constat. Reprendre en écriture peut refaire une action déjà faite.</Text>
+        </View>
+      )}
+      {m.can.resume && <Button title={m.resumeInspects ? `${inspection ? 'Refaire' : 'Faire'} un constat en lecture seule` : 'Reprendre après vérification'} solid={!acceptId && !inspection} disabled={busy} onPress={() => void act({ type: 'mission.resume', missionId: id })} />}
+      {inspection && <Button title="Autoriser la reprise en écriture" solid disabled={busy} onPress={() => void act({ type: 'mission.authorize', missionId: id, inspectionId: inspection.id })} />}
       {m.can.continue && (
         <View style={st.composer}>
           <TextInput accessibilityLabel="Précision pour la suite" value={note} onChangeText={setNote} placeholder={work?.goalRev !== m.goalRev ? 'Suite avec le nouvel objectif…' : 'Une précision pour la suite…'} placeholderTextColor="#00000066" multiline style={st.noteInput} />

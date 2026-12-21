@@ -204,10 +204,15 @@ test('a server stop mid-attempt survives restart as an unknown result, never res
     await second.worker.idle();
     assert.equal(second.missions.detail(created.id)?.attempts.length, 1, 'nothing restarted by itself');
     assert.ok(second.say({ type: 'mission.resume', missionId: created.id }).ok);
+    const inspected = await second.attemptIn(created.id, 'completed');
+    await second.worker.idle();
+    const inspection = inspected?.attempts[1];
+    assert.deepEqual([inspection?.sandbox, inspection?.threadId, inspected?.status], ['read-only', 'thread-1', 'interrupted'], 'the first resume only inspects, in the same session (#426)');
+    assert.ok(second.say({ type: 'mission.authorize', missionId: created.id, inspectionId: inspection?.id ?? '' }).ok);
     const resumed = await second.settle(created.id, s => s === 'review');
-    assert.equal(resumed?.attempts[1]?.kind, 'resume');
-    assert.equal(resumed?.attempts[1]?.threadId, 'thread-1');
-    assert.match(resumed?.attempts[1]?.finalText ?? '', /INSPECTION_DEMANDEE/, 'the resume prompt asks to inspect the folder first');
+    assert.equal(resumed?.attempts[2]?.kind, 'resume');
+    assert.equal(resumed?.attempts[2]?.threadId, 'thread-1');
+    assert.match(resumed?.attempts[2]?.finalText ?? '', /INSPECTION_DEMANDEE/, 'the resume prompt asks to inspect the folder first');
   } finally { await second.close(); box.cleanup(); }
 });
 
@@ -247,13 +252,19 @@ test('a resume that Codex answers on another thread is refused before the turn, 
   try {
     assert.equal(later.missions.detail(missionId)?.threadId, 'thread-1', 'the first thread survives a restart');
     assert.ok(later.say({ type: 'mission.resume', missionId }).ok);
+    const inspected = await later.attemptIn(missionId, 'completed');
+    await later.worker.idle();
+    assert.equal(inspected?.status, 'interrupted', 'the first resume only inspects (#426)');
+    assert.equal(inspected?.attempts[2]?.threadId, 'thread-1');
+    assert.equal(inspected?.attempts.length, inspected?.maxAttempts, 'the inspection uses the last attempt of the budget');
+    assert.ok(later.say({ type: 'mission.budget', missionId }).ok);
+    assert.ok(later.say({ type: 'mission.authorize', missionId, inspectionId: inspected?.attempts[2]?.id ?? '' }).ok);
     const resumed = await later.settle(missionId, ended);
     assert.equal(resumed?.status, 'review');
-    assert.equal(resumed?.attempts.length, resumed?.maxAttempts, 'the existing budget is enough');
-    assert.equal(resumed?.attempts[2]?.threadId, 'thread-1');
+    assert.equal(resumed?.attempts[3]?.threadId, 'thread-1');
     assert.equal(resumed?.threadId, 'thread-1');
     assert.ok(existsSync(join(box.project, 'result.txt')));
-    assert.equal(codexCalls(box.dataDir), calls + 1);
+    assert.equal(codexCalls(box.dataDir), calls + 2, 'one call for the inspection, one for the write');
   } finally { await later.close(); box.cleanup(); }
 });
 

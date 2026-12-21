@@ -210,6 +210,9 @@ test('an accord never covers a second unknown result: the write that ends unknow
     assert.equal(m.can.authorize, null);
     refused(authorize(open.missions, id, inspection.attemptId));
     assert.equal(open.missions.claimNext(), null);
+    const spent = refused(resume(open.missions, id));
+    assert.equal(!spent.ok && spent.code, 'budget', 'the inspection used one of the three attempts');
+    ok(open.missions.dispatch({ type: 'mission.budget', requestId: rid(), missionId: id }));
     ok(resume(open.missions, id));
     const again = claimed(open.missions);
     assert.equal(again.sandbox, 'read-only', 'the next resume inspects again');
@@ -250,7 +253,8 @@ for (const change of AT_THE_COMMAND) {
         target = other;
       }
       const m = detail(open.missions, target);
-      assert.equal(m.can.authorize, null);
+      if (change === 'essai inconnu cité') assert.notEqual(m.can.authorize, cited, 'only the inspection itself can be authorized');
+      else assert.equal(m.can.authorize, null);
       refused(authorize(open.missions, target, cited));
       assert.equal(open.missions.claimNext(), null, 'nothing departs');
       assert.equal(detail(open.missions, id).status, 'interrupted', 'the first unknown result stays');

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { RemoteError, scope, type Transport } from '../src/controller';
 import { createMissionsClient, missionDrafts } from '../src/missions/client';
-import { backTarget, budgetLine, coordinationActions, decisionOutcome, draftKey, group, latestReview, latestWork, leadSays, lines, minoCoordinationSays, minoSays, missingObservation, plain, unknownLeadTurn } from '../src/missions/present';
+import { backTarget, budgetLine, coordinationActions, decisionOutcome, draftKey, group, inspectionReport, latestReview, latestWork, leadSays, lines, minoCoordinationSays, minoSays, missingObservation, plain, unknownLeadTurn } from '../src/missions/present';
 import type { AgentEventView, AttemptView, DecisionView, MissionDetail } from '../src/generated/agent-protocol';
 
 const session = { kind: 'cookie' as const, url: 'https://pc.example:4319', spaceId: 'space', deviceId: '9d6ec9ba-f35f-4b3b-b9f1-a0ae9e517004' };
@@ -54,13 +54,13 @@ test('the executor thread shows commands, results and file changes, and a comman
 
 const attempt = (over: Partial<AttemptView>): AttemptView => ({
   id: 'att_1', n: 1, kind: 'start', goalRev: 1, state: 'completed', sandbox: 'workspace-write', threadId: 't', turnId: 'u', model: 'm', effort: null, note: null,
-  createdAt: '', startedAt: '', endedAt: '', errorCode: null, errorMessage: null, finalText: 'ok', usage: null, checkCommand: null, check: null, observed: null, input: null, trigger: null, ...over,
+  createdAt: '', startedAt: '', endedAt: '', errorCode: null, errorMessage: null, finalText: 'ok', usage: null, checkCommand: null, check: null, observed: null, input: null, trigger: null, inspects: null, ...over,
 });
 const mission = (over: Partial<MissionDetail>): MissionDetail => ({
   id: 'msn_1', projectId: 'prj', title: 'T', status: 'review', goalRev: 1, attemptsUsed: 1, maxAttempts: 3, threadId: 't', acceptedAttemptId: null, originMessageId: null, createdAt: '', updatedAt: '',
   goals: [], attempts: [attempt({})], events: [], eventsOmitted: 0, live: null, acceptBlocked: null,
-  can: { stop: false, resume: false, continue: true, revise: true, review: true, accept: null, budget: true },
-  mode: 'direct', parentId: null, lead: null, waiting: null, tree: null,
+  can: { stop: false, resume: false, continue: true, revise: true, review: true, accept: null, budget: true, authorize: null },
+  mode: 'direct', parentId: null, lead: null, waiting: null, tree: null, resumeInspects: false,
   children: [], decisions: [], origin: null, parent: null, tokens: { total: 0, unknownAttempts: 0 }, synthesis: null, ...over,
 });
 
@@ -81,7 +81,7 @@ test('executor reports read as plain text', () => {
 const nova = { botId: 'nova', name: 'Nova', shape: 'radish', color: '#ff2b76' };
 const coordinated = (over: Partial<MissionDetail>): MissionDetail => mission({
   mode: 'coordinated', lead: nova, status: 'waiting', tree: { used: 5, max: 8 }, tokens: { total: 41200, unknownAttempts: 1 },
-  can: { stop: true, resume: true, continue: true, revise: true, review: false, accept: null, budget: true }, ...over,
+  can: { stop: true, resume: true, continue: true, revise: true, review: false, accept: null, budget: true, authorize: null }, ...over,
 });
 
 test('le refus du fil reste lisible à côté du constat inconnu, jusqu’au prochain essai', () => {
@@ -168,11 +168,23 @@ test('a coordinated mission shows its shared budget, its usage and the attempts 
 
 test('the buttons of a coordinated mission follow exactly what the PC admits', () => {
   assert.deepEqual(coordinationActions(coordinated({})).map(a => a.label), ['Arrêter tout', 'Préciser au responsable', 'Réveiller le responsable', 'Modifier l’objectif']);
-  const spent = coordinated({ tree: { used: 8, max: 8 }, can: { stop: false, resume: false, continue: false, revise: true, review: false, accept: null, budget: true } });
+  const spent = coordinated({ tree: { used: 8, max: 8 }, can: { stop: false, resume: false, continue: false, revise: true, review: false, accept: null, budget: true, authorize: null } });
   assert.deepEqual(coordinationActions(spent).map(a => a.id), ['revise', 'budget']);
-  const ready = coordinated({ status: 'review', can: { stop: true, resume: false, continue: false, revise: true, review: false, accept: 'att_final', budget: false } });
+  const ready = coordinated({ status: 'review', can: { stop: true, resume: false, continue: false, revise: true, review: false, accept: 'att_final', budget: false, authorize: null } });
   assert.equal(coordinationActions(ready)[0]?.label, 'Valider la synthèse');
-  assert.deepEqual(coordinationActions(coordinated({ status: 'accepted', can: { stop: false, resume: false, continue: false, revise: true, review: false, accept: null, budget: true } })), []);
+  assert.deepEqual(coordinationActions(coordinated({ status: 'accepted', can: { stop: false, resume: false, continue: false, revise: true, review: false, accept: null, budget: true, authorize: null } })), []);
+});
+
+test('after an unknown result, the phone offers a read-only inspection first, then a distinct accord on the inspection it shows (#426)', () => {
+  const unknown = attempt({ state: 'interrupted', finalText: null });
+  const inspection = attempt({ id: 'att_2', n: 2, kind: 'resume', sandbox: 'read-only', finalText: 'Le rapport est à moitié écrit.', inspects: 'att_1' });
+  assert.equal(latestWork(mission({ status: 'interrupted', attempts: [unknown, inspection] }))?.id, 'att_1', 'an inspection never stands in for the unknown result');
+  assert.equal(unknownLeadTurn({ attempts: [attempt({ kind: 'lead', state: 'interrupted' }), { ...inspection, kind: 'lead' }] })?.id, 'att_1');
+  assert.equal(inspectionReport(inspection), 'Le rapport est à moitié écrit.');
+  assert.equal(inspectionReport({ ...inspection, finalText: JSON.stringify({ kind: 'delegate', why: 'Une étape reste à faire.' }) }), 'Une étape reste à faire.');
+  const can = { stop: false, resume: true, continue: false, revise: true, review: false, accept: null, budget: false, authorize: null };
+  assert.deepEqual(coordinationActions(coordinated({ can, resumeInspects: true })).map(a => a.label), ['Demander un constat au responsable', 'Modifier l’objectif']);
+  assert.deepEqual(coordinationActions(coordinated({ can: { ...can, authorize: 'att_2' }, resumeInspects: true })).map(a => a.id), ['resume', 'authorize', 'revise']);
 });
 
 test('the lead says why it waits, and a refused decision says what Mino refused', () => {

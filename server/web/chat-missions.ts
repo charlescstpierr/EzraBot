@@ -171,7 +171,10 @@ export function createChatMissions(context: Context) {
     const actions = el('div', 'chat-mission-actions');
     const act = (text: string, command: Command) => actions.append(button(text, () => void post(card, command), card.busy || card.uncertain));
     if (m.can.stop) act('Arrêter', { type: 'mission.stop', missionId: m.id });
-    if (m.can.resume) act('Reprendre avec Mino après vérification', { type: 'mission.resume', missionId: m.id });
+    const inspection = m.attempts.find(a => a.id === m.can.authorize);
+    if (inspection) content.push(el('p', '', `Constat en lecture seule, sans écriture : ${inspection.finalText ?? 'aucun rapport fourni.'}`));
+    if (m.can.resume) act(m.resumeInspects ? `${inspection ? 'Refaire' : 'Faire'} un constat en lecture seule` : 'Reprendre avec Mino après vérification', { type: 'mission.resume', missionId: m.id });
+    if (inspection) act(m.mode === 'coordinated' ? 'Autoriser le responsable à reprendre' : 'Autoriser la reprise en écriture', { type: 'mission.authorize', missionId: m.id, inspectionId: inspection.id });
     if (m.can.continue) actions.append(button('Préciser à Mino', () => { card.editing = 'continue'; renderEditor(card); }, card.busy || card.uncertain));
     if (m.can.revise && m.status !== 'accepted') actions.append(button('Modifier l’objectif', () => {
       card.editing = 'revise'; card.revision ||= m.goals.at(-1)?.text ?? ''; renderEditor(card);

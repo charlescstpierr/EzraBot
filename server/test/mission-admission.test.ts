@@ -1309,7 +1309,8 @@ for (const first of ['stopped by Codex', 'failed after acting', 'interrupted', '
     assert.equal(status, first === 'interrupted' ? 'interrupted' : 'stopped');
     assert.ok(open.missions.dispatch({ type: 'mission.resume', requestId: rid(), missionId }).ok, 'the resume stays allowed');
     const input = claimed(open.missions).input;
-    assert.match(input, /Avant toute action, inspecte l’état réel du dossier/, 'the precautions stay');
+    if (first === 'interrupted') assert.match(input, /constat en lecture seule\. Inspecte l’état réel du dossier .* sans rien modifier ni rien refaire/, 'after an unknown result, the resume only inspects (#426)');
+    else assert.match(input, /Avant toute action, inspecte l’état réel du dossier/, 'the precautions stay');
     assert.doesNotMatch(input, /\(n° 2\)/, 'the resume that never left is not presented as having acted');
     if (first === 'stopped before leaving') {
       assert.match(input, /aucun tour n’a été envoyé/);
@@ -1723,8 +1724,14 @@ test('a resume re-reads only the unknown observation it quotes, never an older o
     const claim = claimed(open.missions);
     departed(open.missions, claim);
     assert.equal(open.missions.finish(claim, { kind: 'interrupted', message }), 'interrupted');
-    if (message.startsWith('Premier')) assert.ok(open.missions.dispatch({ type: 'mission.resume', requestId: rid(), missionId }).ok);
+    if (message.startsWith('Premier')) {
+      assert.ok(open.missions.dispatch({ type: 'mission.resume', requestId: rid(), missionId }).ok);
+      const inspection = claimed(open.missions);
+      completed(open.missions, inspection, 'Constat en lecture seule.');
+      assert.ok(open.missions.dispatch({ type: 'mission.authorize', requestId: rid(), missionId, inspectionId: inspection.attemptId }).ok);
+    }
   }
+  assert.ok(open.missions.dispatch({ type: 'mission.budget', requestId: rid(), missionId }).ok);
   let reads = 0;
   const departures: { reads: number; input: string }[] = [];
   const worker = createAgentWorker({ missions: open.missions, sandbox: null, engine: {
@@ -1747,10 +1754,10 @@ test('a resume re-reads only the unknown observation it quotes, never an older o
     worker.kick();
     await worker.idle();
     assert.equal(departures[0]?.reads, 4, 'the observation of attempt 2, then the read before the turn');
-    assert.match(departures[0]?.input ?? '', /La tentative précédente \(n° 2\)/);
+    assert.match(departures[0]?.input ?? '', /La tentative précédente \(n° 3\)/);
     assert.ok(departures[0]?.input.includes(FOUND));
-    const [one, two] = open.missions.detail(missionId)?.attempts ?? [];
-    assert.deepEqual([one?.observed, two?.observed?.status], [null, [FOUND]], 'attempt 1 is not quoted, so it is not read again');
+    const [one, , three] = open.missions.detail(missionId)?.attempts ?? [];
+    assert.deepEqual([one?.observed, three?.observed?.status], [null, [FOUND]], 'attempt 1 is not quoted, so it is not read again');
   } finally {
     await worker.close();
     open.close();

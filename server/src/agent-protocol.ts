@@ -72,7 +72,10 @@ export const AgentCommandSchema = z.discriminatedUnion('type', [
     origin: z.strictObject({ messageId: id }).optional(),
   }),
   z.strictObject({ type: z.literal('mission.stop'), requestId, missionId: id }),
+  /** After an unknown result, it only inspects the folder in read-only; `mission.authorize` then lets it write again. */
   z.strictObject({ type: z.literal('mission.resume'), requestId, missionId: id }),
+  /** The person's accord to write again after reading this inspection. Checked when given and again when the attempt departs. */
+  z.strictObject({ type: z.literal('mission.authorize'), requestId, missionId: id, inspectionId: id }),
   z.strictObject({ type: z.literal('mission.continue'), requestId, missionId: id, note: z.string().trim().max(AGENT_LIMITS.noteChars) }),
   z.strictObject({ type: z.literal('mission.revise'), requestId, missionId: id, goal: text(AGENT_LIMITS.goalChars), start: z.boolean() }),
   z.strictObject({ type: z.literal('mission.review'), requestId, missionId: id }),
@@ -142,8 +145,10 @@ export type AttemptView = {
   observed: ObservedView | null;
   /** The exact text Mino sent to Codex for this attempt, written when it started; null before, or for Mino's own check. */
   input: string | null;
-  /** The recorded event that woke the lead, for a lead attempt. */
+  /** The recorded event that woke the lead, for a lead attempt. `accord:<id>` for a write the person authorized on that inspection. */
   trigger: string | null;
+  /** For a read-only inspection made after an unknown result: that attempt. The inspection never settles it. */
+  inspects: string | null;
 };
 
 /** `lead`: written by the lead in a decision, whose id is given. */
@@ -211,7 +216,13 @@ export type MissionDetail = MissionSummary & {
   events: AgentEventView[];
   eventsOmitted: number;
   /** Actions the server would admit now, computed by the same rules that check the commands. */
-  can: { stop: boolean; resume: boolean; continue: boolean; revise: boolean; review: boolean; accept: string | null; budget: boolean };
+  can: {
+    stop: boolean; resume: boolean; continue: boolean; revise: boolean; review: boolean; accept: string | null; budget: boolean;
+    /** The completed inspection a write resume can be authorized on now. */
+    authorize: string | null;
+  };
+  /** The latest result that may have changed the folder is unknown: a resume only inspects it in read-only. */
+  resumeInspects: boolean;
   /** Why the latest finished work cannot be accepted although it answers the current goal, or null. */
   acceptBlocked: string | null;
   live: { attemptId: string; activity: string | null; text: string } | null;
@@ -228,7 +239,9 @@ export type MissionDetail = MissionSummary & {
   synthesis: { decisionId: string; summary: string; limits: string; evidence: EvidenceView[]; final: AttemptView | null } | null;
 };
 
-export function mayHaveActed(attempt: Pick<AttemptView, 'state' | 'turnId' | 'startedAt'>): boolean {
+/** An inspection after an unknown result only read the folder: it never stands in for that result. */
+export function mayHaveActed(attempt: Pick<AttemptView, 'state' | 'turnId' | 'startedAt' | 'inspects'>): boolean {
+  if (attempt.inspects) return false;
   return attempt.state === 'completed' || attempt.state === 'interrupted'
     || (attempt.startedAt !== null && attempt.turnId !== null);
 }
