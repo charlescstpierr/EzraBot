@@ -117,16 +117,16 @@ Sous GNOME Wayland, après l'accord de la personne dans la fenêtre de GNOME, le
 - presser une combinaison de 1 à 4 touches ordinaires (Ctrl, Alt, Maj, Super, Entrée, Tab, Échap, flèches, F1 à F12, un caractère imprimable) ;
 - taper jusqu'à 200 caractères imprimables, accents compris (keysym Unicode), sans tabulation ni caractère de contrôle.
 
-Un seul geste à la fois : un second geste pendant le premier est refusé, pas mis en file. Un geste hors de l'image ou de forme inconnue arrête la session avant tout envoi. Chaque appui est suivi de son relâchement. Le pilote ne connaît ni presse-papiers, ni commande, ni fichier, ni appel D-Bus d'une application.
+Un seul geste à la fois : un second geste pendant le premier est refusé, pas mis en file. Le serveur et l'application refusent un geste hors de l'image ou de forme inconnue avant tout envoi, et la session continue. Si un tel geste atteint quand même l'auxiliaire, l'auxiliaire arrête la session sans rien envoyer. Chaque appui est suivi de son relâchement. Le pilote ne connaît ni presse-papiers, ni commande, ni fichier, ni appel D-Bus d'une application.
 
 **Arrêter.** Chacun de ces événements arrête la session tout de suite, sans nouveau geste :
 
-- la personne bouge la souris. Dès la première demande du Bot, le pointeur ne peut être qu'à la dernière position envoyée (à 2 pixels près) ou à la cible du mouvement en cours. Une autre position est une main : arrêt ;
-- **Ctrl+Alt+B**, dans toutes les applications si GNOME a accepté le raccourci, sinon dans les menus d'EzraBot ;
+- la personne bouge la souris. Dès la première demande du Bot, le pointeur ne peut être qu'à la dernière position envoyée (à 2 pixels près) ou à la cible du mouvement en cours. Une autre position est une main : arrêt. Un pointeur qui quitte l'écran partagé pour un autre écran est aussi une main : le Bot ne l'envoie jamais hors de l'image ;
+- **Ctrl+Alt+B**, dans toutes les applications si GNOME a accepté le raccourci. Sinon, ce raccourci marche seulement quand une fenêtre d'EzraBot a le focus : c'est l'élément **Arrêter le Bot** du menu **Mode bureau** ;
 - **Arrêter** dans la fenêtre **Le Bot agit**, sa fermeture, ou **Arrêter le Bot** dans les menus ;
 - l'indicateur de GNOME, en haut de l'écran, même si EzraBot ne répond plus ;
 - le verrouillage de l'écran, la mise en veille ;
-- la perte du serveur d'EzraBot, du portail, de GNOME Shell ou du service ScreenCast de Mutter, la fin du flux, la fermeture d'EzraBot ou de l'entrée de l'auxiliaire, une panne de l'auxiliaire ou de la fenêtre **Le Bot agit** ;
+- la perte du serveur d'EzraBot, du portail, de GNOME Shell ou du service ScreenCast de Mutter, la fin du flux, la fermeture d'EzraBot, de l'entrée ou de la sortie de l'auxiliaire, une panne de l'auxiliaire ou de la fenêtre **Le Bot agit** ;
 - un geste ou une image sans réponse en 15 s.
 
 À l'arrêt, l'auxiliaire relâche, du dernier au premier, chaque touche et bouton qu'il a pressés, puis ferme la session RemoteDesktop, la session GlobalShortcuts et le flux. Le geste en cours finit `cut` (une partie a pu agir) ou `refused` (rien n'est parti) : il n'est jamais rejoué. S'il ne finit pas en 1 s, il reçoit `SIGKILL` : le portail ferme alors ses sessions, car il quitte le bus, et Mutter retire ses périphériques virtuels.
@@ -153,6 +153,7 @@ Un reçu `unknown` bloque les gestes de ce travail sur le bureau jusqu'à ce que
 - La fenêtre **Le Bot agit** est sur l'écran partagé : elle apparaît dans l'image.
 - Une extension ou un mode de GNOME Shell qui masque l'indicateur de partage passe le contrôle d'arrêt indépendant.
 - La détection d'une main suppose que Mutter envoie la position du pointeur à chaque mouvement. Un mouvement de 2 pixels ou moins n'est pas vu.
+- Avec plusieurs écrans, GNOME en partage un seul. Le pilote voit le pointeur quitter l'écran partagé, mais pas ses mouvements sur un autre écran. Si le pointeur est déjà sur un autre écran à la première demande du Bot, une main sur cet écran n'est pas vue tant que le Bot n'a pas ramené le pointeur sur l'écran partagé. Le clavier va alors à la fenêtre active, qui peut être sur l'autre écran.
 
 ## Redémarrage automatique
 
