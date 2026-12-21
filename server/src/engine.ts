@@ -51,7 +51,8 @@ export type EngineOptions = {
 
 export type ToolSpec = { name: string; description: string; inputSchema: Record<string, unknown> };
 export type ToolCall = { callId: string; tool: string; arguments: unknown };
-export type ToolReply = { success: boolean; text: string; replyUnderCurrentRights?: () => ToolReply };
+/** `laterRoundsWithheld`: what the model wrote in this turn after it read this result may quote it, and may not be sent again. */
+export type ToolReply = { success: boolean; text: string; laterRoundsWithheld?: true; replyUnderCurrentRights?: () => ToolReply };
 
 /**
  * The only tools a turn may call. A call comes back to the server, which answers; nothing runs inside Codex.

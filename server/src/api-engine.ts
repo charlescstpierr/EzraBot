@@ -144,6 +144,23 @@ type Round = {
   text: string; calls: Call[]; usage: Usage; replay: unknown; failure: EngineOutcome | null;
   ended: boolean; stop: string | null; served: string | null;
 };
+type AnsweredRound = { round: Round; replies: { call: Call; reply: ToolReply }[] };
+
+/**
+ * Drops the rounds the model wrote after a withheld result, their text and arguments included. Their own results stay,
+ * told with the last kept one: every provider accepts a history that ends there, signatures included.
+ */
+function withoutWithheldRounds(rounds: AnsweredRound[]): AnsweredRound[] {
+  const read = rounds.findIndex(({ replies }) => replies.some(({ reply }) => reply.laterRoundsWithheld));
+  const last = rounds[read]?.replies.at(-1);
+  const later = rounds.slice(read + 1).flatMap(({ replies }) => replies);
+  if (!last || !later.length) return rounds;
+  const told = later.map(({ call, reply }) => `${call.name} : ${reply.text}`);
+  const text = [last.reply.text, 'Autres résultats déjà obtenus pendant ce tour :', ...told].join('\n\n');
+  return rounds.slice(0, read + 1).map(answered => answered === rounds[read]
+    ? { ...answered, replies: [...answered.replies.slice(0, -1), { ...last, reply: { ...last.reply, text } }] } : answered);
+}
+
 type RoundInput = {
   model: ResolvedChoice;
   instructions: string;
@@ -817,11 +834,10 @@ export function createApiEngine(options: ApiEngineOptions, now: () => number = D
     onThread(threadId);
     const turnId = randomUUID();
 
-    const rounds: { round: Round; replies: { call: Call; reply: ToolReply }[] }[] = [];
-    const historyUnderCurrentRights = () => rounds.flatMap(({ round, replies }) => {
-      const current = replies.map(({ call, reply }) => ({ call, reply: reply.replyUnderCurrentRights?.() ?? reply }));
-      return [round.replay, ...provider.results(round, current)];
-    });
+    const rounds: AnsweredRound[] = [];
+    const historyUnderCurrentRights = () => withoutWithheldRounds(rounds.map(({ round, replies }) => ({
+      round, replies: replies.map(({ call, reply }) => ({ call, reply: reply.replyUnderCurrentRights?.() ?? reply })),
+    }))).flatMap(({ round, replies }) => [round.replay, ...provider.results(round, replies)]);
     const total: TokenCounts = { input: 0, cachedInput: 0, cacheWriteInput: 0, output: 0, reasoningOutput: 0, total: 0 };
     let usageKnown = true;
     let writing = false;

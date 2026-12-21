@@ -92,6 +92,7 @@ import { blob, int, oneOf, oneOfOrNull, str, strOrNull, type Row } from './sql-r
 import { APPROVAL_POLICY_MIGRATION, BUILTIN_AUDIT_MIGRATION, MCP_AUDIT_MIGRATION, SCOPED_RULES_MIGRATION, TOOL_MIGRATION, TOOL_PURGE_ORDER, TOOL_SOURCE_MIGRATION, createToolLedger, type GrantSnapshot, type ReportClaim, type ToolLedger } from './tool-ledger.js';
 import { SOURCE_MIGRATION, createSources } from './source.js';
 import { CONNECTION_MIGRATION, createConnections } from './connection.js';
+import { REPLY_REUSE_MIGRATION, REPLY_REUSE_PURGE_ORDER, createReplyReuse } from './reply-reuse.js';
 import { ADMISSION_MIGRATION, DEFAULT_POLICY, chatCapability, createAdmission, docCapability, type Admission, type Departure, type Target } from './admission.js';
 import { LOCAL_ENGINE_MIGRATION, OPENBOT_PROVIDERS_MIGRATION, RATES, USAGE_LEDGER_MIGRATION, USAGE_PURGE_ORDER, createUsageLedger, type BilledRequest, type PricedEngineKind, type UsageLedger } from './usage-ledger.js';
 import {
@@ -217,7 +218,10 @@ export type Store = {
   eventCursor(transport: string): string | null;
   /** Decides each delivery of one polled page and moves its cursor, in one transaction. */
   commitPolledEvents(page: PolledPage): PollCommit;
-  /** False once this attempt's memory sources changed or, for an event, once its subscription moved: it must neither leave nor publish. */
+  /**
+   * False once this call must stop: its memory sources changed, its event subscription moved, or a local engine would send
+   * again a reply or a read withheld after a withdrawal.
+   */
   holds(attemptId: string): boolean;
   view(): StoreView;
   /** The parts of `view()` that the clock moves without a new `rev`: routine slots, today's event counts and the check-in. */
@@ -979,6 +983,7 @@ CREATE TRIGGER works_admitted BEFORE INSERT ON works
   { sql: INPUT_MIGRATION },
   { sql: CHANNEL_ROOMS_MIGRATION },
   { sql: CHANNEL_DESIGNATIONS_MIGRATION },
+  { sql: REPLY_REUSE_MIGRATION },
 ];
 export const SQLITE_COMPANIONS = ['', '-wal', '-shm', '-journal'] as const;
 export const managedBackupPaths = (path: string): string[] =>
@@ -990,6 +995,7 @@ const PURGE_ORDER = [
   ...USAGE_PURGE_ORDER,
   ...ROUTINE_PURGE_ORDER,
   ...MEMORY_PURGE_ORDER,
+  ...REPLY_REUSE_PURGE_ORDER,
   ...TOOL_PURGE_ORDER,
   ['tool_connections', 'id'],
   ['message_sources', 'message_id'],
@@ -1016,6 +1022,7 @@ const PURGE_ORDER = [
 
 const DELETED_BOT_NAME = 'Bot supprimé';
 const ROOM_BOT_NAME = 'Bot du salon';
+const WITHHELD_TITLE = 'Document en cours';
 /** Who a request is attributed to in an export. Only `human` is the person. */
 const ORIGIN_LABELS: Record<Origin['kind'], string> = { human: 'Vous', routine: 'Routine', event: 'Événement', voice: 'Voix', checkin: 'Bilan' };
 /** The coordinator of the space: only its own thread can propose a mission. */
@@ -1281,7 +1288,8 @@ export function openStore(options: StoreOptions): Store {
       run('INSERT INTO commands(request_id, type, fingerprint, result, created_at) VALUES (?, ?, ?, ?, ?)', requestId, type, print, result, now());
     },
   };
-  const tools = createToolLedger(kit, receipts, admission, sources, connections, { holds: attemptId => memory.holds(attemptId) });
+  const replyReuse = createReplyReuse(kit);
+  const tools = createToolLedger(kit, receipts, admission, sources, connections, { holds: attemptId => memory.holds(attemptId) }, replyReuse);
   const memory = createMemoryLedger(kit, receipts, admission, options.memory ?? null, tools.memoryMoved);
   /** Admits inside the caller's transaction. A refusal undoes only what this admission wrote. */
   function admitNested(request: WorkRequest): { ok: true; messageId: string; workId: string } | { ok: false; message: string } {
@@ -1347,6 +1355,13 @@ export function openStore(options: StoreOptions): Store {
     if (request !== null && !events.holdsRequest(request).ok) return 'source_moved';
     return checkins.holds(attemptId).ok ? null : 'checkin_moved';
   };
+  /** What each running call was composed with. A restart interrupts every running call, so nothing of it is stored. */
+  const composedWith = new Map<string, { replies: string[]; engineResends: boolean }>();
+  /** This call was composed with a reply withheld since: its text may not be sent again. */
+  const carriesWithheld = (attemptId: string): boolean => composedWith.get(attemptId)?.replies.some(replyReuse.withheld) ?? false;
+  /** A local engine repeats its whole turn to the provider after each tool, without asking for a permit: only a stop holds it back. */
+  const resendsWithheld = (attemptId: string): boolean =>
+    composedWith.get(attemptId)?.engineResends === true && (carriesWithheld(attemptId) || replyReuse.readWithheld(attemptId));
   const HONCHO_OWNS_MEMORY = 'Ce Bot utilise la mémoire Honcho. Ses déclarations se gèrent sur l’ordinateur, dans sa page. Rien n’a été enregistré.';
 
   const requireBot = (botId: string, message = 'Ce bot n’existe pas ou a été supprimé.'): Row => {
@@ -2083,6 +2098,7 @@ export function openStore(options: StoreOptions): Store {
     target('message_sources', `SELECT 'message_sources', message_id FROM message_sources WHERE message_id IN (${targetsOf('messages')})`);
     target('tool_connections', `SELECT 'tool_connections', id FROM tool_connections WHERE bot_id = ? OR work_id IN (${targetsOf('works')})`, botId);
     tools.markPurge(botId, targetsOf('works'));
+    replyReuse.markPurge(targetsOf('attempts'));
     gestures.markPurge(targetsOf('works'));
     memory.markPurge(botId, targetsOf('attempts'));
     usageLedger.markPurge(targetsOf('attempts'));
@@ -2352,9 +2368,9 @@ export function openStore(options: StoreOptions): Store {
         JOIN bots b ON b.id=w.bot_id JOIN attempts a ON a.work_id=w.id AND a.state='succeeded'
         JOIN messages reply ON reply.attempt_id=a.id
         WHERE w.request_message_id=? AND w.state IN ('review','done') ORDER BY w.rowid, a.n`, requestMessageId);
-      const responses = recorded.filter(row => !memory.workRetired(str(row, 'work_id')));
+      const responses = recorded.filter(row => !memory.workRetired(str(row, 'work_id')) && !replyReuse.withheld(str(row, 'attempt_id')));
       if (recorded.length && !responses.length) return [];
-      const lastVersion = responses.map(row => currentVersion(str(row, 'work_id'))).findLast(v => v !== undefined);
+      const lastVersion = responses.map(row => currentVersion(str(row, 'work_id'))).findLast(v => v !== undefined && !versionWithheld(v));
       return [{
         request: { messageId: requestMessageId, text: str(request, 'text'), ...triggerOf(request), attachments: all(`SELECT name, length(text) AS chars FROM attachments WHERE message_id=?1
           UNION ALL SELECT name, length(extracted_text) AS chars FROM (SELECT name, extracted_text FROM uploads WHERE message_id=?1 ORDER BY position)`, requestMessageId).map(f => ({ name: str(f, 'name'), chars: int(f, 'chars') })) },
@@ -2365,6 +2381,7 @@ export function openStore(options: StoreOptions): Store {
   }
   const succeededAttempts = (workId: string): string[] =>
     all(`SELECT id FROM attempts WHERE work_id = ? AND state = 'succeeded'`, workId).map(row => str(row, 'id'));
+  const versionWithheld = (version: Row): boolean => replyReuse.authorsOf(str(version, 'id')).some(replyReuse.withheld);
 
   const botSource = (bot: Row): ContextSource['bot'] => ({
     name: str(bot, 'name'),
@@ -2391,6 +2408,8 @@ export function openStore(options: StoreOptions): Store {
     recalled?: { sourceIds: string[]; category: string | null };
     /** Attempts whose recorded output this text contains outside the past exchanges: a handoff, a prior reply, a document. */
     builtOn?: string[];
+    /** Of those, the ones whose text this turn repeats and cannot do without. */
+    restsOn?: string[];
   };
 
   function roomTurn(prepared: Prepared): Prepared {
@@ -2406,6 +2425,21 @@ export function openStore(options: StoreOptions): Store {
         memories: [],
         request: { text: source.request.text, attachments: [] },
       },
+    };
+  }
+
+  /** A mission started from a withheld reply may quote it in its goal and reports. */
+  function missionsToShow(context: NonNullable<ContextSource['missions']>) {
+    if (context.state !== 'available') return { shown: context, origins: [] };
+    const replyOf = (messageId: string | null) => {
+      const message = get('SELECT attempt_id FROM messages WHERE id = ?', messageId);
+      return message ? strOrNull(message, 'attempt_id') : null;
+    };
+    const kept = context.missions.map(mission => ({ mission, origin: replyOf(mission.originMessageId) }))
+      .filter(({ origin }) => origin === null || !replyReuse.withheld(origin));
+    return {
+      shown: { ...context, missions: kept.map(({ mission }) => mission), omitted: context.omitted + context.missions.length - kept.length },
+      origins: kept.flatMap(({ origin }) => origin ?? []),
     };
   }
 
@@ -2442,12 +2476,13 @@ export function openStore(options: StoreOptions): Store {
     const fromExternalChannel = strOrNull(get('SELECT channel_kind FROM origins WHERE message_id = ?', prepared.requestMessageId) ?? {}, 'channel_kind') !== null;
     const files = prepared.source.request.files?.map(file => seesImages && IMAGE_MEDIA_TYPES.some(type => type === file.mediaType)
       ? { ...file, data: Buffer.from(blob(get('SELECT bytes FROM uploads WHERE id = ?', file.id) ?? {}, 'bytes')).toString('base64') } : file);
+    const missions = lane === 'chat' && prepared.source.orchestrator && options.missionContext ? missionsToShow(options.missionContext()) : null;
     const source: ContextSource = {
       ...prepared.source,
       conversationOnly,
       ...(files ? { request: { ...prepared.source.request, files } } : {}),
       exchanges: prepared.exchanges,
-      ...(lane === 'chat' && prepared.source.orchestrator && options.missionContext ? { missions: options.missionContext() } : {}),
+      ...(missions ? { missions: missions.shown } : {}),
       ...(toolGrants.length ? { tools: { names: toolGrants.map(grant => grant.toolSlug) } } : {}),
       ...(readTools.length ? { reads: { names: readTools } } : {}),
       ...(skills ? { skills } : {}),
@@ -2469,6 +2504,10 @@ export function openStore(options: StoreOptions): Store {
       lane, frozen?.step ?? null, frozen?.taskRevision ?? null, frozen?.baseVersionId ?? null, frozen?.eventsThrough ?? null,
       frozen?.handoffId ?? null, frozen?.continued ? 1 : 0, purpose.kind === 'receipt' ? purpose.executionId : null, engine,
     );
+    composedWith.set(attemptId, {
+      replies: [...composed.used.replyAttemptIds, ...(prepared.restsOn ?? []), ...(missions?.origins ?? [])],
+      engineResends: (engine === 'codex' || engine === 'claude') && toolGrants.length + readTools.length > 0,
+    });
     if (!fromRoom) memory.freeze(attemptId, {
       threadBotId: prepared.threadBotId,
       recalled: prepared.recalled?.sourceIds ?? [],
@@ -2503,7 +2542,9 @@ export function openStore(options: StoreOptions): Store {
     const claim = startAttempt('chat', {
       workId: report.workId, botId: report.botId, bot, memories,
       threadBotId: report.threadBotId, requestMessageId: report.requestMessageId,
-      exchanges: threadExchanges(report.threadBotId, chatThreadOf(report.requestMessageId), report.requestSeq), builtOn: succeededAttempts(report.workId),
+      exchanges: threadExchanges(report.threadBotId, chatThreadOf(report.requestMessageId), report.requestSeq),
+      builtOn: succeededAttempts(report.workId).filter(attemptId => !replyReuse.withheld(attemptId)),
+      restsOn: report.repliedBy === null ? [] : [report.repliedBy],
       source: {
         bot: botSource(bot),
         memories,
@@ -2580,7 +2621,10 @@ export function openStore(options: StoreOptions): Store {
       .filter(task => memory.requestAllowed(str(task, 'request_message_id')))
       .flatMap(task => {
         const state = ONGOING_LABELS[taskStatus(taskFacts(task))];
-        return state ? [{ title: str(authorWork(task), 'title'), state }] : [];
+        if (!state) return [];
+        const work = authorWork(task);
+        const version = currentVersion(str(work, 'id'));
+        return [{ title: version && versionWithheld(version) ? WITHHELD_TITLE : str(work, 'title'), state }];
       });
     const source = sources.of(str(next, 'message_id'));
     const claim = startAttempt('chat', {
@@ -2588,7 +2632,7 @@ export function openStore(options: StoreOptions): Store {
       threadBotId: str(next, 'thread_bot_id'), requestMessageId: str(next, 'message_id'),
       exchanges: threadExchanges(str(next, 'thread_bot_id'), strOrNull(next, 'chat_thread_id'), int(next, 'seq')),
       ...(recalled ? { recalled: { sourceIds: recalled.recalled, category: recalled.category } } : {}),
-      ...(source ? { builtOn: succeededAttempts(source.workId) } : {}),
+      ...(source ? { builtOn: succeededAttempts(source.workId), restsOn: replyReuse.authorsOf(source.versionId) } : {}),
       source: {
         bot: botSource(bot),
         memories,
@@ -2660,6 +2704,7 @@ export function openStore(options: StoreOptions): Store {
         threadBotId: str(task, 'thread_bot_id'), requestMessageId: str(task, 'request_message_id'),
         exchanges: threadExchanges(str(task, 'thread_bot_id'), strOrNull(task, 'chat_thread_id'), int(task, 'seq')),
         builtOn: [...(base ? succeededAttempts(str(author, 'id')) : []), ...(handoff ? [str(handoff, 'from_attempt_id')] : [])],
+        restsOn: [...(base ? replyReuse.authorsOf(str(base, 'id')) : []), ...(handoff ? [str(handoff, 'from_attempt_id')] : [])],
         source: {
           bot: botSource(bot),
           memories,
@@ -2711,7 +2756,7 @@ export function openStore(options: StoreOptions): Store {
           continue;
         }
         if (!candidate || candidate === 'replan') return candidate;
-        const moved = holdOf(candidate.attemptId);
+        const moved = holdOf(candidate.attemptId) ?? (carriesWithheld(candidate.attemptId) ? 'replies_withheld' : null);
         const unrunnable = moved ? engineFailure(moved) : engineRefusal(candidate);
         if (unrunnable) {
           queueChanged = true;
@@ -2744,7 +2789,7 @@ export function openStore(options: StoreOptions): Store {
     if (claim.purpose.kind === 'receipt' && !tools.isReceiptGrantActive(claim.purpose.executionId)) {
       return { ok: false, reason: 'Le droit de cette action a été retiré. Son compte rendu n’est pas parti.' };
     }
-    const moved = holdOf(claim.attemptId);
+    const moved = holdOf(claim.attemptId) ?? (carriesWithheld(claim.attemptId) ? 'replies_withheld' : null);
     return moved ? { ok: false, reason: ENGINE_ERRORS[moved] } : null;
   }
 
@@ -2843,7 +2888,16 @@ export function openStore(options: StoreOptions): Store {
     return result;
   }
 
+  /** A call stopped or refused because it carried a withheld reply says so. Its composition is forgotten here: it has ended. */
+  function withheldFailureOr(attemptId: string, given: EngineOutcome): EngineOutcome {
+    const heldBack = carriesWithheld(attemptId) || resendsWithheld(attemptId);
+    composedWith.delete(attemptId);
+    const stopped = given.kind === 'cancelled' || (given.kind === 'failed' && given.code === 'admission_refused');
+    return stopped && heldBack ? engineFailure('replies_withheld') : given;
+  }
+
   function finishAttempt(claim: Claim, given: EngineOutcome): FinishResult {
+    const settled = withheldFailureOr(claim.attemptId, given);
     const attempt = get('SELECT * FROM attempts WHERE id = ?', claim.attemptId);
     const work = get('SELECT * FROM works WHERE id = ?', claim.workId);
     const latest = get('SELECT id FROM attempts WHERE work_id = ? ORDER BY n DESC LIMIT 1', claim.workId);
@@ -2853,7 +2907,7 @@ export function openStore(options: StoreOptions): Store {
       return { kind: 'stale' };
     }
     const moved = holdOf(claim.attemptId);
-    const outcome = moved ? engineFailure(moved) : given;
+    const outcome = moved ? engineFailure(moved) : settled;
     if (moved) run(`UPDATE attempt_progress SET reply = '', title = NULL, body = NULL, readable = 0 WHERE attempt_id = ?`, claim.attemptId);
     if (work.task_id !== null) return finishTaskStep(claim, outcome, attempt, work);
     /** Set for a turn that reports a receipt: it records a message and nothing else, and the work returns to its earlier state. */
@@ -3476,7 +3530,7 @@ export function openStore(options: StoreOptions): Store {
     dispatchEvent,
     eventCursor: transport => events.cursorOf(transport),
     commitPolledEvents: page => events.commitPoll(page),
-    holds: attemptId => holdOf(attemptId) === null,
+    holds: attemptId => holdOf(attemptId) === null && !resendsWithheld(attemptId),
     view,
     clockView,
     diagnostics,
