@@ -51,13 +51,15 @@ export function Channels({
 }: {
   bots: readonly { id: string; name: string }[];
 }) {
-  const [channels, setChannels] = useState<ChannelStatus[] | null>(null);
+  const [read, setRead] = useState<{
+    mode: "now" | "follow" | "refused";
+    channels?: ChannelStatus[];
+  }>({ mode: "now" });
   const [integrations, setIntegrations] =
     useState<IntegrationsConfigView | null>(null);
   const [configError, setConfigError] = useState("");
   const [actionError, setActionError] = useState("");
   const [readError, setReadError] = useState("");
-  const [readMode, setReadMode] = useState<"now" | "follow" | "refused">("now");
   const [busy, setBusy] = useState<ChannelStatus["kind"] | null>(null);
   useEffect(() => {
     const controller = new AbortController();
@@ -69,15 +71,14 @@ export function Channels({
     return () => controller.abort();
   }, []);
   const showChannels = useCallback((status: ChannelStatus[]) => {
-    setChannels(status);
-    setReadMode("follow");
+    setRead({ mode: "follow", channels: status });
     setReadError("");
   }, []);
   useEffect(() => {
-    const identifying = channels?.some(
+    const identifying = read.channels?.some(
       (channel) => channel.running && channel.accountRef === null,
     );
-    if (busy || readMode === "refused" || (readMode === "follow" && !identifying)) return;
+    if (busy || read.mode === "refused" || (read.mode === "follow" && !identifying)) return;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     async function readAccount() {
@@ -87,7 +88,7 @@ export function Channels({
       } catch (failure) {
         if (controller.signal.aborted) return;
         if (failure instanceof ChannelRequestRefused) {
-          setReadMode("refused");
+          setRead((current) => ({ ...current, mode: "refused" }));
           setReadError(failure.message);
           return;
         }
@@ -95,36 +96,36 @@ export function Channels({
         timer = setTimeout(readAccount, IDENTIFYING_READ_MS);
       }
     }
-    if (readMode === "now") void readAccount();
+    if (read.mode === "now") void readAccount();
     else timer = setTimeout(readAccount, IDENTIFYING_READ_MS);
     return () => {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [busy, channels, readMode, showChannels]);
+  }, [busy, read, showChannels]);
   const notice = [...new Set([configError, actionError, readError])].filter(Boolean).join(" ");
   /** New tokens start or stop a channel: its status is read again at once. */
   function credentialsSaved(view: IntegrationsConfigView) {
     setIntegrations(view);
     setActionError("");
     setReadError("");
-    setReadMode("now");
+    setRead((current) => ({ ...current, mode: "now" }));
   }
   async function act(
     kind: ChannelStatus["kind"],
     request: () => Promise<ChannelStatus[]>,
   ): Promise<void> {
     setBusy(kind);
-    if (readMode !== "refused") setReadError("");
+    if (read.mode !== "refused") setReadError("");
     setActionError("");
     try {
       showChannels(await request());
     } catch (failure) {
       setActionError(failure instanceof Error ? failure.message : "Échec.");
       if (!(failure instanceof ChannelRequestRefused) || failure.status === 409) {
-        if (readMode !== "refused") setReadMode("now");
+        setRead((current) => ({ ...current, mode: "now" }));
       } else if (failure.status === 401 || failure.status === 403) {
-        setReadMode("refused");
+        setRead((current) => ({ ...current, mode: "refused" }));
       }
     } finally {
       setBusy(null);
@@ -160,11 +161,11 @@ export function Channels({
       {integrations && (
         <VaultNotice persistent={integrations.vaultPersistent} />
       )}
-      {!channels ? (
+      {!read.channels ? (
         !notice && <p className="ez-gov-empty">Lecture des canaux…</p>
       ) : (
         <div className="ez-gov-grid">
-          {channels.map((channel) => (
+          {read.channels.map((channel) => (
             <article
               key={channel.kind}
               className="ez-gov-card"
