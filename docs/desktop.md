@@ -143,6 +143,34 @@ Un seul geste à la fois : un second geste pendant le premier est refusé, pas m
 
 Un reçu `unknown` bloque les gestes de ce travail sur le bureau jusqu'à ce que la personne vérifie l'écran et débloque sur le PC. Le reçu garde seulement le type du geste (`move`, `click`, `double_click`, `right_click`, `scroll`, `keys`, `type`), jamais le texte, les touches, la position ni l'image. Un geste nomme la session GNOME pour laquelle il a été décidé : après un nouvel accord, l'ancien est refusé. Lire l'image ne bouge rien et ne laisse pas de reçu. Elle reste en mémoire, jamais dans un fichier, le journal ou le fil.
 
+**Les clics du Bot ne valent pas l'accord de la personne (#443).** Les gestes du pilote sont de vraies entrées du système. Ils atteignent toute la session GNOME : la fenêtre d'EzraBot, et aussi un navigateur ouvert sur EzraBot. `isTrusted` ne les distingue pas des gestes de la personne. Le serveur refuse donc, tant que le pilote n'est pas au repos, les décisions venues du PC. Le refus dit : « Le Bot agit sur le bureau. Arrêtez-le, puis décidez. » La page du PC l'affiche à l'endroit de la décision. Le panneau « Navigateur des Bots » reçoit en plus le code `pilot_busy`. Rien n'est gardé : après l'arrêt, la personne refait sa décision.
+
+Les listes sont dans `server/src/pc-decisions.ts`. Chaque type de commande et chaque route du PC est dans une seule liste : décision ou ouverte. Un test échoue si un nouveau type de commande n'est dans aucune liste, ou dans les deux. Un autre test vérifie de la même façon chaque route de la liste des routes publiques. Une écriture vers une route qui n'est dans aucune liste est refusée pendant une session. La règle choisie est la sûreté d'abord : est ouvert seulement ce qui ne donne au Bot rien de plus que le texte tapé par la personne. Tout le reste est une décision :
+
+- répondre à une proposition, oui ou non : action d'un service (`tools.approve`, `tools.refuse`, `tools.report.retry`), publication, document proposé, geste de « Navigateur des Bots » en attente du PC ; demander une publication ; accepter le travail d'un Bot ;
+- débloquer un geste à l'effet inconnu, ou les messages inconnus d'un canal ;
+- changer un droit dans un sens ou dans l'autre : accès d'un Bot à un service, règle d'approbation, compétence, session de navigateur donnée à un fil, droit de lecture d'un abonnement, dossier retiré à un Bot ;
+- prendre la main dans « Navigateur des Bots », et chaque clic ou touche envoyé sous cette main : ces entrées vont au navigateur des Bots sans approbation. La personne peut encore mettre la session en veille ou la fermer ;
+- changer de Bot actif : un canal qui ne nomme aucun Bot donne ses messages au Bot actif. Pendant une session, un clic sur un autre Bot ouvre son fil, mais le serveur garde l'ancien Bot actif. Le refus s'affiche dans le message d'erreur général de la page ;
+- tout changement de Gouvernance : budgets, clés, fournisseurs, modèle de décision, intégrations, canaux (sauf leur arrêt), téléphones et clés d'accès, réglages du bureau ;
+- la configuration d'un Bot : le créer, changer son nom, ses consignes, son moteur ou son modèle (le modèle choisit le budget dépensé), ses souvenirs et sa mémoire Honcho ;
+- ce qui lance ou élargit le travail d'un Bot sans message : créer, modifier, activer ou reprendre une routine ; activer ou reprendre les bilans ou un abonnement ; créer, relancer, accepter ou financer une mission ; ajouter un dossier ou changer sa commande de contrôle ; faire continuer un document (`task.continue`). Modifier une routine active change son texte, ses dates et son plafond, et la routine reste active ;
+- activer ou reprendre la mémoire Honcho d'un Bot ;
+- une suppression : Bot, données, mémoire, souvenir, routine ;
+- le profil et les préférences de la personne : son nom, sa photo, les visuels dans les réponses.
+
+Restent possibles : écrire et envoyer un message, modifier le texte d'un document, joindre un fichier, lire, créer, renommer ou archiver un fil, relancer la même demande après un échec (`work.retry` relance seulement un travail dont la suite est une relance), et tout arrêt, pause ou annulation. Rendre la main au Bot dans « Navigateur des Bots » reste aussi possible : fermer le panneau ou changer de session la rend déjà, et chaque geste du Bot y attend encore l'accord du PC, qui est une décision.
+
+Le menu de la zone de notification suit la même règle. Ses cases « Rester en arrière-plan à la fermeture », « Notifications système » et « Démarrer à la connexion » changent les réglages du bureau : tant que le pilote n'est pas au repos, un clic ne change rien et la case reprend la valeur enregistrée.
+
+L'application dit au serveur l'état du pilote sur le canal privé, à chaque changement et à chaque nouveau canal : `desktop:pilot:state { kind, instance }`. Le pilote compte comme actif dans les états `consenting` (accord de GNOME en attente), `acting` et `stopping`. `idle` arrive seulement après la sortie de l'auxiliaire : plus aucune entrée ne peut partir. Règle de sûreté :
+
+- avant le premier état de l'application, le pilote compte comme actif ;
+- si le canal se perd alors que le pilote n'était pas au repos, le serveur garde l'état actif jusqu'à sa fin. Ce processus ne reçoit plus jamais rien de l'application : le canal IPC de Node ne se rouvre pas. Le canal se perd quand l'application meurt ; le tube de vie (descripteur 3) arrête alors aussi le serveur en 15 s au plus. Un nouveau serveur apprend l'état réel au branchement de son canal ;
+- si le canal se perd au repos, les décisions restent possibles : sans canal, ce serveur ne peut envoyer aucun geste.
+
+Le téléphone et les canaux de discussion ne sont pas touchés. Ils passent par leurs propres serveurs, depuis un autre appareil : le pilote ne voit et ne touche que l'écran de ce PC. Un téléphone appairé qui serait en fait un navigateur de ce PC échappe à cette règle.
+
 **Journal.** `pilot-state` (`idle`, `consenting`, `acting`, `stopping`), `pilot-step` (`helper`, `dialog`, `acting`, avec la taille de l'écran), `pilot-ended` avec la raison, `pilot-gesture` avec le type, l'issue et la raison. Jamais le texte tapé, les touches, une position, un chemin ou l'image.
 
 **Fonctionnement.** Le processus principal lance `/usr/bin/python3 -I helper/desktop-pilot.py` avec le même environnement fermé que le partage. Ses commandes sont des lignes JSON sur l'entrée standard : `frame`, `gesture`, `stop`. Sa sortie porte des messages de taille fixe : `consenting`, `started`, `frame` suivi aussitôt de son JPEG, `done`, `ended`. Tout message inattendu arrête la session. L'auxiliaire lit PipeWire par `libpipewire-0.3` (`ctypes`), à 30 images par seconde au plus : Mutter envoie une image complète à chaque changement de l'écran, et un tampon sans image à chaque mouvement du pointeur. Ce tampon suffit à voir une main.
@@ -496,7 +524,8 @@ desktop/src/pilot-link.ts      gestes et images demandés par le serveur sur le 
 desktop/src/pilot-indicator.ts fenêtre isolée « Le Bot agit » et son bouton Arrêter
 desktop/src/desktop-pilot-app.ts  choix du pilote dans les menus, veille, verrouillage et messages de fin
 desktop/helper/desktop-pilot.py   auxiliaire Gio et libpipewire : portails RemoteDesktop, ScreenCast et GlobalShortcuts, image et gestes
-server/src/desktop-pilot.ts    droit desktop.act, reçus des gestes et demandes d'image côté serveur
+server/src/desktop-pilot.ts    droit desktop.act, reçus des gestes et demandes d'image côté serveur, état du pilote
+server/src/pc-decisions.ts     décisions du PC refusées tant que le pilote du bureau peut cliquer
 ```
 
 Démarrage : `backend.ts` lance le serveur dans son propre groupe de processus. Il attend l'événement `ready` sur la sortie standard et vérifie l'adresse annoncée. La fenêtre charge ensuite cette adresse.
@@ -519,6 +548,7 @@ L'environnement du serveur est une liste fermée : `HOME`, langue, dossiers XDG,
 - L'aperçu du partage a sa propre session en mémoire (`ezrabot-share-preview`), sans permission ni requête réseau, sans navigation ni nouvelle fenêtre. Sa page n'a pas de script. Son préchargement n'expose rien. Il envoie `share:ready` une fois **Arrêter** branché, `share:painted` après chaque image dessinée, et `share:stop` seulement sur un vrai clic. Le processus principal vérifie l'émetteur de chaque message : la page de l'aperçu, cadre principal, adresse `data:`. La page principale ne gagne aucune permission de capture.
 - Le [widget du mode bureau](#widget-du-mode-bureau) a sa propre session en mémoire (`ezrabot-widget`), sans permission ni requête réseau, micro compris. Sa page n'a pas de script. Son préchargement n'expose rien et n'envoie une commande que sur une vraie entrée. Le son de la dictée passe seulement de l'auxiliaire de capture au processus principal, puis au moteur : aucun rendu ne le reçoit. Le processus principal vérifie l'émetteur de chaque message.
 - La fenêtre **Le Bot agit** suit les mêmes règles que l'aperçu, avec sa propre session en mémoire (`ezrabot-pilot-indicator`). Son préchargement envoie `pilot:ready` une fois **Arrêter** branché et `pilot:stop` seulement sur un vrai clic. Le processus principal vérifie l'émetteur. La page ne peut ni lancer une session ni envoyer un geste.
+- Un vrai clic n'est pas forcément celui de la personne : pendant « Agir sur mon bureau », le pilote envoie de vraies entrées. Le serveur refuse alors les décisions venues du PC : accords, refus, déblocages, droits, budgets et Gouvernance. Voir [Agir sur mon bureau](#agir-sur-mon-bureau). Le bouton de mise à jour et le widget restent hors de cette règle : le premier installe une version signée, le second ne rend la main au Bot que si la personne l'avait reprise, et alors le pilote ne peut pas agir.
 - `will-navigate` et `will-redirect` refusent toute origine autre que `http://127.0.0.1:<port>` exact.
 - `setWindowOpenHandler` refuse toute nouvelle fenêtre Electron. Un lien `https:` ou `http:` sans identifiants s'ouvre dans le navigateur du système. `file:`, `javascript:`, `data:` et les autres schémas sont refusés.
 - Toute demande de permission de la page (caméra, micro, notifications…) est refusée. Les avis système viennent du processus principal.

@@ -1,4 +1,4 @@
-import { Menu, nativeImage, Tray } from 'electron';
+import { Menu, nativeImage, Tray, type MenuItemConstructorOptions } from 'electron';
 import type { DesktopSettings } from './desktop-settings';
 import { pilotMenuItems } from './desktop-pilot-app';
 import type { DesktopPilot, PilotKind } from './desktop-pilot';
@@ -16,7 +16,7 @@ export type TrayHandlers = {
   onQuit(): void;
   share: Pick<WindowShare, 'start' | 'stop'>;
   widget: { show(): void; stop(): void };
-  pilot: Pick<DesktopPilot, 'start' | 'stop'>;
+  pilot: Pick<DesktopPilot, 'start' | 'stop' | 'kind'>;
 };
 
 export type DesktopTray = { update(state: TrayState): void; destroy(): void };
@@ -36,12 +36,31 @@ const TOGGLES: [keyof DesktopSettings, string][] = [
   ['startAtLogin', 'Démarrer à la connexion'],
 ];
 
+/**
+ * The checkboxes of the desktop settings. `/api/desktop/settings` refuses the same changes while the desktop pilot may click
+ * (#443): the click may be the Bot's. Electron flips a checkbox on click, so a refused click rebuilds the menu with the saved value.
+ */
+export function settingItems(settings: DesktopSettings, handlers: Pick<TrayHandlers, 'onToggle' | 'pilot'>, rebuild: () => void): MenuItemConstructorOptions[] {
+  return TOGGLES.map(([key, label]) => ({
+    label,
+    type: 'checkbox' as const,
+    checked: settings[key],
+    click: (item: Electron.MenuItem) => {
+      if (handlers.pilot.kind() === 'idle') handlers.onToggle(key, item.checked);
+      else rebuild();
+    },
+  }));
+}
+
 export function createTray(iconPath: string, handlers: TrayHandlers, initial: TrayState): DesktopTray {
   const tray = new Tray(nativeImage.createFromPath(iconPath).resize({ width: 22, height: 22 }));
   tray.setToolTip('EzraBot');
   tray.on('click', () => handlers.onOpen());
 
-  function update({ status, settings, share, mode, pilot }: TrayState): void {
+  let shown = initial;
+  function update(state: TrayState): void {
+    shown = state;
+    const { status, settings, share, mode, pilot } = state;
     tray.setContextMenu(Menu.buildFromTemplate([
       { label: 'Ouvrir EzraBot', click: () => handlers.onOpen() },
       { label: statusLabel(status), enabled: false },
@@ -51,12 +70,7 @@ export function createTray(iconPath: string, handlers: TrayHandlers, initial: Tr
       ...widgetMenuItems(mode, handlers.widget),
       ...pilotMenuItems(pilot, handlers.pilot),
       { type: 'separator' },
-      ...TOGGLES.map(([key, label]) => ({
-        label,
-        type: 'checkbox' as const,
-        checked: settings[key],
-        click: (item: Electron.MenuItem) => handlers.onToggle(key, item.checked),
-      })),
+      ...settingItems(settings, handlers, () => update(shown)),
       { type: 'separator' },
       { label: 'Ouvrir le dossier des journaux', click: () => handlers.onOpenLogs() },
       { label: 'Quitter EzraBot', click: () => handlers.onQuit() },
