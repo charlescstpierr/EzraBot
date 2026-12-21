@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  createModeWidget, fitOnScreen, parseReport, resized, widgetDrawing, widgetFace, WIDGET_MARGIN,
+  createModeWidget, fitOnScreen, parseReport, pressedAt, resized, widgetDrawing, widgetFace, WIDGET_MARGIN,
   type WidgetState, type WidgetWindowEvents,
 } from '../src/mode-widget';
+import type { StopKind } from '../src/driver-lease';
 import type { ShareKind } from '../src/window-share';
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -11,11 +12,15 @@ const session = (generation: number, face: Record<string, unknown> = {}) => ({
   generation, botName: 'Mino', botShape: 'sprout', botColor: '#8de343', threadTitle: 'Escapade à Québec', ...face,
 });
 
-/** The widget with a fake window and a fake share: every call it makes is written down. */
+/**
+ * The widget with a fake window, a fake share and fake stops: every call it makes is written down. Each stop waits until
+ * the test settles it, as the drivers' confirmations would; `settleAll` settles every stop asked so far.
+ */
 function harness(options: { shareAvailable?: boolean; readyMs?: number; defer?: (run: () => void) => void } = {}) {
   const shown: WidgetState[] = [];
   const left: number[] = [];
   const calls: string[] = [];
+  const stops: { kind: StopKind; at: number | undefined; settle: () => void }[] = [];
   const logged: Record<string, unknown>[] = [];
   const windows: { face: unknown; events: WidgetWindowEvents; closed: boolean; revealed: number }[] = [];
   let shareKind: ShareKind = 'idle';
@@ -27,6 +32,8 @@ function harness(options: { shareAvailable?: boolean; readyMs?: number; defer?: 
     },
     share: { kind: () => shareKind, start: () => calls.push('share-start'), stop: reason => calls.push(`share-stop:${reason}`) },
     shareAvailable: () => options.shareAvailable ?? true,
+    stop: (kind, at) => new Promise<void>(resolve => { stops.push({ kind, at, settle: resolve }); }),
+    restore: () => calls.push('restore'),
     leave: generation => left.push(generation),
     openThread: () => calls.push('open-thread'),
     log: event => logged.push(event),
@@ -34,7 +41,11 @@ function harness(options: { shareAvailable?: boolean; readyMs?: number; defer?: 
     defer: options.defer ?? (run => run()),
   });
   return {
-    widget, shown, left, calls, logged, windows,
+    widget, shown, left, calls, logged, windows, stops,
+    settleAll: async () => {
+      for (const stop of stops) stop.settle();
+      await sleep(0);
+    },
     last: () => windows.at(-1)!,
     setShare: (kind: ShareKind) => { shareKind = kind; widget.shareChanged(); },
   };
@@ -49,7 +60,7 @@ test('the widget opens with the session’s Bot and thread, shows once its page 
   assert.equal(h.shown.length, 1);
   assert.deepEqual(h.shown[0], {
     botName: 'Mino', botShape: 'sprout', botColor: '#8de343', threadTitle: 'Escapade à Québec',
-    generation: 3, activity: 'idle', reply: '', share: 'idle', shareAvailable: true, view: 'bar',
+    generation: 3, activity: 'idle', reply: '', share: 'idle', shareAvailable: true, view: 'bar', stopping: false, held: false,
   });
   h.widget.ended(2);
   assert.equal(h.last().closed, false, 'the end of another generation leaves it open');
@@ -83,11 +94,13 @@ test('the stop button, the person closing the window or a broken page end the mo
   h.widget.entered(session(1));
   h.last().events.ready();
   h.last().events.command('stop');
+  await h.settleAll();
   assert.deepEqual(h.left, [1]);
 
   h.widget.entered(session(2));
   h.last().events.closed();
   assert.deepEqual(h.left, [1, 2], 'Alt+F4 or the window’s close ends the mode, as the ticket asks');
+  assert.deepEqual(h.stops.map(stop => stop.kind), ['quit', 'quit'], 'a closed widget still revokes every driver');
 
   h.widget.entered(session(3));
   h.last().events.failed();
@@ -97,6 +110,7 @@ test('the stop button, the person closing the window or a broken page end the mo
   await sleep(80);
   assert.deepEqual(h.left, [1, 2, 3, 4], 'a page that never says it listens ends the mode after its delay');
   assert.deepEqual(h.logged.filter(e => e.event === 'widget-ended').map(e => e.reason), ['stop', 'widget-closed', 'widget-failed', 'widget-failed']);
+  assert.deepEqual(h.stops.map(stop => stop.kind), ['quit', 'quit', 'quit', 'quit']);
 });
 
 test('local commands act at once; a command before the page listens or from an older widget does nothing', () => {
@@ -197,6 +211,8 @@ test('a widget window that cannot open fails the widget and ends the mode, with 
     open: () => { throw new Error('ENOENT: symbols.svg'); },
     share: { kind: () => 'idle', start: () => undefined, stop: () => undefined },
     shareAvailable: () => true,
+    stop: () => Promise.resolve(),
+    restore: () => undefined,
     leave: generation => left.push(generation),
     openThread: () => undefined,
     log: event => logged.push(event),
@@ -206,4 +222,60 @@ test('a widget window that cannot open fails the widget and ends the mode, with 
   assert.doesNotThrow(() => widget.entered(session(4)));
   assert.deepEqual(left, [4]);
   assert.ok(logged.some(event => event.event === 'widget-ended' && event.reason === 'widget-failed'));
+});
+
+test('the red stop shows « Arrêt demandé » at once and ends the mode only once every driver confirmed or expired', async () => {
+  const h = harness();
+  h.widget.entered(session(7));
+  h.last().events.ready();
+  h.last().events.command('stop', 1_700_000_000_000);
+  assert.deepEqual(h.stops.map(stop => [stop.kind, stop.at]), [['quit', 1_700_000_000_000]], 'the press time reaches the stop');
+  assert.equal(h.shown.at(-1)?.stopping, true);
+  assert.equal(widgetDrawing(h.shown.at(-1)!).status, 'Arrêt demandé');
+  assert.deepEqual(h.left, [], 'the mode waits for the drivers');
+  await h.settleAll();
+  assert.deepEqual(h.left, [7]);
+  assert.ok(h.widget.quit() === true && h.stops.length === 2, 'the menu stop takes the same path while the widget is open');
+});
+
+test('interrupt shows only while the Bot works, stops the turn and gives the widget back; the hand stays with the Bot', async () => {
+  const h = harness();
+  h.widget.entered(session(8));
+  h.last().events.ready();
+  assert.equal(widgetDrawing(h.shown.at(-1)!).interrupt, false, 'nothing to interrupt while the Bot is idle');
+  h.last().events.command('interrupt');
+  assert.equal(h.stops.length, 0, 'a hidden button cannot act');
+  h.widget.report({ generation: 8, activity: 'replying', reply: 'Je regarde…' });
+  assert.equal(widgetDrawing(h.shown.at(-1)!).interrupt, true);
+  h.last().events.command('interrupt');
+  assert.deepEqual([h.stops.at(-1)?.kind, widgetDrawing(h.shown.at(-1)!).status, widgetDrawing(h.shown.at(-1)!).interrupt], ['interrupt', 'Arrêt demandé', false]);
+  await h.settleAll();
+  assert.deepEqual([h.shown.at(-1)?.stopping, h.shown.at(-1)?.held, h.left], [false, false, []]);
+  assert.equal(widgetDrawing(h.shown.at(-1)!).status, 'Répond…', 'the activity comes back from the page');
+});
+
+test('take the hand back, then give it back: « Vous avez la main » until the person gives it back, never on its own', async () => {
+  const h = harness();
+  h.widget.entered(session(9));
+  h.last().events.ready();
+  h.last().events.command('restore');
+  assert.deepEqual(h.calls, [], 'the hand was never taken: nothing to give back');
+  h.last().events.command('takeover');
+  assert.deepEqual([h.stops.at(-1)?.kind, widgetDrawing(h.shown.at(-1)!).status], ['takeover', 'Arrêt demandé']);
+  h.last().events.command('takeover');
+  assert.equal(h.stops.length, 1, 'a stop in progress hides the button');
+  await h.settleAll();
+  const held = widgetDrawing(h.shown.at(-1)!);
+  assert.deepEqual([held.status, held.takeover, held.restore], ['Vous avez la main', false, true]);
+  assert.ok(held.details.some(line => line.label === 'Agir' && line.value === 'Fermé : vous avez la main'));
+  h.last().events.command('restore');
+  assert.deepEqual(h.calls, ['restore']);
+  const back = widgetDrawing(h.shown.at(-1)!);
+  assert.deepEqual([back.status, back.takeover, back.restore], ['Prêt', true, false]);
+});
+
+test('a press time from the page counts only when it is recent and finite', () => {
+  const now = 1_700_000_000_000;
+  assert.equal(pressedAt(now - 5, now), now - 5);
+  for (const raw of [now - 20_000, now + 5_000, Number.NaN, '1', null]) assert.equal(pressedAt(raw, now), undefined);
 });

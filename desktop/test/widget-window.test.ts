@@ -10,7 +10,7 @@ type Page = {
   view: string; name: string; status: string; reply: string; live: string; buttons: string[]; unnamed: string[];
   stopInside: boolean; details: string[]; focused: string | null;
 };
-type Seen = { ready: number; failed: number; closed: number; commands: string[]; windows: number; page: unknown; strangerHeard: number };
+type Seen = { ready: number; failed: number; closed: number; commands: string[]; pressed: (number | null)[]; windows: number; page: unknown; strangerHeard: number };
 
 async function widget(scenario: string): Promise<Seen> {
   const child = spawn(runtime, [join(__dirname, 'widget-host.js'), '--no-sandbox', '--ozone-platform=headless', scenario], {
@@ -29,7 +29,7 @@ test('the widget shows the Bot, the thread, what it does, and a named stop; a sc
   const page = seen.page as Page;
   assert.equal(seen.ready, 1);
   assert.deepEqual([page.view, page.name, page.status], ['bar', 'Mino', 'Escapade à Québec · Réfléchit…']);
-  assert.deepEqual(page.buttons, ['face', 'more', 'stop'], 'the panel is folded; no share is running, so no share stop');
+  assert.deepEqual(page.buttons, ['face', 'interrupt', 'more', 'stop'], 'the panel is folded; the Bot thinks, so its turn can be cut; no share is running, so no share stop');
   assert.deepEqual(page.unnamed, [], 'every visible button has a name');
   assert.equal(page.live, 'Mino : Réfléchit…');
   assert.equal(page.stopInside, true);
@@ -94,4 +94,25 @@ test('Ctrl+= zooms the widget and its window grows: the stop stays whole', async
   assert.equal(page.zoom, 1.5);
   assert.equal(page.grew, true);
   assert.equal(page.stopInside, true);
+});
+
+test('while the Bot replies, « Interrompre la réponse » shows; a real click on the stop says « Arrêt demandé » at once, before main answers', async () => {
+  const seen = await widget('stopping');
+  const { before, after } = seen.page as { before: Page; after: Page & { stopping: string } };
+  assert.deepEqual(before.buttons, ['face', 'interrupt', 'more', 'stop']);
+  assert.deepEqual(before.unnamed, []);
+  assert.deepEqual(seen.commands, ['stop']);
+  assert.equal(typeof seen.pressed[0], 'number', 'main gets the time of the press');
+  assert.equal(after.stopping, 'true');
+  assert.equal(after.status, 'Escapade à Québec · Arrêt demandé');
+  assert.ok(!after.buttons.includes('interrupt'), 'no second stop to press while the first is under way');
+});
+
+test('when the person holds the PC, the panel says so and offers to give it back, not to take it again', async () => {
+  const page = (await widget('held')).page as Page;
+  assert.equal(page.view, 'panel');
+  assert.ok(page.buttons.includes('restore'));
+  assert.ok(!page.buttons.includes('takeover'));
+  assert.ok(page.details.includes('Agir : Fermé : vous avez la main'), page.details.join(' | '));
+  assert.deepEqual(page.unnamed, []);
 });
