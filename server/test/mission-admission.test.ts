@@ -2254,7 +2254,8 @@ for (const kind of ['start', 'continue'] as const) {
   });
 }
 
-for (const change of [true, false]) test(`stopping a resume of a ${change ? 'previous' : 'current'} step keeps the question about the current goal`, () => {
+for (const stage of ['previous', 'current', 'queued']) test(`stopping a resume keeps the question about the current goal (${stage})`, () => {
+  const change = stage === 'previous';
   const box = sandbox();
   const open = registries(box);
   const { missions } = open;
@@ -2270,8 +2271,8 @@ for (const change of [true, false]) test(`stopping a resume of a ${change ? 'pre
     const question = 'Question du responsable : Quelle couleur ?';
     assert.equal(missions.detail(missionId)?.waiting, question);
     assert.ok(missions.dispatch({ type: 'mission.resume', requestId: rid(), missionId: step.missionId }).ok);
-    const retry = change ? claimed(missions) : null;
-    if (retry) assert.equal(retry.sandbox, 'read-only');
+    const retry = stage === 'queued' ? null : claimed(missions);
+    if (retry && change) assert.equal(retry.sandbox, 'read-only');
     assert.ok(missions.dispatch({ type: 'mission.stop', requestId: rid(), missionId: step.missionId }).ok);
     if (retry) assert.equal(missions.finish(retry, { kind: 'stopped', threadId: null, turnId: null }), 'stopped');
     assert.equal(missions.detail(missionId)?.waiting, question);

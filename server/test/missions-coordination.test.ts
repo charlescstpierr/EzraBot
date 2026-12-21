@@ -322,6 +322,18 @@ test('the tree budget is shared: a step cannot get its own, the parent grows by 
   } finally { r.close(); r.b.cleanup(); }
 });
 
+test('stopping a first step in the queue tells the person they can resume it', () => {
+  const r = registry();
+  try {
+    const rootId = r.coordinated();
+    r.turn(r.claim(), decision({ title: 'Plan', goal: 'Prépare le plan.' }));
+    const child = r.missions.detail(rootId)!.children[0]!.id;
+    assert.ok(r.say({ type: 'mission.stop', missionId: child }).ok);
+    assert.equal(r.missions.detail(child)?.can.resume, true);
+    assert.match(r.missions.detail(rootId)?.waiting ?? '', /étape.*[Rr]eprenez-la/);
+  } finally { r.close(); r.b.cleanup(); }
+});
+
 for (const end of ['completed', 'stopped', 'interrupted'] as const) test(`a spent tree budget stops the wake and says why (step ${end})`, () => {
   const r = registry();
   try {
@@ -346,7 +358,47 @@ for (const end of ['completed', 'stopped', 'interrupted'] as const) test(`a spen
     assert.equal(root?.can.resume, false);
     assert.equal(r.missions.detail(step.missionId)?.can.resume, false);
     assert.match(root?.waiting ?? '', /Budget commun atteint : 8 essais sur 8/);
-    if (end === 'interrupted') assert.match(root?.waiting ?? '', /sans résultat confirmé/);
+    if (end === 'interrupted') {
+      assert.match(root?.waiting ?? '', /sans résultat confirmé/);
+      assert.doesNotMatch(root?.waiting ?? '', /pour réveiller le responsable/);
+      assert.match(root?.waiting ?? '', /Budget commun atteint.*reprenez-la/i);
+      assert.ok(r.say({ type: 'mission.budget', missionId: rootId }).ok);
+      assert.equal(r.say({ type: 'mission.resume', missionId: rootId }).ok, false);
+      assert.equal(r.missions.detail(step.missionId)?.can.resume, true);
+    }
+  } finally { r.close(); r.b.cleanup(); }
+});
+
+test('a last lead question at the shared limit names the budget as well', () => {
+  const r = registry();
+  try {
+    const missionId = r.coordinated();
+    for (let i = 0; i < 8; i += 1) {
+      if (i) assert.ok(r.say({ type: 'mission.resume', missionId }).ok);
+      r.turn(r.claim(), decision({ kind: 'ask', question: `Q${i}` }), 'thread-lead');
+    }
+    const root = r.missions.detail(missionId);
+    assert.equal(root?.can.resume, false);
+    assert.match(root?.waiting ?? '', /Question du responsable : Q7.*Budget commun atteint/);
+  } finally { r.close(); r.b.cleanup(); }
+});
+
+test('a current step cancelled after a final check is not from a past goal', () => {
+  const r = registry();
+  try {
+    const missionId = r.coordinated();
+    r.turn(r.claim(), decision({ title: 'Carte', goal: 'Trace la carte.' }));
+    const map = r.claim();
+    r.turn(map, 'Carte tracée.');
+    r.turn(r.claim(), decision({ kind: 'finish', summary: 'Carte prête.', evidence: [{ childId: map.missionId, attemptId: map.attemptId }] }));
+    const final = r.claim();
+    r.turn(final, null, '');
+    assert.equal(r.missions.detail(missionId)?.can.accept, final.attemptId);
+    assert.ok(r.say({ type: 'mission.review', missionId: map.missionId }).ok);
+    assert.ok(r.say({ type: 'mission.stop', missionId: map.missionId }).ok);
+    const root = r.missions.detail(missionId);
+    assert.equal(root?.can.accept, null);
+    assert.doesNotMatch(root?.waiting ?? '', /ancienne étape/);
   } finally { r.close(); r.b.cleanup(); }
 });
 
