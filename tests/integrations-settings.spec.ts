@@ -278,6 +278,35 @@ test("la fenêtre Ordinateur cache les réglages de bureau hors de l’applicati
   ).toBeVisible();
 });
 
+test("un retrait du jeton remplace la lecture encore en cours après son enregistrement", async ({ page }) => {
+  await governance(page, "Canaux");
+  const telegram = page.getByRole("article", { name: "Canal Telegram" });
+  await expect(telegram.getByText("Non configuré")).toBeVisible();
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let reads = 0;
+  await page.route("**/api/channels", async (route) => {
+    if (++reads !== 1) return route.continue();
+    const response = await route.fetch();
+    await held;
+    await route.fulfill({ response });
+  });
+  await telegram.getByLabel("Jeton du bot").fill(TOKEN);
+  await telegram.getByRole("button", { name: "Enregistrer le jeton" }).click();
+  await expect.poll(() => reads).toBe(1);
+  try {
+    await telegram.getByRole("button", { name: "Retirer le jeton" }).click();
+    await telegram.getByRole("button", { name: "Confirmer" }).click();
+    await expect(telegram.getByRole("status")).toHaveText("Jeton Telegram retiré.");
+  } finally {
+    release();
+  }
+  await expect.poll(() => reads).toBe(2);
+  await expect(telegram.getByText("Non configuré")).toBeVisible();
+});
+
 test("un nouvel enregistrement du jeton relit le canal après un refus de lecture", async ({
   page,
 }) => {

@@ -349,6 +349,60 @@ test("arrêter le canal conserve le diagnostic du coffre", async ({ page }) => {
   await expect(telegram.getByText("En marche")).toBeVisible();
 });
 
+for (const action of ["libérer", "arrêter"] as const) {
+  test(`la carte vérifie l’état du compte après un refus de lecture et une réponse incertaine à « ${action} »`, async ({ page }) => {
+    await control("/qa/hold");
+    await control("/qa/identify");
+    let reads = 0;
+    await page.route("**/api/channels", async (route) => {
+      reads++;
+      if (reads === 2) return route.fulfill({
+        status: 403,
+        json: { ok: false, message: "Session PC expirée." },
+      });
+      if (reads !== 1) return route.continue();
+      const response = await route.fetch();
+      const data = await response.json();
+      for (const channel of data.channels) {
+        if (channel.kind === "slack")
+          Object.assign(channel, { running: true, state: "running", accountRef: null });
+      }
+      await route.fulfill({ response, json: data });
+    });
+    await openChannels(page);
+    const alert = page.getByRole("alert");
+    await expect(alert).toContainText("Session PC expirée.");
+    const telegram = page.getByRole("article", { name: "Canal Telegram" });
+    let posts = 0;
+    if (action === "libérer") {
+      await control("/qa/switch");
+      await page.route("**/api/channels/telegram/release-unknown", (route) => {
+        posts++;
+        return route.continue();
+      });
+      await telegram.getByRole("button", { name: "Autoriser une nouvelle tentative" }).click();
+      await expect(alert).toContainText("Le compte du canal a changé");
+      await expect(alert).not.toContainText("Session PC expirée.");
+      expect(await control("/qa/outbox")).toEqual({
+        "123456789": "unknown",
+        "987654321": "unknown",
+      });
+    } else {
+      await page.route("**/api/channels/telegram/stop", async (route) => {
+        posts++;
+        const response = await route.fetch();
+        await route.fulfill({ response, body: '{"channels":' });
+      });
+      await telegram.getByRole("button", { name: "Arrêter" }).click();
+      await expect(telegram.getByText("Arrêté")).toBeVisible();
+      await telegram.getByRole("button", { name: "Démarrer" }).click();
+      await expect(telegram.getByText("En marche")).toBeVisible();
+    }
+    expect(reads).toBeGreaterThanOrEqual(3);
+    expect(posts).toBe(1);
+  });
+}
+
 test("une réponse d’arrêt incomplète déclenche une lecture, sans répéter l’arrêt", async ({
   page,
 }) => {
