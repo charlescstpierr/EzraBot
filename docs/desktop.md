@@ -250,10 +250,10 @@ Quand le mode bureau s’ouvre, un widget apparaît. EzraBot le place en bas à 
 **Trois vues.**
 
 - Icône : la mascotte et le bouton d’arrêt.
-- Barre : la mascotte, le nom du Bot, le fil, l’activité, **Interrompre la réponse** pendant que le Bot réfléchit ou répond, **Dicter** (ou **Couper le micro** pendant l’écoute), le bouton du panneau et l’arrêt.
+- Barre : la mascotte, le nom du Bot, le fil, l’activité, **Interrompre la réponse** pendant que le Bot réfléchit ou répond, **Dicter** (ou **Terminer** pendant l’écoute), le bouton du panneau et l’arrêt.
 - Panneau : la barre, la dernière réponse du Bot, le brouillon de la [dictée](#dictée-locale-dans-le-widget) avec **Envoyer** et **Effacer**, les détails, **Reprendre la main** (ou **Rendre la main au Bot**), **Revenir au fil** et **Réduire en icône**.
 
-Un clic sur la mascotte passe de l’icône à la barre, puis de la barre au panneau. Les détails indiquent séparément Observer, Guider et Agir (tous fermés), la fenêtre partagée, le micro (« Coupé », ou « Ouvert : la dictée écoute ») et la destination des envois. Pendant un partage de fenêtre, **Arrêter le partage de fenêtre** reste visible dans les trois vues, comme **Couper le micro** pendant l’écoute. **Partager une fenêtre** apparaît dans le panneau seulement si le partage est possible (GNOME sous Wayland).
+Un clic sur la mascotte passe de l’icône à la barre, puis de la barre au panneau. Les détails indiquent séparément Observer, Guider et Agir (tous fermés), la fenêtre partagée, le micro (« Coupé », ou « Ouvert : la dictée écoute ») et la destination des envois. Pendant un partage de fenêtre, **Arrêter le partage de fenêtre** reste visible dans les trois vues, comme **Terminer** pendant l’écoute. **Partager une fenêtre** apparaît dans le panneau seulement si le partage est possible (GNOME sous Wayland).
 
 **Déplacer.** Faites glisser la barre par le nom du Bot. Un widget hors de tout écran (écran débranché, changement de résolution) revient dans le coin de l’écran principal.
 
@@ -291,14 +291,24 @@ La personne dicte un message au Bot du mode bureau, depuis le widget. Le son res
 **Dicter.**
 
 - Le bouton micro de la barre ouvre le micro et le panneau. Le micro s’ouvre seulement sur ce geste : jamais au démarrage, au survol, ni à l’ouverture du mode.
-- Pendant l’écoute, le widget affiche « Écoute… », la mascotte pulse en rouge, et **Couper le micro** remplace **Dicter**, dans les trois vues.
-- Le texte arrive dans le brouillon phrase par phrase. Le micro se ferme seul 600 ms après la fin de la parole, après 6 s sans parole, ou après une minute. **Dicter** de nouveau ajoute la suite au brouillon.
+- Pendant l’écoute, le widget affiche « Écoute… », la mascotte pulse en rouge, et **Terminer** remplace **Dicter**, dans les trois vues.
+- Le texte arrive dans le brouillon phrase par phrase. Une pause de 200 ms envoie la phrase au moteur ; le micro reste ouvert. Une pause pour réfléchir, un « euh » ou un souffle ne ferment pas le micro.
+- Le micro se ferme seulement :
+  - sur **Terminer** ou **Envoyer** ;
+  - après 3 s de silence qui suivent des mots ;
+  - après 6 s de silence sans aucun mot (« Aucune parole entendue. Le micro est coupé. ») ;
+  - après une minute d’écoute ;
+  - sur tout arrêt (`mute`, `quit`), un refus ou une panne.
+- Le silence compte depuis la dernière voix. Un bruit trop court pour ouvrir la parole (moins de 60 ms) est du silence. Un souffle est une voix sans mot : il ne raccourcit pas l’attente des 6 s.
+- **Dicter** de nouveau ajoute la suite au brouillon, sans le remplacer.
 - « euh », « heu », « hum » ne restent pas dans le brouillon.
 
 **Relire et envoyer.**
 
 - Le brouillon est un champ de texte : le clavier le corrige. C’est le retour au clavier, à tout moment et après chaque refus.
-- **Envoyer** reste grisé tant que le micro est ouvert ou qu’une phrase attend son texte : une transcription partielle ne part jamais.
+- Le brouillon est final dès qu’aucune parole n’attend : aucune voix commencée sans sa phrase, et aucune phrase chez le moteur. **Envoyer** est alors disponible, même micro ouvert ; il reste grisé pendant qu’une parole attend. Une transcription partielle ne part jamais.
+- **Envoyer** ferme d’abord le micro, puis envoie le brouillon affiché. Le widget joint à **Envoyer** le texte que la personne voit. Le processus principal vérifie de nouveau à la réception : si une parole attend, ou si du texte est arrivé depuis ce que le widget montrait, rien ne part et le widget dit « Du texte arrive encore dans le brouillon : rien n’est parti. Relisez-le, puis appuyez de nouveau sur Envoyer. ». L’état du bouton ne suffit pas.
+- Le champ se corrige au clavier une fois le micro fermé.
 - **Envoyer** passe par le carnet d’envoi du chat, comme un message tapé, avec un `requestId` stable : renvoyer après un résultat inconnu ne crée pas un second travail. Une correction du brouillon donne un nouveau `requestId`. Le message va au Bot et au fil du mode, avec la personnalité du Bot. « Envoyé à <Bot>. » confirme ; un refus garde le brouillon et dit pourquoi.
 - **Effacer** vide le brouillon.
 
@@ -306,7 +316,7 @@ La personne dicte un message au Bot du mode bureau, depuis le widget. Le son res
 
 **Arrêts.**
 
-- **Couper le micro** est l’arrêt `mute` : le micro se ferme ; le mode, le tour du Bot et les pilotes continuent. Le texte déjà dit reste dans le brouillon.
+- **Terminer** est l’arrêt `mute` : le micro se ferme tout de suite ; le mode, le tour du Bot et les pilotes continuent. Le texte déjà dit va au moteur et reste dans le brouillon.
 - Toute fin du mode bureau vaut `quit`, verrouillage et veille compris. Elle ferme le micro avant tout le reste, puis arrête l’auxiliaire et le moteur.
 - Le journal note `dictation-closed` avec la raison, le nombre de blocs et `cutMs`, le délai entre la demande d’arrêt et la confirmation de l’auxiliaire que le micro est fermé. Un bloc arrivé après l’arrêt n’est jamais utilisé. Le texte dicté n’est jamais écrit dans le journal.
 
@@ -332,30 +342,34 @@ La personne dicte un message au Bot du mode bureau, depuis le widget. Le son res
 
 - Moteur : `~/Baruch/.runtime/sherpa-onnx/bin/baruch-parakeet` avec `~/Baruch/.runtime/models/parakeet-tdt-0.6b-v3-int8` (encodeur, décodeur et joiner int8, `tokens.txt`), 4 fils. EzraBot ne télécharge rien et ne lit rien d’autre dans `~/Baruch`. Arguments : dossier du modèle, fils, PID d’EzraBot (le moteur s’arrête avec lui). Le moteur écrit l’octet `R` une fois chargé. Chaque demande est une longueur sur 4 octets (petit-boutiste) puis du son 16 kHz mono int16 ; chaque réponse est une longueur puis du texte UTF-8. Le moteur démarre quand le mode s’ouvre avec l’accord, et reste chaud tant que le mode est ouvert.
 - Capture : `desktop/helper/dictation-capture.py`, lancé par `/usr/bin/python3 -I` avec la même liste fermée d’environnement que les autres auxiliaires. GStreamer lit `pipewiresrc`, puis convertit en 16 kHz mono int16. L’auxiliaire attend fermé ; `open` ouvre le micro, `close` le ferme et confirme `closed` avec le nombre de blocs : aucun bloc ne suit. Chaque bloc fait 20 ms (640 octets). La fin de son entrée ou de son parent ferme le micro. Le rendu ne capte jamais : la page du chat et celle du widget gardent le micro refusé.
-- Découpage : détecteur d’énergie par bloc de 20 ms, avec un plancher de bruit qui suit le silence. Trois blocs au-dessus du plancher ouvrent la parole. Une pause de 200 ms envoie la phrase au moteur, pendant que la personne parle encore ; 600 ms de silence finissent la dictée. Une parole de 3 s sans pause est coupée au bloc le plus calme ; à cette coupure seulement, jusqu’à trois mots en double sont retirés. Après une vraie pause, un mot dit deux fois reste deux fois.
+- Découpage (`dictation-segmenter.ts`) : détecteur d’énergie par bloc de 20 ms, avec un plancher de bruit qui suit le silence. Trois blocs au-dessus du plancher ouvrent la parole. Une pause de 200 ms envoie la phrase au moteur, pendant que la personne parle encore. Une parole de 3 s sans pause est coupée au bloc le plus calme ; à cette coupure seulement, jusqu’à trois mots en double sont retirés. Après une vraie pause, un mot dit deux fois reste deux fois. Le découpage ne ferme jamais le micro.
+- Fermeture (`dictation.ts`) : chaque phrase envoyée note la fin de sa voix. Une phrase où le moteur entend des mots, « euh » compris, compte comme parole. Le micro se ferme 3 s (`closeMs`) après la dernière voix une fois des mots entendus, ou 6 s (`noSpeechMs`) après la dernière voix sans aucun mot, et jamais pendant qu’une parole attend. 3 s est choisi avant toute mesure : une pause de réflexion dépasse souvent une seconde et rarement trois ; un micro fermé trop tôt perd ce que la personne dit ensuite, un micro fermé tard écoute seulement un peu plus, et le brouillon est déjà prêt pour **Envoyer**.
 - Développement seulement : `EZRABOT_PARAKEET_RUNTIME` remplace le dossier de Baruch et `EZRABOT_DICTATION_TEST_SOURCE` remplace le micro par un fichier de son brut. L’application empaquetée ignore ces deux variables.
 
 **Mesures.**
 
-Mesurées le 2026-12-21 sur un Intel Core i7-9700F (8 cœurs, 31 Gio), machine partagée et chargée. Moteur `parakeet-tdt-0.6b-v3-int8`, 4 fils, son 16 kHz mono int16 en blocs de 20 ms. Source : 30 lectures FLEURS en français (partie `holdout`), injectées au rythme réel ; aucun vrai micro. La fin de la voix est annotée d’avance : dernier bloc à moins de 30 dB du bloc le plus fort. La mesure s’arrête au brouillon final dans le processus principal ; le dessin dans le widget (un message IPC et une image) n’est pas compté. 100 essais après 5 de mise en route. Les JSON restent hors du dépôt.
+Mesurées le 2026-12-21 sur un Intel Core i7-9700F (8 cœurs, 31 Gio), machine partagée et très chargée par d’autres travaux. Moteur `parakeet-tdt-0.6b-v3-int8`, 4 fils, son 16 kHz mono int16 en blocs de 20 ms. Source : 30 lectures FLEURS en français (partie `holdout`), injectées au rythme réel, puis du silence numérique comme un micro qui reste ouvert ; aucun vrai micro. La fin de la voix est annotée d’avance : dernier bloc à moins de 30 dB du bloc le plus fort. La mesure s’arrête au brouillon final dans le processus principal : aucune parole en attente, micro encore ouvert. Le dessin dans le widget (un message IPC et une image) n’est pas compté. 100 essais après 5 de mise en route. Les seuils (3 s, 6 s) sont fixés avant toute mesure ; une vérification sur la partie `tuning` (30 essais, p95 485 ms) précède la partie d’évaluation. Les JSON restent hors du dépôt.
 
-| Mesure | Résultat | Charge (1 min, médiane) |
+| Mesure | Résultat | Charge (1 min) |
 | --- | --- | --- |
-| fin de la voix → brouillon final, moteur chaud | p50 600 ms, p95 679 ms, max 1 002 ms (72 essais sur 100, voir ci-dessous) | 5,7 |
-| même mesure, **Dicter** dès l’ouverture du mode (moteur froid) | p50 600 ms, p95 659 ms ; chargement du moteur p50 2,2 s, p95 3,2 s | 5,1 |
-| coupure du micro : `mute` → `closed` de l’auxiliaire | p50 10 ms, p95 20 ms, max 20 ms ; aucun bloc après `closed` | 3,0 |
+| fin de la voix → brouillon final, moteur chaud | 100 essais sur 100 complets ; p50 438 ms, p95 2 944 ms, max 7 019 ms | médiane 8,1, max 19,4 |
+| même mesure, charge sous 8 (47 essais) | p50 374 ms, p95 987 ms | sous 8 |
+| même mesure, **Dicter** dès l’ouverture du mode (moteur froid) | 100 sur 100 ; p50 469 ms, p95 1 283 ms ; chargement du moteur p50 3,0 s, p95 4,1 s | médiane 11,1 |
+| fermeture seule du micro, après la fin de la voix | p50 3 000 ms, p95 3 100 ms ; 97 par silence après des mots, 3 sans mot (voir ci-dessous) | médiane 8,1 |
+| **Terminer** (`mute`) → `closed` de l’auxiliaire | p50 11 ms, p95 19 ms, max 29 ms ; aucun bloc après `closed` | médiane 7,1 |
 
-- La latence vient surtout des 600 ms de silence qui finissent l’énoncé. La dernière phrase part au moteur après 200 ms de pause et revient avant la fin de ce délai.
-- Dans 28 essais sur 100, la dictée s’est arrêtée avant la fin de la lecture. Deux causes : une pause de plus de 600 ms au milieu de la lecture, et un souffle avant la première phrase qui ouvre puis ferme un énoncé. Ces essais n’ont pas de latence ; leur texte s’arrête au même endroit.
+- Aucun essai ne ferme le micro avant la fin de la lecture. Avec l’ancienne règle (600 ms de silence), 28 essais sur 100 s’arrêtaient avant.
+- La latence suit la charge de la machine. Les essais lents (65 à 82) tombent quand d’autres travaux montent la charge à 15–19 : le moteur répond alors en plusieurs secondes. Les mêmes lectures prennent de 73 à 509 ms à d’autres moments.
+- Une lecture (`10043298898524273336`) est trop basse pour le détecteur : pic vers −52 dB, sous le seuil de voix de −55 dB presque partout. Le moteur n’entend aucun mot dans ses fragments ; le micro se ferme 6 s après la dernière voix, après la fin de la lecture, avec « Aucune parole entendue ». L’ancienne règle n’en tirait aucun mot non plus.
 - À froid, une phrase plus courte que le chargement du moteur attend la fin du chargement.
-- Une première série, avant la correction du bruit au seuil, donnait p95 1 084 ms : un bruit vers −55 dB relançait l’attente après la voix.
-- La coupure du micro est mesurée avec la vraie source de test de l’auxiliaire, au rythme de ses blocs de 20 ms. Avec le vrai micro, elle dépend de l’arrêt du pipeline GStreamer, et n’est pas mesurée.
-- Texte aux coupures, contre une seule demande sur l’extrait entier : sur les 23 lectures complètes (499 mots), 11 mots en plus, 10 en moins et 69 différents. Aucun mot n’est doublé à une coupure. Les mots en plus sont surtout « Yeah. » et des mots anglais inventés par le moteur sur un segment court ou un bruit : un segment court perd le contexte de la phrase.
+- **Terminer** est mesuré avec la vraie source de test de l’auxiliaire, au rythme de ses blocs de 20 ms. Avec le vrai micro, le délai dépend de l’arrêt du pipeline GStreamer, et n’est pas mesuré.
+- Texte complet, contre une seule demande sur l’extrait entier, même moteur : sur les 23 lectures que l’ancienne règle laissait complètes (499 mots), 10 mots en plus, 10 en moins, 68 différents. Sur les 7 lectures qu’elle coupait (202 mots), il manque 27 mots au lieu de 167 ; 19 viennent de la lecture trop basse. Aucun mot n’est perdu par une fermeture du micro, ni doublé à une coupure. La seule répétition, « Yeah. Yeah. », vient de deux bruits, comme avec l’ancienne règle. Les mots en plus sont surtout « Yeah. » et des mots anglais inventés par le moteur sur un segment court ou un bruit : un segment court perd le contexte de la phrase.
 
 **Limites.**
 
 - Vérifié sur du son injecté (sons synthétiques et lectures publiques FLEURS en français de France). Pas vérifié avec un vrai micro, ni en français québécois, ni sous GNOME Wayland réel.
-- 600 ms de silence finissent la dictée : une longue pause de réflexion l’arrête, et un souffle avant la première phrase peut la fermer avant la voix. Le texte reste ; **Dicter** ajoute la suite.
+- Une pause de réflexion de plus de 3 s après des mots ferme le micro. Le texte reste ; **Dicter** ajoute la suite.
+- Le micro reste ouvert 3 s après la dernière phrase si la personne ne touche ni **Terminer** ni **Envoyer**. Un bruit fort et variable (musique, autre voix) le garde ouvert jusqu’à la minute.
 - Transcrire phrase par phrase coûte en justesse : un segment court perd le contexte de la phrase, et le moteur peut y écrire « Yeah. » ou des mots anglais. La personne relit avant **Envoyer**.
 - Le détecteur d’énergie ne distingue pas la voix d’un bruit fort et variable (musique, autre personne, voix du Bot sur les haut-parleurs). Ce texte arrive dans le brouillon ; il ne part pas sans **Envoyer**.
 - Un brouillon rendu au chat vit en mémoire jusqu’à la confirmation de la page. Si l’application quitte avant, il est perdu.
@@ -367,7 +381,7 @@ La personne garde le dernier mot sur tout ce que le Bot fait au PC. Quatre arrê
 
 | Arrêt | Micro | Tour du Bot | Pilotes | Autorisation | Mode bureau | Geste dans le widget |
 | --- | --- | --- | --- | --- | --- | --- |
-| `mute` couper le micro | fermé | continue | continuent | gardée | ouvert | **Couper le micro** pendant la [dictée](#dictée-locale-dans-le-widget) |
+| `mute` couper le micro | fermé | continue | continuent | gardée | ouvert | **Terminer** pendant la [dictée](#dictée-locale-dans-le-widget) |
 | `interrupt` interrompre | — | arrêté | révoqués | gardée | ouvert | **Interrompre la réponse** |
 | `takeover` reprendre la main | — | arrêté | révoqués, bloqués | terminée | ouvert | **Reprendre la main**, puis **Rendre la main au Bot** |
 | `quit` quitter | fermé | arrêté | révoqués | terminée | fermé | carré rouge, Échap, menu, fermeture du widget ; toute autre fin du mode bureau |
