@@ -1118,7 +1118,9 @@ export function openMissions(options: {
   }
 
   function interruptAlreadyDepartedAttempts(): number {
-    const departed = all("SELECT id FROM attempts WHERE state='queued' AND kind<>'final'").map(row => s(row, 'id'))
+    const departed = all("SELECT id, state, turn_id, thread_id, departure_authorized FROM attempts WHERE state='queued' AND kind<>'final'")
+      .filter(attempt => !unexpectedBeforeStart(attempt))
+      .map(row => s(row, 'id'))
       .filter(permitUsed);
     if (!departed.length) return 0;
     run(`UPDATE attempts SET state='interrupted', departure_authorized=1, ended_at=?, error_code='unknown_result', error_message=?
