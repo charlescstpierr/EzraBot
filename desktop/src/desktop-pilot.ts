@@ -307,11 +307,17 @@ function command(owner: Owner, instance: string, build: (id: number) => Paramete
     const send = { tried: false };
     // The one check of the lease, then the send in the same step: nothing waits between them. The lease records the
     // departure only when the helper took the command.
-    const left = owner.lease.depart(current.bound, () => {
+    let left = false;
+    try {
+      left = owner.lease.depart(current.bound, () => {
+        send.tried = true;
+        current.nextId = id;
+        return current.helper?.send(build(id)) === true;
+      });
+    } catch {
+      // A send that throws is a helper that cannot take commands, as one that refused.
       send.tried = true;
-      current.nextId = id;
-      return current.helper?.send(build(id)) === true;
-    });
+    }
     if (left) {
       current.commandTimer = setTimeout(() => stopActive(owner, current, 'timeout'), COMMAND_MS);
       return;

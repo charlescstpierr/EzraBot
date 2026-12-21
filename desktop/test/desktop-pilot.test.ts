@@ -16,7 +16,7 @@ const timed = new WeakSet<TestContext>();
 
 /** A pilot wired to doubles that record what reaches the indicator, the helper and the person. */
 type Authority = Pick<StopAuthority, 'attach' | 'answer' | 'confirm'>;
-type HarnessOptions = { unsupported?: PilotStop; spawnThrows?: boolean; indicatorThrows?: boolean; sendFails?: boolean; authority?: Authority; clock?: Clock };
+type HarnessOptions = { unsupported?: PilotStop; spawnThrows?: boolean; indicatorThrows?: boolean; sendFails?: boolean; sendThrows?: boolean; authority?: Authority; clock?: Clock };
 
 function harness(t: TestContext, options: HarnessOptions = {}) {
   if (!timed.has(t)) {
@@ -48,6 +48,7 @@ function harness(t: TestContext, options: HarnessOptions = {}) {
       return {
         send: command => {
           if (options.sendFails) return false;
+          if (options.sendThrows) throw new Error('stdin closed');
           seen.sent.push(command);
           return true;
         },
@@ -228,6 +229,15 @@ test('a command the helper cannot receive is refused, since nothing left, and st
   const image = harness(t, { sendFails: true });
   assert.deepEqual(await image.pilot.frame(image.acting()), { ok: false, reason: 'stopped' });
   image.exit();
+});
+
+test('a command whose send throws stops the session instead of leaving it busy', async t => {
+  const h = harness(t, { sendThrows: true });
+  const instance = h.acting();
+  assert.deepEqual(await h.pilot.gesture(instance, CLICK), { outcome: 'refused', reason: 'stopped' });
+  assert.equal(h.pilot.kind(), 'stopping');
+  h.exit();
+  assert.deepEqual(h.seen.ended, ['helper-exit']);
 });
 
 test('closing the window, a broken window or a failed spawn stop before any gesture', t => {
