@@ -509,7 +509,7 @@ const activeStatus = { state: 'active', deviceId: session.deviceId, spaceId: ses
 const say = (requestId: string) => ({ type: 'message.say' as const, requestId, botId: 'mino', text: 'Bonjour', attachments: [] });
 
 test('once a sign-out starts, no view, status or command request leaves, and a command stopped before it left keeps its state', async () => {
-  for (const point of ['late status', 'poll ended by a new command', 'queue save', 'queue emit'] as const) {
+  for (const point of ['late status', 'poll ended by a new command', 'queue save', 'queue emit', 'rollback EIO'] as const) {
     const c = pairedDisk();
     if (point === 'late status') {
       const command = say('request-0001');
@@ -525,6 +525,8 @@ test('once a sign-out starts, no view, status or command request leaves, and a c
     const posts: string[] = [];
     const write = c.write;
     c.write = async (key, value) => {
+      if (point === 'rollback EIO' && signingOut && key === scope(session) && JSON.parse(value).queue[0]?.state === 'queued')
+        throw Error('EIO');
       if (holding === 'save' && key === scope(session) && JSON.parse(value).queue[0]?.state === 'unknown') {
         holding = null;
         held.resolve();
@@ -567,11 +569,12 @@ test('once a sign-out starts, no view, status or command request leaves, and a c
       if (point !== 'poll ended by a new command') await phone.enqueue(say('request-0001'));
       holding = point === 'poll ended by a new command' ? 'poll' : point === 'queue save' ? 'save' : null;
     }
+    const signOutAtEmit = point === 'queue emit' || point === 'rollback EIO';
     const stop = phone.subscribe(() => {
-      if (point === 'queue emit' && !signOut && phone.local.queue[0]?.state === 'unknown') startSignOut();
+      if (signOutAtEmit && !signOut && phone.local.queue[0]?.state === 'unknown') startSignOut();
     });
     const updating = phone.refresh();
-    if (point !== 'queue emit') {
+    if (!signOutAtEmit) {
       await held.promise;
       startSignOut();
     }
@@ -584,8 +587,10 @@ test('once a sign-out starts, no view, status or command request leaves, and a c
     assert.deepEqual(late, [], point);
     const expected = point === 'late status' ? 'unknown' : 'queued';
     assert.deepEqual(phone.local.queue.map(p => p.state), [expected], point);
-    assert.deepEqual(JSON.parse(c.values.get(scope(session)) ?? 'null').queue.map((p: { state: string }) => p.state), [expected], point);
+    const onDisk = JSON.parse(c.values.get(scope(session)) ?? 'null').queue.map((p: { state: string }) => p.state);
+    assert.deepEqual(onDisk, [point === 'rollback EIO' ? 'unknown' : expected], point);
     logoutReply.resolve(unavailable());
+    if (point === 'rollback EIO') assert.deepEqual(phone.connection, { kind: 'offline', message: storageMessage });
     await signOut;
     signingOut = false;
     await phone.refresh();
