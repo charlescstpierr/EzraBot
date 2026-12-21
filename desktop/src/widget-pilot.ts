@@ -17,5 +17,5 @@ export function actDetail(pilot: PilotKind, held: boolean): string {
   return pilot === 'idle' && held ? 'Fermé : vous avez la main' : PILOT_DETAILS[pilot];
 }
 
-/** « Arrêter le Bot » shows while a session waits for GNOME's consent or acts, except during « Arrêt demandé » (mode-widget.ts). */
+/** Whether the pilot's session can still be stopped. The widget also hides « Arrêter le Bot » during « Arrêt demandé » (mode-widget.ts). */
 export const pilotStoppable = (pilot: PilotKind): boolean => pilot === 'consenting' || pilot === 'acting';
