@@ -365,11 +365,7 @@ export class Controller {
   private held: HeldUntilSpaceView | null = null;
   private unsavedView = false;
   private secret: Secret | null = null;
-  /**
-   * Set when a start could not load the local data: nothing is sent or written until a start succeeds.
-   * `scope` names the stored association when it was readable, so that forget() and pair() still erase its data.
-   */
-  private unloaded: { scope: string | null } | null = null;
+  private bootFailure: { kind: "secret" } | { kind: "cache"; scope: string } | null = null;
   private listeners = new Set<() => void>();
   private writer: Promise<unknown> = Promise.resolve();
   private refreshFlight: RefreshFlight | null = null;
@@ -455,7 +451,7 @@ export class Controller {
     if (dirty) await this.storage.write(key, JSON.stringify(merged));
   }
   private async reset(message: string) {
-    const old = this.secret ? scope(this.secret.session) : this.unloaded?.scope;
+    const old = this.secret ? scope(this.secret.session) : this.bootFailure?.kind === "cache" ? this.bootFailure.scope : null;
     this.refreshFlight?.controller.abort();
     this.dropPhoto();
     this.secret = null;
@@ -463,7 +459,7 @@ export class Controller {
     this.local = blank();
     this.held = null;
     this.unsavedView = false;
-    this.unloaded = null;
+    this.bootFailure = null;
     this.connection = { kind: "revoked", message };
     this.emit();
     await this.storage.writeSecret(null);
@@ -472,9 +468,8 @@ export class Controller {
       await this.storage.remove(draftsOf(old));
     }
   }
-  /** After a failed start, an association that could not be read is never replaced or erased blindly. */
-  private refuseUnreadable() {
-    if (this.unloaded && !this.unloaded.scope) throw Error(UNREADABLE);
+  private refuseUnreadableSecret() {
+    if (this.bootFailure?.kind === "secret") throw Error(UNREADABLE);
   }
   private async fail(error: unknown) {
     if (error instanceof RemoteError && this.secret?.claim && error.status >= 400 && error.status < 500 && error.status !== 429) {
@@ -499,12 +494,12 @@ export class Controller {
   }
   async boot() {
     return this.serial(async () => {
-      this.unloaded = null;
+      this.bootFailure = null;
       let raw: string | null;
       try {
         raw = await this.storage.readSecret();
       } catch {
-        this.unloaded = { scope: null };
+        this.bootFailure = { kind: "secret" };
         throw Error(UNREADABLE);
       }
       if (!raw) return;
@@ -528,7 +523,7 @@ export class Controller {
           if (restored.kind === "ready") await this.saveDrafts(restored.purgedOnDisk);
         }
       } catch {
-        this.unloaded = { scope: scope(session) };
+        this.bootFailure = { kind: "cache", scope: scope(session) };
         this.secret = null;
         this.local = blank();
         this.held = null;
@@ -549,8 +544,8 @@ export class Controller {
     device: { deviceId: string; deviceName: string; deviceToken: string },
   ) {
     return this.serial(async () => {
-      this.refuseUnreadable();
-      if (this.secret || this.unloaded) await this.reset("Nouvelle association.");
+      this.refuseUnreadableSecret();
+      if (this.secret || this.bootFailure) await this.reset("Nouvelle association.");
       const claim = PairClaimSchema.parse({
         pairingId: grant.pairingId,
         secret: grant.secret,
@@ -572,7 +567,7 @@ export class Controller {
   }
   async connectBrowser(session: BrowserSession) {
     return this.serial(async () => {
-      if (this.unloaded) throw Error(UNREADABLE);
+      if (this.bootFailure) throw Error(UNREADABLE);
       const parsed = BrowserSessionSchema.parse(session);
       safeBase(parsed.url);
       if (this.secret && scope(this.secret.session) !== scope(parsed))
@@ -597,7 +592,7 @@ export class Controller {
   }
   async forget(message = "Appareil déconnecté. Révoquez aussi cet appareil sur le PC.") {
     return this.serial(() => {
-      this.refuseUnreadable();
+      this.refuseUnreadableSecret();
       return this.reset(message);
     });
   }
