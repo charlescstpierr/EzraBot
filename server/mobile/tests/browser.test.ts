@@ -703,3 +703,65 @@ for (const reply of [response, down]) {
     assert.deepEqual(phone.local.drafts, {});
   });
 }
+
+test('an unpaired answer after a network outage clears the offline warning', async () => {
+  const c = pairedDisk();
+  const replies = [unavailable, unavailable, unpaired];
+  const { phone } = phoneOn(c, () => (replies.shift() ?? down)());
+  await assert.rejects(phone.boot(), /Panne transitoire/);
+  await phone.refresh();
+  assert.equal(phone.connection.kind, 'offline');
+  await phone.refresh();
+  assert.deepEqual(phone.connection, { kind: 'unpaired' });
+  assert.equal(c.values.size, 0);
+});
+
+test('a failed erase during recovery remains revoked until the next recovery finishes it', async () => {
+  const c = pairedDisk();
+  c.values.set(scope(session), 'mino:effacement-a-terminer');
+  const replies = [unavailable, response, unpaired];
+  const remove = c.remove;
+  c.remove = async key => {
+    if (key === draftsScope(session)) {
+      c.remove = remove;
+      throw Error('EIO');
+    }
+    await remove(key);
+  };
+  const { phone } = phoneOn(c, () => (replies.shift() ?? down)());
+  await assert.rejects(phone.boot(), /Panne transitoire/);
+  await phone.refresh();
+  assert.equal(phone.connection.kind, 'revoked');
+  await phone.recover();
+  assert.equal(phone.connection.kind, 'revoked');
+  assert.doesNotMatch(phone.connection.message, /interrompu|impossible/);
+  assert.equal(c.values.size, 0);
+});
+
+test('after another tab switches pairing, cleanup only removes the old cache', async () => {
+  const c = pairedDisk();
+  const { remove, write } = c;
+  c.write = async (key, value) => {
+    if (key === identityKey && value.includes('"erase"')) {
+      c.write = write;
+      throw Error('QuotaExceededError');
+    }
+    await write(key, value);
+  };
+  c.remove = async key => {
+    if (key === draftsScope(session)) {
+      c.remove = remove;
+      throw Error('EIO');
+    }
+    await remove(key);
+  };
+  const { phone } = phoneOn(c, switched);
+  await assert.rejects(phone.boot(), { message: storageMessage });
+  const next = JSON.stringify({ session: otherSession, claim: null });
+  c.values.set(identityKey, next);
+  c.values.set(draftsScope(otherSession), '{}');
+  await phone.recover();
+  assert.deepEqual(oldKeys(c), []);
+  assert.equal(c.values.get(identityKey), next);
+  assert.equal(c.values.get(draftsScope(otherSession)), '{}');
+});

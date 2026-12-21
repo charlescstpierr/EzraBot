@@ -1475,7 +1475,7 @@ test("a purge reaches the drafts key when the main cache cannot be written, and 
   await phone.boot();
   failOnce(p.f.storage, "write", cacheKey);
   await phone.refresh();
-  assert.equal(phone.connection.kind, "offline");
+  assert.deepEqual(phone.connection, { kind: "offline", message: "Accès aux données locales impossible. Relancez l’application." });
   assert.deepEqual(draftTexts(await reload(p.f.storage)), { mino: "Récent" });
   await phone.refresh();
   await phone.refresh();
@@ -1920,4 +1920,56 @@ test("an erase instruction read from the disk is never written again nor removed
   assert.equal(f.getSecret(), null);
   assert.deepEqual([...f.data.keys()], []);
   assert.equal(phone.connection.kind, "revoked");
+});
+
+test("forget resumes a durable erase without rewriting its instruction, even if the same removal fails twice", async () => {
+  const p = await cachedPhone();
+  const { storage } = p.f;
+  const instruction = JSON.stringify({ erase: { spaceId: session.spaceId, deviceId } });
+  await storage.writeSecret(instruction);
+  const phone = p.phone();
+  failOnce(storage, "remove", draftsKey);
+  await assert.rejects(phone.boot(), /données locales/);
+  const write = storage.writeSecret;
+  storage.writeSecret = async value => {
+    if (value !== null) throw Error("EIO");
+    await write(value);
+  };
+  failOnce(storage, "remove", draftsKey);
+  await assert.rejects(phone.forget(), /données locales/);
+  assert.equal(p.f.getSecret(), instruction);
+  await p.phone().boot();
+  assert.equal(p.f.getSecret(), null);
+  assert.equal(p.f.data.size, 0);
+  assert.deepEqual(p.sent, []);
+});
+
+test("a late view during sign-out does not fetch the profile photo or allow a catalog request", async () => {
+  const f = fixture();
+  const pending = Promise.withResolvers<unknown>();
+  const started = Promise.withResolvers<void>();
+  const logout = Promise.withResolvers<void>();
+  const calls: string[] = [];
+  const phone = new Controller(f.storage, async (_session, path) => {
+    calls.push(path);
+    if (path.startsWith("/m/view")) {
+      started.resolve();
+      return pending.promise;
+    }
+    return opus;
+  }, false, async () => {
+    calls.push("photo");
+    return null;
+  });
+  await phone.boot();
+  const refreshing = phone.refresh();
+  await started.promise;
+  const leaving = phone.disconnectBrowser(() => logout.promise);
+  pending.resolve({ ...f.snapshot, bots: [pinned("claude")], profile: { name: null, photo: { sha256: "a".repeat(64), mediaType: "image/png" } } });
+  await refreshing;
+  const catalog = phone.pinnedCatalog("mino", "claude");
+  logout.resolve();
+  await assert.rejects(catalog, /Déconnexion en cours/);
+  await leaving;
+  assert.deepEqual(calls, ["/m/view?after=0"]);
 });
