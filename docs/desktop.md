@@ -25,6 +25,8 @@ Le paquet n'exige ni `node` ni `npm` dans `PATH`. Le serveur tourne sur le Node 
 
 Le partage de fenêtre ajoute ces dépendances Ubuntu : `python3`, `python3-gi`, `python3-pil`, `gir1.2-glib-2.0`, `gir1.2-gstreamer-1.0`, `gstreamer1.0-pipewire` et `gstreamer1.0-plugins-base`. Le paquet installe l'auxiliaire dans `/opt/ezrabot/resources/app/helper/window-share.py`. `gir1.2-gst-plugins-base-1.0` n'est pas nécessaire : l'auxiliaire lit `appsink` par son signal d'action, sans `GstApp` ni `GstVideo`. GNOME envoie la fenêtre avec une marge transparente pour son ombre. L'auxiliaire reçoit chaque image en RGBA, retire seulement cette marge entièrement transparente, pose les pixels en partie transparents sur le gris du fond de l'aperçu, clair ou sombre selon le thème au début du partage, puis encode le JPEG avec Pillow (`python3-pil`). Le noir opaque et les bordures noires de la fenêtre restent. Une image dont la taille ne correspond pas à largeur × hauteur × 4 arrête le partage.
 
+[Agir sur mon bureau](#agir-sur-mon-bureau) ajoute `libpipewire-0.3-0t64` (ou `libpipewire-0.3-0`) et installe son auxiliaire dans `/opt/ezrabot/resources/app/helper/desktop-pilot.py`. Il lit PipeWire directement par `ctypes` : GStreamer jette les tampons qui ne portent qu'un mouvement du pointeur, et le pilote en a besoin pour voir une main sur la souris.
+
 ## Prérequis du moteur
 
 Pour que les bots répondent, installez la commande `codex` (ou `claude`) et connectez-vous. L'application la cherche dans `PATH`, puis dans `~/.local/bin`, `~/bin`, `~/.npm-global/bin`, `~/.bun/bin`, `~/.volta/bin` et `/usr/local/bin`. Sans aucun moteur, la fenêtre s'ouvre et un avis l'indique. Sans Codex mais avec Claude, le serveur utilise Claude. Autre choix : **Préférences → Gouvernance → Fournisseurs IA** ajoute une clé OpenAI, Anthropic ou Gemini, ou l'adresse d'Ollama ou de vLLM sur cet ordinateur, sans redémarrage. Chaque clé est chiffrée par le trousseau du système dans `<fournisseur>.key.enc` (voir [providers.md](providers.md)). L'avis vient après le démarrage du serveur : il reste absent seulement si le serveur a rétabli au moins un fournisseur. Une clé que le trousseau ne peut pas lire ne compte pas.
@@ -93,6 +95,65 @@ Un arrêt demandé pendant le choix de GNOME ferme aussi la demande en cours. L'
 **Arrêt indépendant par GNOME.** GNOME Shell affiche son propre indicateur de partage, avec un arrêt, pour chaque capture de Mutter (`js/ui/status/remoteAccess.js`). Aucune API D-Bus ne dit si cet indicateur est visible. Avant le choix, l'auxiliaire exige donc une réponse réelle, pas seulement un nom présent sur le bus : `ShellVersion` de `org.gnome.Shell` et `Version` de `org.gnome.Mutter.ScreenCast`. Pendant le partage, il surveille séparément le portail, GNOME Shell, le service ScreenCast de Mutter et le moniteur d'inactivité. La perte d'un seul arrête le partage. Limite : une extension ou un mode de GNOME Shell qui masque l'indicateur passe ce contrôle. **Arrêter** dans l'aperçu et les menus d'EzraBot restent disponibles.
 
 **Fonctionnement.** Le processus principal lance `/usr/bin/python3 -I helper/window-share.py`. Cet auxiliaire parle au portail [ScreenCast](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.ScreenCast.html) par Gio et lit PipeWire par GStreamer. Il ne reçoit que le bus de session, l'identité du bureau, `HOME` et la langue. `PYTHONPATH`, `GST_PLUGIN_PATH` et `LD_PRELOAD` ne passent pas. Sa sortie standard porte des messages de taille fixe. Tout message inattendu arrête le partage. La fermeture de son entrée standard vaut un arrêt : il s'arrête aussi si EzraBot meurt.
+
+## Agir sur mon bureau
+
+Sous GNOME Wayland, après l'accord de la personne dans la fenêtre de GNOME, le pilote du bureau voit un écran et envoie de vrais gestes de souris et de clavier, dans toutes les applications. Il passe par les portails [RemoteDesktop](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.RemoteDesktop.html), [ScreenCast](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.ScreenCast.html) et [GlobalShortcuts](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.GlobalShortcuts.html). Ce ticket (#392) livre le pilote, ses arrêts et ses reçus. Le Bot ne le commande pas encore : l'outil « bureau » et la boucle « parler, puis agir » viennent avec #393.
+
+**Commencer.** Menu **Mode bureau** de la fenêtre EzraBot (Alt+M), puis **Agir sur mon bureau…**. Le même choix existe dans le menu de l'icône de notification.
+
+1. La fenêtre **Le Bot agit** s'ouvre d'abord, avec **Arrêter**. Son préchargement signale qu'il écoute le bouton. Sans ce signal en 5 s, rien d'autre ne démarre.
+2. L'auxiliaire vérifie, avant toute question, que GNOME Shell et le service ScreenCast de Mutter répondent (arrêt indépendant par l'indicateur de GNOME), que le portail RemoteDesktop est en version 2 au moins avec clavier et pointeur, et que ScreenCast offre un écran entier et la position du pointeur en métadonnées. Sinon : refus avec un message, aucune question.
+3. Il demande le raccourci d'arrêt **Ctrl+Alt+B** à GlobalShortcuts. GNOME peut le refuser : la session continue, et la fenêtre **Le Bot agit** le dit.
+4. GNOME affiche sa fenêtre de partage et de contrôle à distance. EzraBot demande clavier et pointeur (`types=3`), un seul écran (`types=MONITOR`, `multiple=false`), le pointeur en métadonnées (`cursor_mode=METADATA`) et aucune restauration (`persist_mode=0`). Aucun jeton n'est gardé : l'accord est demandé à chaque session. L'attente de la personne n'a pas de limite.
+5. La réponse doit donner clavier et pointeur, et un seul flux de type écran. Une fenêtre, deux écrans ou un refus : aucun geste, un message.
+6. La session ne compte comme ouverte qu'après la première image, dans les 5 s. Elle reçoit alors un identifiant aléatoire nouveau (`instance`).
+
+**Image et gestes.** Le pilote garde en mémoire la dernière image complète de l'écran et la position du pointeur. Une demande d'image renvoie ce JPEG (qualité 70), sa taille en pixels, la position du pointeur, l'âge de l'image et l'échelle (taille logique donnée par GNOME). Les coordonnées d'un geste sont des pixels de cette image : c'est l'espace que Mutter utilise pour un flux d'écran, quelle que soit l'échelle. Gestes possibles :
+
+- déplacer le pointeur à une position absolue ;
+- cliquer à gauche, à droite, ou double-cliquer à gauche ;
+- faire défiler, au plus 20 crans ;
+- presser une combinaison de 1 à 4 touches ordinaires (Ctrl, Alt, Maj, Super, Entrée, Tab, Échap, flèches, F1 à F12, un caractère imprimable) ;
+- taper jusqu'à 200 caractères imprimables, accents compris (keysym Unicode), sans tabulation ni caractère de contrôle.
+
+Un seul geste à la fois : un second geste pendant le premier est refusé, pas mis en file. Le serveur et l'application refusent un geste hors de l'image ou de forme inconnue avant tout envoi, et la session continue. Si un tel geste atteint quand même l'auxiliaire, l'auxiliaire arrête la session sans rien envoyer. Chaque appui est suivi de son relâchement. Le pilote ne connaît ni presse-papiers, ni commande, ni fichier, ni appel D-Bus d'une application.
+
+**Arrêter.** Chacun de ces événements arrête la session tout de suite, sans nouveau geste :
+
+- la personne bouge la souris. Dès la première demande du Bot, le pointeur ne peut être qu'à la dernière position envoyée (à 2 pixels près) ou à la cible du mouvement en cours. Une autre position est une main : arrêt. Un pointeur qui quitte l'écran partagé pour un autre écran est aussi une main : le Bot ne l'envoie jamais hors de l'image ;
+- **Ctrl+Alt+B**, dans toutes les applications si GNOME a accepté le raccourci. Sinon, ce raccourci marche seulement quand une fenêtre d'EzraBot a le focus : c'est l'élément **Arrêter le Bot** du menu **Mode bureau** ;
+- **Arrêter** dans la fenêtre **Le Bot agit**, sa fermeture, ou **Arrêter le Bot** dans les menus ;
+- l'indicateur de GNOME, en haut de l'écran, même si EzraBot ne répond plus ;
+- le verrouillage de l'écran, la mise en veille ;
+- la perte du serveur d'EzraBot, du portail, de GNOME Shell ou du service ScreenCast de Mutter, la fin du flux, la fermeture d'EzraBot ou de l'entrée de l'auxiliaire, la fermeture de sa sortie (vue à la prochaine écriture), une panne de l'auxiliaire ou de la fenêtre **Le Bot agit** ;
+- un geste ou une image sans réponse en 15 s.
+
+À l'arrêt, l'auxiliaire relâche, du dernier au premier, chaque touche et bouton qu'il a pressés, puis ferme la session RemoteDesktop, la session GlobalShortcuts et le flux. Le geste en cours finit `cut` (une partie a pu agir) ou `refused` (rien n'est parti) : il n'est jamais rejoué. S'il ne finit pas en 1 s, il reçoit `SIGKILL` : le portail ferme alors ses sessions, car il quitte le bus, et Mutter retire ses périphériques virtuels.
+
+**Droit d'agir et reçus (#272).** Côté serveur, un geste ne part que d'un tour d'une demande tapée dans le chat du PC, pendant une session GNOME ouverte, avec son propre droit `desktop.act` (2 000 gestes par jour, budget `desktop`, déclaré seulement à côté de l'application de bureau). Dans une seule étape synchrone, le serveur vérifie le verrou du travail, prend une réservation, puis écrit le reçu `sent` (surface `desktop`, session `gnome`, `instance` et `approval_id` = la session approuvée dans GNOME). Il envoie alors le geste à l'application sur le canal IPC privé. La réponse termine le reçu :
+
+| Réponse du pilote | Reçu | Raison |
+| --- | --- | --- |
+| geste envoyé | `unverified` | `sent` : l'image suivante montre l'effet |
+| refusé (occupé, hors de l'écran, pas de session) | `refused` | la raison |
+| coupé par un arrêt | `unknown` | `cut` |
+| auxiliaire mort, canal perdu, aucune réponse en 20 s | `unknown` | `helper_exit`, `link`, `timeout` |
+
+Un reçu `unknown` bloque les gestes de ce travail sur le bureau jusqu'à ce que la personne vérifie l'écran et débloque sur le PC. Le reçu garde seulement le type du geste (`move`, `click`, `double_click`, `right_click`, `scroll`, `keys`, `type`), jamais le texte, les touches, la position ni l'image. Un geste nomme la session GNOME pour laquelle il a été décidé : après un nouvel accord, l'ancien est refusé. Lire l'image ne bouge rien et ne laisse pas de reçu. Elle reste en mémoire, jamais dans un fichier, le journal ou le fil.
+
+**Journal.** `pilot-state` (`idle`, `consenting`, `acting`, `stopping`), `pilot-step` (`helper`, `dialog`, `acting`, avec la taille de l'écran), `pilot-ended` avec la raison, `pilot-gesture` avec le type, l'issue et la raison. Jamais le texte tapé, les touches, une position, un chemin ou l'image.
+
+**Fonctionnement.** Le processus principal lance `/usr/bin/python3 -I helper/desktop-pilot.py` avec le même environnement fermé que le partage. Ses commandes sont des lignes JSON sur l'entrée standard : `frame`, `gesture`, `stop`. Sa sortie porte des messages de taille fixe : `consenting`, `started`, `frame` suivi aussitôt de son JPEG, `done`, `ended`. Tout message inattendu arrête la session. L'auxiliaire lit PipeWire par `libpipewire-0.3` (`ctypes`), à 30 images par seconde au plus : Mutter envoie une image complète à chaque changement de l'écran, et un tampon sans image à chaque mouvement du pointeur. Ce tampon suffit à voir une main.
+
+**Limites.**
+
+- GNOME sous Wayland seulement. Pas de X11, pas d'autre bureau.
+- Le clavier va toujours à la fenêtre active. Juste après l'accord, ce peut être la fenêtre **Le Bot agit** : le Bot doit cliquer dans la fenêtre visée avant de taper.
+- La fenêtre **Le Bot agit** est sur l'écran partagé : elle apparaît dans l'image.
+- Une extension ou un mode de GNOME Shell qui masque l'indicateur de partage passe le contrôle d'arrêt indépendant.
+- La détection d'une main suppose que Mutter envoie la position du pointeur à chaque mouvement. Un mouvement de 2 pixels ou moins n'est pas vu.
+- Avec plusieurs écrans, GNOME en partage un seul. Le pilote voit le pointeur quitter l'écran partagé, mais pas ses mouvements sur un autre écran. Si le pointeur est déjà sur un autre écran à la première demande du Bot, une main sur cet écran n'est pas vue tant que le Bot n'a pas ramené le pointeur sur l'écran partagé. Le clavier va alors à la fenêtre active, qui peut être sur l'autre écran.
 
 ## Redémarrage automatique
 
@@ -166,7 +227,7 @@ Dans ce mode, le Bot reçoit la consigne de donner sa réponse complète dans le
 
 - aucun outil, aucune lecture, aucun service connecté et aucune session du « Navigateur des Bots » ne sont proposés au Bot. Un appel d’outil forgé est refusé avant d’être examiné ;
 - pas d’invitation `@`, pas de relecture, pas de document, pas d’offre de connexion ni de proposition de mission, même sur relance ou sortie imprévue du moteur ;
-- aucune vue de l’écran, aucun micro, aucun nouveau droit, aucun modèle externe. Observer, Guider et Agir restent trois droits séparés, tous fermés.
+- aucune vue de l’écran, aucun micro, aucun nouveau droit, aucun modèle externe. Observer, Guider et Agir restent trois droits séparés, tous fermés. Le pilote d’[Agir sur mon bureau](#agir-sur-mon-bureau) existe, mais aucun Bot ne le commande encore (#393).
 
 Fonctionnement :
 
@@ -303,10 +364,17 @@ desktop/src/share-preview.ts   fenêtre d'aperçu isolée
 desktop/src/share-preview-preload.ts  dessine l'image, envoie Arrêter sur un vrai clic
 desktop/src/desktop-share.ts   menu Partage, veille, verrouillage et messages de fin
 desktop/src/mode-widget.ts     état, commandes et position du widget du mode bureau, sans Electron
-desktop/src/desktop-widget.ts  mode bureau, widget et barre de menus (Partage, Mode bureau)
+desktop/src/desktop-widget.ts  mode bureau, widget et barre de menus (Partage, Mode bureau avec le pilote)
 desktop/src/widget-window.ts   fenêtre isolée du widget
 desktop/src/widget-preload.ts  dessine le widget, envoie une commande sur une vraie entrée
 desktop/helper/window-share.py auxiliaire Gio et GStreamer : portail ScreenCast et flux PipeWire
+desktop/src/desktop-pilot.ts   seul propriétaire d'Agir sur mon bureau (repos, accord, action, arrêt), sans Electron
+desktop/src/pilot-helper.ts    lance l'auxiliaire du pilote et lit ses messages, sans Electron
+desktop/src/pilot-link.ts      gestes et images demandés par le serveur sur le canal IPC privé
+desktop/src/pilot-indicator.ts fenêtre isolée « Le Bot agit » et son bouton Arrêter
+desktop/src/desktop-pilot-app.ts  choix du pilote dans les menus, veille, verrouillage et messages de fin
+desktop/helper/desktop-pilot.py   auxiliaire Gio et libpipewire : portails RemoteDesktop, ScreenCast et GlobalShortcuts, image et gestes
+server/src/desktop-pilot.ts    droit desktop.act, reçus des gestes et demandes d'image côté serveur
 ```
 
 Démarrage : `backend.ts` lance le serveur dans son propre groupe de processus. Il attend l'événement `ready` sur la sortie standard et vérifie l'adresse annoncée. La fenêtre charge ensuite cette adresse.
@@ -328,6 +396,7 @@ L'environnement du serveur est une liste fermée : `HOME`, langue, dossiers XDG,
 - Le bouton de mise à jour vit dans le monde isolé du préchargement, dans une racine fantôme fermée de `#ez-desktop-update`. La page ne peut ni le lire ni le presser : seul un vrai clic ou une vraie touche (`isTrusted`) envoie `install`, `cancel` ou `restart` sur `desktop:update:action`. Le processus principal n'accepte ces messages que du cadre principal de la fenêtre, à l'origine du serveur.
 - L'aperçu du partage a sa propre session en mémoire (`ezrabot-share-preview`), sans permission ni requête réseau, sans navigation ni nouvelle fenêtre. Sa page n'a pas de script. Son préchargement n'expose rien. Il envoie `share:ready` une fois **Arrêter** branché, `share:painted` après chaque image dessinée, et `share:stop` seulement sur un vrai clic. Le processus principal vérifie l'émetteur de chaque message : la page de l'aperçu, cadre principal, adresse `data:`. La page principale ne gagne aucune permission de capture.
 - Le [widget du mode bureau](#widget-du-mode-bureau) a sa propre session en mémoire (`ezrabot-widget`), sans permission ni requête réseau. Sa page n'a pas de script. Son préchargement n'expose rien et n'envoie une commande que sur une vraie entrée. Le processus principal vérifie l'émetteur de chaque message.
+- La fenêtre **Le Bot agit** suit les mêmes règles que l'aperçu, avec sa propre session en mémoire (`ezrabot-pilot-indicator`). Son préchargement envoie `pilot:ready` une fois **Arrêter** branché et `pilot:stop` seulement sur un vrai clic. Le processus principal vérifie l'émetteur. La page ne peut ni lancer une session ni envoyer un geste.
 - `will-navigate` et `will-redirect` refusent toute origine autre que `http://127.0.0.1:<port>` exact.
 - `setWindowOpenHandler` refuse toute nouvelle fenêtre Electron. Un lien `https:` ou `http:` sans identifiants s'ouvre dans le navigateur du système. `file:`, `javascript:`, `data:` et les autres schémas sont refusés.
 - Toute demande de permission de la page (caméra, micro, notifications…) est refusée. Les avis système viennent du processus principal.
@@ -360,6 +429,8 @@ npm run verify:deb --prefix desktop  # dpkg-deb -I/-c, puis la vraie fenêtre de
 ```
 
 Les tests du partage utilisent `scripts/private-desktop.mjs` : un bus de session privé sans activation de service, le faux portail `scripts/fake-portal.py` (avec GNOME Shell, ScreenCast et IdleMonitor factices), un PipeWire privé avec WirePlumber en profil `policy` (aucun périphérique audio, vidéo ou Bluetooth) et trois fenêtres synthétiques : la fenêtre de démonstration, une fenêtre « PRIVÉ » et une fenêtre presque immobile (une image toutes les 2 s). `test/share-preview.test.ts` ouvre le vrai aperçu sous Electron sans affichage. `smoke-share.mjs` passe par de vrais clics sur la barre de menus et sur **Arrêter**, et par de vraies touches. Il mesure le délai jusqu'à la première image dessinée, pas jusqu'à la réponse de GNOME. Sans gestionnaire de fenêtres sous Xvfb, le processus principal donne le focus à la fenêtre avant les clics, comme le ferait GNOME. Sous Xvfb, environ une entrée XTest sur cent n'atteint jamais Chromium. Le contrôle le prouve pour **Arrêter** avec l'événement `input-event` de la page. Il refait alors l'entrée et compte les reprises dans `ezrabot-partage-latences.json`. Un clic reçu par la page sans arrêt en 1 s fait échouer le contrôle. Rien n'atteint la session de la personne. Sans `dbus-daemon`, `pipewire`, `wireplumber`, `gst-launch-1.0`, `python3-gi` ou `python3-pil`, ces tests sont sautés. `smoke-share.mjs --executable <paquet extrait>/opt/ezrabot/ezrabot` fait le même parcours avec l'auxiliaire du paquet. Un vrai portail GNOME demande une session réelle : ce contrôle reste manuel.
+
+Les tests du pilote du bureau (`test/pilot-portal.test.ts`) lancent le vrai `helper/desktop-pilot.py` contre `scripts/fake-pilot-portal.py` : de faux portails RemoteDesktop, ScreenCast et GlobalShortcuts, un faux GNOME Shell et un faux écran PipeWire de 800 × 450 qui envoie, comme Mutter, une image à chaque changement et un tampon sans image à chaque mouvement du pointeur. Le faux portail note chaque appel `Notify*` et les touches encore pressées. Le test joue aussi la personne : `human X Y` bouge le pointeur, `shortcut`, `gnome-stop`, `lock`, `portal-crash`. Le scénario `slow` répond à chaque geste en 10 ms, pour qu'un arrêt tombe au milieu d'une frappe. `test/desktop-pilot.test.ts` couvre la machine à états avec des doubles, et `server/test/desktop-pilot.test.ts` les reçus sur une vraie base. Aucun de ces tests n'ouvre un vrai portail : la recette sur la vraie session GNOME reste manuelle, avec la personne.
 
 Les contrôles visuels utilisent `--no-sandbox` : extrait sans `dpkg -i`, `chrome-sandbox` n'appartient pas à root. Le paquet installé n'en a pas besoin.
 

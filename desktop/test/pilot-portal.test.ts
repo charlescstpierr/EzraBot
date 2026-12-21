@@ -1,0 +1,444 @@
+// The real helper/desktop-pilot.py against fake RemoteDesktop, ScreenCast and GlobalShortcuts portals
+// (scripts/fake-pilot-portal.py) on a private session bus and a private PipeWire (scripts/private-desktop.mjs).
+// The fake portal logs every input call it receives, so each test reads what would have reached GNOME. Nothing
+// touches the session of the person running the tests. Skipped when the tools are missing.
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { after, before, test } from 'node:test';
+import { pathToFileURL } from 'node:url';
+import type { DesktopGesture, PilotHelperMessage } from '../src/pilot-helper';
+import { createPilotReader } from '../src/pilot-helper';
+import { helperEnvironment, isJpeg } from '../src/share-helper';
+
+type Call = { t: number; call?: string; action?: string[]; args?: unknown[]; options?: Record<string, unknown>; live?: boolean; held?: string[]; closed?: string[]; path?: string };
+type Desktop = {
+  env: NodeJS.ProcessEnv;
+  calls(): Call[];
+  census(): number[];
+  pilotPortal(scenario: string): Promise<void>;
+  act(line: string): void;
+  stop(): Promise<void>;
+};
+type Tools = { missingTools(options: { pipewire: boolean }): string | null; startPrivateDesktop(options: { pipewire: boolean; windows: boolean }): Promise<Desktop> };
+
+const desktopDir = join(__dirname, '../..');
+const HELPER = join(desktopDir, 'helper/desktop-pilot.py');
+const BTN_LEFT = 0x110;
+let desktop: Desktop | null = null;
+let skip: string | null = null;
+
+before(async () => {
+  const tools = await import(pathToFileURL(join(desktopDir, 'scripts/private-desktop.mjs')).href) as Tools;
+  skip = tools.missingTools({ pipewire: true });
+  if (!skip) desktop = await tools.startPrivateDesktop({ pipewire: true, windows: false });
+});
+after(async () => {
+  await desktop?.stop();
+});
+
+/** Python's time.monotonic() and this clock are both CLOCK_MONOTONIC: the portal log and the test share a time line. */
+const now = () => Number(process.hrtime.bigint()) / 1e9;
+const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
+type Pilot = {
+  messages: PilotHelperMessage[];
+  /** Waits for the first message that matches. */
+  next<T extends PilotHelperMessage['event']>(event: T, test?: (message: Extract<PilotHelperMessage, { event: T }>) => boolean): Promise<Extract<PilotHelperMessage, { event: T }>>;
+  frame(): Promise<Extract<PilotHelperMessage, { event: 'frame' }>>;
+  gesture(gesture: DesktopGesture): Promise<Extract<PilotHelperMessage, { event: 'done' }>>;
+  /** Sends a gesture without waiting for its answer. Returns its id. */
+  launch(gesture: DesktopGesture): number;
+  write(line: string): void;
+  closeInput(): void;
+  /** EzraBot stops reading the helper's output. */
+  closeOutput(): void;
+  /** EzraBot dies: its ends of both pipes close at once. */
+  die(): void;
+  kill(): void;
+  exited: Promise<number | null>;
+  endedAt(): number | null;
+};
+
+/** Runs the real helper on the private bus, as Electron does: stdin commands, framed stdout. */
+async function run(scenario: string): Promise<Pilot> {
+  if (!desktop) throw new Error('no private desktop');
+  await desktop.pilotPortal(scenario);
+  const child = spawn('/usr/bin/python3', ['-I', HELPER], { env: helperEnvironment(desktop.env), stdio: ['pipe', 'pipe', 'ignore'] });
+  child.stdin.on('error', () => undefined);
+  const messages: PilotHelperMessage[] = [];
+  const waiters = new Set<() => void>();
+  let endedAt: number | null = null;
+  const read = createPilotReader(message => {
+    if (message.event === 'ended') endedAt = now();
+    messages.push(message);
+    for (const wake of waiters) wake();
+  });
+  child.stdout.on('data', (chunk: Buffer) => assert.ok(read(chunk), 'the helper broke its protocol'));
+  const exited = new Promise<number | null>(resolve => child.once('close', code => resolve(code)));
+  let id = 0;
+  const pilot: Pilot = {
+    messages,
+    next(event, test = () => true) {
+      const find = () => messages.find(m => m.event === event && test(m as never)) as never;
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => { waiters.delete(check); reject(new Error(`no ${event} in 10 s: ${JSON.stringify(messages.map(m => m.event))}`)); }, 10_000);
+        const check = () => {
+          const found = find();
+          if (!found) return;
+          clearTimeout(timer);
+          waiters.delete(check);
+          resolve(found);
+        };
+        waiters.add(check);
+        check();
+      });
+    },
+    async frame() {
+      const ident = ++id;
+      pilot.write(JSON.stringify({ op: 'frame', id: ident }));
+      return pilot.next('frame', m => m.id === ident);
+    },
+    gesture(gesture) {
+      const ident = pilot.launch(gesture);
+      return pilot.next('done', m => m.id === ident);
+    },
+    launch(gesture) {
+      const ident = ++id;
+      pilot.write(JSON.stringify({ op: 'gesture', id: ident, gesture }));
+      return ident;
+    },
+    write: line => { child.stdin.write(`${line}\n`); },
+    closeInput: () => { child.stdin.end(); },
+    closeOutput: () => { child.stdout.destroy(); },
+    die: () => { child.stdout.destroy(); child.stdin.destroy(); },
+    kill: () => { child.kill('SIGKILL'); },
+    exited,
+    endedAt: () => endedAt,
+  };
+  return pilot;
+}
+
+const notifies = (calls: Call[]) => calls.filter(c => c.call?.startsWith('RemoteDesktop.Notify'));
+/** A press, a move or a scroll: anything but the release of a key or a button. */
+const isInput = (c: Call) => !((c.call === 'RemoteDesktop.NotifyPointerButton' || c.call === 'RemoteDesktop.NotifyKeyboardKeysym') && c.args?.[1] === 0);
+const lastHeld = (calls: Call[]) => calls.filter(c => c.call === 'pressed').at(-1)?.held ?? [];
+const sessionCloses = (calls: Call[]) => calls.filter(c => c.call === 'Session.Close').length;
+const remoteSession = (calls: Call[]) => calls.find(c => c.call === 'RemoteDesktop.CreateSession') !== undefined;
+
+/** The helper's exit code, or `running` when it is still there after `ms`: it is then killed. */
+async function exitWithin(pilot: Pilot, ms: number): Promise<number | null | 'running'> {
+  const code = await Promise.race([pilot.exited, sleep(ms).then(() => 'running' as const)]);
+  if (code === 'running') {
+    pilot.kill();
+    await pilot.exited;
+  }
+  return code;
+}
+
+async function ended(pilot: Pilot): Promise<string> {
+  const message = await pilot.next('ended');
+  assert.equal(await pilot.exited, 0);
+  return message.reason;
+}
+
+const LONG_TEXT = 'Bonjour Montréal, ceci est un texte assez long pour être coupé en plein milieu par un arrêt. '.repeat(2).slice(0, 180);
+
+for (const [scenario, reason, dialog] of [
+  ['refuse', 'refused', true], ['cancel', 'cancelled', true], ['no-control', 'no-control', true], ['window-source', 'invalid-source', true],
+  ['two-monitors', 'invalid-source', true], ['no-metadata', 'no-pointer-metadata', false], ['no-shell', 'no-independent-stop', false],
+] as const) {
+  test(`${scenario}: the helper ends with ${reason} and not one input call reaches GNOME`, async t => {
+    if (skip) return t.skip(skip);
+    const pilot = await run(scenario);
+    assert.equal(await ended(pilot), reason);
+    const calls = desktop!.calls();
+    assert.deepEqual(notifies(calls), []);
+    assert.equal(pilot.messages.some(m => m.event === 'started'), false);
+    assert.equal(pilot.messages.some(m => m.event === 'consenting'), dialog, 'the dialog is asked only when GNOME can stop the session itself');
+    if (dialog) assert.ok(sessionCloses(calls) >= 1, 'the portal session is closed');
+    else assert.equal(remoteSession(calls), false, 'refused before any portal session');
+  });
+}
+
+test('accept: one GNOME dialog, no restore token, then gestures land where asked and the screen shows them', async t => {
+  if (skip) return t.skip(skip);
+  const pilot = await run('accept');
+  await pilot.next('consenting');
+  const started = await pilot.next('started');
+  assert.deepEqual(started, { event: 'started', width: 800, height: 450, logicalWidth: 800, logicalHeight: 450, shortcut: true });
+  const setup = desktop!.calls();
+  const select = setup.find(c => c.call === 'RemoteDesktop.SelectDevices');
+  assert.deepEqual(select?.options, { types: 3, persist_mode: 0 }, 'keyboard and pointer, nothing kept for later');
+  assert.deepEqual(setup.find(c => c.call === 'ScreenCast.SelectSources')?.options, { types: 1, multiple: false, cursor_mode: 4 });
+  assert.equal(setup.find(c => c.call === 'GlobalShortcuts.BindShortcuts') !== undefined, true);
+
+  const first = await pilot.frame();
+  assert.ok(isJpeg(first.jpeg));
+  assert.deepEqual([first.width, first.height, first.pointer], [800, 450, { x: 400, y: 225 }]);
+
+  assert.deepEqual(await pilot.gesture({ kind: 'click', x: 100, y: 50, button: 'left', count: 2 }), { event: 'done', id: 2, outcome: 'done', reason: 'sent' });
+  assert.deepEqual(await pilot.gesture({ kind: 'keys', keys: ['ctrl', 'shift', 't'] }), { event: 'done', id: 3, outcome: 'done', reason: 'sent' });
+  assert.deepEqual(await pilot.gesture({ kind: 'scroll', x: 300, y: 200, dx: 0, dy: -3 }), { event: 'done', id: 4, outcome: 'done', reason: 'sent' });
+  assert.deepEqual(await pilot.gesture({ kind: 'type', text: 'Montréal' }), { event: 'done', id: 5, outcome: 'done', reason: 'sent' });
+  await sleep(150);
+  const later = await pilot.frame();
+  assert.deepEqual(later.pointer, { x: 300, y: 200 }, 'the Bot’s own moves are not taken for a hand');
+  assert.notDeepEqual(later.jpeg, first.jpeg, 'the screen changed after the presses');
+
+  const input = notifies(desktop!.calls()).map(c => [c.call!.replace('RemoteDesktop.Notify', ''), ...(c.args ?? [])]);
+  const node = input[0]![1];
+  assert.deepEqual(input, [
+    ['PointerMotionAbsolute', node, 100, 50],
+    ['PointerButton', BTN_LEFT, 1], ['PointerButton', BTN_LEFT, 0], ['PointerButton', BTN_LEFT, 1], ['PointerButton', BTN_LEFT, 0],
+    ['KeyboardKeysym', 0xffe3, 1], ['KeyboardKeysym', 0xffe1, 1], ['KeyboardKeysym', 0x74, 1],
+    ['KeyboardKeysym', 0x74, 0], ['KeyboardKeysym', 0xffe1, 0], ['KeyboardKeysym', 0xffe3, 0],
+    ['PointerMotionAbsolute', node, 300, 200], ['PointerAxisDiscrete', 0, -3],
+    ...[...'Montréal'].flatMap(char => [['KeyboardKeysym', char.codePointAt(0), 1], ['KeyboardKeysym', char.codePointAt(0), 0]]),
+  ]);
+  pilot.write('{"op":"stop"}');
+  assert.equal(await ended(pilot), 'stopped');
+  const calls = desktop!.calls();
+  assert.deepEqual(lastHeld(calls), []);
+  assert.equal(sessionCloses(calls), 2, 'the RemoteDesktop and GlobalShortcuts sessions are closed');
+});
+
+test('scaled screen: coordinates are pixels of the image, the space Mutter uses for a monitor stream', async t => {
+  if (skip) return t.skip(skip);
+  const pilot = await run('scaled');
+  const started = await pilot.next('started');
+  assert.deepEqual([started.width, started.height, started.logicalWidth, started.logicalHeight], [800, 450, 400, 225]);
+  await pilot.gesture({ kind: 'move', x: 700, y: 400 });
+  assert.deepEqual(notifies(desktop!.calls()).map(c => c.args?.slice(1)), [[700, 400]]);
+  await sleep(150);
+  assert.deepEqual((await pilot.frame()).pointer, { x: 700, y: 400 });
+  pilot.closeInput();
+  assert.equal(await ended(pilot), 'stopped');
+});
+
+test('a gesture outside the image or of an unknown shape ends the session before any input call', async t => {
+  if (skip) return t.skip(skip);
+  const pilot = await run('accept');
+  await pilot.next('started');
+  pilot.launch({ kind: 'move', x: 800, y: 10 });
+  assert.equal(await ended(pilot), 'protocol');
+  assert.deepEqual(notifies(desktop!.calls()), []);
+});
+
+test('a command that makes the helper fail still ends the session, as protocol, before any input call', async t => {
+  if (skip) return t.skip(skip);
+  const pilot = await run('accept');
+  await pilot.next('started');
+  pilot.write(JSON.stringify({ op: 'gesture', id: 1, gesture: { kind: 'click', x: 1, y: 1, button: [], count: 1 } }));
+  assert.equal(await ended(pilot), 'protocol');
+  assert.deepEqual(notifies(desktop!.calls()), []);
+});
+
+test('a press whose call fails is still released: it may have reached GNOME', async t => {
+  if (skip) return t.skip(skip);
+  const pilot = await run('press-fails');
+  await pilot.next('started');
+  assert.deepEqual(await pilot.gesture({ kind: 'type', text: 'ab' }), { event: 'done', id: 1, outcome: 'cut', reason: 'stopped' });
+  assert.equal(await ended(pilot), 'portal-error');
+  const calls = desktop!.calls();
+  assert.deepEqual(notifies(calls).map(c => c.args), [[0x61, 1], [0x61, 0]], 'the failed press, its release, nothing else');
+  assert.deepEqual(lastHeld(calls), []);
+});
+
+test('one gesture at a time: a second one while the first runs is refused, not queued', async t => {
+  if (skip) return t.skip(skip);
+  const pilot = await run('slow');
+  await pilot.next('started');
+  const typing = pilot.launch({ kind: 'type', text: 'abc' });
+  assert.deepEqual(await pilot.gesture({ kind: 'move', x: 5, y: 5 }), { event: 'done', id: typing + 1, outcome: 'refused', reason: 'busy' });
+  assert.equal((await pilot.next('done', m => m.id === typing)).outcome, 'done');
+  assert.equal(notifies(desktop!.calls()).some(c => c.call === 'RemoteDesktop.NotifyPointerMotionAbsolute'), false);
+  pilot.closeInput();
+  await ended(pilot);
+});
+
+/** Starts a long typing on the slow portal, stops it as `stop` says, and checks what reached GNOME. */
+async function cutTyping(stop: (pilot: Pilot) => void) {
+  const pilot = await run('slow');
+  await pilot.next('started');
+  const typing = pilot.launch({ kind: 'type', text: LONG_TEXT });
+  await sleep(200);
+  const stoppedAt = now();
+  stop(pilot);
+  return { pilot, typing, stoppedAt };
+}
+
+/**
+ * After the stop is seen: only releases, then nothing at all once the helper says it ended. When GNOME or the portal
+ * ended the session, the helper's releases find no session: Mutter drops the virtual devices, and their keys, itself.
+ */
+function assertCut(calls: Call[], stoppedAt: number, endedAt: number, seenWithinS: number, helperReleases = true) {
+  const pressesBefore = notifies(calls).filter(c => c.call === 'RemoteDesktop.NotifyKeyboardKeysym' && c.args?.[1] === 1 && c.t < stoppedAt).length;
+  assert.ok(pressesBefore > 0 && pressesBefore < [...LONG_TEXT].length, `cut in the middle (${pressesBefore} keys)`);
+  const late = notifies(calls).filter(c => c.t > stoppedAt + seenWithinS && isInput(c));
+  assert.deepEqual(late, [], 'no press or move once the stop is seen');
+  assert.deepEqual(notifies(calls).filter(c => c.t > endedAt), [], 'nothing at all once ended');
+  if (helperReleases) assert.deepEqual(lastHeld(calls), [], 'no key or button left pressed');
+  else {
+    // A call already on its way when GNOME closes still lands; once GNOME refuses one, the helper tries nothing more.
+    const refused = notifies(calls).find(c => c.t > stoppedAt && !c.live);
+    assert.deepEqual(refused ? notifies(calls).filter(c => c.t > refused.t && isInput(c)) : [], [], 'nothing more once GNOME refused a call');
+  }
+}
+
+test('a hand on the mouse in the middle of a typing stops it: the rest is never sent and nothing stays pressed', async t => {
+  if (skip) return t.skip(skip);
+  const { pilot, typing, stoppedAt } = await cutTyping(() => desktop!.act('human 10 10'));
+  assert.deepEqual(await pilot.next('done', m => m.id === typing), { event: 'done', id: typing, outcome: 'cut', reason: 'human' });
+  assert.equal(await ended(pilot), 'human');
+  // A hand is seen on the next image of the pointer: one frame at 30 per second, plus the step in flight.
+  assertCut(desktop!.calls(), stoppedAt, pilot.endedAt()!, 0.15);
+  assert.equal(sessionCloses(desktop!.calls()), 2);
+});
+
+test('the watch starts at the Bot’s first command: the hand that answered GNOME’s dialog may still settle before', async t => {
+  if (skip) return t.skip(skip);
+  const pilot = await run('accept');
+  await pilot.next('started');
+  desktop!.act('human 100 100');
+  await sleep(150);
+  assert.deepEqual((await pilot.frame()).pointer, { x: 100, y: 100 }, 'still acting');
+  desktop!.act('human 120 100');
+  assert.equal(await ended(pilot), 'human');
+  assert.deepEqual(notifies(desktop!.calls()), []);
+});
+
+test('a pointer that leaves the shared screen in the middle of a typing is a hand: the rest is never sent', async t => {
+  if (skip) return t.skip(skip);
+  const { pilot, typing, stoppedAt } = await cutTyping(() => desktop!.act('leave'));
+  assert.deepEqual(await pilot.next('done', m => m.id === typing), { event: 'done', id: typing, outcome: 'cut', reason: 'human' });
+  assert.equal(await ended(pilot), 'human');
+  assertCut(desktop!.calls(), stoppedAt, pilot.endedAt()!, 0.15);
+});
+
+test('a pointer already on another monitor at the Bot’s first command is not a hand: the Bot can bring it back', async t => {
+  if (skip) return t.skip(skip);
+  const pilot = await run('accept');
+  await pilot.next('started');
+  desktop!.act('leave');
+  await sleep(150);
+  assert.equal((await pilot.frame()).pointer, null, 'still acting, with no pointer on the shared screen');
+  desktop!.act('leave');
+  await sleep(150);
+  assert.deepEqual(await pilot.gesture({ kind: 'move', x: 50, y: 60 }), { event: 'done', id: 2, outcome: 'done', reason: 'sent' });
+  await sleep(150);
+  assert.deepEqual((await pilot.frame()).pointer, { x: 50, y: 60 });
+  pilot.closeInput();
+  assert.equal(await ended(pilot), 'stopped');
+});
+
+test('a hand on the mouse with no gesture running also ends the session', async t => {
+  if (skip) return t.skip(skip);
+  const pilot = await run('accept');
+  await pilot.next('started');
+  await pilot.gesture({ kind: 'move', x: 600, y: 300 });
+  await sleep(150);
+  desktop!.act('human 590 300');
+  assert.equal(await ended(pilot), 'human');
+  assert.equal(notifies(desktop!.calls()).length, 1);
+});
+
+for (const [label, stop, reason] of [
+  ['the stop shortcut', () => desktop!.act('shortcut'), 'shortcut'],
+  ['the Arrêter button (a stop command)', (pilot: Pilot) => pilot.write('{"op":"stop"}'), 'stopped'],
+  ['the loss of EzraBot (end of input)', (pilot: Pilot) => pilot.closeInput(), 'stopped'],
+  ['GNOME’s own stop in the top bar', () => desktop!.act('gnome-stop'), 'portal-closed'],
+  ['the lock screen', () => desktop!.act('lock'), 'locked'],
+  ['the loss of the portal', () => desktop!.act('portal-crash'), 'portal-closed'],
+] as const) {
+  test(`${label} in the middle of a typing ends it as ${reason}, with nothing pressed and nothing after`, async t => {
+    if (skip) return t.skip(skip);
+    const { pilot, typing, stoppedAt } = await cutTyping(stop);
+    const done = await pilot.next('done', m => m.id === typing);
+    assert.deepEqual([done.outcome, done.reason], ['cut', 'stopped']);
+    assert.equal(await ended(pilot), reason);
+    assertCut(desktop!.calls(), stoppedAt, pilot.endedAt()!, 0.05, reason !== 'portal-closed');
+  });
+}
+
+test('GNOME’s own stop that lands during an input call still ends as portal-closed, not as an error', async t => {
+  if (skip) return t.skip(skip);
+  const { pilot, typing, stoppedAt } = await cutTyping(() => desktop!.act('gnome-stop-on-call'));
+  const done = await pilot.next('done', m => m.id === typing);
+  assert.deepEqual([done.outcome, done.reason], ['cut', 'stopped']);
+  assert.equal(await ended(pilot), 'portal-closed');
+  const calls = desktop!.calls();
+  assert.ok(notifies(calls).some(c => c.t > stoppedAt && !c.live), 'GNOME closed the session during an input call');
+  assertCut(calls, stoppedAt, pilot.endedAt()!, 0.05, false);
+});
+
+test('EzraBot dies in the middle of a typing: the helper releases, closes both sessions itself and exits', async t => {
+  if (skip) return t.skip(skip);
+  const { pilot, stoppedAt } = await cutTyping(p => p.die());
+  assert.equal(await exitWithin(pilot, 2000), 0);
+  const calls = desktop!.calls();
+  const closes = calls.filter(c => c.call === 'Session.Close');
+  assert.equal(closes.length, 2, 'the helper closed the RemoteDesktop and GlobalShortcuts sessions');
+  assertCut(calls, stoppedAt, closes.at(-1)!.t, 0.05);
+});
+
+test('EzraBot stops reading: an image for no one ends the session and the helper exits', async t => {
+  if (skip) return t.skip(skip);
+  const pilot = await run('accept');
+  await pilot.next('started');
+  pilot.closeOutput();
+  pilot.write(JSON.stringify({ op: 'frame', id: 1 }));
+  assert.equal(await exitWithin(pilot, 2000), 0);
+  assert.equal(sessionCloses(desktop!.calls()), 2);
+  assert.deepEqual(notifies(desktop!.calls()), []);
+});
+
+test('a killed helper: the portal closes its sessions as the client leaves the bus, and no input follows', async t => {
+  if (skip) return t.skip(skip);
+  const { pilot, stoppedAt } = await cutTyping(p => p.kill());
+  assert.equal(await pilot.exited, null);
+  await sleep(100);
+  const calls = desktop!.calls();
+  const gone = calls.find(c => c.call === 'client-gone');
+  assert.equal(gone?.closed?.length, 2, 'both portal sessions are closed by the portal itself');
+  assert.deepEqual(notifies(calls).filter(c => c.t > gone!.t), []);
+  assert.ok(notifies(calls).filter(c => c.t > stoppedAt + 0.05).length === 0);
+});
+
+test('no stop shortcut from GNOME: the session still runs, and says the shortcut is missing', async t => {
+  if (skip) return t.skip(skip);
+  for (const scenario of ['no-shortcuts', 'shortcut-refused']) {
+    const pilot = await run(scenario);
+    assert.equal((await pilot.next('started')).shortcut, false, scenario);
+    pilot.closeInput();
+    assert.equal(await ended(pilot), 'stopped');
+  }
+});
+
+test('a consent never given: stopping during the dialog closes the request and sends nothing', async t => {
+  if (skip) return t.skip(skip);
+  const pilot = await run('hold');
+  await pilot.next('consenting');
+  await sleep(100);
+  pilot.write('{"op":"stop"}');
+  assert.equal(await ended(pilot), 'stopped');
+  const calls = desktop!.calls();
+  assert.deepEqual(notifies(calls), []);
+  assert.ok(calls.some(c => c.call === 'Request.Close'), 'GNOME’s dialog is withdrawn');
+  desktop!.act('respond');
+  await sleep(100);
+  assert.deepEqual(notifies(desktop!.calls()), [], 'a late yes opens nothing');
+});
+
+test('every helper is gone after the tests: no process keeps the private desktop', async t => {
+  if (skip) return t.skip(skip);
+  const left = desktop!.census().filter(pid => {
+    try {
+      return readFileSync(`/proc/${pid}/cmdline`, 'latin1').includes('desktop-pilot.py');
+    } catch {
+      return false;
+    }
+  });
+  assert.deepEqual(left, []);
+});

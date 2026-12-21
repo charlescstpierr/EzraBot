@@ -30,8 +30,8 @@ export type HelperCallbacks = {
 
 export type HelperCommand = { file: string; args: string[] };
 
-const KIND_EVENT = 0x4a;
-const KIND_FRAME = 0x46;
+export const KIND_EVENT = 0x4a;
+export const KIND_FRAME = 0x46;
 const HEADER = 5;
 const MAX_EVENT = 4096;
 /** A 4K window in JPEG stays well under this. */
@@ -52,7 +52,7 @@ function parseEvent(payload: Buffer): HelperMessage | null {
   return null;
 }
 
-function isJpeg(payload: Buffer): boolean {
+export function isJpeg(payload: Buffer): boolean {
   return payload.length > 4 && payload[0] === 0xff && payload[1] === 0xd8 && payload[payload.length - 2] === 0xff && payload[payload.length - 1] === 0xd9;
 }
 
@@ -67,6 +67,18 @@ function parseMessage(kind: number | undefined, payload: Buffer): HelperMessage 
 
 /** Splits the helper's output into messages. Returns false, and keeps refusing, once the stream is malformed. */
 export function createMessageReader(onMessage: (message: HelperMessage) => void): (chunk: Buffer) => boolean {
+  return createFrameReader(parseMessage, onMessage);
+}
+
+/**
+ * Splits a helper's framed output: a 4-byte big-endian length, a kind byte (J for a JSON event, F for a JPEG image),
+ * then the payload. `parse` turns one payload into a message, or null to refuse it. Returns false, and keeps refusing,
+ * once the stream is malformed.
+ */
+export function createFrameReader<T>(
+  parse: (kind: number | undefined, payload: Buffer) => T | null,
+  onMessage: (message: T) => void,
+): (chunk: Buffer) => boolean {
   let pending: Buffer = Buffer.alloc(0);
   let broken = false;
   return chunk => {
@@ -77,7 +89,7 @@ export function createMessageReader(onMessage: (message: HelperMessage) => void)
       const kind = pending[4];
       broken = !isHeader(kind, length);
       if (broken || pending.length < HEADER + length) break;
-      const message = parseMessage(kind, Buffer.from(pending.subarray(HEADER, HEADER + length)));
+      const message = parse(kind, Buffer.from(pending.subarray(HEADER, HEADER + length)));
       pending = pending.subarray(HEADER + length);
       broken = message === null;
       if (!message) break;

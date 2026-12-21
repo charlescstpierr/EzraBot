@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { BackendError, reapServerTree, startBackend, type Backend } from './backend';
 import { readSettings, syncAutostart, writeSettings, execArg, type DesktopSettings, type DesktopSettingsPatch } from './desktop-settings';
-import { createDesktopShare } from './desktop-share';
+import { createDesktopTools, pilotMenuItems, type DesktopTools } from './desktop-pilot-app';
 import { createModeAndWidget } from './desktop-widget';
 import {
   backgroundAllowed, dataLayout, dataRoot, type DataLayout, DesktopConfigError, desktopPort, ENGINES_NOTICE, findEngines,
@@ -20,7 +20,6 @@ import { createSecretVault } from './secret-vault';
 import { createTray, type DesktopTray, type ServerStatus, type TrayState } from './tray';
 import { debControl, installedVersion, openInstaller, updateSupport } from './update-system';
 import { createUpdater, isUpdateAction, updateView, type Updater, type UpdateView } from './updater';
-import type { WindowShare } from './window-share';
 import { createMainWindow, lockSession, revealOnFirstPage } from './window';
 
 function serverEntry(): string {
@@ -90,9 +89,9 @@ function run(): void {
   let updater: Updater | null = null;
   let updateShown: UpdateView = { visible: false };
   const headless = app.commandLine.getSwitchValue('ozone-platform') === 'headless';
-  let share: WindowShare | null = null;
+  let tools: DesktopTools | null = null;
   const { mode, widget } = createModeAndWidget({
-    icon: join(__dirname, '../assets/ezrabot.png'), env, headless, log, share: () => share, showWindow, onChange: () => menusChanged(),
+    icon: join(__dirname, '../assets/ezrabot.png'), env, headless, log, share: () => tools?.share ?? null, showWindow, onChange: () => menusChanged(),
     page: () => (window && !window.isDestroyed() ? window.webContents : null),
   });
   function showWindow(via: string): void {
@@ -105,11 +104,11 @@ function run(): void {
   app.on('second-instance', (_event, argv) => { if (!argv.includes('--hidden')) showWindow('second-instance'); });
 
   function trayState(): TrayState {
-    return { status, settings, share: share?.kind() ?? 'idle', mode: widget.state() !== null };
+    return { status, settings, share: tools?.share.kind() ?? 'idle', mode: widget.state() !== null, pilot: tools?.pilot.kind() ?? 'idle' };
   }
 
-  /** Both menus follow the share and the mode. Before Electron is ready there is no menu to build. */
-  const menusChanged = () => { tray?.update(trayState()); if (share) widget.setMenu(share); };
+  /** Both menus follow the share, the mode and the pilot. Before Electron is ready there is no menu to build. */
+  const menusChanged = () => { tray?.update(trayState()); if (tools) widget.setMenu(tools.share, pilotMenuItems(tools.pilot.kind(), tools.pilot)); };
 
   function setStatus(next: ServerStatus): void {
     status = next;
@@ -188,12 +187,14 @@ function run(): void {
     }
     recovering = false;
     mode.attach(current.mode);
+    tools?.attach(current.pilot);
     setStatus({ kind: 'ready', port: current.port });
     log({ event: 'backend-ready', url: current.url, pid: current.pid, dataDir: current.dataDir });
     void current.exited.then(code => {
       if (backend !== current) return;
       backend = null;
       mode.attach(null);
+      tools?.attach(null);
       log({ event: 'backend-exited', code });
       backendDown('Le serveur d’EzraBot s’est arrêté de façon inattendue.', `code ${code ?? 'signal'}`);
     });
@@ -369,7 +370,7 @@ function run(): void {
     target.close();
   }
 
-  function openTray(icon: string): DesktopTray | null {
+  function openTray(icon: string, desktop: DesktopTools): DesktopTray | null {
     try {
       return createTray(icon, {
         onOpen: () => showWindow('tray'),
@@ -385,8 +386,7 @@ function run(): void {
         },
         onOpenLogs: () => void openLogs(),
         onQuit: () => app.quit(),
-        share: { start: () => share?.start(), stop: reason => share?.stop(reason) },
-        widget: widget.menu,
+        share: desktop.share, widget: widget.menu, pilot: desktop.pilot,
       }, trayState());
     } catch (error) {
       log({ event: 'tray-failed', error: String(error) });
@@ -399,7 +399,7 @@ function run(): void {
     clearTimeout(startingTimer);
     clearTimeout(restartTimer);
     updater?.dispose();
-    await share?.dispose();
+    await tools?.dispose();
     tray?.destroy();
     tray = null;
     await starting?.catch(() => undefined);
@@ -457,8 +457,8 @@ function run(): void {
       else log({ event: 'update-action-refused' });
     });
     const icon = join(__dirname, '../assets/ezrabot.png');
-    share = createDesktopShare({
-      icon, env, headless, log,
+    tools = createDesktopTools({
+      icon, env, headless, log, link: backend?.pilot ?? null,
       onChange: () => { widget.shareChanged(); menusChanged(); },
     });
     menusChanged();
@@ -470,7 +470,7 @@ function run(): void {
     });
     // Ozone headless has no tray to come back from, so closing the window still quits there.
     if (backgroundAllowed(env) && app.commandLine.getSwitchValue('ozone-platform') !== 'headless') {
-      tray = openTray(icon);
+      tray = openTray(icon, tools);
     }
     serveModeWindow(mode, { ipcMain, powerMonitor, window, trusted: trustedSender, report: raw => widget.report(raw) });
     // A launch at login stays in the tray.
@@ -490,7 +490,7 @@ function run(): void {
       clearTimeout(startingTimer);
       window = null;
       // The preview would otherwise keep the application open after its window closed.
-      share?.stop('quit');
+      tools?.share.stop('quit');
     });
     // At launch the window stays hidden until its first page: the app itself, when the server is ready in time.
     if (page === startingPage()) startingTimer = setTimeout(() => void show(page), STARTING_PAGE_DELAY_MS);

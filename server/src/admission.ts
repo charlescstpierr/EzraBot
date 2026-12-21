@@ -73,6 +73,12 @@ export const BROWSER_READ = 'browser.read';
  */
 export const BROWSER_ACT = 'browser.act';
 const READ_BUDGETS = { web: { callsPerDay: 100 }, browser: { callsPerDay: 50 } } as const;
+/**
+ * One gesture of the GNOME desktop pilot, in the session the person approved in GNOME: a pointer move, a click, a scroll,
+ * a key combination or a typing. A right of its own with its own ceiling, declared only beside the desktop app.
+ */
+export const DESKTOP_ACT = 'desktop.act';
+const DESKTOP_BUDGET = { callsPerDay: 2000 } as const;
 
 const NO_PRICE = 'Abonnement ChatGPT : Codex n’annonce aucun prix par appel.';
 
@@ -109,6 +115,18 @@ export function withReadCapabilities(policy: AdmissionPolicy, offered: { webSear
     capabilities: {
       ...policy.capabilities,
       ...Object.fromEntries(declared.map(({ capability, budget, reason }) => [capability, { budget, cost: { kind: 'unavailable' as const, reason } }])),
+    },
+  };
+}
+
+/** Declares the desktop pilot's right to act when `available`. A `desktop` budget that `MINO_BUDGETS` already names keeps its ceiling. */
+export function withDesktopCapability(policy: AdmissionPolicy, available = true): AdmissionPolicy {
+  if (!available) return policy;
+  return {
+    budgets: { desktop: DESKTOP_BUDGET, ...policy.budgets },
+    capabilities: {
+      ...policy.capabilities,
+      [DESKTOP_ACT]: { budget: 'desktop', cost: { kind: 'unavailable', reason: 'Le pilote du bureau tourne sur ce PC, sans prix par geste.' } },
     },
   };
 }
@@ -182,6 +200,7 @@ export function shippedBudget(budget: string): Budget | null {
   const shipped = DEFAULT_POLICY.budgets[budget];
   if (shipped) return shipped;
   if (budget === 'web' || budget === 'browser') return READ_BUDGETS[budget];
+  if (budget === 'desktop') return DESKTOP_BUDGET;
   if (budget === 'local') return { ...API_BUDGET, spendPerDay: LOCAL_COST };
   return API_ENGINE_KINDS.some(kind => kind === budget) ? API_BUDGET : null;
 }

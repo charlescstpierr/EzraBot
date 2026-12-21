@@ -1,0 +1,917 @@
+#!/usr/bin/python3 -I
+"""Lets the Bot see one GNOME screen and act on it with a virtual pointer and keyboard, after the person agrees.
+
+The Electron main process starts this helper, writes commands on its standard input, one JSON object per line,
+and reads its standard output, a stream of messages framed as a 4-byte big-endian length, a kind byte, then the payload:
+
+  J  a JSON event:
+       {"event": "consenting"}                          GNOME shows its dialog
+       {"event": "started", "width", "height", "logicalWidth", "logicalHeight", "shortcut"}
+       {"event": "frame", "id", "width", "height", "pointer": [x, y] or null, "ageMs"}, always followed by one F
+       {"event": "done", "id", "outcome": "done" | "refused" | "cut", "reason"}
+       {"event": "ended", "reason"}                     always the last event
+  F  one JPEG image of the shared screen
+
+Commands: {"op": "frame", "id"}, {"op": "gesture", "id", "gesture": {...}}, {"op": "stop"}. The end of standard input,
+SIGTERM, or anything malformed stops the helper.
+
+The helper asks the RemoteDesktop portal for a keyboard and a pointer and the ScreenCast portal for one monitor with the
+pointer as metadata (persist_mode=0: no restore token is ever asked for or kept). It reads the PipeWire stream itself,
+through libpipewire, because GStreamer drops the buffers that only carry a pointer move. Every coordinate is in pixels
+of the shared image, the space Mutter uses for a monitor stream. Once the helper has moved the pointer, a pointer
+position that is neither where it was sent nor where it was before is a person's hand: the helper stops at once,
+releases what it pressed, and sends nothing more. A pointer that leaves the shared screen for another monitor is a hand
+too: the Bot never sends it there. It also stops on the stop shortcut (GlobalShortcuts portal, when
+GNOME accepts it), when GNOME closes the session, when GNOME Shell or the portal leaves, when the screen locks, and on
+any doubt. Nothing is written to disk; text, screen content and window titles are never printed.
+"""
+import ctypes
+import io
+import json
+import os
+import signal
+import struct
+import sys
+import threading
+import time
+
+EVENT = ord('J')
+FRAME = ord('F')
+OUT = sys.stdout.buffer
+
+DESKTOP = 'org.freedesktop.portal.Desktop'
+DESKTOP_PATH = '/org/freedesktop/portal/desktop'
+REMOTE = 'org.freedesktop.portal.RemoteDesktop'
+SCREENCAST = 'org.freedesktop.portal.ScreenCast'
+SHORTCUTS = 'org.freedesktop.portal.GlobalShortcuts'
+REGISTRY = 'org.freedesktop.host.portal.Registry'
+REQUEST = 'org.freedesktop.portal.Request'
+SESSION = 'org.freedesktop.portal.Session'
+SHELL = 'org.gnome.Shell'
+MUTTER_SCREENCAST = 'org.gnome.Mutter.ScreenCast'
+APP_ID = 'ezrabot'
+KEYBOARD, POINTER = 1, 2
+SOURCE_MONITOR = 1
+CURSOR_METADATA = 4
+STOP_SHORTCUT = 'stop'
+STOP_TRIGGER = 'CTRL+ALT+B'
+CALL_TIMEOUT_MS = 5000
+FIRST_FRAME_S = 5
+JPEG_QUALITY = 70
+MAX_LINE = 8192
+# A pointer this close to where it was sent counts as there: Mutter rounds positions to whole pixels.
+NEAR_PX = 2
+BTN = {'left': 0x110, 'right': 0x111}
+VERTICAL, HORIZONTAL = 0, 1
+MAX_TEXT = 200
+MAX_SCROLL = 20
+MAX_KEYS = 4
+KEYSYMS = {
+    'ctrl': 0xffe3, 'alt': 0xffe9, 'shift': 0xffe1, 'super': 0xffeb, 'enter': 0xff0d, 'tab': 0xff09, 'escape': 0xff1b,
+    'backspace': 0xff08, 'delete': 0xffff, 'up': 0xff52, 'down': 0xff54, 'left': 0xff51, 'right': 0xff53, 'home': 0xff50,
+    'end': 0xff57, 'pageup': 0xff55, 'pagedown': 0xff56, 'space': 0x20, **{f'f{n}': 0xffbd + n for n in range(1, 13)},
+}
+
+
+# Set by main: ends the session once EzraBot no longer reads.
+on_output_lost = None
+
+
+def send(kind, payload):
+    """Writes one message. A write that fails means EzraBot is gone: the session ends, and what follows goes nowhere."""
+    try:
+        OUT.write(struct.pack('>IB', len(payload), kind) + payload)
+        OUT.flush()
+    except OSError:
+        # Later writes, and the flush at exit, land in /dev/null.
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, OUT.fileno())
+        os.close(devnull)
+        if on_output_lost:
+            on_output_lost()
+
+
+def event(name, **fields):
+    send(EVENT, json.dumps({'event': name, **fields}).encode())
+
+
+try:
+    import gi
+    gi.require_version('GLib', '2.0')
+    gi.require_version('Gio', '2.0')
+    from gi.repository import Gio, GLib
+    from PIL import Image
+    PW = ctypes.CDLL('libpipewire-0.3.so.0')
+except (ImportError, ValueError, OSError):
+    PW = None
+
+
+def keysym(char):
+    """The X keysym of one typed character: Latin-1 keysyms equal their code point, the rest are Unicode keysyms."""
+    code = ord(char)
+    if char == '\n':
+        return KEYSYMS['enter']
+    if 0x20 <= code <= 0x7e or 0xa0 <= code <= 0xff:
+        return code
+    return 0x01000000 | code
+
+
+def printable(text):
+    return all(char == '\n' or (ord(char) >= 0x20 and not 0x7f <= ord(char) < 0xa0) for char in text)
+
+
+# ---- PipeWire through ctypes: one video stream, its frames and the pointer metadata ----
+
+POD_ID, POD_INT, POD_RECT, POD_FRAC, POD_OBJECT, POD_CHOICE = 3, 4, 10, 11, 15, 19
+CHOICE_RANGE, CHOICE_ENUM, CHOICE_FLAGS = 1, 3, 4
+OBJ_FORMAT, OBJ_BUFFERS, OBJ_META = 0x40003, 0x40004, 0x40005
+PARAM_ENUM_FORMAT, PARAM_FORMAT, PARAM_BUFFERS, PARAM_META = 3, 4, 5, 6
+FORMAT_MEDIA_TYPE, FORMAT_MEDIA_SUBTYPE = 1, 2
+VIDEO_FORMAT, VIDEO_SIZE, VIDEO_FRAMERATE, VIDEO_MAX_FRAMERATE = 0x20001, 0x20003, 0x20004, 0x20005
+MEDIA_VIDEO, SUBTYPE_RAW = 2, 1
+RGBX, BGRX, RGBA, BGRA = 7, 8, 11, 12
+RAW_MODES = {BGRX: 'BGRX', BGRA: 'BGRX', RGBX: 'RGBX', RGBA: 'RGBX'}
+BUFFERS_BUFFERS, BUFFERS_BLOCKS, BUFFERS_SIZE, BUFFERS_STRIDE, BUFFERS_DATATYPE = 1, 2, 3, 4, 6
+META_TYPE, META_SIZE = 1, 2
+META_HEADER, META_CURSOR = 1, 5
+DATA_MEMPTR, DATA_MEMFD = 1, 2
+STREAM_ERROR, STREAM_UNCONNECTED, STREAM_STREAMING = -1, 0, 3
+FLAG_AUTOCONNECT, FLAG_MAP_BUFFERS, FLAG_DRIVER = 1 << 0, 1 << 2, 1 << 3
+DIRECTION_INPUT, DIRECTION_OUTPUT = 0, 1
+ANY_NODE = 0xffffffff
+# Mutter sends the pointer at most this often, and only when it moves: the delay before a hand is seen.
+MAX_FPS = 30
+
+
+def cursor_meta_size(width, height):
+    """struct spa_meta_cursor (28 bytes), struct spa_meta_bitmap (20 bytes), then the sprite."""
+    return 48 + width * height * 4
+
+
+def pod(kind, body):
+    return struct.pack('<II', len(body), kind) + body + b'\0' * (-len(body) % 8)
+
+
+def pod_id(value):
+    return pod(POD_ID, struct.pack('<I', value))
+
+
+def pod_int(value):
+    return pod(POD_INT, struct.pack('<i', value))
+
+
+def pod_choice(choice, child, fmt, values):
+    return pod(POD_CHOICE, struct.pack('<IIII', choice, 0, struct.calcsize(fmt), child) + b''.join(struct.pack(fmt, *value) for value in values))
+
+
+def pod_object(kind, param, props):
+    return pod(POD_OBJECT, struct.pack('<II', kind, param) + b''.join(struct.pack('<II', key, 0) + value for key, value in props))
+
+
+def video_format(fixed=None, max_fps=MAX_FPS):
+    """EnumFormat of a raw video stream: any size and RGB layout for a consumer, one exact size for a producer."""
+    formats = pod_id(BGRX) if fixed else pod_choice(CHOICE_ENUM, POD_ID, '<I', [(BGRX,), (BGRX,), (BGRA,), (RGBX,), (RGBA,)])
+    size = pod(POD_RECT, struct.pack('<II', *fixed)) if fixed else pod_choice(CHOICE_RANGE, POD_RECT, '<II', [(1920, 1080), (1, 1), (16384, 16384)])
+    return pod_object(OBJ_FORMAT, PARAM_ENUM_FORMAT, [
+        (FORMAT_MEDIA_TYPE, pod_id(MEDIA_VIDEO)), (FORMAT_MEDIA_SUBTYPE, pod_id(SUBTYPE_RAW)), (VIDEO_FORMAT, formats), (VIDEO_SIZE, size),
+        (VIDEO_FRAMERATE, pod(POD_FRAC, struct.pack('<II', 0, 1))),
+        (VIDEO_MAX_FRAMERATE, pod_choice(CHOICE_RANGE, POD_FRAC, '<II', [(max_fps, 1), (1, 1), (max_fps, 1)])),
+    ])
+
+
+def read_pod(raw, at):
+    size, kind = struct.unpack_from('<II', raw, at)
+    return kind, raw[at + 8:at + 8 + size], at + 8 + size + (-size % 8)
+
+
+def parse_format(raw):
+    """(format, width, height) of a negotiated Format object. A Choice keeps its default, its first value."""
+    _, body, _ = read_pod(raw, 0)
+    props = {}
+    at = 8
+    while at + 8 <= len(body):
+        key = struct.unpack_from('<I', body, at)[0]
+        kind, value, at = read_pod(body, at + 8)
+        if kind == POD_CHOICE:
+            value = value[16:]
+        props[key] = value
+    return struct.unpack_from('<I', props[VIDEO_FORMAT])[0], *struct.unpack_from('<II', props[VIDEO_SIZE])
+
+
+class Pod(ctypes.Structure):
+    _fields_ = [('size', ctypes.c_uint32), ('type', ctypes.c_uint32)]
+
+
+class Chunk(ctypes.Structure):
+    _fields_ = [('offset', ctypes.c_uint32), ('size', ctypes.c_uint32), ('stride', ctypes.c_int32), ('flags', ctypes.c_int32)]
+
+
+class Data(ctypes.Structure):
+    _fields_ = [('type', ctypes.c_uint32), ('flags', ctypes.c_uint32), ('fd', ctypes.c_int64), ('mapoffset', ctypes.c_uint32),
+                ('maxsize', ctypes.c_uint32), ('data', ctypes.c_void_p), ('chunk', ctypes.POINTER(Chunk))]
+
+
+class Meta(ctypes.Structure):
+    _fields_ = [('type', ctypes.c_uint32), ('size', ctypes.c_uint32), ('data', ctypes.c_void_p)]
+
+
+class SpaBuffer(ctypes.Structure):
+    _fields_ = [('n_metas', ctypes.c_uint32), ('n_datas', ctypes.c_uint32), ('metas', ctypes.POINTER(Meta)), ('datas', ctypes.POINTER(Data))]
+
+
+class PwBuffer(ctypes.Structure):
+    _fields_ = [('buffer', ctypes.POINTER(SpaBuffer)), ('user_data', ctypes.c_void_p), ('size', ctypes.c_uint64),
+                ('requested', ctypes.c_uint64), ('time', ctypes.c_uint64)]
+
+
+class Cursor(ctypes.Structure):
+    _fields_ = [('id', ctypes.c_uint32), ('flags', ctypes.c_uint32), ('x', ctypes.c_int32), ('y', ctypes.c_int32),
+                ('hotspot_x', ctypes.c_int32), ('hotspot_y', ctypes.c_int32), ('bitmap_offset', ctypes.c_uint32)]
+
+
+VOID_CB = ctypes.CFUNCTYPE(None, ctypes.c_void_p)
+STATE_CB = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_char_p)
+PARAM_CB = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(Pod))
+
+
+class StreamEvents(ctypes.Structure):
+    """struct pw_stream_events, version 2."""
+    _fields_ = [('version', ctypes.c_uint32), ('destroy', VOID_CB), ('state_changed', STATE_CB), ('control_info', ctypes.c_void_p),
+                ('io_changed', ctypes.c_void_p), ('param_changed', PARAM_CB), ('add_buffer', ctypes.c_void_p), ('remove_buffer', ctypes.c_void_p),
+                ('process', VOID_CB), ('drained', ctypes.c_void_p), ('command', ctypes.c_void_p), ('trigger_done', ctypes.c_void_p)]
+
+
+def bind_pipewire():
+    P = ctypes.c_void_p
+    for name, result, args in [
+        ('pw_init', None, [P, P]), ('pw_thread_loop_new', P, [ctypes.c_char_p, P]), ('pw_thread_loop_get_loop', P, [P]),
+        ('pw_thread_loop_start', ctypes.c_int, [P]), ('pw_thread_loop_stop', None, [P]), ('pw_thread_loop_destroy', None, [P]),
+        ('pw_thread_loop_lock', None, [P]), ('pw_thread_loop_unlock', None, [P]),
+        ('pw_context_new', P, [P, P, ctypes.c_size_t]), ('pw_context_destroy', None, [P]),
+        ('pw_context_connect_fd', P, [P, ctypes.c_int, P, ctypes.c_size_t]), ('pw_context_connect', P, [P, P, ctypes.c_size_t]),
+        ('pw_core_disconnect', ctypes.c_int, [P]),
+        ('pw_stream_new', P, [P, ctypes.c_char_p, P]), ('pw_stream_destroy', None, [P]), ('pw_stream_disconnect', ctypes.c_int, [P]),
+        ('pw_stream_add_listener', None, [P, P, ctypes.POINTER(StreamEvents), P]),
+        ('pw_stream_connect', ctypes.c_int, [P, ctypes.c_int, ctypes.c_uint32, ctypes.c_int, ctypes.POINTER(P), ctypes.c_uint32]),
+        ('pw_stream_update_params', ctypes.c_int, [P, ctypes.POINTER(P), ctypes.c_uint32]),
+        ('pw_stream_dequeue_buffer', ctypes.POINTER(PwBuffer), [P]), ('pw_stream_queue_buffer', ctypes.c_int, [P, ctypes.POINTER(PwBuffer)]),
+        ('pw_stream_trigger_process', ctypes.c_int, [P]), ('pw_stream_get_node_id', ctypes.c_uint32, [P]),
+    ]:
+        function = getattr(PW, name)
+        function.restype, function.argtypes = result, args
+    PW.pw_properties_new.restype = P
+    PW.pw_init(None, None)
+
+
+def pod_array(pods):
+    """A `const struct spa_pod **` that stays valid as long as the returned list lives."""
+    keep = [ctypes.create_string_buffer(raw, len(raw)) for raw in pods]
+    return keep, (ctypes.c_void_p * len(keep))(*[ctypes.cast(buffer, ctypes.c_void_p) for buffer in keep])
+
+
+def find_meta(spa, kind, size):
+    for index in range(spa.n_metas):
+        meta = spa.metas[index]
+        if meta.type == kind and meta.size >= size:
+            return meta.data
+    return None
+
+
+class VideoStream:
+    """A PipeWire video stream on its own thread loop. Subclasses give the properties, the params and `process`."""
+
+    def __init__(self, name, fd, target, flags, direction, enum_format):
+        self.loop = PW.pw_thread_loop_new(name.encode(), None)
+        self.context = PW.pw_context_new(PW.pw_thread_loop_get_loop(self.loop), None, 0)
+        self.hook = ctypes.create_string_buffer(128)
+        self.events = StreamEvents(version=2, state_changed=STATE_CB(self._state), param_changed=PARAM_CB(self._param), process=VOID_CB(self._process))
+        self.format = None
+        self.stream = None
+        self.core = None
+        PW.pw_thread_loop_lock(self.loop)
+        try:
+            PW.pw_thread_loop_start(self.loop)
+            self.core = PW.pw_context_connect_fd(self.context, fd, None, 0) if fd is not None else PW.pw_context_connect(self.context, None, 0)
+            if not self.core:
+                raise OSError('PipeWire refused the connection')
+            pairs = [item.encode() for pair in self.properties().items() for item in pair]
+            self.stream = PW.pw_stream_new(self.core, name.encode(), PW.pw_properties_new(*pairs, None))
+            PW.pw_stream_add_listener(self.stream, self.hook, ctypes.byref(self.events), None)
+            _keep, params = pod_array([enum_format])
+            if PW.pw_stream_connect(self.stream, direction, target, flags, params, 1) < 0:
+                raise OSError('PipeWire refused the stream')
+        finally:
+            PW.pw_thread_loop_unlock(self.loop)
+
+    def _state(self, _data, _old, state, _error):
+        self.state_changed(state)
+
+    def _param(self, _data, kind, param):
+        if kind != PARAM_FORMAT or not param:
+            return
+        self.format = parse_format(ctypes.string_at(param, 8 + param.contents.size))
+        keep, params = pod_array(self.buffer_params(*self.format[1:]))
+        PW.pw_stream_update_params(self.stream, params, len(keep))
+
+    def _process(self, _data):
+        self.process()
+
+    def state_changed(self, state):
+        pass
+
+    def locked(self, action):
+        PW.pw_thread_loop_lock(self.loop)
+        try:
+            return action()
+        finally:
+            PW.pw_thread_loop_unlock(self.loop)
+
+    def close(self):
+        """Disconnects and frees everything. Called once, never from the stream's own thread."""
+        if self.stream:
+            self.locked(lambda: (PW.pw_stream_disconnect(self.stream), PW.pw_stream_destroy(self.stream)))
+            self.stream = None
+        if self.core:
+            self.locked(lambda: PW.pw_core_disconnect(self.core))
+            self.core = None
+        PW.pw_thread_loop_stop(self.loop)
+        PW.pw_context_destroy(self.context)
+        PW.pw_thread_loop_destroy(self.loop)
+
+
+class Capture(VideoStream):
+    """Reads the shared screen. Holds the newest full frame until the next; a buffer with only the pointer goes back at once."""
+
+    def __init__(self, fd, node, on_cursor, on_frame, on_lost):
+        self.on_cursor, self.on_frame, self.on_lost = on_cursor, on_frame, on_lost
+        self.lock = threading.Lock()
+        self.held = None
+        self.held_at = 0.0
+        self.streaming = False
+        super().__init__('ezrabot-pilote', fd, node, FLAG_AUTOCONNECT | FLAG_MAP_BUFFERS, DIRECTION_INPUT, video_format())
+
+    def properties(self):
+        return {'media.type': 'Video', 'media.category': 'Capture', 'media.role': 'Screen'}
+
+    def buffer_params(self, _width, _height):
+        return [
+            pod_object(OBJ_BUFFERS, PARAM_BUFFERS, [
+                (BUFFERS_BUFFERS, pod_choice(CHOICE_RANGE, POD_INT, '<i', [(8,), (3,), (16,)])),
+                (BUFFERS_DATATYPE, pod_choice(CHOICE_FLAGS, POD_INT, '<i', [((1 << DATA_MEMFD) | (1 << DATA_MEMPTR),)])),
+            ]),
+            pod_object(OBJ_META, PARAM_META, [(META_TYPE, pod_id(META_HEADER)), (META_SIZE, pod_int(32))]),
+            pod_object(OBJ_META, PARAM_META, [(META_TYPE, pod_id(META_CURSOR)), (META_SIZE, pod_choice(CHOICE_RANGE, POD_INT, '<i', [
+                (cursor_meta_size(64, 64),), (cursor_meta_size(1, 1),), (cursor_meta_size(384, 384),)]))]),
+        ]
+
+    def state_changed(self, state):
+        if state == STREAM_STREAMING:
+            self.streaming = True
+        elif state == STREAM_ERROR or (state == STREAM_UNCONNECTED and self.streaming):
+            self.on_lost()
+
+    def process(self):
+        while True:
+            buffer = PW.pw_stream_dequeue_buffer(self.stream)
+            if not buffer:
+                return
+            spa = buffer.contents.buffer.contents
+            cursor = find_meta(spa, META_CURSOR, ctypes.sizeof(Cursor))
+            if cursor:
+                meta = Cursor.from_address(cursor)
+                # id 0: Mutter does not show the pointer on this screen. It is on another monitor.
+                self.on_cursor(OFF if meta.id == 0 else (meta.x, meta.y))
+            data = spa.datas[0] if spa.n_datas else None
+            full = data is not None and data.data and data.chunk.contents.size > 0 and self.format is not None
+            with self.lock:
+                if full:
+                    stale, self.held, self.held_at = self.held, buffer, time.monotonic()
+                else:
+                    stale = buffer
+                if stale:
+                    PW.pw_stream_queue_buffer(self.stream, stale)
+            if full:
+                self.on_frame()
+
+    def snapshot(self):
+        """(raw mode, width, height, stride, bytes, age in seconds) of the held frame, or None."""
+        def copy():
+            with self.lock:
+                if not self.held or not self.format:
+                    return None
+                data = self.held.contents.buffer.contents.datas[0]
+                chunk = data.chunk.contents
+                fmt, width, height = self.format
+                return RAW_MODES[fmt], width, height, chunk.stride, ctypes.string_at(data.data + chunk.offset, chunk.size), time.monotonic() - self.held_at
+        return self.locked(copy)
+
+
+def jpeg(snapshot):
+    mode, width, height, stride, raw, _ = snapshot
+    image = Image.frombuffer('RGB', (width, height), raw, 'raw', mode, stride, 1)
+    out = io.BytesIO()
+    image.save(out, 'JPEG', quality=JPEG_QUALITY)
+    return out.getvalue()
+
+
+# ---- The session: portals, the pointer watch, and the gestures ----
+
+# The pointer position when it is on another monitor than the shared one.
+OFF = 'off'
+
+
+def near(a, b):
+    if a is None or OFF in (a, b):
+        return a == b
+    return abs(a[0] - b[0]) <= NEAR_PX and abs(a[1] - b[1]) <= NEAR_PX
+
+
+class Pilot:
+    def __init__(self, bus, loop):
+        self.bus = bus
+        self.loop = loop
+        self.sender = bus.get_unique_name()[1:].replace('.', '_')
+        self.tokens = 0
+        self.requests = set()
+        self.session = None
+        self.shortcut_session = None
+        self.node = None
+        self.logical = None
+        self.capture = None
+        self.shortcut = False
+        self.consenting = False
+        self.started = False
+        self.ended = False
+        self.current = None
+        self.pressed = []
+        self.pending = b''
+        # Written by the PipeWire thread, read by the main loop.
+        self.watch = threading.Lock()
+        self.pointer = None
+        # None until the first command: from then on, the pointer may only be where the Bot put it.
+        self.allowed = None
+        self.hand = False
+
+    def token(self):
+        self.tokens += 1
+        return f'ezrabot{os.getpid()}_{self.tokens}'
+
+    def get(self, bus_name, path, interface, prop):
+        reply = self.bus.call_sync(bus_name, path, 'org.freedesktop.DBus.Properties', 'Get', GLib.Variant('(ss)', (interface, prop)),
+                                   GLib.VariantType('(v)'), Gio.DBusCallFlags.NONE, CALL_TIMEOUT_MS, None)
+        return reply.unpack()[0]
+
+    def register(self):
+        """Names the app to the portal, so GNOME's dialogs say EzraBot. Must come first; an older portal has no registry."""
+        try:
+            self.bus.call_sync(DESKTOP, DESKTOP_PATH, REGISTRY, 'Register', GLib.Variant('(sa{sv})', (APP_ID, {})), None,
+                               Gio.DBusCallFlags.NONE, CALL_TIMEOUT_MS, None)
+        except GLib.Error:
+            pass
+
+    def refusal(self):
+        """Before any dialog: GNOME must be able to stop the session on its own, and the portals must give what is needed."""
+        try:
+            shell = self.get(SHELL, '/org/gnome/Shell', SHELL, 'ShellVersion')
+            screencast = self.get(MUTTER_SCREENCAST, '/org/gnome/Mutter/ScreenCast', MUTTER_SCREENCAST, 'Version')
+        except GLib.Error:
+            return 'no-independent-stop'
+        if not isinstance(shell, str) or not shell or not isinstance(screencast, int) or screencast < 1:
+            return 'no-independent-stop'
+        try:
+            remote_version = self.get(DESKTOP, DESKTOP_PATH, REMOTE, 'version')
+            devices = self.get(DESKTOP, DESKTOP_PATH, REMOTE, 'AvailableDeviceTypes')
+            cast_version = self.get(DESKTOP, DESKTOP_PATH, SCREENCAST, 'version')
+            sources = self.get(DESKTOP, DESKTOP_PATH, SCREENCAST, 'AvailableSourceTypes')
+            cursors = self.get(DESKTOP, DESKTOP_PATH, SCREENCAST, 'AvailableCursorModes')
+        except GLib.Error:
+            return 'missing-portal'
+        # persist_mode exists from RemoteDesktop 2, source_type in the streams from ScreenCast 3.
+        if remote_version < 2 or cast_version < 3 or devices & (KEYBOARD | POINTER) != KEYBOARD | POINTER:
+            return 'missing-portal'
+        if not sources & SOURCE_MONITOR:
+            return 'no-monitor-source'
+        if not cursors & CURSOR_METADATA:
+            return 'no-pointer-metadata'
+        return None
+
+    # -- portal calls
+
+    def ask(self, interface, method, build, on_success, on_failure=None):
+        """Calls a portal method that answers through a Request object, subscribed before the call."""
+        token = self.token()
+        path = f'{DESKTOP_PATH}/request/{self.sender}/{token}'
+        self.requests.add(path)
+        subscription = None
+        failed = on_failure or (lambda reason: self.end(reason))
+
+        def responded(_conn, _sender, _path, _iface, _signal, params):
+            self.bus.signal_unsubscribe(subscription)
+            if self.ended or path not in self.requests:
+                return
+            self.requests.discard(path)
+            code, results = params.unpack()
+            if code == 0:
+                on_success(results)
+            else:
+                failed('cancelled' if code == 1 else 'refused')
+
+        def called(_bus, result):
+            try:
+                handle = self.bus.call_finish(result).unpack()[0]
+            except GLib.Error:
+                if not self.ended and path in self.requests:
+                    self.requests.discard(path)
+                    self.bus.signal_unsubscribe(subscription)
+                    failed('portal-error')
+                return
+            if handle != path:
+                self.end('portal-error')
+
+        subscription = self.bus.signal_subscribe(DESKTOP, REQUEST, 'Response', path, None, Gio.DBusSignalFlags.NONE, responded)
+        self.bus.call(DESKTOP, DESKTOP_PATH, interface, method, build(token), GLib.VariantType('(o)'), Gio.DBusCallFlags.NONE, -1, None, called)
+
+    def consent_asked(self):
+        if not self.consenting:
+            self.consenting = True
+            event('consenting')
+
+    def begin(self):
+        self.bus.connect('closed', lambda *_: self.end('portal-error'))
+        Gio.bus_watch_name_on_connection(self.bus, DESKTOP, Gio.BusNameWatcherFlags.NONE, None, lambda *_: self.end('portal-closed'))
+        for name in (SHELL, MUTTER_SCREENCAST):
+            Gio.bus_watch_name_on_connection(self.bus, name, Gio.BusNameWatcherFlags.NONE, None, lambda *_: self.end('gnome-lost'))
+        self.bus.signal_subscribe('org.gnome.ScreenSaver', 'org.gnome.ScreenSaver', 'ActiveChanged', '/org/gnome/ScreenSaver', None,
+                                  Gio.DBusSignalFlags.NONE, self.screensaver)
+        self.bus.signal_subscribe(DESKTOP, SHORTCUTS, 'Activated', DESKTOP_PATH, None, Gio.DBusSignalFlags.NONE, self.activated)
+        try:
+            self.get(DESKTOP, DESKTOP_PATH, SHORTCUTS, 'version')
+        except GLib.Error:
+            self.create_remote()
+            return
+        session_token = self.token()
+        self.ask(SHORTCUTS, 'CreateSession', lambda token: GLib.Variant('(a{sv})', ({
+            'handle_token': GLib.Variant('s', token), 'session_handle_token': GLib.Variant('s', session_token),
+        },)), self.shortcuts_created, lambda _reason: self.create_remote())
+
+    def shortcuts_created(self, results):
+        session = results.get('session_handle')
+        if not isinstance(session, str):
+            self.create_remote()
+            return
+        self.shortcut_session = session
+        self.consent_asked()
+        self.ask(SHORTCUTS, 'BindShortcuts', lambda token: GLib.Variant('(oa(sa{sv})sa{sv})', (session, [(STOP_SHORTCUT, {
+            'description': GLib.Variant('s', 'Arrêter le Bot sur le bureau'), 'preferred_trigger': GLib.Variant('s', STOP_TRIGGER),
+        })], '', {'handle_token': GLib.Variant('s', token)})), self.shortcuts_bound, lambda _reason: self.create_remote())
+
+    def shortcuts_bound(self, results):
+        bound = results.get('shortcuts')
+        self.shortcut = isinstance(bound, list) and any(entry[0] == STOP_SHORTCUT for entry in bound)
+        self.create_remote()
+
+    def activated(self, _conn, _sender, _path, _iface, _signal, params):
+        session, shortcut = params.unpack()[:2]
+        if self.shortcut_session is not None and session == self.shortcut_session and shortcut == STOP_SHORTCUT:
+            self.end('shortcut')
+
+    def screensaver(self, _conn, _sender, _path, _iface, _signal, params):
+        if params.unpack()[0]:
+            self.end('locked')
+
+    def create_remote(self):
+        if self.ended:
+            return
+        session_token = self.token()
+        self.ask(REMOTE, 'CreateSession', lambda token: GLib.Variant('(a{sv})', ({
+            'handle_token': GLib.Variant('s', token), 'session_handle_token': GLib.Variant('s', session_token),
+        },)), self.created)
+
+    def created(self, results):
+        session = results.get('session_handle')
+        if not isinstance(session, str):
+            self.end('portal-error')
+            return
+        self.session = session
+        self.bus.signal_subscribe(DESKTOP, SESSION, 'Closed', session, None, Gio.DBusSignalFlags.NONE, lambda *_: self.end('portal-closed'))
+        self.ask(REMOTE, 'SelectDevices', lambda token: GLib.Variant('(oa{sv})', (session, {
+            'handle_token': GLib.Variant('s', token), 'types': GLib.Variant('u', KEYBOARD | POINTER), 'persist_mode': GLib.Variant('u', 0),
+        })), self.devices_selected)
+
+    def devices_selected(self, _results):
+        self.ask(SCREENCAST, 'SelectSources', lambda token: GLib.Variant('(oa{sv})', (self.session, {
+            'handle_token': GLib.Variant('s', token), 'types': GLib.Variant('u', SOURCE_MONITOR), 'multiple': GLib.Variant('b', False),
+            'cursor_mode': GLib.Variant('u', CURSOR_METADATA),
+        })), self.sources_selected)
+
+    def sources_selected(self, _results):
+        self.consent_asked()
+        self.ask(REMOTE, 'Start', lambda token: GLib.Variant('(osa{sv})', (self.session, '', {'handle_token': GLib.Variant('s', token)})), self.agreed)
+
+    def agreed(self, results):
+        devices = results.get('devices', 0)
+        if not isinstance(devices, int) or devices & (KEYBOARD | POINTER) != KEYBOARD | POINTER:
+            self.end('no-control')
+            return
+        streams = results.get('streams')
+        if not isinstance(streams, list) or len(streams) != 1:
+            self.end('invalid-source')
+            return
+        node, properties = streams[0]
+        size = properties.get('size')
+        # A window or a virtual monitor would not match the pointer and the keyboard, which reach the whole desktop.
+        if properties.get('source_type') != SOURCE_MONITOR or not isinstance(node, int) or not (isinstance(size, tuple) and len(size) == 2):
+            self.end('invalid-source')
+            return
+        self.node = node
+        self.logical = size
+        self.bus.call_with_unix_fd_list(DESKTOP, DESKTOP_PATH, SCREENCAST, 'OpenPipeWireRemote', GLib.Variant('(oa{sv})', (self.session, {})),
+                                        GLib.VariantType('(h)'), Gio.DBusCallFlags.NONE, CALL_TIMEOUT_MS, None, None, self.opened)
+
+    def opened(self, bus, result):
+        if self.ended:
+            return
+        try:
+            reply, fds = bus.call_with_unix_fd_list_finish(result)
+            fd = fds.get(reply.unpack()[0])
+        except GLib.Error:
+            self.end('portal-error')
+            return
+        try:
+            self.capture = Capture(fd, self.node, self.seen, lambda: GLib.idle_add(self.first_frame),
+                                   lambda: GLib.idle_add(self.end, 'stream-ended'))
+        except OSError:
+            self.end('stream-ended')
+            return
+        GLib.timeout_add_seconds(FIRST_FRAME_S, lambda: (self.started or self.end('no-frame')) and False)
+
+    def first_frame(self):
+        if self.started or self.ended:
+            return False
+        snapshot = self.capture.snapshot()
+        if snapshot is None:
+            return False
+        self.started = True
+        event('started', width=snapshot[1], height=snapshot[2], logicalWidth=self.logical[0], logicalHeight=self.logical[1], shortcut=self.shortcut)
+        return False
+
+    # -- the pointer watch (PipeWire thread)
+
+    def seen(self, position):
+        with self.watch:
+            self.pointer = position
+            if self.allowed is None or self.hand:
+                return
+            if not self.allowed:
+                self.allowed = [self.pointer]
+                return
+            if near(self.allowed[-1], self.pointer):
+                self.allowed = self.allowed[-1:]
+                return
+            if any(near(point, self.pointer) for point in self.allowed):
+                return
+            self.hand = True
+        GLib.idle_add(self.end, 'human')
+
+    def watching(self):
+        """Arms the watch at the first command: the person had time to let go of the mouse after GNOME's dialog."""
+        with self.watch:
+            if self.allowed is None:
+                self.allowed = [self.pointer] if self.pointer else []
+
+    def sending_pointer(self, target):
+        """Until Mutter shows the pointer at `target`, its last known place still counts as the Bot's."""
+        with self.watch:
+            self.allowed = (self.allowed + [target])[-3:]
+
+    # -- commands
+
+    def readable(self, fd, condition):
+        if self.ended:
+            return False
+        try:
+            chunk = os.read(fd, 65536) if condition & GLib.IO_IN else b''
+        except OSError:
+            chunk = b''
+        if not chunk:
+            self.end('stopped')
+            return False
+        self.pending += chunk
+        while b'\n' in self.pending and not self.ended:
+            line, self.pending = self.pending.split(b'\n', 1)
+            # An exception here would make GLib drop this watch: the end of input would never be seen.
+            try:
+                self.command(line)
+            except Exception:
+                self.end('protocol')
+        if len(self.pending) > MAX_LINE:
+            self.end('protocol')
+        return not self.ended
+
+    def command(self, line):
+        try:
+            message = json.loads(line)
+        except ValueError:
+            self.end('protocol')
+            return
+        op = message.get('op') if isinstance(message, dict) else None
+        ident = message.get('id') if isinstance(message, dict) else None
+        if op == 'stop' and len(message) == 1:
+            self.end('stopped')
+            return
+        self.watching()
+        if op == 'frame' and isinstance(ident, int) and len(message) == 2:
+            self.frame(ident)
+        elif op == 'gesture' and isinstance(ident, int) and len(message) == 3:
+            self.gesture(ident, message.get('gesture'))
+        else:
+            self.end('protocol')
+
+    def frame(self, ident):
+        snapshot = self.capture.snapshot() if self.started and self.capture else None
+        if snapshot is None:
+            event('done', id=ident, outcome='refused', reason='no_frame')
+            return
+        with self.watch:
+            pointer = list(self.pointer) if isinstance(self.pointer, tuple) else None
+        image = jpeg(snapshot)
+        event('frame', id=ident, width=snapshot[1], height=snapshot[2], pointer=pointer, ageMs=round(snapshot[5] * 1000))
+        send(FRAME, image)
+
+    def steps(self, gesture, width, height):
+        """The D-Bus calls of one gesture, or None when it is malformed. Every press is followed by its release."""
+        if not isinstance(gesture, dict):
+            return None
+        kind = gesture.get('kind')
+
+        def point():
+            x, y = gesture.get('x'), gesture.get('y')
+            if not (isinstance(x, int) and isinstance(y, int) and 0 <= x < width and 0 <= y < height):
+                return None
+            return [('move', (x, y))]
+
+        if kind == 'move' and set(gesture) == {'kind', 'x', 'y'}:
+            return point()
+        if kind == 'click' and set(gesture) == {'kind', 'x', 'y', 'button', 'count'}:
+            button, count = BTN.get(gesture.get('button')), gesture.get('count')
+            moved = point()
+            if moved is None or button is None or count not in (1, 2) or (count == 2 and button != BTN['left']):
+                return None
+            return moved + [('button', (button, 1)), ('button', (button, 0))] * count
+        if kind == 'scroll' and set(gesture) == {'kind', 'x', 'y', 'dx', 'dy'}:
+            dx, dy = gesture.get('dx'), gesture.get('dy')
+            moved = point()
+            if moved is None or not all(isinstance(d, int) and abs(d) <= MAX_SCROLL for d in (dx, dy)) or dx == dy == 0:
+                return None
+            return moved + ([('axis', (VERTICAL, dy))] if dy else []) + ([('axis', (HORIZONTAL, dx))] if dx else [])
+        if kind == 'keys' and set(gesture) == {'kind', 'keys'}:
+            keys = gesture.get('keys')
+            if not isinstance(keys, list) or not 1 <= len(keys) <= MAX_KEYS:
+                return None
+            syms = [KEYSYMS.get(key) if isinstance(key, str) and len(key) > 1 else keysym(key) if isinstance(key, str) and len(key) == 1 and printable(key) else None
+                    for key in keys]
+            if None in syms or len(set(syms)) != len(syms):
+                return None
+            return [('key', (sym, 1)) for sym in syms] + [('key', (sym, 0)) for sym in reversed(syms)]
+        if kind == 'type' and set(gesture) == {'kind', 'text'}:
+            text = gesture.get('text')
+            if not isinstance(text, str) or not 1 <= len(text) <= MAX_TEXT or not printable(text):
+                return None
+            return [step for char in text for step in (('key', (keysym(char), 1)), ('key', (keysym(char), 0)))]
+        return None
+
+    def gesture(self, ident, gesture):
+        if self.current is not None or not self.started:
+            event('done', id=ident, outcome='refused', reason='busy' if self.current else 'no_frame')
+            return
+        snapshot_size = self.capture.format[1:] if self.capture and self.capture.format else (0, 0)
+        steps = self.steps(gesture, *snapshot_size)
+        if steps is None:
+            self.end('protocol')
+            return
+        self.current = {'id': ident, 'steps': steps, 'next': 0}
+        GLib.idle_add(self.step)
+
+    def notify(self, method, signature, args):
+        self.bus.call_sync(DESKTOP, DESKTOP_PATH, REMOTE, method, GLib.Variant(signature, (self.session, {}, *args)), None,
+                           Gio.DBusCallFlags.NONE, CALL_TIMEOUT_MS, None)
+
+    def step(self):
+        current = self.current
+        if self.ended or current is None:
+            return False
+        if self.hand:
+            self.end('human')
+            return False
+        kind, args = current['steps'][current['next']]
+        try:
+            if kind == 'move':
+                self.sending_pointer(args)
+                self.notify('NotifyPointerMotionAbsolute', '(oa{sv}udd)', (self.node, float(args[0]), float(args[1])))
+            elif kind == 'button':
+                self.press(('button', args[0]), args[1], 'NotifyPointerButton')
+            elif kind == 'axis':
+                self.notify('NotifyPointerAxisDiscrete', '(oa{sv}ui)', args)
+            else:
+                self.press(('key', args[0]), args[1], 'NotifyKeyboardKeysym')
+        except GLib.Error:
+            current['next'] += 1
+            # GNOME's own stop may have closed the session during this call: its Closed signal, already queued, names the cause.
+            context = GLib.MainContext.default()
+            while not self.ended and context.pending():
+                context.iteration(False)
+            self.end('portal-error')
+            return False
+        current['next'] += 1
+        if current['next'] == len(current['steps']):
+            self.current = None
+            event('done', id=current['id'], outcome='done', reason='sent')
+            return False
+        return True
+
+    def press(self, held, state, method):
+        """A press counts as held before its call: a call that fails may still have reached GNOME. A release counts once sent."""
+        if state:
+            self.pressed.append(held)
+        self.notify(method, '(oa{sv}iu)', (held[1], state))
+        if not state and held in self.pressed:
+            self.pressed.remove(held)
+
+    def release_all(self):
+        """Lets go of every key and button this helper pressed, last pressed first. Nothing else is sent."""
+        while self.pressed and self.session:
+            kind, code = self.pressed.pop()
+            try:
+                if kind == 'button':
+                    self.notify('NotifyPointerButton', '(oa{sv}iu)', (code, 0))
+                else:
+                    self.notify('NotifyKeyboardKeysym', '(oa{sv}iu)', (code, 0))
+            except GLib.Error:
+                continue
+
+    def end(self, reason):
+        if self.ended:
+            return False
+        self.ended = True
+        # Whatever fails on the way, the portal sessions close and the helper exits.
+        try:
+            self.release_all()
+            current, self.current = self.current, None
+            if current is not None:
+                event('done', id=current['id'], outcome='cut' if current['next'] else 'refused', reason='human' if reason == 'human' else 'stopped')
+            if self.capture is not None:
+                self.capture.close()
+        finally:
+            for path, interface in [*((path, REQUEST) for path in self.requests), (self.session, SESSION), (self.shortcut_session, SESSION)]:
+                if path is None:
+                    continue
+                try:
+                    self.bus.call_sync(DESKTOP, path, interface, 'Close', None, None, Gio.DBusCallFlags.NONE, 1000, None)
+                except GLib.Error:
+                    pass
+            event('ended', reason=reason)
+            self.loop.quit()
+        return False
+
+
+def unavailable():
+    desktops = os.environ.get('XDG_CURRENT_DESKTOP', '').split(':')
+    if os.environ.get('XDG_SESSION_TYPE') != 'wayland' or 'GNOME' not in desktops:
+        return 'not-gnome-wayland'
+    return None
+
+
+def main():
+    global on_output_lost
+    if PW is None:
+        event('ended', reason='missing-dependency')
+        return
+    reason = unavailable()
+    if reason:
+        event('ended', reason=reason)
+        return
+    bind_pipewire()
+    loop = GLib.MainLoop()
+    try:
+        bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    except GLib.Error:
+        event('ended', reason='missing-portal')
+        return
+    pilot = Pilot(bus, loop)
+    pilot.register()
+    reason = pilot.refusal()
+    if reason:
+        event('ended', reason=reason)
+        return
+    on_output_lost = lambda: GLib.idle_add(pilot.end, 'stopped')
+    for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        GLib.unix_signal_add(GLib.PRIORITY_HIGH, signum, lambda: pilot.end('stopped'))
+    os.set_blocking(sys.stdin.fileno(), False)
+    GLib.io_add_watch(sys.stdin.fileno(), GLib.PRIORITY_HIGH, GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, pilot.readable)
+    pilot.begin()
+    if not pilot.ended:
+        loop.run()
+
+
+if __name__ == '__main__':
+    main()
