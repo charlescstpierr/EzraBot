@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { CHANNEL_LIMITS, boundedReason, type ChannelAllowlist, type ChannelInboundMessage, type ChannelKind, type ChannelOutboxEntry, type ChannelOutboxStore } from './channel-adapter.js';
 import { int, str, strOrNull } from './sql-rows.js';
 import type { LedgerKit } from './tool-ledger.js';
@@ -53,6 +53,7 @@ CREATE TABLE channel_designations(
   adapter TEXT NOT NULL CHECK(adapter IN (${KINDS})),
   account_id TEXT NOT NULL CHECK(length(account_id) BETWEEN 1 AND 128),
   sender_id TEXT NOT NULL CHECK(length(sender_id) BETWEEN 1 AND 128),
+  designation_id TEXT NOT NULL UNIQUE,
   created_at TEXT NOT NULL,
   PRIMARY KEY(adapter, account_id, sender_id)
 ) STRICT;
@@ -94,12 +95,18 @@ export type ChannelLedger = {
   releaseUnknown(kind: ChannelKind, accountId: string): number;
   /** Called inside a bot deletion: a channel aimed at it falls back to the active character. */
   forgetBot(botId: string): void;
-  /** The senders designated on this account, in the order the PC gave them. */
+  /** The senders designated on this account, in the order they were designated. */
   designations(kind: ChannelKind, accountId: string): string[];
-  /** Replaces the senders designated on this account. Other accounts keep theirs. */
+  /**
+   * Replaces the senders designated on this account. A sender kept on the list keeps its designation; a sender added,
+   * even one withdrawn before, gets a new one. Other accounts keep theirs.
+   */
   designate(kind: ChannelKind, accountId: string, senderIds: readonly string[]): void;
-  /** True only when the PC designated this sender on this very account. */
-  designated(principal: ChannelPrincipal): boolean;
+  /**
+   * The opaque id of this sender's current designation on this very account, else null. A withdrawal ends it for good: a
+   * request admitted under it never reaches the personal context again, even once the sender is designated anew.
+   */
+  designation(principal: ChannelPrincipal): string | null;
 };
 
 /** The outbox key of the reply to one inbound message, under `CHANNEL_LIMITS.maxIdempotencyKeyChars`. */
@@ -114,6 +121,9 @@ const parseKey = (key: string): [string, string, string] => {
 
 export function createChannelLedger(kit: Pick<LedgerKit, 'get' | 'all' | 'run' | 'now' | 'transaction'>): ChannelLedger {
   const { get, all, run, now } = kit;
+  const designations = (kind: ChannelKind, accountId: string) =>
+    all('SELECT sender_id FROM channel_designations WHERE adapter = ? AND account_id = ? ORDER BY rowid', kind, accountId)
+      .map((row) => str(row, 'sender_id'));
   // A send the previous server never finished may have reached the platform: only an operator may retry it.
   run(`UPDATE channel_outbox SET state = 'unknown', reason = 'serveur arrêté pendant l’envoi ; une action de l’opérateur est requise', updated_at = ?
     WHERE state = 'sending'`, now());
@@ -199,21 +209,24 @@ export function createChannelLedger(kit: Pick<LedgerKit, 'get' | 'all' | 'run' |
     forgetBot(botId) {
       run('UPDATE channel_settings SET bot_id = NULL WHERE bot_id = ?', botId);
     },
-    designations(kind, accountId) {
-      return all('SELECT sender_id FROM channel_designations WHERE adapter = ? AND account_id = ? ORDER BY rowid', kind, accountId)
-        .map((row) => str(row, 'sender_id'));
-    },
+    designations,
     designate(kind, accountId, senderIds) {
+      const wanted = new Set(senderIds);
       kit.transaction(() => {
-        run('DELETE FROM channel_designations WHERE adapter = ? AND account_id = ?', kind, accountId);
-        const at = now();
-        for (const senderId of new Set(senderIds)) {
-          run('INSERT INTO channel_designations(adapter, account_id, sender_id, created_at) VALUES (?, ?, ?, ?)', kind, accountId, senderId, at);
+        const held = new Set(designations(kind, accountId));
+        for (const senderId of held) {
+          if (!wanted.has(senderId)) run('DELETE FROM channel_designations WHERE adapter = ? AND account_id = ? AND sender_id = ?', kind, accountId, senderId);
+        }
+        for (const senderId of wanted) {
+          if (held.has(senderId)) continue;
+          run('INSERT INTO channel_designations(adapter, account_id, sender_id, designation_id, created_at) VALUES (?, ?, ?, ?, ?)',
+            kind, accountId, senderId, randomUUID(), now());
         }
       });
     },
-    designated({ adapter, accountId, senderId }) {
-      return get('SELECT 1 AS x FROM channel_designations WHERE adapter = ? AND account_id = ? AND sender_id = ?', adapter, accountId, senderId) !== undefined;
+    designation({ adapter, accountId, senderId }) {
+      const row = get('SELECT designation_id FROM channel_designations WHERE adapter = ? AND account_id = ? AND sender_id = ?', adapter, accountId, senderId);
+      return row ? str(row, 'designation_id') : null;
     },
   };
 }

@@ -12,7 +12,7 @@ import {
   type ChannelSendResult,
 } from './channel-adapter.js';
 import { channelReplyKey, type ChannelLedger } from './channel-ledger.js';
-import { channelEntry, maskChannelId } from './channel-personal.js';
+import { CUT_REPLY, WITHHELD_REPLY, channelEntry, maskChannelId } from './channel-personal.js';
 import type { ChannelState, ChannelStatus } from './channel-protocol.js';
 import { createSlackAdapter, createSlackIdentity } from './channel-slack.js';
 import { createTelegramAdapter, createTelegramIdentity, runTelegramPollingLoop } from './channel-telegram.js';
@@ -28,7 +28,7 @@ export const CHANNEL_KINDS = ['telegram', 'slack'] as const satisfies readonly C
  * Sends the reply to one inbound message, through the outbox guard. A second call for the same message returns
  * the first result, and a send that ended `unknown` is never tried again.
  */
-export type ChannelReply = (text: string) => Promise<ChannelSendResult>;
+export type ChannelReply = (text: string, allowed?: () => boolean) => Promise<ChannelSendResult>;
 export type ChannelInboundHandler = (message: ChannelInboundMessage, reply: ChannelReply, signal: AbortSignal) => void | Promise<void>;
 
 type TelegramConfig = { kind: 'telegram'; token: string; allowlist: ChannelAllowlist; apiBaseUrl?: string };
@@ -255,7 +255,7 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
         return;
       }
       const target = { chatId: message.chatId, threadKey: message.threadKey, replyToMessageId: message.messageId };
-      const reply: ChannelReply = (text) => guard.send(target, text, channelReplyKey(message.updateId), signal);
+      const reply: ChannelReply = (text, allowed) => guard.send(target, text, channelReplyKey(message.updateId), signal, allowed);
       inFlight.add(key);
       // The loop never waits for a reply: a slow turn must not block polling or the Slack acknowledgements.
       const work = Promise.resolve()
@@ -396,7 +396,7 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
 
 type ReplyStore = {
   view(): StoreView;
-  channels: Pick<ChannelLedger, 'designated'>;
+  channels: Pick<ChannelLedger, 'designation'>;
   /** `channelKind` marks the request's origin, so its reply never renders visuals. */
   dispatch(input: unknown, context?: DispatchContext): DispatchOutcome;
   commandResult(requestId: string): CommandResult | null;
@@ -412,7 +412,6 @@ export const channelRequestId = (message: Pick<ChannelInboundMessage, 'adapter' 
 const LEGACY_ACCOUNT = 'default';
 
 const STALE_RECEIPT = 'Message refusé : ce numéro a déjà été reçu il y a plus de 24 h. Aucune réponse ni nouveau tour.';
-const WITHHELD = 'Réponse retenue : cette personne n’est plus désignée pour le contexte personnel. Rien n’a été envoyé.';
 
 const REFUSALS: Partial<Record<string, string>> = {
   request_conflict: 'Rejeu refusé : cette demande a déjà été reçue avec une autre origine ou un autre contenu, ou avant la séparation des salons.',
@@ -422,10 +421,10 @@ const refusalOf = (code: string) => `${REFUSALS[code] ?? 'Message refusé : le B
 
 /**
  * The EzraBot side of a channel: each message enters where `channelEntry` says, as an ordinary chat request. The finished
- * reply goes back once, a personal one only while its sender stays designated. A replayed command starts no new turn. Its
- * reply goes through the outbox guard again, which keeps the first result of a sent key and blocks an `unknown` one: only a
- * key the operator released sends the reply already written. A replay whose origin or content differs, or whose first
- * receipt names no account, is refused: it throws, so the channel shows why, and nothing is sent. So is a withheld reply.
+ * reply goes back once, each part only while `channelEntry` allows it. A replayed command starts no new turn. Its reply
+ * goes through the outbox guard again, which keeps the first result of a sent key and blocks an `unknown` one: only a key
+ * the operator released sends the reply already written. A replay whose origin or content differs, or whose first receipt
+ * names no account, is refused: it throws, so the channel shows why, and nothing is sent. So is a withheld or cut reply.
  */
 export function createThreadReplyHandler(options: {
   store: ReplyStore;
@@ -450,7 +449,7 @@ export function createThreadReplyHandler(options: {
     if (!botId) return;
     const label = message.adapter === 'telegram' ? 'Telegram' : 'Slack';
     const prefix = `[${label}${message.senderName ? ` · ${message.senderName.slice(0, 60)}` : ''}] `;
-    const { conversation, transport } = channelEntry(message, options.store.channels.designated(message));
+    const { conversation, transport, allowed } = channelEntry(message, options.store.channels);
     const outcome = options.store.dispatch({
       type: 'message.send', requestId, botId,
       text: (prefix + message.text).slice(0, LIMITS.messageChars), attachments: [],
@@ -461,8 +460,9 @@ export function createThreadReplyHandler(options: {
     else options.worker.sync();
     const text = await waitForReply(options.store, outcome.result.workId, signal, timeoutMs);
     if (text === null) return;
-    if (conversation.kind === 'direct' && !options.store.channels.designated(message)) throw new Error(WITHHELD);
-    const sent = await reply(text);
+    if (!allowed()) throw new Error(WITHHELD_REPLY);
+    const sent = await reply(text, allowed);
+    if (!sent.ok && !allowed()) throw new Error(CUT_REPLY);
     options.log?.({ event: 'channel-reply', kind: message.adapter, ok: sent.ok, ...(sent.ok ? {} : { outcome: sent.outcome }) });
   };
 }

@@ -1,6 +1,5 @@
 export const UNDO_V34 = `
-DROP TRIGGER origins_channel_principal;
-ALTER TABLE origins DROP COLUMN channel_sender;
-ALTER TABLE origins DROP COLUMN channel_account;
+DROP TRIGGER origins_channel_designation;
+ALTER TABLE origins DROP COLUMN channel_designation;
 DROP TABLE channel_designations;
 `;

@@ -646,15 +646,14 @@ CREATE UNIQUE INDEX threads_by_channel_room ON threads(bot_id, channel_room) WHE
 `;
 
 /**
- * A private channel request names the verified account and the sender it came from. Its turn reaches the personal context
- * only while that sender stays designated on that account: a request admitted before this migration names neither.
+ * A private channel request keeps the designation it was admitted under. Its turn reaches the personal context only while
+ * that designation lasts: a request admitted before this migration has none.
  */
 const CHANNEL_DESIGNATIONS_MIGRATION = `${CHANNEL_DESIGNATIONS_TABLE}
-ALTER TABLE origins ADD COLUMN channel_account TEXT CHECK(channel_account IS NULL OR channel_conversation = 'direct');
-ALTER TABLE origins ADD COLUMN channel_sender TEXT CHECK((channel_sender IS NULL) = (channel_account IS NULL));
-CREATE TRIGGER origins_channel_principal BEFORE INSERT ON origins
-  WHEN NEW.channel_conversation = 'direct' AND (NEW.channel_account IS NULL OR NEW.channel_sender IS NULL)
-  BEGIN SELECT RAISE(ABORT, 'a private channel request names its account and sender'); END;
+ALTER TABLE origins ADD COLUMN channel_designation TEXT CHECK(channel_designation IS NULL OR channel_conversation = 'direct');
+CREATE TRIGGER origins_channel_designation BEFORE INSERT ON origins
+  WHEN NEW.channel_conversation = 'direct' AND NEW.channel_designation IS NULL
+  BEGIN SELECT RAISE(ABORT, 'a private channel request keeps its designation'); END;
 `;
 
 /** Migration backups Mino writes next to the database. Each holds the whole space at that time. */
@@ -1924,7 +1923,9 @@ export function openStore(options: StoreOptions): Store {
     const uploads = request.files ?? [];
     if (request.attachments.length + uploads.length > LIMITS.attachments) throw new Refusal('invalid_command', `Une demande porte au plus ${LIMITS.attachments} fichiers.`);
     const room = channelKind !== undefined && channelConversation?.kind === 'room' ? channelConversation : null;
-    if (channelKind !== undefined && channelConversation?.kind === 'direct' && !channels.designated({ adapter: channelKind, ...channelConversation })) {
+    const direct = channelKind !== undefined && channelConversation?.kind === 'direct' ? { adapter: channelKind, ...channelConversation } : null;
+    const designation = direct ? channels.designation(direct) : null;
+    if (direct && designation === null) {
       throw new Refusal('invalid_transition',
         'Cet expéditeur n’est pas désigné sur ce compte : sa conversation privée reste à part. Rien n’a été envoyé.');
     }
@@ -1945,12 +1946,11 @@ export function openStore(options: StoreOptions): Store {
     run(`INSERT INTO messages(id, bot_id, role, text, attempt_id, created_at, chat_thread_id) VALUES (?, ?, 'user', ?, NULL, ?, ?)`,
       messageId, request.botId, request.text, at, chatThreadId);
     const conversation = channelKind === undefined ? null : channelConversation?.kind ?? 'room';
-    const principal = channelKind !== undefined && channelConversation?.kind === 'direct' ? channelConversation : null;
     run(`INSERT INTO origins(message_id, bot_id, kind, occurrence, fingerprint, created_at, channel_kind, entry, desktop_mode, input, channel_conversation,
-        channel_account, channel_sender)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        channel_designation)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       messageId, request.botId, origin.kind, occurrence, print, at, channelKind ?? null, entry ?? null, desktopMode ?? null, input ?? null, conversation,
-      principal?.accountId ?? null, principal?.senderId ?? null);
+      designation);
     const personal = channelKind === undefined || conversation === 'direct';
     if (origin.kind === 'human' && personal) memory.observe({ id: messageId, threadBotId: request.botId });
     for (const file of request.attachments) {
@@ -2331,8 +2331,7 @@ export function openStore(options: StoreOptions): Store {
   /** A channel request whose turn stays outside the personal context: a room, or a private chat whose sender is no longer designated. */
   const roomRequest = (messageId: string): boolean =>
     get(`SELECT 1 AS x FROM origins o WHERE o.message_id = ? AND o.channel_kind IS NOT NULL AND NOT (o.channel_conversation IS 'direct'
-      AND EXISTS(SELECT 1 FROM channel_designations d
-        WHERE d.adapter = o.channel_kind AND d.account_id = o.channel_account AND d.sender_id = o.channel_sender))`,
+      AND EXISTS(SELECT 1 FROM channel_designations d WHERE d.designation_id = o.channel_designation))`,
     messageId) !== undefined;
   const inRoomThread = (messageId: string): boolean =>
     get('SELECT 1 AS x FROM messages m JOIN threads t ON t.id = m.chat_thread_id WHERE m.id = ? AND t.channel_room IS NOT NULL', messageId) !== undefined;

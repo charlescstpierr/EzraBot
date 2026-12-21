@@ -75,8 +75,9 @@ function telegramApi(options: TelegramConnection) {
   const base = `${channelBaseUrl(options.apiBaseUrl ?? 'https://api.telegram.org', options.allowInsecureLoopbackForTest ?? false)}/bot${options.botToken}`;
   const timeoutMs = requestTimeoutMs(options.requestTimeoutMs);
 
-  const post = (method: string, body: unknown, signal: AbortSignal, timeout = timeoutMs) =>
-    channelPost({ url: `${base}/${method}`, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal, timeoutMs: timeout, secrets });
+  const post = (method: string, body: unknown, signal: AbortSignal, timeout = timeoutMs, allowed?: () => boolean) => channelPost({
+    url: `${base}/${method}`, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal, timeoutMs: timeout, secrets, allowed,
+  });
 
   const describe = (json: unknown) => {
     const parsed = Envelope.safeParse(json);
@@ -172,15 +173,19 @@ export function createTelegramAdapter(options: TelegramAdapterOptions): Telegram
     return { items, nextCursor: maxUpdateId < 0 ? cursor : String(maxUpdateId + 1) };
   }
 
-  async function send(target: ChannelTarget, text: string, idempotencyKey: string, signal: AbortSignal): Promise<ChannelSendResult> {
+  async function send(
+    target: ChannelTarget, text: string, idempotencyKey: string, signal: AbortSignal, allowed?: () => boolean,
+  ): Promise<ChannelSendResult> {
     try {
-      return await sendChunks(target, text, idempotencyKey, signal);
+      return await sendChunks(target, text, idempotencyKey, signal, allowed);
     } catch (error) {
       throw redactError(error, secrets);
     }
   }
 
-  async function sendChunks(target: ChannelTarget, text: string, idempotencyKey: string, signal: AbortSignal): Promise<ChannelSendResult> {
+  async function sendChunks(
+    target: ChannelTarget, text: string, idempotencyKey: string, signal: AbortSignal, allowed?: () => boolean,
+  ): Promise<ChannelSendResult> {
     const invalid = checkIdempotencyKey(idempotencyKey)
       ?? (CHAT_TARGET.test(target.chatId) ? null : 'salon Telegram invalide')
       ?? (target.threadKey === null || MESSAGE_ID.test(target.threadKey) ? null : 'fil Telegram invalide')
@@ -196,7 +201,7 @@ export function createTelegramAdapter(options: TelegramAdapterOptions): Telegram
         ...(target.threadKey === null ? {} : { message_thread_id: Number(target.threadKey) }),
         ...(index === 0 && target.replyToMessageId !== null ? { reply_to_message_id: Number(target.replyToMessageId) } : {}),
       };
-      const sent = sentMessageId(await post('sendMessage', body, signal, timeoutMs));
+      const sent = sentMessageId(await post('sendMessage', body, signal, timeoutMs, allowed));
       if ('reason' in sent) {
         const partial = remoteMessageIds.length > 0;
         return {
