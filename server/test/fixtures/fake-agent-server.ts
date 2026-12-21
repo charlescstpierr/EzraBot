@@ -143,6 +143,10 @@ function orderedTurn(startId: number | string, threadId: string, turnId: string,
   };
   const unoffered = (callTurn: string) => ({ threadId, turnId: callTurn, callId: 'call-unoffered', namespace: 'ezrabot_services', tool: 'unoffered_tool', arguments: {} });
   switch (scenario) {
+    case 'turn-order-in-progress':
+      notify('turn/completed', { threadId, turn: { id: turnId, status: 'inProgress' } });
+      endEarly();
+      return answer();
     case 'turn-order-unknown-status':
     case 'turn-order-foreign-status':
       notify('turn/completed', { threadId, turn: { id: scenario === 'turn-order-unknown-status' ? turnId : 'other', status: 'cancelled' } });

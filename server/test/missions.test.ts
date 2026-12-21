@@ -720,6 +720,12 @@ test('an unrecognised end status stops the confirmed turn without waiting for th
   assert.equal(other.outcome.kind, 'completed', JSON.stringify(other.outcome));
 });
 
+test('a nonterminal completion of the current turn cannot be overwritten by later text and success', async () => {
+  const { seen, outcome } = await runAlone('turn-order-in-progress');
+  assert.equal(outcome.kind === 'failed' && outcome.code, 'turn_failed', JSON.stringify(outcome));
+  assert.ok(seen.events.every(event => !event.includes('AVANT_FIN')));
+});
+
 test('a blank turn id never proves that a forbidden item belongs to another turn', async () => {
   const { outcome, seen } = await runAlone('turn-order-blank-item');
   assert.equal(outcome.kind === 'failed' && outcome.code, 'blocked_tool', JSON.stringify(outcome));
