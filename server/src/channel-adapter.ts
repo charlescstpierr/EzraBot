@@ -16,6 +16,11 @@ export const CHANNEL_LIMITS = {
   maxRetryAfterMs: 3_600_000,
   socketCloseTimeoutMs: 1_000,
   receiptMemory: 10_000,
+  /**
+   * Telegram keeps an update 24 h, and after a week without updates numbers the next one at random. A cursor unchanged
+   * that long confirms nothing still pending and could confirm a renumbered update, so it is no longer sent.
+   */
+  cursorMaxAgeMs: 24 * 3_600_000,
 } as const;
 
 export const TRUNCATION_MARKER = '\n[… message tronqué]';

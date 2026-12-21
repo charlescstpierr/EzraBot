@@ -64,26 +64,85 @@ const Envelope = z.object({
   parameters: z.object({ retry_after: z.number().positive().optional() }).optional(),
 });
 const Sent = z.object({ ok: z.literal(true), result: z.object({ message_id: z.number().int() }) });
+const Me = z.object({ ok: z.literal(true), result: z.object({ id: z.number().int().positive().max(Number.MAX_SAFE_INTEGER), is_bot: z.literal(true) }) });
 
-export function createTelegramAdapter(options: TelegramAdapterOptions): TelegramAdapter {
-  const accountId = checkAccountId(options.accountId);
+/** What reaches one bot's API, whatever its account. */
+export type TelegramConnection = Pick<TelegramAdapterOptions, 'botToken' | 'apiBaseUrl' | 'allowInsecureLoopbackForTest' | 'requestTimeoutMs'>;
+
+/** Refuses a malformed token or URL at once, with a message that never quotes them. */
+function telegramApi(options: TelegramConnection) {
   if (!TOKEN.test(options.botToken)) throw new ChannelConfigError('Le jeton du bot Telegram est mal formé.');
   const secrets = [options.botToken];
   const base = `${channelBaseUrl(options.apiBaseUrl ?? 'https://api.telegram.org', options.allowInsecureLoopbackForTest ?? false)}/bot${options.botToken}`;
-  const { min, max, default: fallback } = CHANNEL_LIMITS.pollTimeoutSeconds;
-  const pollTimeout = options.pollTimeoutSeconds ?? fallback;
-  if (!Number.isInteger(pollTimeout) || pollTimeout < min || pollTimeout > max) throw new ChannelConfigError(`pollTimeoutSeconds doit aller de ${min} à ${max}.`);
   const timeoutMs = requestTimeoutMs(options.requestTimeoutMs);
-  const allowlist: ChannelAllowlist = { chatIds: [...options.allowedChatIds], userIds: [...options.allowedUserIds] };
-  const now = options.now ?? (() => new Date());
 
-  const post = (method: string, body: unknown, signal: AbortSignal, timeout: number) =>
+  const post = (method: string, body: unknown, signal: AbortSignal, timeout = timeoutMs) =>
     channelPost({ url: `${base}/${method}`, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal, timeoutMs: timeout, secrets });
 
   const describe = (json: unknown) => {
     const parsed = Envelope.safeParse(json);
     return parsed.success && parsed.data.description ? `Telegram : ${parsed.data.description}` : 'réponse Telegram illisible';
   };
+
+  /** A non-200 answer: 409, 429 and 5xx are retried, honoring `retry_after`. */
+  const refused = (method: string, result: Extract<ChannelHttpResult, { kind: 'response' }>) => {
+    const retryable = result.status === 409 || result.status === 429 || result.status >= 500;
+    const bodyRetry = Envelope.safeParse(result.json).data?.parameters?.retry_after;
+    const retryAfterMs = bodyRetry === undefined ? result.retryAfterMs : Math.min(bodyRetry * 1000, CHANNEL_LIMITS.maxRetryAfterMs);
+    return new ChannelRequestError(boundedReason(`${method} HTTP ${result.status} : ${describe(result.json)}`, secrets), retryable, retryAfterMs);
+  };
+
+  return { secrets, timeoutMs, post, describe, refused };
+}
+
+/**
+ * Asks `getMe` which bot the token opens. Its id keys the cursor, the receipts and the replies: a new token of the same bot
+ * keeps them, another bot starts clean. The token's prefix proves nothing. A transient failure is retried with backoff; a
+ * refusal or an identity it cannot read rejects. Resolves null when `signal` aborts first.
+ */
+export function createTelegramIdentity(options: TelegramConnection & {
+  backoffMs?: { initial: number; max: number };
+  onError?: (error: ChannelRequestError, retryInMs: number) => void;
+}): (signal: AbortSignal) => Promise<string | null> {
+  const api = telegramApi(options);
+  const { initial, max } = options.backoffMs ?? CHANNEL_LIMITS.backoffMs;
+
+  async function getMe(signal: AbortSignal): Promise<string> {
+    const result = await api.post('getMe', {}, signal);
+    if (result.kind !== 'response') throw new ChannelRequestError(`getMe : ${result.reason}`, true);
+    if (result.status !== 200) throw api.refused('getMe', result);
+    const me = Me.safeParse(result.json);
+    if (!me.success) throw new ChannelRequestError('getMe : identité du bot illisible.', false);
+    return String(me.data.result.id);
+  }
+
+  return async (signal) => {
+    let delay = initial;
+    while (!signal.aborted) {
+      try {
+        return await getMe(signal);
+      } catch (raw) {
+        if (signal.aborted) break;
+        const error = redactError(raw, api.secrets);
+        if (!(error instanceof ChannelRequestError) || !error.retryable) throw error;
+        const wait = error.retryAfterMs ?? delay;
+        options.onError?.(error, wait);
+        await waitOrAbort(wait, signal);
+        delay = nextBackoff(delay, max);
+      }
+    }
+    return null;
+  };
+}
+
+export function createTelegramAdapter(options: TelegramAdapterOptions): TelegramAdapter {
+  const accountId = checkAccountId(options.accountId);
+  const { secrets, timeoutMs, post, describe, refused } = telegramApi(options);
+  const { min, max, default: fallback } = CHANNEL_LIMITS.pollTimeoutSeconds;
+  const pollTimeout = options.pollTimeoutSeconds ?? fallback;
+  if (!Number.isInteger(pollTimeout) || pollTimeout < min || pollTimeout > max) throw new ChannelConfigError(`pollTimeoutSeconds doit aller de ${min} à ${max}.`);
+  const allowlist: ChannelAllowlist = { chatIds: [...options.allowedChatIds], userIds: [...options.allowedUserIds] };
+  const now = options.now ?? (() => new Date());
 
   function toInbound(update: unknown, updateId: number): ChannelInboundMessage | null {
     const parsed = TextMessage.safeParse(update);
@@ -120,12 +179,7 @@ export function createTelegramAdapter(options: TelegramAdapterOptions): Telegram
     const body = { ...(cursor === null ? {} : { offset: Number(cursor) }), timeout: pollTimeout, allowed_updates: ['message'] };
     const result = await post('getUpdates', body, signal, pollTimeout * 1000 + timeoutMs);
     if (result.kind !== 'response') throw new ChannelRequestError(`getUpdates : ${result.reason}`, true);
-    if (result.status !== 200) {
-      const retryable = result.status === 409 || result.status === 429 || result.status >= 500;
-      const bodyRetry = Envelope.safeParse(result.json).data?.parameters?.retry_after;
-      const retryAfterMs = bodyRetry === undefined ? result.retryAfterMs : Math.min(bodyRetry * 1000, CHANNEL_LIMITS.maxRetryAfterMs);
-      throw new ChannelRequestError(boundedReason(`getUpdates HTTP ${result.status} : ${describe(result.json)}`, secrets), retryable, retryAfterMs);
-    }
+    if (result.status !== 200) throw refused('getUpdates', result);
     const envelope = Envelope.safeParse(result.json);
     if (!envelope.success || !envelope.data.ok || !Array.isArray(envelope.data.result)) throw new ChannelRequestError('getUpdates : réponse illisible.', true);
     let maxUpdateId = -1;
@@ -192,7 +246,8 @@ export function createTelegramAdapter(options: TelegramAdapterOptions): Telegram
 
 export interface PollingLoopOptions {
   adapter: Pick<TelegramAdapter, 'poll'>;
-  initialCursor: string | null;
+  /** Read before each poll, so a cursor the ledger drops stops being sent without a restart. */
+  cursor: () => string | null;
   onMessage: ChannelMessageHandler;
   saveCursor: (cursor: string) => void | Promise<void>;
   signal: AbortSignal;
@@ -208,20 +263,17 @@ export interface PollingLoopOptions {
 export async function runTelegramPollingLoop(options: PollingLoopOptions): Promise<void> {
   const { initial, max } = options.backoffMs ?? CHANNEL_LIMITS.backoffMs;
   const receipts = new ChannelReceipts();
-  let cursor = options.initialCursor;
   let delay = initial;
   while (!options.signal.aborted) {
     try {
+      const cursor = options.cursor();
       const { items, nextCursor } = await options.adapter.poll(cursor, options.signal);
       for (const item of items) {
         if (receipts.has(item)) continue;
         await options.onMessage(item);
         receipts.remember(item);
       }
-      if (nextCursor !== null && nextCursor !== cursor) {
-        await options.saveCursor(nextCursor);
-        cursor = nextCursor;
-      }
+      if (nextCursor !== null && nextCursor !== cursor) await options.saveCursor(nextCursor);
       delay = initial;
     } catch (error) {
       if (options.signal.aborted) return;

@@ -10,7 +10,7 @@
 
 | Table | Contenu |
 | --- | --- |
-| `channel_cursors(adapter, account_id, cursor, updated_at)` | Curseur Telegram. La boucle reprend au dernier `offset` enregistré. |
+| `channel_cursors(adapter, account_id, cursor, updated_at)` | Curseur Telegram de chaque compte. La boucle relit le curseur avant chaque sondage. Un curseur inchangé depuis 24 h (`CHANNEL_LIMITS.cursorMaxAgeMs`) n’est plus envoyé : Telegram ne garde une mise à jour que 24 h et renumérote au hasard après une semaine sans activité. |
 | `channel_receipts(adapter, account_id, update_id, received_at)` | Reçus des messages traités. Un message déjà traité est ignoré, même après un redémarrage. 10 000 reçus au plus par compte (`CHANNEL_LIMITS.receiptMemory`) : le plus ancien est effacé en premier. |
 | `channel_outbox(adapter, account_id, idempotency_key, state, remote_message_ids, reason, updated_at)` | Stockage de `ChannelOutboxGuard`. Au démarrage, chaque ligne `sending` passe à `unknown` : un envoi coupé par l'arrêt du serveur ne repart jamais seul. |
 | `channel_settings(kind, enabled, bot_id, allowlist_json, updated_at)` | Réglages du PC. `enabled` garde le dernier démarrage ou arrêt demandé. `bot_id` NULL vise le personnage actif. `allowlist_json` NULL suit la liste de l'environnement. |
@@ -18,6 +18,8 @@
 `bot_id` référence `bots(id)` avec `ON DELETE SET NULL`. La suppression d'un personnage remet aussi `bot_id` à NULL quand le personnage reste comme témoin. Le canal revient alors au personnage actif.
 
 Un reçu est enregistré quand le traitement du message se termine. Un arrêt pendant un tour rejoue le message ; la commande rejouée ne reçoit pas de seconde réponse.
+
+`account_id` vaut l’identifiant du bot Telegram donné par `getMe`. Un nouveau jeton du même bot garde donc son curseur, ses reçus et ses réponses. Un autre bot repart sans curseur. Slack garde le compte `default` : son `event_id` est unique sur toute la plateforme. Avant cette identification, les lignes Telegram portaient aussi `default`, qui ne désigne aucun bot.
 
 ## Jetons hors des processus enfants
 
@@ -64,9 +66,10 @@ Dans **Gouvernance › Règles**, vérifiez quelles lectures de service sont aut
 ## Flux d'un message
 
 1. L'adaptateur filtre le message selon la liste autorisée. Le runtime vérifie la liste une seconde fois.
-2. Le message entre dans la première conversation du personnage visé par `channel_settings.bot_id`, ou du personnage actif si ce champ est NULL. Il entre comme une demande de chat ordinaire, avec le préfixe `[Telegram · nom]` ou `[Slack]`. L'identité de commande dérive du reçu `(adapter, accountId, updateId)` : un message rejoué tombe sur la même commande.
+2. Le message entre dans la première conversation du personnage visé par `channel_settings.bot_id`, ou du personnage actif si ce champ est NULL. Il entre comme une demande de chat ordinaire, avec le préfixe `[Telegram · nom]` ou `[Slack]`. L'identité de commande dérive du reçu `(adapter, accountId, updateId)` : un message rejoué tombe sur la même commande. L’empreinte de la commande signe aussi son origine : compte, salon, fil, auteur et message (`DispatchContext.transport`). Un rejeu garde le personnage de son premier travail.
 3. La boucle n'attend pas la réponse. Quand le travail se termine, la réponse repart une fois par `ChannelOutboxGuard`, avec la clé `reply:<updateId>`. Telegram répond au message d'origine. Slack répond dans son fil.
 4. Une commande rejouée ne reçoit jamais de nouvelle réponse. Une clé `unknown` reste bloquée, même après un redémarrage du serveur, jusqu'à la libération par l'opérateur.
+5. Un rejeu dont l’origine ou le contenu diffère est refusé : aucune réponse, aucun nouveau tour. Le refus apparaît dans `lastError` avec « Rejeu refusé ». Une ancienne base n’a signé aucune origine. Le rejeu d’une commande Telegram ou Slack qu’elle a enregistrée est donc refusé de la même façon, comme une mise à jour Telegram dont le numéro a déjà servi sous le compte `default`.
 
 Les démarrages et arrêts d'un même canal s'exécutent l'un après l'autre, dans l'ordre des appels. Après l'arrêt du serveur, aucun canal ne redémarre.
 
@@ -123,8 +126,11 @@ Aucune dépendance npm n'est ajoutée. Les modules utilisent `fetch` et `WebSock
 
 ## Telegram
 
+- Au démarrage et à chaque remplacement du jeton, `createTelegramIdentity` appelle `getMe` une fois, avant tout sondage. Le préfixe du jeton ne prouve pas l’identité du bot. L’identifiant doit être un entier positif sûr et `is_bot` doit valoir `true`. Une erreur 4xx autre que 409 et 429, comme 401, ou une identité illisible arrête le canal à l’état `error`. Une erreur réseau, 409, 429 ou 5xx est réessayée avec le même recul que le sondage. Un arrêt pendant l’identification n’envoie aucun sondage.
 - Le curseur avance à `max(update_id) + 1` pour toute mise à jour lisible, y compris ignorée ou refusée. Une mise à jour toxique ne bloque donc jamais la boucle.
 - `runTelegramPollingLoop` remet chaque lot à `onMessage`, puis appelle `saveCursor`, avant le sondage suivant. Un arrêt entre les deux rejoue le lot. Le consommateur doit dédupliquer par `(adapter, accountId, updateId)`.
+- Après 24 h sans nouveau curseur, la boucle sonde sans `offset`. Les mises à jour encore en attente reviennent et les reçus les dédupliquent.
+- Limite : après une renumérotation, une nouvelle mise à jour peut reprendre le numéro d’un des 10 000 derniers reçus. Elle est alors ignorée sans message. Si son numéro correspond seulement à une ancienne commande, l’origine diffère et la demande est refusée avec « Rejeu refusé ». Le numéro seul ne distingue pas une nouvelle demande d’un rejeu : dans les deux cas, la demande reste sans réponse.
 - Une erreur 409, 429 ou 5xx, ou une erreur réseau, déclenche un recul exponentiel (1 s à 60 s). `retry_after` de Telegram, ou l'en-tête `Retry-After`, est respecté à la seconde près, même au-delà de 60 s. Un plafond de sécurité de 1 h (`CHANNEL_LIMITS.maxRetryAfterMs`) borne seulement une valeur aberrante. Une autre erreur 4xx, comme 401 ou 404, ou un curseur invalide arrête la boucle.
 - Les messages sortants sont découpés à 4096 caractères, d'abord après un saut de ligne, puis après une espace.
 
@@ -141,4 +147,4 @@ Aucune dépendance npm n'est ajoutée. Les modules utilisent `fetch` et `WebSock
 
 `server/test/channel-telegram.test.ts` et `server/test/channel-slack.test.ts` utilisent de vrais serveurs HTTP locaux. Le test Slack contient un petit serveur WebSocket RFC 6455 fondé sur `node:http` et `node:crypto`. Aucun jeton réel n'est requis.
 
-`server/test/channel-runtime.test.ts` lance le runtime contre de faux serveurs Telegram et Slack locaux, avec le vrai store, le vrai worker et le vrai serveur HTTP. Il vérifie le démarrage et l'arrêt, la liste vide fermée, l'aller-retour d'un message, le blocage d'une clé `unknown`, l'absence de secret dans `/api/channels`, les contrôles d'origine, et la route `config` avec un redémarrage complet. `server/test/channel-ledger.test.ts` vérifie le passage `sending` → `unknown` au démarrage, la persistance du curseur, des reçus et des réglages, la migration v23 → v24 avec `server/test/fixtures/undo-v24.ts` et `PRAGMA foreign_key_check`, et la suppression d'un personnage visé. `server/test/child-env.test.ts` lance un vrai processus enfant et vérifie qu'il ne voit aucun jeton de canal. `tests/governance-channels.spec.ts` vérifie l'onglet de la Gouvernance avec Playwright.
+`server/test/channel-runtime.test.ts` lance le runtime contre de faux serveurs Telegram et Slack locaux, avec le vrai store, le vrai worker et le vrai serveur HTTP. Il vérifie le démarrage et l'arrêt, la liste vide fermée, l'aller-retour d'un message, le blocage d'une clé `unknown`, l'absence de secret dans `/api/channels`, les contrôles d'origine, et la route `config` avec un redémarrage complet. Il vérifie aussi `getMe`, le curseur propre à chaque compte, la rotation du jeton d’un même bot, le curseur de plus de 24 h, et le refus d’un rejeu vers un autre salon, sur Telegram comme sur Slack, y compris depuis une ancienne base. `server/test/channel-ledger.test.ts` vérifie le passage `sending` → `unknown` au démarrage, la persistance du curseur, des reçus et des réglages, la migration v23 → v24 avec `server/test/fixtures/undo-v24.ts` et `PRAGMA foreign_key_check`, et la suppression d'un personnage visé. `server/test/child-env.test.ts` lance un vrai processus enfant et vérifie qu'il ne voit aucun jeton de canal. `tests/governance-channels.spec.ts` vérifie l'onglet de la Gouvernance avec Playwright.

@@ -580,7 +580,7 @@ test('release-unknown : la réponse bloquée repart une fois, sans nouveau tour,
   const worker = createWorker({ store, engines: { chat: counted, doc: counted } });
   const runtime = createChannelRuntime({ config: config({ telegram: telegram(tg.url).telegram }), onMessage: createThreadReplyHandler({ store, worker }), ...FAST, ledger: store.channels });
   const http = await httpWith(runtime);
-  const message = { adapter: 'telegram' as const, accountId: 'default', updateId: '31' };
+  const message = { adapter: 'telegram' as const, accountId: '987654321', updateId: '31' };
   await runtime.start();
   await until(() => runtime.status()[0]?.unknownOutboxCount === 1 && store.channels.seen(message), 'envoi incertain');
   assert.equal(tg.sends().length, 1);
@@ -650,7 +650,7 @@ test('release-unknown puis changement de Bot : le doublon renvoie la réponse d�
     onMessage: createThreadReplyHandler({ store, worker, log: (entry) => log.push(entry), botFor: (kind) => store.channels.settings(kind)?.botId ?? null }),
     ...FAST, ledger: store.channels,
   });
-  const message = { adapter: 'telegram' as const, accountId: 'default', updateId: '41' };
+  const message = { adapter: 'telegram' as const, accountId: '987654321', updateId: '41' };
   await runtime.configure('telegram', { botId: botA });
   await runtime.start();
   await until(() => runtime.status()[0]?.unknownOutboxCount === 1 && store.channels.seen(message), 'envoi incertain');

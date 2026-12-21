@@ -13,7 +13,7 @@ import {
 import { channelReplyKey, type ChannelLedger } from './channel-ledger.js';
 import type { ChannelState, ChannelStatus } from './channel-protocol.js';
 import { createSlackAdapter, type SlackAdapter } from './channel-slack.js';
-import { createTelegramAdapter, runTelegramPollingLoop, type TelegramAdapter } from './channel-telegram.js';
+import { createTelegramAdapter, createTelegramIdentity, runTelegramPollingLoop } from './channel-telegram.js';
 import { inlineVisuals } from './lazy-visuals.js';
 import { LIMITS, type CommandResult, type DispatchOutcome, type StoreView } from './protocol.js';
 import type { DispatchContext } from './store.js';
@@ -251,18 +251,21 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
     const insecure = options.config.allowInsecureLoopbackForTest;
     let done: Promise<void>;
     if (config.kind === 'telegram') {
-      const adapter: TelegramAdapter = createTelegramAdapter({
-        accountId: 'default', botToken: config.token,
-        allowedChatIds: config.allowlist.chatIds, allowedUserIds: config.allowlist.userIds,
-        allowInsecureLoopbackForTest: insecure,
-        ...(config.apiBaseUrl ? { apiBaseUrl: config.apiBaseUrl } : {}),
-        ...(options.pollTimeoutSeconds === undefined ? {} : { pollTimeoutSeconds: options.pollTimeoutSeconds }),
-      });
-      const onMessage = deliver(adapter, new ChannelOutboxGuard(adapter, outbox), config.allowlist, signal);
-      done = runTelegramPollingLoop({
-        adapter, initialCursor: ledger.cursor(kind, adapter.accountId), onMessage,
-        saveCursor: (cursor) => ledger.saveCursor(kind, adapter.accountId, cursor), signal, onError,
-        ...(options.backoffMs ? { backoffMs: options.backoffMs } : {}),
+      const connection = { botToken: config.token, allowInsecureLoopbackForTest: insecure, ...(config.apiBaseUrl ? { apiBaseUrl: config.apiBaseUrl } : {}) };
+      const backoff = options.backoffMs ? { backoffMs: options.backoffMs } : {};
+      const identify = createTelegramIdentity({ ...connection, onError, ...backoff });
+      done = identify(signal).then((accountId) => {
+        if (accountId === null) return;
+        const adapter = createTelegramAdapter({
+          ...connection, accountId,
+          allowedChatIds: config.allowlist.chatIds, allowedUserIds: config.allowlist.userIds,
+          ...(options.pollTimeoutSeconds === undefined ? {} : { pollTimeoutSeconds: options.pollTimeoutSeconds }),
+        });
+        return runTelegramPollingLoop({
+          adapter, cursor: () => ledger.cursor(kind, accountId),
+          onMessage: deliver(adapter, new ChannelOutboxGuard(adapter, outbox), config.allowlist, signal),
+          saveCursor: (cursor) => ledger.saveCursor(kind, accountId, cursor), signal, onError, ...backoff,
+        });
       });
     } else {
       const adapter: SlackAdapter = createSlackAdapter({
@@ -376,14 +379,22 @@ type ReplyStore = {
 const FINISHED = new Set(['done', 'failed', 'cancelled', 'review']);
 
 /** The command id is derived from the receipt, so a replayed update lands on the same message in the thread. */
-export const channelRequestId = (message: ChannelInboundMessage) =>
+export const channelRequestId = (message: Pick<ChannelInboundMessage, 'adapter' | 'accountId' | 'updateId'>) =>
   `ch-${createHash('sha256').update(JSON.stringify([message.adapter, message.accountId, message.updateId])).digest('hex').slice(0, 40)}`;
+
+/** Where the message came from and where its reply goes. Signed with the command, so a replay from elsewhere is refused. */
+const channelOrigin = (message: ChannelInboundMessage) =>
+  JSON.stringify([message.adapter, message.accountId, message.chatId, message.threadKey, message.senderId, message.messageId]);
+
+/** Telegram's account before `getMe` identified it, which names no bot. Slack keeps it: its event ids are unique across workspaces. */
+const UNIDENTIFIED_ACCOUNT = 'default';
 
 /**
  * The EzraBot side of a channel: the message enters the active character's first conversation as an ordinary chat
  * request, then the finished reply goes back once. A replayed command starts no new turn. Its reply goes through the
  * outbox guard again, which keeps the first result of a sent key and blocks an `unknown` one: only a key the operator
- * released sends the reply already written.
+ * released sends the reply already written. A replay whose origin or content differs, or whose first receipt names no
+ * account, is refused: it throws, so the channel shows why, and nothing is sent.
  */
 export function createThreadReplyHandler(options: {
   store: ReplyStore;
@@ -395,30 +406,33 @@ export function createThreadReplyHandler(options: {
 }): ChannelInboundHandler {
   const timeoutMs = options.replyTimeoutMs ?? 10 * 60_000;
   return async (message, reply, signal) => {
-    // A message already admitted keeps its first work, even if the channel now aims at another character.
     const requestId = channelRequestId(message);
     const prior = options.store.commandResult(requestId);
-    let workId: string;
-    if (prior?.kind === 'message') {
-      workId = prior.workId;
-      options.log?.({ event: 'channel-message', kind: message.adapter, ok: true, replayed: true });
-    } else {
-      const botId = options.botFor?.(message.adapter) ?? options.store.view().activeBotId;
-      if (!botId) return;
-      const label = message.adapter === 'telegram' ? 'Telegram' : 'Slack';
-      const prefix = `[${label}${message.senderName ? ` · ${message.senderName.slice(0, 60)}` : ''}] `;
-      const outcome = options.store.dispatch({
-        type: 'message.send', requestId, botId,
-        text: (prefix + message.text).slice(0, LIMITS.messageChars), attachments: [],
-      }, { activeWorkIds: [], channelKind: message.adapter, entry: 'channel' });
-      if (!outcome.ok || outcome.result.kind !== 'message') {
-        options.log?.({ event: 'channel-message', kind: message.adapter, ok: outcome.ok });
-        return;
-      }
-      options.worker.sync();
-      workId = outcome.result.workId;
+    const unidentified = channelRequestId({ ...message, accountId: UNIDENTIFIED_ACCOUNT });
+    if (!prior && message.accountId !== UNIDENTIFIED_ACCOUNT && options.store.commandResult(unidentified)) {
+      throw new Error('Rejeu refusé : ce numéro a déjà été reçu avant l’identification du compte. Aucune réponse ni nouveau tour.');
     }
-    const text = await waitForReply(options.store, workId, signal, timeoutMs);
+    // A message already admitted keeps its first work, even if the channel now aims at another character.
+    const botId = prior?.kind === 'message'
+      ? options.store.view().works.find((work) => work.id === prior.workId)?.botId
+      : options.botFor?.(message.adapter) ?? options.store.view().activeBotId;
+    if (!botId) return;
+    const label = message.adapter === 'telegram' ? 'Telegram' : 'Slack';
+    const prefix = `[${label}${message.senderName ? ` · ${message.senderName.slice(0, 60)}` : ''}] `;
+    const outcome = options.store.dispatch({
+      type: 'message.send', requestId, botId,
+      text: (prefix + message.text).slice(0, LIMITS.messageChars), attachments: [],
+    }, { activeWorkIds: [], channelKind: message.adapter, entry: 'channel', transport: channelOrigin(message) });
+    if (!outcome.ok && outcome.code === 'request_conflict') {
+      throw new Error('Rejeu refusé : cette demande a déjà été reçue avec une autre origine ou un autre contenu. Aucune réponse ni nouveau tour.');
+    }
+    if (!outcome.ok || outcome.result.kind !== 'message') {
+      options.log?.({ event: 'channel-message', kind: message.adapter, ok: outcome.ok });
+      return;
+    }
+    if (outcome.replayed) options.log?.({ event: 'channel-message', kind: message.adapter, ok: true, replayed: true });
+    else options.worker.sync();
+    const text = await waitForReply(options.store, outcome.result.workId, signal, timeoutMs);
     if (text === null) return;
     const sent = await reply(text);
     options.log?.({ event: 'channel-reply', kind: message.adapter, ok: sent.ok, ...(sent.ok ? {} : { outcome: sent.outcome }) });

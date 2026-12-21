@@ -56,6 +56,7 @@ export type ChannelLedger = {
   settings(kind: ChannelKind): ChannelSettings | null;
   /** False when `botId` names no live character. */
   saveSettings(kind: ChannelKind, settings: ChannelSettings): boolean;
+  /** Null once the cursor is `CHANNEL_LIMITS.cursorMaxAgeMs` old: polling resumes without an offset. */
   cursor(kind: ChannelKind, accountId: string): string | null;
   saveCursor(kind: ChannelKind, accountId: string, cursor: string): void;
   seen(message: Pick<ChannelInboundMessage, 'adapter' | 'accountId' | 'updateId'>): boolean;
@@ -105,8 +106,9 @@ export function createChannelLedger(kit: Pick<LedgerKit, 'get' | 'all' | 'run' |
       return true;
     },
     cursor(kind, accountId) {
-      const row = get('SELECT cursor FROM channel_cursors WHERE adapter = ? AND account_id = ?', kind, accountId);
-      return row ? str(row, 'cursor') : null;
+      const row = get('SELECT cursor, updated_at FROM channel_cursors WHERE adapter = ? AND account_id = ?', kind, accountId);
+      if (!row) return null;
+      return Date.parse(now()) - Date.parse(str(row, 'updated_at')) < CHANNEL_LIMITS.cursorMaxAgeMs ? str(row, 'cursor') : null;
     },
     saveCursor(kind, accountId, cursor) {
       run(`INSERT INTO channel_cursors(adapter, account_id, cursor, updated_at) VALUES (?, ?, ?, ?)
