@@ -518,6 +518,31 @@ test('the session view carries its last gesture receipt, never a page text; POST
   }
 });
 
+test('an unlock reaches the stream of the session at once: the panel that watches it sees the lock go, with no other change', async () => {
+  const receipt: BrowserSessionReceipt = { id: 'rcp_1', action: 'click', state: 'unknown', sentAt: '2026-12-20T10:00:00.000Z', endedAt: '2026-12-20T10:00:01.000Z', locked: true };
+  const { registry, http, open } = await setup({}, undefined, {
+    latest: sessionId => (sessionId === 's1' ? { ...receipt } : null),
+    clear: (sessionId, receiptId) => {
+      if (sessionId !== 's1' || receiptId !== receipt.id || !receipt.locked) return false;
+      receipt.locked = false;
+      return true;
+    },
+  });
+  let stream: Awaited<ReturnType<typeof openStream>> | undefined;
+  try {
+    await open('s1');
+    stream = await openStream(http.base, 's1');
+    await stream.next('session', data => (data.receipt as BrowserSessionReceipt | null)?.locked === true);
+    assert.equal((await http.call('POST', '/api/browser-sessions/s1/unlock', { body: { receiptId: 'rcp_1' } })).status, 200);
+    const shown = await stream.next('session', data => (data.receipt as BrowserSessionReceipt | null)?.locked === false, 1_000);
+    assert.deepEqual(shown.receipt, { ...receipt, locked: false });
+  } finally {
+    stream?.close();
+    await registry.closeAll();
+    await http.close();
+  }
+});
+
 test('without a receipt store, the view says no receipt and the unlock route finds nothing', async () => {
   const { registry, http, open } = await setup();
   try {

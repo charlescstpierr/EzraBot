@@ -116,3 +116,36 @@ test('SQLite refuses to delete a receipt outside an erasure, or to move it back'
   assert.throws(() => rows(path, `UPDATE gesture_receipts SET reason = 'https://example.com' RETURNING id`), /CHECK constraint failed|only moves forward/);
   assert.deepEqual(rows(path, 'SELECT state, reason FROM gesture_receipts'), [{ state: 'unverified', reason: 'no_change' }]);
 });
+
+test('a desktop receipt needs no browser read, while a browser receipt cannot leave without its read', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mino-gesture-surface-'));
+  const path = join(dir, 'mino.sqlite');
+  const server = crashServer(path, countingDriver(join(dir, 'effects.txt')));
+  let lost = '';
+  try {
+    server.store.dispatch({ type: 'message.send', requestId: randomUUID(), botId: 'nova', text: 'Clique', attachments: [] }, { activeWorkIds: [], entry: 'pc' });
+    const claim = server.store.claimNextJob()!;
+    const permit = () => {
+      const reserved = server.store.admission.reserve({
+        capability: 'browser.act', source: { kind: 'human', id: claim.workId }, target: { kind: 'service', id: `geste_${randomUUID()}`, revision: 'r1' },
+      });
+      assert.ok(reserved.ok, JSON.stringify(reserved));
+      return reserved.reservationId;
+    };
+    const ticket = { approvalId: 'ok_1', botId: claim.botId, threadId: claim.chatThreadId, workId: claim.workId, attemptId: claim.attemptId, action: 'click' };
+    const desktop = server.store.gestures.depart({ ...ticket, surface: 'desktop', readId: null, reservationId: permit(), sessionId: 'gnome', instance: 'portail_1' });
+    assert.ok(desktop.ok, JSON.stringify(desktop));
+    assert.equal(server.store.gestures.end(desktop.receiptId, 'observed', 'screen_changed'), 'observed');
+    lost = permit();
+    assert.throws(() => server.store.gestures.depart({ ...ticket, surface: 'browser', readId: null as unknown as string, reservationId: lost, sessionId: 's1', instance: 'i1' }),
+      /CHECK constraint failed/);
+  } finally {
+    await server.actions.close();
+    server.store.close();
+    await server.registry.closeAll();
+  }
+  assert.deepEqual(rows(path, `SELECT state FROM reservations WHERE id = '${lost}'`), [{ state: 'reserved' }], 'the refused receipt let nothing depart');
+  assert.deepEqual(rows(path, 'SELECT surface, read_id AS read, session_id AS session, instance, state FROM gesture_receipts'), [
+    { surface: 'desktop', read: null, session: 'gnome', instance: 'portail_1', state: 'observed' },
+  ]);
+});

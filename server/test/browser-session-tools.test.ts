@@ -14,8 +14,8 @@ import {
   BROWSER_SESSION_LABEL, createBrowserSessionRegistry, podmanSessionDriver, type AgentScope, type BrowserSessionRegistry, type BrowserSessionRegistryOptions, type SessionDriver,
   type ExpectedTarget, type Revealed, type SessionPage, type TargetList,
 } from '../src/browser-session.js';
-import { createBrowserSessionHttpHandler } from '../src/browser-session-http.js';
-import type { BrowserSessionReply } from '../src/browser-session-protocol.js';
+import { createBrowserSessionHttpHandler, type BrowserSessionHttpOptions } from '../src/browser-session-http.js';
+import type { BrowserSessionReceipt, BrowserSessionReply } from '../src/browser-session-protocol.js';
 import { createBrowserSessionTools, type BrowserSessionTools, type Inspection } from '../src/browser-session-tools.js';
 import {
   createDecisionModel, type DecisionHost, type DecisionModel, type DecisionOutcome, type DecisionRequest, type JudgeOutcome, type JudgeRequest,
@@ -137,7 +137,8 @@ function desk(registry: BrowserSessionRegistry, bridge: BrowserSessionTools, pol
   const path = join(mkdtempSync(join(tmpdir(), 'mino-bss-tools-')), 'mino.sqlite');
   let actions: ActionDesk | undefined;
   const store = openStore({ path, mascots, serviceTools: false, readTools: () => actions?.readTools() ?? [], policy: withReadCapabilities(policy, { webSearch: false, browser: true }) });
-  const desk = createActionDesk({ store, provider: null, sessionTools: bridge.tools, port: 0, wake: () => {} });
+  // As `main.ts` wires it: each receipt write or end reaches the stream the PC watches on that session.
+  const desk = createActionDesk({ store, provider: null, sessionTools: bridge.tools, port: 0, wake: () => {}, onReceipt: sessionId => registry.touch(sessionId) });
   actions = desk;
   assert.equal(store.dispatch({ type: 'message.send', requestId: randomUUID(), botId: 'nova', text: 'Ouvre la page', attachments: [] }, { activeWorkIds: [], entry: 'pc' }).ok, true);
   const claim = store.claimNextJob();
@@ -632,6 +633,52 @@ test('a gesture with no answer stays unknown: a late answer changes nothing, and
   }
   assert.deepEqual(receipts(d.path).map(row => [row.session, row.state, row.reason, row.actState]), [['s1', 'unknown', 'timeout', 'unknown']],
     'a late answer never turns it into a result, and the refusal on s2 wrote nothing');
+});
+
+test('a second gesture of the work while the first is still finishing is refused in its own words, before the page is read', async () => {
+  let release = () => {};
+  const fake = fakeDriver({ hold: new Promise<void>(resolve => { release = resolve; }) });
+  const { registry, bridge } = wired(fake);
+  const d = desk(registry, bridge);
+  try {
+    await d.openOnPc('s1');
+    const first = approved(registry, d, 'browser_session_click', CLICK);
+    await until(() => fake.acted().length === 1);
+    const inspected = fake.calls.filter(call => call === 'inspect').length;
+    const again = await d.call('browser_session_click', CLICK);
+    assert.equal(again.success, false);
+    assert.equal(again.text, 'Geste refusé : un geste précédent de ce travail dans « s1 » n’est pas encore terminé. Attends sa réponse. Rien n’a été fait.');
+    assert.equal(fake.calls.filter(call => call === 'inspect').length, inspected, 'nothing of the page was read');
+    assert.equal(registry.info('s1')?.approval, null, 'nothing was asked on the PC');
+    release();
+    assert.equal((await first).reply.success, true);
+    assert.equal(fake.acted().length, 1, 'one gesture');
+  } finally {
+    release();
+    await d.close();
+    await registry.closeAll();
+  }
+});
+
+test('a navigation refused after a refused gesture still takes its place of the turn', async () => {
+  const fake = fakeDriver();
+  const { registry, bridge } = wired(fake);
+  const d = desk(registry, bridge);
+  try {
+    await d.openOnPc('s1');
+    const refused = d.call('browser_session_click', CLICK);
+    await until(() => registry.info('s1')?.approval != null);
+    registry.decideApproval('s1', registry.info('s1')!.approval!.id, false);
+    assert.equal((await refused).success, false, 'place 1');
+    for (let n = 0; n < 2; n += 1) {
+      assert.match((await d.call('browser_session_navigate', { sessionId: 's1', url: 'https://example.com/b' })).text, /^Navigation refusée après un geste refusé/, `place ${n + 2}`);
+    }
+    for (let n = 0; n < 2; n += 1) assert.equal((await d.call('browser_session_snapshot', { sessionId: 's1' })).success, true, `place ${n + 4}`);
+    assert.match((await d.call('browser_session_snapshot', { sessionId: 's1' })).text, /au plus 5 lectures par tour/, 'the two refused navigations took their places');
+  } finally {
+    await d.close();
+    await registry.closeAll();
+  }
 });
 
 test('two gestures in the same answer of the model: one PC card, one gesture, and each call takes a place of the turn', async () => {
@@ -1735,11 +1782,11 @@ after(async () => {
 const PAGE = `data:text/html;charset=utf-8,${encodeURIComponent(`<!doctype html>
 <body><input id="field" style="width:400px;height:60px" oninput="document.getElementById('echo').textContent='saisi='+this.value"><p id="echo">saisi=</p></body>`)}`;
 
-async function serve(registry: BrowserSessionRegistry) {
+async function serve(registry: BrowserSessionRegistry, receipts?: BrowserSessionHttpOptions['receipts']) {
   let origin = '';
   const sameToken = (req: IncomingMessage) => { if (req.headers['x-mino-csrf'] !== CSRF) throw Object.assign(new Error('Session expirée.'), { status: 403 }); };
   const handle = createBrowserSessionHttpHandler({
-    registry, checkLocalGet: sameToken, conversation: (botId, threadId) => ({ spaceId: SCOPE.spaceId, botId, threadId }),
+    registry, checkLocalGet: sameToken, conversation: (botId, threadId) => ({ spaceId: SCOPE.spaceId, botId, threadId }), ...(receipts ? { receipts } : {}),
     checkLocalPost: req => {
       if (req.headers.origin !== origin) throw Object.assign(new Error('Origine refusée.'), { status: 403 });
       sameToken(req);
@@ -1758,8 +1805,75 @@ async function serve(registry: BrowserSessionRegistry) {
     });
     return { status: res.status, reply: await res.json() as BrowserSessionReply };
   };
-  return { call, close: () => new Promise<void>(resolve => { server.closeAllConnections(); server.close(() => resolve()); }) };
+  return { base, call, close: () => new Promise<void>(resolve => { server.closeAllConnections(); server.close(() => resolve()); }) };
 }
+
+/** The browser receipts of `store` as the PC sees them, the way `http.ts` gives them to the handler. */
+const pcReceipts = (store: ReturnType<typeof desk>['store']): NonNullable<BrowserSessionHttpOptions['receipts']> => ({
+  latest(sessionId, instance) {
+    const found = store.gestures.latest('browser', sessionId, instance);
+    if (!found) return null;
+    const { id, action, state, sentAt, endedAt, locked } = found;
+    return { id, action: action as BrowserSessionReceipt['action'], state, sentAt, endedAt, locked };
+  },
+  clear: (sessionId, receiptId) => store.gestures.clear('browser', sessionId, receiptId),
+});
+
+/** The receipt in each `session` event of the SSE stream the PC panel reads. */
+async function watchReceipts(base: string, sessionId: string) {
+  const controller = new AbortController();
+  const res = await fetch(`${base}/api/browser-sessions/${sessionId}/stream`, { headers: { 'x-mino-csrf': CSRF }, signal: controller.signal });
+  assert.equal(res.status, 200);
+  const seen: (BrowserSessionReceipt | null)[] = [];
+  void (async () => {
+    let buffer = '';
+    try {
+      for await (const chunk of res.body!.pipeThrough(new TextDecoderStream())) {
+        buffer += chunk;
+        for (let cut = buffer.indexOf('\n\n'); cut >= 0; cut = buffer.indexOf('\n\n')) {
+          const block = buffer.slice(0, cut);
+          buffer = buffer.slice(cut + 2);
+          const data = /^event: session$/m.test(block) ? /^data: (.+)$/m.exec(block)?.[1] : undefined;
+          if (data) seen.push((JSON.parse(data) as { receipt?: BrowserSessionReceipt | null }).receipt ?? null);
+        }
+      }
+    } catch {}
+  })();
+  return {
+    async next(match: (receipt: BrowserSessionReceipt | null) => boolean, ms = 2_000) {
+      await until(() => seen.some(match), ms);
+      return seen.findLast(match) ?? null;
+    },
+    close: () => controller.abort(),
+  };
+}
+
+test('each change of a receipt reaches the stream the PC watches: sent, then unknown, then unlocked by the PC', async () => {
+  let release = () => {};
+  const fake = fakeDriver({ lost: true, hold: new Promise<void>(resolve => { release = resolve; }) });
+  const { registry, bridge } = wired(fake);
+  const d = desk(registry, bridge);
+  const http = await serve(registry, pcReceipts(d.store));
+  let stream: Awaited<ReturnType<typeof watchReceipts>> | undefined;
+  try {
+    await d.openOnPc('s1');
+    stream = await watchReceipts(http.base, 's1');
+    await stream.next(receipt => receipt === null);
+    const calling = approved(registry, d, 'browser_session_click', CLICK);
+    await stream.next(receipt => receipt?.state === 'sent' && receipt.locked);
+    release();
+    assert.equal((await calling).reply.success, false);
+    const unknown = await stream.next(receipt => receipt?.state === 'unknown' && receipt.locked);
+    const { status, reply } = await http.call('POST', '/s1/unlock', { receiptId: unknown!.id });
+    assert.deepEqual([status, reply.ok && 'session' in reply ? reply.session?.receipt?.locked : undefined], [200, false], 'the reply carries the unlocked view');
+    await stream.next(receipt => receipt?.id === unknown!.id && !receipt.locked);
+  } finally {
+    stream?.close();
+    await http.close();
+    await d.close();
+    await registry.closeAll();
+  }
+});
 
 test('a real Chromium session: POST opens the container, suspendIdle freezes it, a takeover waits for the bridge step and refuses the waiting typing, and nothing is left', { skip }, async () => {
   let bridge: BrowserSessionTools | undefined;

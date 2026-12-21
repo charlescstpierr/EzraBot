@@ -321,6 +321,32 @@ test("a gesture with no reliable answer shows its receipt, and « débloquer » 
     .toEqual([{ method: "POST", path: "/api/browser-sessions/s1/unlock", body: { receiptId: "rcp_1" } }]);
 });
 
+test("on the watched session, the receipt follows the stream: « débloquer » appears with an unknown gesture and leaves with the unlock reply", async ({
+  page,
+}) => {
+  const RECEIPT = { id: "rcp_1", action: "click", sentAt: "2026-12-20T15:04:05.000Z" };
+  const sent = { ...RECEIPT, state: "sent", endedAt: null, locked: true };
+  const unknown = { ...RECEIPT, state: "unknown", endedAt: "2026-12-20T15:04:06.000Z", locked: true };
+  const watched = (receipt: unknown) => ({ ...LEASE_VIEW, id: "s1", mode: "observing", receipt });
+  await load(page);
+  await page.getByRole("button", { name: /^s1/ }).click();
+  await streamOpened(page, "s1");
+  const receipt = page.getByRole("status", { name: "Reçu du dernier geste du Bot" });
+  const unlock = receipt.getByRole("button", { name: "J’ai vérifié la page : débloquer" });
+  await push(page, "s1", "session", watched(sent));
+  await expect(receipt).toContainText("envoyé, réponse en attente.");
+  await expect(unlock).toHaveCount(0);
+  await push(page, "s1", "session", watched(unknown));
+  await expect(unlock).toBeVisible();
+  await expect(page.getByRole("button", { name: /^s1/ })).toContainText("geste à vérifier");
+  await unlock.click();
+  await expect.poll(() => held(page)).toContain("unlock");
+  await answer(page, "unlock", { ok: true, session: watched({ ...unknown, locked: false }) });
+  await expect(unlock).toHaveCount(0);
+  await expect(receipt).toContainText("sans réponse fiable : il a peut-être agi.");
+  await expect(page.getByRole("button", { name: /^s1/ })).not.toContainText("geste à vérifier");
+});
+
 test("a click with no effect seen reads « à vérifier », and a seen change never reads as a success outside the page; neither offers an unlock", async ({
   page,
 }) => {
