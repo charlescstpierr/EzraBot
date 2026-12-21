@@ -367,6 +367,17 @@ test('consent off, a missing engine, a refused or silent microphone: no dictatio
   assert.deepEqual([silent.dictation.view().listening, silent.dictation.view().notice], [false, NOTICES.silent]);
 });
 
+test('a helper that never says « opened » shows « Ouverture du micro… », then gives up with a reason and frees the draft', async t => {
+  const h = harness(t, { mic: 'silent' });
+  h.dictation.modeOpened(PLACE);
+  h.dictation.dictate();
+  assert.deepEqual([h.dictation.view().listening, micDetail(h.dictation.view())], [false, 'Ouverture du micro…'], 'never « Coupé » while it opens');
+  await sleep(DICTATION_LIMITS.openMs + 200);
+  assert.deepEqual([h.fake.mic.closes, h.dictation.view().notice], [1, NOTICES.silent], 'the opening is given up, with the reason');
+  await h.settled();
+  assert.deepEqual([micDetail(h.dictation.view()), h.dictation.view().editable, h.dictation.view().canDictate], ['Coupé', true, true]);
+});
+
 test('an engine that dies mid-dictation closes the microphone and says so; turning the consent off stops both', async t => {
   const h = harness(t, { engine: { dieAfter: 1 } });
   h.dictation.modeOpened(PLACE);

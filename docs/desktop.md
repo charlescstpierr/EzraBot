@@ -253,7 +253,7 @@ Quand le mode bureau s’ouvre, un widget apparaît. EzraBot le place en bas à 
 - Barre : la mascotte, le nom du Bot, le fil, l’activité, **Interrompre la réponse** pendant que le Bot réfléchit ou répond, **Dicter** (ou **Terminer** pendant l’écoute), le bouton du panneau et l’arrêt.
 - Panneau : la barre, la dernière réponse du Bot, le brouillon de la [dictée](#dictée-locale-dans-le-widget) avec **Envoyer** et **Effacer**, les détails, **Reprendre la main** (ou **Rendre la main au Bot**), **Revenir au fil** et **Réduire en icône**.
 
-Un clic sur la mascotte passe de l’icône à la barre, puis de la barre au panneau. Les détails indiquent séparément Observer, Guider et Agir (tous fermés), la fenêtre partagée, le micro (« Coupé », « Ouvert : la dictée écoute », ou « Fermeture du micro… » tant que l’auxiliaire n’a pas confirmé la fermeture) et la destination des envois. Pendant un partage de fenêtre, **Arrêter le partage de fenêtre** reste visible dans les trois vues, comme **Terminer** pendant l’écoute. **Partager une fenêtre** apparaît dans le panneau seulement si le partage est possible (GNOME sous Wayland).
+Un clic sur la mascotte passe de l’icône à la barre, puis de la barre au panneau. Les détails indiquent séparément Observer, Guider et Agir (tous fermés), la fenêtre partagée, le micro (« Coupé », « Ouverture du micro… » tant que l’auxiliaire n’a pas confirmé l’ouverture, « Ouvert : la dictée écoute », ou « Fermeture du micro… » tant que l’auxiliaire n’a pas confirmé la fermeture) et la destination des envois. Pendant un partage de fenêtre, **Arrêter le partage de fenêtre** reste visible dans les trois vues, comme **Terminer** pendant l’écoute. **Partager une fenêtre** apparaît dans le panneau seulement si le partage est possible (GNOME sous Wayland).
 
 **Déplacer.** Faites glisser la barre par le nom du Bot. Un widget hors de tout écran (écran débranché, changement de résolution) revient dans le coin de l’écran principal.
 
@@ -307,7 +307,7 @@ La personne dicte un message au Bot du mode bureau, depuis le widget. Le son res
 
 - Le brouillon est un champ de texte : le clavier le corrige. C’est le retour au clavier, à tout moment et après chaque refus.
 - Le brouillon est final dès qu’aucune parole n’attend : aucune voix commencée sans sa phrase, et aucune phrase chez le moteur. **Envoyer** est alors disponible, même micro ouvert ; il reste grisé pendant qu’une parole attend. Une transcription partielle ne part jamais.
-- **Envoyer** ferme d’abord le micro, puis envoie le brouillon affiché. Le widget joint à **Envoyer** le texte que la personne voit. Le processus principal vérifie de nouveau à la réception : si une parole attend, ou si du texte est arrivé depuis ce que le widget montrait, rien ne part et le widget dit « Du texte arrive encore dans le brouillon : rien n’est parti. Relisez-le, puis appuyez de nouveau sur Envoyer. ». L’état du bouton ne suffit pas.
+- **Envoyer** ferme d’abord le micro, puis envoie le brouillon affiché. Le widget joint à **Envoyer** le texte que la personne voit. Le processus principal vérifie de nouveau à la réception : si une parole attend, ou si du texte est arrivé depuis ce que le widget montrait, rien ne part et le widget dit « Du texte arrive encore dans le brouillon : rien n’est parti. Relisez-le, puis appuyez de nouveau sur Envoyer. ». L’état du bouton ne suffit pas : un appui qui croise une nouvelle phrase arrive quand même au processus principal, qui le refuse avec ce message.
 - Le champ se corrige au clavier une fois le micro fermé.
 - **Envoyer** passe par le carnet d’envoi du chat, comme un message tapé, avec un `requestId` stable : renvoyer après un résultat inconnu ne crée pas un second travail. Une correction du brouillon donne un nouveau `requestId`. Le message va au Bot et au fil du mode, avec la personnalité du Bot. « Envoyé à <Bot>. » confirme ; un refus garde le brouillon et dit pourquoi.
 - Un envoi que le carnet bloque avant son départ garde le brouillon et affiche la raison, avec les mots du champ de message du chat : par exemple « Le stockage local est plein ou en erreur : le message n’est pas parti. Libérez de l’espace puis réessayez. ». Après un blocage du stockage local ou du mode, la nouvelle tentative garde le même `requestId`, comme au clavier : le carnet garde une copie sous ce `requestId`. Après un autre blocage ou un refus, elle en prend un nouveau.
@@ -333,7 +333,7 @@ La personne dicte un message au Bot du mode bureau, depuis le widget. Le son res
 | moteur qui ne démarre pas (20 s) | Le moteur de dictée de Baruch ne démarre pas. Écrivez ici au clavier. |
 | moteur arrêté ou muet (10 s) | Le moteur de dictée ne répond plus. Le texte déjà transcrit reste ; continuez ici au clavier. |
 | micro refusé | Le micro n’a pas pu s’ouvrir. Écrivez ici au clavier. |
-| aucun son en 1,5 s | Aucun micro ne répond. Vérifiez le micro, ou écrivez ici au clavier. |
+| aucun « opened » 3 s après **Dicter**, ou aucun son 1,5 s après | Aucun micro ne répond. Vérifiez le micro, ou écrivez ici au clavier. |
 | micro débranché pendant la dictée | Le micro s’est coupé pendant la dictée. Le texte déjà transcrit reste ; continuez ici au clavier. |
 | GStreamer ou PipeWire absent | GStreamer ou PipeWire manque sur ce PC : la dictée est indisponible. Écrivez ici au clavier. |
 | aucune parole en 6 s | Aucune parole entendue. Le micro est coupé. |
@@ -376,6 +376,8 @@ Mesurées le 2026-12-21 sur un Intel Core i7-9700F (8 cœurs, 31 Gio), machine p
 - Transcrire phrase par phrase coûte en justesse : un segment court perd le contexte de la phrase, et le moteur peut y écrire « Yeah. » ou des mots anglais. La personne relit avant **Envoyer**.
 - Le détecteur d’énergie ne distingue pas la voix d’un bruit fort et variable (musique, autre personne, voix du Bot sur les haut-parleurs). Ce texte arrive dans le brouillon ; il ne part pas sans **Envoyer**.
 - Un brouillon rendu au chat vit en mémoire jusqu’à la confirmation de la page. Si l’application quitte avant, il est perdu.
+- Cas étroit : un envoi accepté, puis la fin du mode avant que le widget l’apprenne, puis un rechargement hors du chat et la fin du travail du Bot avant le retour dans le chat. Le carnet d’envoi a alors oublié cet envoi, et le texte déjà envoyé revient dans le champ de message. Il ne repart pas seul ; le fil montre le message envoyé.
+- La limite de 500 ms pour confirmer la fermeture est mesurée avec la source de test. Si le vrai pipeline PipeWire met plus de temps, chaque **Terminer** tue l’auxiliaire et la dictée suivante le relance à froid.
 - La dictée existe dans le widget seulement. Dire « arrête » n’est pas un arrêt (#393).
 
 ## Arrêt et reprise de la main

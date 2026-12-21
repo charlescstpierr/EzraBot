@@ -19,6 +19,8 @@ export const DRAFT_MAX = 20_000;
 export const DICTATION_LIMITS = {
   /** No block from the helper this long after it opened: no microphone answers. */
   firstBlockMs: 1_500,
+  /** No « opened » this long after « Dicter »: the helper already waits, loaded, so PipeWire is stuck. */
+  openMs: 3_000,
   /** The whole listening time. */
   listenMs: 60_000,
   /** The page's answer to « Envoyer ». */
@@ -215,7 +217,10 @@ class DictationController implements Dictation {
     s.notice = '';
     s.spoken = { before: s.draft.text.trimEnd(), text: '' };
     this.mic = 'opening';
-    this.listening = { segmenter: createSegmenter(), accepting: true, blocks: 0, voiceAt: 0, spoke: false, cutAt: null, reason: '', timers: [] };
+    const open: Listening = { segmenter: createSegmenter(), accepting: true, blocks: 0, voiceAt: 0, spoke: false, cutAt: null, reason: '', timers: [] };
+    this.listening = open;
+    const stuck = () => { if (this.listening === open && this.mic === 'opening') this.stopWith(NOTICES.silent, 'silent'); };
+    open.timers.push(setTimeout(stuck, DICTATION_LIMITS.openMs));
     this.capture?.open();
     this.deps.onChange();
   }
@@ -411,16 +416,17 @@ class DictationController implements Dictation {
     const open = this.listening;
     if (this.mic !== 'opening' || !open) return;
     this.mic = 'open';
-    const stop = (notice: string, reason: string) => {
-      this.closeMic(reason);
-      this.say(notice);
-    };
     open.timers.push(
-      setTimeout(() => { if (open.blocks === 0) stop(NOTICES.silent, 'silent'); }, DICTATION_LIMITS.firstBlockMs),
-      setTimeout(() => stop(NOTICES.limit, 'limit'), DICTATION_LIMITS.listenMs),
+      setTimeout(() => { if (open.blocks === 0) this.stopWith(NOTICES.silent, 'silent'); }, DICTATION_LIMITS.firstBlockMs),
+      setTimeout(() => this.stopWith(NOTICES.limit, 'limit'), DICTATION_LIMITS.listenMs),
     );
     this.deps.log({ event: 'dictation-opened' });
     this.deps.onChange();
+  }
+
+  private stopWith(notice: string, reason: string): void {
+    this.closeMic(reason);
+    this.say(notice);
   }
 
   private block(pcm: Int16Array): void {
