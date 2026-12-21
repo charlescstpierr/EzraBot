@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { RemoteError, scope, type Transport } from '../src/controller';
 import { createMissionsClient, missionDrafts } from '../src/missions/client';
-import { backTarget, budgetLine, coordinationActions, decisionOutcome, draftKey, group, latestReview, latestWork, leadSays, lines, minoCoordinationSays, minoSays, plain } from '../src/missions/present';
+import { backTarget, budgetLine, coordinationActions, decisionOutcome, draftKey, group, latestReview, latestWork, leadSays, lines, minoCoordinationSays, minoSays, plain, unknownLeadTurn } from '../src/missions/present';
 import type { AgentEventView, AttemptView, DecisionView, MissionDetail } from '../src/generated/agent-protocol';
 
 const session = { kind: 'cookie' as const, url: 'https://pc.example:4319', spaceId: 'space', deviceId: '9d6ec9ba-f35f-4b3b-b9f1-a0ae9e517004' };
@@ -196,4 +196,19 @@ test('the phone keeps an unknown review apart from the work: a review resume sto
   }
   const left = attempt({ id: 'att_3', n: 3, kind: 'review', state: 'completed', finalText: 'AVIS', observed: seen('?? CONSTAT_RELECTURE_2') });
   assert.equal(latestReview(mission({ attempts: [work, review, left] }))?.id, 'att_3', 'a review that left replaces it');
+});
+
+test('a coordinated mission shows what Mino observed after the lead’s turn or Mino’s final check whose result is unknown', () => {
+  const seen = { git: true, head: null, status: ['?? CONSTAT_RESPONSABLE'], diffStat: '', at: '', error: null, changedDuringAttempt: [] };
+  const stoppedInQueue = attempt({ id: 'att_9', n: 9, kind: 'lead', state: 'stopped', threadId: null, turnId: null, finalText: null, errorMessage: 'Réveil non démarré.' });
+  for (const kind of ['lead', 'final'] as const) {
+    const unknown = attempt({ id: 'att_2', n: 2, kind, state: 'interrupted', finalText: null, errorMessage: 'Résultat inconnu.', observed: seen });
+    for (const status of ['interrupted', 'waiting'] as const) {
+      const shown = unknownLeadTurn(coordinated({ status, attempts: [attempt({ kind: 'lead' }), unknown, stoppedInQueue] }));
+      assert.deepEqual([shown?.id, shown?.kind, shown?.observed?.status], ['att_2', kind, ['?? CONSTAT_RESPONSABLE']]);
+    }
+  }
+  const woken = attempt({ id: 'att_3', n: 3, kind: 'lead', state: 'completed' });
+  assert.equal(unknownLeadTurn(coordinated({ attempts: [attempt({ kind: 'lead', state: 'interrupted' }), woken] })), undefined, 'a lead turn that left replaces it');
+  assert.equal(unknownLeadTurn(coordinated({ attempts: [attempt({ kind: 'lead' })] })), undefined);
 });

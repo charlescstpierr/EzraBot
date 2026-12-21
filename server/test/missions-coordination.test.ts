@@ -1051,3 +1051,53 @@ test('closing Mino during its final check records the confirmed stop of the chec
   }
   r.b.cleanup();
 });
+
+for (const queued of ['for a goal that does not exist', 'for a goal the mission does not hold', 'for the goal of the unknown turn', 'whose number contradicts its goal'] as const) {
+  test(`a registry written before this fix: a goal-change wake queued ${queued} above an unknown lead turn neither starts nor breaks the queue, over two restarts`, () => {
+    const b = box();
+    const first = registry(b, 'm.sqlite', FIXED);
+    const { rootId } = unknownOnRoot(first, 'lead');
+    first.close();
+    const db = new DatabaseSync(join(b.dataDir, 'm.sqlite'));
+    try {
+      const n = Number(db.prepare('SELECT MAX(n) AS n FROM attempts WHERE mission_id=?').get(rootId)?.n) + 1;
+      const [rev, trigger]: readonly [number, string] = ({ 'for a goal that does not exist': [2, 'rev:2'], 'for a goal the mission does not hold': [2, 'rev:2'], 'for the goal of the unknown turn': [1, 'rev:1'], 'whose number contradicts its goal': [1, 'rev:2'] } as const)[queued];
+      if (queued === 'for a goal the mission does not hold') db.prepare("INSERT INTO goals(mission_id, rev, text, created_at) VALUES (?, 2, 'v2', ?)").run(rootId, FIXED());
+      db.prepare("INSERT INTO attempts(id, mission_id, n, kind, goal_rev, state, sandbox, created_at, trigger) VALUES ('att_old_rev', ?, ?, 'lead', ?, 'queued', 'read-only', ?, ?)")
+        .run(rootId, n, rev, FIXED(), trigger);
+    } finally { db.close(); }
+    for (let restart = 0; restart < 2; restart += 1) {
+      const again = openMissions({ path: join(b.dataDir, 'm.sqlite'), minoRoot: b.minoRoot, dataDir: b.dataDir, home: b.home, admission: admissionIn(b.dataDir), now: FIXED });
+      try {
+        again.recoverInterrupted();
+        assert.equal(again.claimNext(), null, 'the old wake does not start');
+        const last = again.detail(rootId)?.attempts.at(-1);
+        assert.deepEqual([last?.id, last?.state], ['att_old_rev', 'stopped']);
+        assert.match(last?.errorMessage ?? '', /Réveil non démarré/);
+        assert.equal(again.detail(rootId)?.can.resume, true, 'the person may ask again');
+      } finally { again.close(); }
+    }
+    b.cleanup();
+  });
+}
+
+test('a registry written before this fix: stopping an old goal-change wake at the start tells the subscribers', () => {
+  const b = box();
+  const first = registry(b, 'm.sqlite', FIXED);
+  const { rootId, final } = toFinal(first);
+  assert.ok(first.say({ type: 'mission.stop', missionId: rootId }).ok);
+  assert.equal(first.missions.verified(final, { check: null, observed, end: 'unknown' }), 'interrupted');
+  assert.ok(first.say({ type: 'mission.revise', missionId: rootId, goal: GOAL_V2, start: true }).ok);
+  first.close();
+  restoreLegacyRevisionTriggers(b);
+  const again = openMissions({ path: join(b.dataDir, 'm.sqlite'), minoRoot: b.minoRoot, dataDir: b.dataDir, home: b.home, admission: admissionIn(b.dataDir), now: FIXED });
+  try {
+    let told = 0;
+    again.onChange(() => { told += 1; });
+    const before = again.rev;
+    again.recoverInterrupted();
+    assert.equal(again.detail(rootId)?.attempts.at(-1)?.state, 'stopped');
+    assert.ok(told > 0 && again.rev > before, 'the stopped wake reaches the views');
+  } finally { again.close(); }
+  b.cleanup();
+});
