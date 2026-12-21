@@ -2671,7 +2671,7 @@ test('a contradictory departure on a queued resume cannot be ignored on the next
   rmSync(box.base, { recursive: true, force: true });
 });
 
-test('a contradictory departure and a restored reservation cannot be reconciled as unused', () => {
+for (const starts of [1, 2]) test(`a contradictory departure and a restored reservation cannot be reconciled as unused (${starts} starts)`, () => {
   const box = sandbox();
   let open = registries(box);
   const missionId = created(open.missions, box);
@@ -2682,8 +2682,14 @@ test('a contradictory departure and a restored reservation cannot be reconciled 
   open.close();
   const db = new DatabaseSync(box.missionsDb);
   try { db.exec('UPDATE attempts SET departure_authorized=1'); } finally { db.close(); }
+  for (let i = 1; i < starts; i++) registries(box).close();
   open = registries(box);
-  try { assert.equal(open.missions.claimNext(), null); } finally { open.close(); }
+  try {
+    assert.equal(open.missions.claimNext(), null);
+    assert.equal(lastAttempt(open.missions, missionId).errorCode, 'thread_refused');
+    assert.equal(open.missions.detail(missionId)?.tokens.unknownAttempts, 0);
+    assert.deepEqual(open.missions.unobserved(), []);
+  } finally { open.close(); }
   assert.deepEqual(reservations(box.chatDb).map(row => row.state), ['unknown']);
   rmSync(box.base, { recursive: true, force: true });
 });
