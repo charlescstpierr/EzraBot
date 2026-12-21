@@ -278,32 +278,41 @@ test("la fenêtre Ordinateur cache les réglages de bureau hors de l’applicati
   ).toBeVisible();
 });
 
-test("un retrait du jeton remplace la lecture encore en cours après son enregistrement", async ({ page }) => {
+test("le retrait du jeton remplace la lecture en cours sans attendre son retour", async ({
+  page,
+}) => {
   await governance(page, "Canaux");
   const telegram = page.getByRole("article", { name: "Canal Telegram" });
-  await expect(telegram.getByText("Non configuré")).toBeVisible();
+  const field = telegram.getByLabel("Jeton du bot");
+  await field.fill(TOKEN);
+  await telegram.getByRole("button", { name: "Enregistrer le jeton" }).click();
+  await expect(telegram.getByText("Désactivé")).toBeVisible();
+
   let release!: () => void;
   const held = new Promise<void>((resolve) => {
     release = resolve;
   });
-  let reads = 0;
+  let oldResponseReady = false;
+  let oldResponseSent = false;
   await page.route("**/api/channels", async (route) => {
-    if (++reads !== 1) return route.continue();
     const response = await route.fetch();
+    oldResponseReady = true;
     await held;
     await route.fulfill({ response });
-  });
-  await telegram.getByLabel("Jeton du bot").fill(TOKEN);
-  await telegram.getByRole("button", { name: "Enregistrer le jeton" }).click();
-  await expect.poll(() => reads).toBe(1);
+    oldResponseSent = true;
+  }, { times: 1 });
+  await field.fill(TOKEN + "-bis");
+  await telegram.getByRole("button", { name: "Mettre à jour le jeton" }).click();
   try {
+    await expect.poll(() => oldResponseReady).toBe(true);
     await telegram.getByRole("button", { name: "Retirer le jeton" }).click();
     await telegram.getByRole("button", { name: "Confirmer" }).click();
     await expect(telegram.getByRole("status")).toHaveText("Jeton Telegram retiré.");
+    await expect(telegram.getByText("Non configuré")).toBeVisible();
   } finally {
     release();
   }
-  await expect.poll(() => reads).toBe(2);
+  await expect.poll(() => oldResponseSent).toBe(true);
   await expect(telegram.getByText("Non configuré")).toBeVisible();
 });
 
@@ -332,4 +341,49 @@ test("un nouvel enregistrement du jeton relit le canal après un refus de lectur
   await expect(telegram.getByText("Non configuré")).toHaveCount(0);
   await expect(page.getByRole("alert")).toHaveCount(0);
   expect(reads).toBe(2);
+  await telegram.getByRole("button", { name: "Retirer le jeton" }).click();
+  await telegram.getByRole("button", { name: "Confirmer" }).click();
+  await expect(telegram.getByRole("status")).toHaveText("Jeton Telegram retiré.");
 });
+
+for (const refused of [false, true]) {
+  test(`un arrêt ${refused ? "refusé" : "confirmé"} trop tard ne masque pas le retrait du jeton`, async ({
+    page,
+  }) => {
+    await governance(page, "Canaux");
+    const telegram = page.getByRole("article", { name: "Canal Telegram" });
+    await telegram.getByLabel("Nouvelle liste autorisée (remplace toute la liste)").fill("user:123456789");
+    await telegram.getByRole("button", { name: "Remplacer la liste" }).click();
+    await expect(telegram.getByText("1 identifiant autorisé")).toBeVisible();
+    await telegram.getByLabel("Jeton du bot").fill(TOKEN);
+    await telegram.getByRole("button", { name: "Enregistrer le jeton" }).click();
+    await expect(telegram.getByText("En marche")).toBeVisible();
+
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let stopped = false;
+    await page.route("**/api/channels/telegram/stop", async (route) => {
+      const response = refused ? undefined : await route.fetch();
+      stopped = true;
+      await held;
+      if (response) await route.fulfill({ response });
+      else await route.fulfill({ status: 403, json: { message: "Ancien compte du canal." } });
+    });
+    await telegram.getByRole("button", { name: "Arrêter" }).click();
+    try {
+      await expect.poll(() => stopped).toBe(true);
+      await telegram.getByRole("button", { name: "Retirer le jeton" }).click();
+      await telegram.getByRole("button", { name: "Confirmer" }).click();
+      await expect(telegram.getByRole("status")).toHaveText("Jeton Telegram retiré.");
+    } finally {
+      release();
+    }
+    await expect(telegram.getByText("Non configuré")).toBeVisible();
+    await expect(telegram.getByRole("button", { name: "Démarrer" })).toHaveCount(0);
+    await expect(page.getByRole("alert")).toHaveCount(0);
+    if (refused && errors.length)
+      expect(errors.shift()).toMatch(/^console: .*403 .*\/api\/channels\/telegram\/stop$/);
+  });
+}
