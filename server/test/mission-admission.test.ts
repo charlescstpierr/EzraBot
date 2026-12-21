@@ -2034,3 +2034,44 @@ for (const answer of ['refused', 'ask', 'unknown'] as const) {
     }
   });
 }
+
+test('a failed write of the renewed prompt stops the worker before any further departure', async () => {
+  const box = sandbox();
+  let open = registries(box);
+  const missionId = created(open.missions, box);
+  const first = claimed(open.missions);
+  departed(open.missions, first);
+  open.missions.finish(first, { kind: 'interrupted', message: 'Réponse perdue.' });
+  assert.ok(open.missions.dispatch({ type: 'mission.resume', requestId: rid(), missionId }).ok);
+  open.close();
+  const db = new DatabaseSync(box.missionsDb);
+  db.exec(`CREATE TRIGGER refuse_new_input BEFORE UPDATE OF input ON attempts
+    WHEN OLD.state='running' AND OLD.input<>NEW.input
+    BEGIN SELECT RAISE(ABORT, 'Écriture du constat refusée.'); END`);
+  db.close();
+  open = registries(box);
+  let reads = 0, fatal = 0, turns = 0;
+  const worker = createAgentWorker({ missions: open.missions, sandbox: null, onFatal: () => { fatal += 1; }, engine: {
+    exec: async (input: ExecInput): Promise<ExecOutcome> => {
+      if (input.argv.includes('status') && ++reads === 1) return { kind: 'unknown', message: 'Premier constat interrompu.' };
+      return gitAnswers(input);
+    },
+    run: async () => { turns += 1; throw new Error('Départ inattendu.'); },
+  } as unknown as AgentEngine });
+  try {
+    worker.kick();
+    await worker.idle();
+    const other = anotherProject(open.missions, box, 'Mission suivante.');
+    worker.kick();
+    await worker.idle();
+    assert.equal(lastAttempt(open.missions, other.missionId).state, 'queued');
+    assert.equal(reads, 2);
+    assert.equal(fatal, 1);
+    assert.equal(turns, 0);
+    assert.equal(lastAttempt(open.missions, missionId).state, 'running');
+  } finally {
+    await worker.close();
+    open.close();
+    rmSync(box.base, { recursive: true, force: true });
+  }
+});
