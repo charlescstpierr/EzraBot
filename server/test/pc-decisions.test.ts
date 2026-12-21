@@ -15,7 +15,7 @@ import { createDesktopPilotGateway, PILOT_MESSAGES } from '../src/desktop-pilot.
 import { createDeviceHandler } from '../src/device-http.js';
 import { EventCommandSchema } from '../src/events.js';
 import { MemoryCommandSchema } from '../src/memory-protocol.js';
-import { DECISION_COMMANDS, DECISION_ROUTES, OPEN_COMMANDS, OPEN_ROUTES } from '../src/pc-decisions.js';
+import { DECISION_COMMANDS, DECISION_ROUTES, OPEN_COMMANDS, OPEN_ROUTES, decisionRoute } from '../src/pc-decisions.js';
 import { CommandSchema } from '../src/protocol.js';
 import { ToolCommandSchema } from '../src/tools-protocol.js';
 import { openDevices } from '../src/devices.js';
@@ -307,6 +307,9 @@ const SEAMS: [string, Record<string, unknown>][] = [
   ['/api/integrations/config/remove', { section: 'budget', budget: 'desktop' }],
   ['/api/desktop/settings', { autostart: true }],
   ['/api/browser-sessions/s1/approval', { approvalId: 'a1', approve: true }],
+  ['/api/browser-sessions/s1/takeover', {}],
+  ['/api/browser-sessions/s1/input', { leaseId: 'bail-fictif', kind: 'click', x: 1, y: 1 }],
+  ['/api/commands', { type: 'bot.select', requestId: 'requete-1', botId: 'nova' }],
   ['/api/events/commands', {}],
 ];
 
@@ -356,6 +359,13 @@ test('giving a browser session back to the Bot stays open: closing the panel’s
   s.say('acting', 'consentement-1');
   const release = await s.post(`/api/browser-sessions/${SESSION}/release`, { leaseId: 'bail-fictif' });
   assert.equal(release.body.code, 'stale_lease', JSON.stringify(release.body));
+});
+
+test('a route in neither list is a decision: a new route waits during a session until someone opens it', () => {
+  assert.equal(decisionRoute('POST', '/api/route-nouvelle'), true);
+  assert.equal(decisionRoute('DELETE', '/api/route-nouvelle'), true);
+  assert.equal(decisionRoute('GET', '/api/route-nouvelle'), false, 'a read is never a decision');
+  assert.equal(decisionRoute('POST', '/api/commands'), false, 'a command route judges each command by its type');
 });
 
 /** Every command type the PC's command routes parse. */
