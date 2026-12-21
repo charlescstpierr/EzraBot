@@ -1,58 +1,18 @@
 // docs/desktop.md#widget-du-mode-bureau
 /**
- * What the desktop-mode widget shows, the commands it may send and where it sits. Kept free of Electron so the
- * tests call it directly. The widget mirrors one desktop-mode session: it opens with the session and closes with it.
+ * The desktop-mode widget's session, the commands it runs and where it sits; widget-drawing.ts says what it shows. Kept
+ * free of Electron so the tests call it directly. The widget mirrors one desktop-mode session: it opens with the session
+ * and closes with it.
  */
-import type { DesktopPilot, PilotKind } from './desktop-pilot';
-import type { Dictation, DictationView } from './dictation';
+import type { DesktopPilot } from './desktop-pilot';
+import type { Dictation } from './dictation';
 import type { StopKind } from './driver-lease';
-import { DICTATION_COMMANDS, dictationAllowed, draftDrawing, isDictationCommand, micDetail, type DraftDrawing } from './widget-dictation';
-import { actDetail, pilotStoppable } from './widget-pilot';
+import { commandAllowed, WIDGET_COMMANDS, type Activity, type WidgetCommand, type WidgetFace, type WidgetState, type WidgetView } from './widget-drawing';
 import type { ShareKind } from './window-share';
 
-export const WIDGET_VIEWS = ['icon', 'bar', 'panel'] as const;
-export type WidgetView = (typeof WIDGET_VIEWS)[number];
+export { WIDGET_COMMANDS, widgetDrawing, type WidgetCommand, type WidgetFace, type WidgetState } from './widget-drawing';
 
-/**
- * Every activity the widget can name. Listening and acting come from main only: listening while the dictation's microphone
- * is really open, acting while the desktop pilot really acts. A report of the page that claims either one is refused.
- */
-export const ACTIVITY_LABELS = {
-  idle: 'Prêt',
-  listening: 'Écoute…',
-  thinking: 'Réfléchit…',
-  replying: 'Répond…',
-  acting: 'Agit…',
-} as const;
-export type Activity = keyof typeof ACTIVITY_LABELS;
 const DELIVERED_ACTIVITIES: readonly Activity[] = ['idle', 'thinking', 'replying'];
-
-/** The Bot and the thread of the session, as the server read them from the store when the mode opened. */
-export type WidgetFace = { botName: string; botShape: string; botColor: string; threadTitle: string };
-
-export type WidgetState = WidgetFace & {
-  generation: number;
-  activity: Activity;
-  /** The Bot's latest reply in the thread, cut to REPLY_MAX characters. Empty before the first one. */
-  reply: string;
-  share: ShareKind;
-  /** False when window sharing cannot start on this desktop: its button stays hidden. */
-  shareAvailable: boolean;
-  view: WidgetView;
-  /** A stop the drivers have not all confirmed yet, or that has not surely expired: « Arrêt demandé ». */
-  stopping: boolean;
-  /** The person took the hand back: the Bot acts again only after « Rendre la main au Bot ». */
-  held: boolean;
-  dictation: DictationView;
-  /** The desktop pilot's session (desktop-pilot.ts), as main holds it. */
-  pilot: PilotKind;
-};
-
-export const WIDGET_COMMANDS = [
-  'stop', 'interrupt', 'takeover', 'restore', 'open-thread', 'view:icon', 'view:bar', 'view:panel', 'share-start', 'share-stop', 'stop-pilot',
-  ...DICTATION_COMMANDS,
-] as const;
-export type WidgetCommand = (typeof WIDGET_COMMANDS)[number];
 
 const VIEW_OF = { 'view:icon': 'icon', 'view:bar': 'bar', 'view:panel': 'panel' } as const satisfies Record<string, WidgetView>;
 
@@ -61,20 +21,6 @@ export const isWidgetCommand = (value: unknown): value is WidgetCommand => WIDGE
 /** When the page says the person pressed, in wall-clock milliseconds: kept only if it is a plausible recent time. */
 export function pressedAt(raw: unknown, now: number): number | undefined {
   return typeof raw === 'number' && Number.isFinite(raw) && raw <= now + 1_000 && raw >= now - 10_000 ? raw : undefined;
-}
-
-/** A command the widget shows now. A hidden button cannot act, even if a message names it. */
-export function commandAllowed(state: WidgetState, command: WidgetCommand): boolean {
-  if (isDictationCommand(command)) return dictationAllowed(state.dictation, command);
-  switch (command) {
-    case 'share-start': return state.shareAvailable && state.share === 'idle';
-    case 'share-stop': return state.share === 'selecting' || state.share === 'previewing';
-    case 'interrupt': return !state.stopping && (state.activity === 'thinking' || state.activity === 'replying');
-    case 'takeover': return !state.stopping && !state.held;
-    case 'restore': return !state.stopping && state.held;
-    case 'stop-pilot': return !state.stopping && pilotStoppable(state.pilot);
-    default: return true;
-  }
 }
 
 export const REPLY_MAX = 600;
@@ -106,25 +52,6 @@ export function widgetFace(session: { botName: unknown; botShape: unknown; botCo
     botColor: COLOR.test(botColor) ? botColor : '#8de343',
   };
 }
-
-/** The panel's lines: what each right, the screen, the microphone and the data do now. */
-export function widgetDetails(state: Pick<WidgetState, 'botName' | 'share' | 'held' | 'dictation' | 'pilot'>): { label: string; value: string }[] {
-  return [
-    { label: 'Observer', value: 'Fermé' },
-    { label: 'Guider', value: 'Fermé' },
-    { label: 'Agir', value: actDetail(state.pilot, state.held) },
-    { label: 'Fenêtre', value: SHARE_LABELS[state.share] },
-    { label: 'Micro', value: micDetail(state.dictation) },
-    { label: 'Envois', value: `Vos messages vont à ${state.botName} quand vous les envoyez. Aucune image ni aucun son ne part.` },
-  ];
-}
-
-const SHARE_LABELS: Record<ShareKind, string> = {
-  idle: 'Aucune fenêtre partagée',
-  selecting: 'Choix dans GNOME…',
-  previewing: 'Aperçu local, rien n’est envoyé',
-  stopping: 'Arrêt du partage…',
-};
 
 export type Rect = { x: number; y: number; width: number; height: number };
 
@@ -438,62 +365,5 @@ export function createModeWidget(deps: ModeWidgetDeps): ModeWidget {
       return true;
     },
     state: () => current?.state ?? null,
-  };
-}
-
-/** What the widget page draws: plain text and flags, so its preload holds no wording of its own. */
-export type WidgetDrawing = {
-  view: WidgetView;
-  botName: string;
-  threadTitle: string;
-  activity: Activity;
-  status: string;
-  reply: string;
-  details: { label: string; value: string }[];
-  shareStart: boolean;
-  shareStop: boolean;
-  interrupt: boolean;
-  takeover: boolean;
-  restore: boolean;
-  stopPilot: boolean;
-  stopping: boolean;
-  /** Shown by the page itself on a stop, before main answers: the person sees the stop at once. */
-  stoppingLabel: string;
-  draft: DraftDrawing;
-};
-
-/** What the widget says before the activity: a stop in progress, then the hand the person holds. */
-export const STOP_LABELS = { stopping: 'Arrêt demandé', held: 'Vous avez la main' } as const;
-
-function statusOf(state: WidgetState): string {
-  if (state.stopping) return STOP_LABELS.stopping;
-  if (state.held) return STOP_LABELS.held;
-  return ACTIVITY_LABELS[activityOf(state)];
-}
-
-/** « Écoute… » only while the microphone is open, then « Agit… » only while the pilot acts, whatever the thread does. */
-function activityOf(state: WidgetState): Activity {
-  if (state.dictation.listening) return 'listening';
-  return state.pilot === 'acting' ? 'acting' : state.activity;
-}
-
-export function widgetDrawing(state: WidgetState): WidgetDrawing {
-  return {
-    view: state.view,
-    botName: state.botName,
-    threadTitle: state.threadTitle,
-    activity: activityOf(state),
-    status: statusOf(state),
-    reply: state.reply,
-    details: widgetDetails(state),
-    shareStart: commandAllowed(state, 'share-start'),
-    shareStop: commandAllowed(state, 'share-stop'),
-    interrupt: commandAllowed(state, 'interrupt'),
-    takeover: commandAllowed(state, 'takeover'),
-    restore: commandAllowed(state, 'restore'),
-    stopPilot: commandAllowed(state, 'stop-pilot'),
-    stopping: state.stopping,
-    stoppingLabel: STOP_LABELS.stopping,
-    draft: draftDrawing(state.dictation),
   };
 }

@@ -1,6 +1,6 @@
 import { ipcRenderer, webFrame } from 'electron';
-import type { WidgetCommand, WidgetDrawing, WidgetView } from './mode-widget';
 import type { DraftDrawing } from './widget-dictation';
+import type { WidgetCommand, WidgetDrawing, WidgetView } from './widget-drawing';
 
 // The widget page has no script and this preload exposes nothing to it. This isolated world draws what main
 // sends and, on a real click or key press (isTrusted), sends one command. The sandbox loads no other local file,

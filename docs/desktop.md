@@ -510,7 +510,8 @@ desktop/src/share-helper.ts    lance l'auxiliaire et lit ses messages, sans Elec
 desktop/src/share-preview.ts   fenêtre d'aperçu isolée
 desktop/src/share-preview-preload.ts  dessine l'image, envoie Arrêter sur un vrai clic
 desktop/src/desktop-share.ts   menu Partage, veille, verrouillage et messages de fin
-desktop/src/mode-widget.ts     état, commandes et position du widget du mode bureau, sans Electron
+desktop/src/mode-widget.ts     session, commandes et position du widget du mode bureau, sans Electron
+desktop/src/widget-drawing.ts  ce que montre le widget : état, boutons permis et dessin, sans Electron
 desktop/src/mode-stops.ts      mode bureau, widget et autorité des arrêts reliés sans Electron ; toute fin du mode vaut quit
 desktop/src/desktop-widget.ts  fenêtre du widget et barre de menus (Partage, Mode bureau avec le pilote)
 desktop/src/widget-window.ts   fenêtre isolée du widget

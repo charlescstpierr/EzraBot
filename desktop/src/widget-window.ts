@@ -2,10 +2,11 @@
 import { BrowserWindow, ipcMain, screen, session, type IpcMainEvent } from 'electron';
 import { join } from 'node:path';
 import {
-  cornerOf, fitOnScreen, isWidgetCommand, pressedAt, resized, widgetDrawing, type Rect, type WidgetFace, type WidgetWindow, type WidgetWindowEvents,
+  cornerOf, fitOnScreen, isWidgetCommand, pressedAt, resized, type Rect, type WidgetWindow, type WidgetWindowEvents,
 } from './mode-widget';
 import { DRAFT_MAX } from './dictation';
 import { draftInput } from './widget-dictation';
+import { widgetDrawing, type WidgetFace } from './widget-drawing';
 import { lockSession } from './window';
 
 /** No `persist:` prefix: the widget's session lives in memory only, apart from the application's. */
