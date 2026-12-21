@@ -208,13 +208,18 @@ test('nothing starts where GNOME cannot ask, and an out-of-order or unasked mess
   unasked.send({ event: 'done', id: 7, outcome: 'done', reason: 'sent' });
   assert.equal(unasked.pilot.kind(), 'stopping', 'an answer to nothing');
   unasked.exit();
+});
 
-  const broken = harness(t, { sendFails: true });
-  const instance = broken.acting();
-  const click = broken.pilot.gesture(instance, CLICK);
-  assert.equal(broken.pilot.kind(), 'stopping');
-  broken.exit();
-  assert.deepEqual(await click, { outcome: 'unknown', reason: 'helper_exit' });
+test('a command the helper cannot receive is refused, since nothing left, and stops the session', async t => {
+  const h = harness(t, { sendFails: true });
+  const instance = h.acting();
+  assert.deepEqual(await h.pilot.gesture(instance, CLICK), { outcome: 'refused', reason: 'stopped' });
+  assert.equal(h.pilot.kind(), 'stopping');
+  h.exit();
+  assert.deepEqual(h.seen.ended, ['helper-exit']);
+  const image = harness(t, { sendFails: true });
+  assert.deepEqual(await image.pilot.frame(image.acting()), { ok: false, reason: 'stopped' });
+  image.exit();
 });
 
 test('closing the window, a broken window or a failed spawn stop before any gesture', t => {

@@ -2,6 +2,7 @@
  * The one owner of « Agir sur mon bureau »: idle → consenting → acting → stopping → idle. Kept free of Electron so the
  * tests drive it with doubles. One command at a time reaches the helper. Once a stop is asked, no new command leaves,
  * and a gesture in flight ends as the helper says (`cut` or `refused`), or `unknown` when the helper dies before saying.
+ * A command the helper could not receive is `refused`: nothing left.
  * Nothing is replayed. docs/desktop.md#agir-sur-mon-bureau
  */
 import { randomBytes } from 'node:crypto';
@@ -156,7 +157,10 @@ export function pilotEndedMessage(reason: PilotStop): string | null {
 
 type Step = 'indicator' | 'helper' | 'dialog' | 'acting';
 
-type Pending = { id: number; settle(message: PilotHelperMessage | null): void };
+/** The helper's answer, null when it died before answering, or the reason the command never left. */
+type Answer = PilotHelperMessage | null | string;
+
+type Pending = { id: number; settle(answer: Answer): void };
 
 type Active = {
   step: Step;
@@ -192,12 +196,12 @@ function arm(owner: Owner, current: Active, ms: number, reason: PilotStop): void
   current.timer = setTimeout(() => stopActive(owner, current, reason), ms);
 }
 
-function settlePending(current: Active, message: PilotHelperMessage | null): void {
+function settlePending(current: Active, answer: Answer): void {
   const pending = current.pending;
   if (!pending) return;
   current.pending = null;
   clearTimeout(current.commandTimer);
-  pending.settle(message);
+  pending.settle(answer);
 }
 
 function finish(owner: Owner, current: Active): void {
@@ -272,8 +276,8 @@ function spawnHelper(owner: Owner, current: Active): void {
   }
 }
 
-/** Sends one command, the only one in flight, and resolves with the helper's answer or null if the helper died first. */
-function command(owner: Owner, instance: string, build: (id: number) => Parameters<PilotHelper['send']>[0]): Promise<PilotHelperMessage | null | string> {
+/** Sends one command, the only one in flight. */
+function command(owner: Owner, instance: string, build: (id: number) => Parameters<PilotHelper['send']>[0]): Promise<Answer> {
   const current = owner.active;
   if (!current || !live(owner, current) || current.step !== 'acting' || current.session?.instance !== instance) return Promise.resolve('no_session');
   if (current.pending) return Promise.resolve('busy');
@@ -281,7 +285,9 @@ function command(owner: Owner, instance: string, build: (id: number) => Paramete
   return new Promise(resolve => {
     current.pending = { id, settle: resolve };
     current.commandTimer = setTimeout(() => stopActive(owner, current, 'timeout'), COMMAND_MS);
-    if (!current.helper?.send(build(id))) stopActive(owner, current, 'helper-exit');
+    if (current.helper?.send(build(id))) return;
+    settlePending(current, 'stopped');
+    stopActive(owner, current, 'helper-exit');
   });
 }
 
