@@ -567,6 +567,27 @@ test('la vue marque le fil d’un salon, même renommé, pour le PC et le télé
   assert.ok(!JSON.stringify(phone.bots.flatMap(bot => bot.threads)).includes('a'.repeat(64)), 'the room key never leaves the server');
 });
 
+test('l’export attribue les demandes des salons au salon et celles du PC à la personne', (t) => {
+  const store = openStore({ path: join(mkdtempSync(join(tmpdir(), 'mino-salons-export-')), 'mino.sqlite'), mascots });
+  t.after(() => store.close());
+  command(store, { type: 'message.send', requestId: randomUUID(), botId: BOT, text: MARK.pc, attachments: [] });
+  fromChannel(store, BOT, MARK.roomA, ROOM);
+  for (const text of [MARK.pc, MARK.roomA]) {
+    const claim = store.claimNext('chat');
+    assert(claim);
+    store.finishJob(claim, answered({ reply: `Reçu : ${text}`, deliverable: null }));
+  }
+  const threadId = roomThreadOf(store, MARK.roomA)!;
+  command(store, { type: 'thread.rename', requestId: randomUUID(), threadId, title: 'Programme du quartier' });
+  command(store, { type: 'thread.archive', requestId: randomUUID(), threadId, archived: true });
+  for (const author of ['Vous', MARK.profile]) {
+    if (author !== 'Vous') command(store, { type: 'profile.update', requestId: randomUUID(), name: author });
+    const content = store.exportThread(BOT).content;
+    assert.match(content, new RegExp(`\\*\\*${author} → .*\\n\\n${MARK.pc}`));
+    assert.match(content, new RegExp(`\\*\\*Salon → .*\\n\\n${MARK.roomA}`));
+  }
+});
+
 type Answer = Extract<EngineOutcome, { kind: 'succeeded' }>;
 const answered = (reply: Answer['reply']): Answer =>
   ({ kind: 'succeeded', reply, used: { model: 'gpt-test', effort: 'low', speed: 'standard' }, threadId: 't', turnId: 'u' });
