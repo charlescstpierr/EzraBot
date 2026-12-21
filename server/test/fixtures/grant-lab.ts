@@ -101,7 +101,7 @@ export function gate() {
   return { wait, open };
 }
 
-type LabOptions = { engine?: EngineName; path?: string; steps?: ModelAnswer[]; provider?: Provider; missions?: Parameters<typeof openStore>[0]['missionContext'] };
+type LabOptions = { engine?: EngineName; path?: string; steps?: ModelAnswer[]; provider?: Provider; missions?: Parameters<typeof openStore>[0]['missionContext']; now?: () => string };
 
 export async function openLab(t: TestContext, options: LabOptions = {}) {
   const name = options.engine ?? 'openai';
@@ -140,7 +140,7 @@ export async function openLab(t: TestContext, options: LabOptions = {}) {
     }),
   };
   const store: Store = openStore({
-    path, mascots, serviceTools: true, ...(options.missions ? { missionContext: options.missions } : {}), readTools: () => desk.readTools(),
+    path, mascots, serviceTools: true, ...(options.missions ? { missionContext: options.missions } : {}), ...(options.now ? { now: options.now } : {}), readTools: () => desk.readTools(),
     policy: withReadCapabilities(withApiCapabilities(DEFAULT_POLICY, http ? [http] : []), { webSearch: true, browser: false }),
     engines: { default: name, configured: () => [name], tools: () => [name] },
   });
@@ -172,8 +172,8 @@ export const grantsOf = (store: Store, botId = BOT) => store.tools.view({ state:
 export const grant = (store: Store, toolSlugs: string[], botId = BOT) => apply(store, { type: 'tools.grant', botId, accountId: ACCOUNT_A.id, toolSlugs });
 export const revoke = (store: Store, toolSlug = READ, botId = BOT) =>
   apply(store, { type: 'tools.revoke', botId, grantId: grantsOf(store, botId).find(candidate => candidate.toolSlug === toolSlug)?.id });
-export const allowByRule = (store: Store) => {
-  const pin = grantsOf(store).find(candidate => candidate.toolSlug === READ);
+export const allowByRule = (store: Store, botId = BOT) => {
+  const pin = grantsOf(store, botId).find(candidate => candidate.toolSlug === READ);
   assert(pin);
   const outcome = store.tools.createRule({ scope: 'always', toolkit: pin.toolkit, toolSlug: READ, accountId: pin.accountId, toolVersion: pin.version, schemaSha256: pin.schemaSha256 });
   assert.equal(outcome.ok, true, JSON.stringify(outcome));
@@ -182,7 +182,7 @@ export const allowByRule = (store: Store) => {
 type Asked = { botId?: string; threadId?: string; source?: { workId: string; versionId: string } };
 export function ask(lab: Lab, text: string, asked: Asked = {}): string {
   const sent = lab.store.dispatch({ type: 'message.send', requestId: randomUUID(), botId: BOT, text, attachments: [], ...asked }, { activeWorkIds: [], entry: 'pc' });
-  assert(sent.ok && sent.result.kind === 'message');
+  assert(sent.ok && sent.result.kind === 'message', JSON.stringify(sent));
   lab.worker.kick();
   return sent.result.workId;
 }
