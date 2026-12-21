@@ -2075,3 +2075,168 @@ test('a failed write of the renewed prompt stops the worker before any further d
     rmSync(box.base, { recursive: true, force: true });
   }
 });
+
+for (const action of ['stop', 'close'] as const) {
+  test(`a ${action} cancels the quoted read and starts no further command`, async () => {
+    const box = sandbox();
+    const open = registries(box);
+    const missionId = created(open.missions, box);
+    const first = claimed(open.missions);
+    departed(open.missions, first);
+    open.missions.finish(first, { kind: 'interrupted', message: 'Réponse perdue.' });
+    assert.ok(open.missions.dispatch({ type: 'mission.resume', requestId: rid(), missionId }).ok);
+    let reads = 0;
+    let turns = 0;
+    let cancelled = false;
+    const worker = createAgentWorker({ missions: open.missions, sandbox: null, engine: {
+      exec: async (input: ExecInput): Promise<ExecOutcome> => {
+        if (!input.argv.includes('status')) return gitAnswers(input);
+        reads += 1;
+        if (reads === 1) return { kind: 'unknown', message: 'Lecture sans réponse.' };
+        if (reads === 2) {
+          await Promise.resolve();
+          if (action === 'close') void worker.close();
+          else {
+            assert.ok(open.missions.dispatch({ type: 'mission.stop', requestId: rid(), missionId }).ok);
+            worker.sync();
+          }
+          cancelled = input.signal.aborted;
+          if (cancelled) return { kind: 'cancelled' };
+        }
+        return gitAnswers(input);
+      },
+      run: async () => { turns += 1; throw new Error('Tour inattendu.'); },
+    } as unknown as AgentEngine });
+    try {
+      worker.kick();
+      await worker.idle();
+      const resume = lastAttempt(open.missions, missionId);
+      assert.deepEqual([cancelled, reads, turns, resume.state], [true, 2, 0, action === 'close' ? 'failed' : 'stopped']);
+      assert.equal(open.missions.detail(missionId)?.attempts[0]?.observed, null);
+    } finally {
+      await worker.close();
+      open.close();
+    }
+    assert.deepEqual(reservations(box.chatDb).map(row => row.state).sort(), ['released', 'unknown']);
+    rmSync(box.base, { recursive: true, force: true });
+  });
+}
+
+test('a resume quotes the missing observation of a first refused turn without claiming its files', async () => {
+  const box = sandbox();
+  const open = registries(box);
+  const missionId = created(open.missions, box);
+  const first = claimed(open.missions);
+  assert.ok(open.missions.depart(first).ok);
+  open.missions.finish(first, { kind: 'failed', code: 'turn_refused', message: 'Tour refusé.', effects: false });
+  assert.ok(open.missions.dispatch({ type: 'mission.resume', requestId: rid(), missionId }).ok);
+  let prompt = '';
+  const worker = createAgentWorker({ missions: open.missions, sandbox: null, engine: {
+    exec: async (input: ExecInput): Promise<ExecOutcome> => input.argv.includes('status')
+      ? { kind: 'exited', exitCode: 0, stdout: FOUND, stderr: '' } : gitAnswers(input),
+    run: async (input: AgentRunInput): Promise<AgentRunOutcome> => {
+      prompt = input.input;
+      return { kind: 'stopped', threadId: null, turnId: null };
+    },
+  } as unknown as AgentEngine });
+  try {
+    worker.kick();
+    await worker.idle();
+    assert.ok(prompt.includes(FOUND), prompt);
+    assert.deepEqual(open.missions.detail(missionId)?.attempts[0]?.observed?.changedDuringAttempt, []);
+  } finally {
+    await worker.close();
+    open.close();
+    rmSync(box.base, { recursive: true, force: true });
+  }
+});
+
+for (const when of ['a refused turn', 'a final check'] as const) {
+  test(`stopping before ${when} starts attributes no file to it`, async () => {
+    const box = sandbox();
+    const open = registries(box);
+    const missionId = when === 'a final check' ? missionWithFinalCheckQueued(open.missions, box) : created(open.missions, box);
+    let reads = 0;
+    let checks = 0;
+    const stop = () => assert.ok(open.missions.dispatch({ type: 'mission.stop', requestId: rid(), missionId }).ok);
+    open.missions.onChange(() => {
+      if (lastAttempt(open.missions, missionId).state === 'verifying') stop();
+    });
+    const worker = createAgentWorker({ missions: open.missions, sandbox: null, engine: {
+      exec: async (input: ExecInput): Promise<ExecOutcome> => {
+        if (input.argv[0] === 'verifie') {
+          checks += 1;
+          return { kind: 'cancelled' };
+        }
+        const stdout = input.argv.includes('status') && ++reads > 1 ? FOUND : '';
+        return { kind: 'exited', exitCode: 0, stdout, stderr: '' };
+      },
+      run: async (input: AgentRunInput): Promise<AgentRunOutcome> => {
+        assert.ok(input.depart().ok);
+        stop();
+        return { kind: 'stopped', threadId: 't', turnId: null };
+      },
+    } as unknown as AgentEngine });
+    try {
+      worker.kick();
+      await worker.idle();
+      const last = lastAttempt(open.missions, missionId);
+      assert.equal(last.state, 'stopped');
+      assert.deepEqual(last.observed?.status, [FOUND]);
+      assert.deepEqual(last.observed?.changedDuringAttempt, []);
+      assert.equal(checks, 0);
+    } finally {
+      await worker.close();
+      open.close();
+      rmSync(box.base, { recursive: true, force: true });
+    }
+  });
+}
+
+for (const last of ['stopped lead', 'failed lead', 'queued step', 'queued final'] as const) {
+  test(`saving the new goal after a ${last} shows the new waiting reason`, () => {
+    const box = sandbox();
+    const open = registries(box);
+    try {
+      const missionId = last === 'queued final' ? missionWithFinalCheckQueued(open.missions, box) : coordinatedRoot(open.missions, box);
+      if (last !== 'queued final') {
+        const lead = claimed(open.missions);
+        if (last === 'queued step') completed(open.missions, lead, decision({ title: 'Étape', goal: 'Prépare.' }));
+        else if (last === 'failed lead') open.missions.finish(lead, { kind: 'failed', code: 'admission_refused', message: 'Refus.', effects: false });
+        else {
+          departed(open.missions, lead);
+          open.missions.finish(lead, { kind: 'stopped', threadId: 't', turnId: 'tour' });
+        }
+      }
+      assert.ok(open.missions.dispatch({ type: 'mission.revise', requestId: rid(), missionId, goal: 'Objectif deux.', start: false }, nova).ok);
+      assert.equal(open.missions.detail(missionId)?.waiting, 'Objectif modifié : réveillez le responsable pour la version 2.');
+    } finally {
+      open.close();
+      rmSync(box.base, { recursive: true, force: true });
+    }
+  });
+}
+
+for (const kind of ['start', 'continue'] as const) {
+  test(`an obsolete step never claims an inherited write ${kind} for an earlier goal`, () => {
+    const box = sandbox();
+    let open = registries(box);
+    const rootId = coordinatedRoot(open.missions, box);
+    completed(open.missions, claimed(open.missions), decision({ title: 'Étape', goal: 'Prépare.' }));
+    const step = claimed(open.missions);
+    completed(open.missions, step, 'Fait.');
+    assert.ok(open.missions.dispatch({ type: 'mission.revise', requestId: rid(), missionId: rootId, goal: 'Objectif deux.', start: false }, nova).ok);
+    open.close();
+    const id = 'att_legacy_old_' + kind;
+    queuedLegacy(box, { id, missionId: step.missionId, kind, sandbox: 'workspace-write', createdAt: new Date().toISOString() });
+    open = registries(box);
+    try {
+      assert.equal(lastAttempt(open.missions, step.missionId).state, 'stopped');
+      assert.equal(open.missions.claimNext(), null);
+    } finally {
+      open.close();
+    }
+    assert.equal(reservations(box.chatDb).some(row => row.target_id === id), false);
+    rmSync(box.base, { recursive: true, force: true });
+  });
+}
