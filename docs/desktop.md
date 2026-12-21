@@ -125,6 +125,7 @@ Un seul geste à la fois : un second geste pendant le premier est refusé, pas m
 - **Ctrl+Alt+B**, dans toutes les applications si GNOME a accepté le raccourci. Sinon, ce raccourci marche seulement quand une fenêtre d'EzraBot a le focus : c'est l'élément **Arrêter le Bot** du menu **Mode bureau** ;
 - **Arrêter** dans la fenêtre **Le Bot agit**, sa fermeture, ou **Arrêter le Bot** dans les menus ;
 - l'indicateur de GNOME, en haut de l'écran, même si EzraBot ne répond plus ;
+- **Interrompre la réponse**, **Reprendre la main** ou la fin du mode bureau dans le widget : voir [Arrêt et reprise de la main](#arrêt-et-reprise-de-la-main) ;
 - le verrouillage de l'écran, la mise en veille ;
 - la perte du serveur d'EzraBot, du portail, de GNOME Shell ou du service ScreenCast de Mutter, la fin du flux, la fermeture d'EzraBot ou de l'entrée de l'auxiliaire, la fermeture de sa sortie (vue à la prochaine écriture), une panne de l'auxiliaire ou de la fenêtre **Le Bot agit** ;
 - un geste ou une image sans réponse en 15 s.
@@ -136,7 +137,7 @@ Un seul geste à la fois : un second geste pendant le premier est refusé, pas m
 | Réponse du pilote | Reçu | Raison |
 | --- | --- | --- |
 | geste envoyé | `unverified` | `sent` : l'image suivante montre l'effet |
-| refusé (occupé, hors de l'écran, pas de session) | `refused` | la raison |
+| refusé (occupé, hors de l'écran, pas de session, la personne a la main, droit expiré) | `refused` | la raison (`held`, `expired`…) |
 | coupé par un arrêt | `unknown` | `cut` |
 | auxiliaire mort, canal perdu, aucune réponse en 20 s | `unknown` | `helper_exit`, `link`, `timeout` |
 
@@ -294,7 +295,7 @@ La personne garde le dernier mot sur tout ce que le Bot fait au PC. Quatre arrê
 
 Un arrêt ne ferme pas la session web de la personne : les sessions Chromium de « Navigateur des Bots » restent ouvertes, seul le droit d’y agir est retiré.
 
-**Contrat des pilotes.** Un pilote est ce qui envoie une entrée réelle : le pilote Chromium du serveur aujourd’hui, le pilote du bureau GNOME (#392) ensuite. Tous suivent `driver-lease.ts`, un seul fichier copié à l’identique dans `server/src` et `desktop/src` (un test vérifie l’égalité).
+**Contrat des pilotes.** Un pilote est ce qui envoie une entrée réelle : le pilote Chromium du serveur (`browser`) et le pilote du bureau GNOME (`desktop`, #392). Tous suivent `driver-lease.ts`, un seul fichier copié à l’identique dans `server/src` et `desktop/src` (un test vérifie l’égalité).
 
 - L’autorité est le point d’arrêt de la personne, dans le processus principal de l’application. Elle tient `{ generation, epoch, granted }`. `generation` monte à chaque arrêt qui touche les pilotes et à chaque restitution. `epoch` monte quand l’autorisation de la tâche se termine (`takeover`, `quit`) : une tâche (#312) qui a vu une autre époque doit redemander l’accord de la personne. `granted` vaut `false` tant que la personne a la main.
 - Chaque pilote a son propre bail, d’au plus 500 ms (`LEASE_MS`). Il le renouvelle par un défi à usage unique (`nonce`). Le bail court depuis l’émission locale du défi, en temps monotone, jamais depuis l’arrivée de la réponse. Une réponse en retard, une réponse d’une génération plus ancienne ou un défi inconnu ne renouvelle rien. Au plus 8 défis sont en vol.
@@ -307,6 +308,15 @@ Un arrêt ne ferme pas la session web de la personne : les sessions Chromium de 
 
 **Pilote Chromium.** Le serveur ne renouvelle le bail que pendant qu’un geste mutant de « Navigateur des Bots » le tient, toutes les 150 ms. Un serveur au repos n’envoie rien. Un geste attend au plus 1 s le premier renouvellement. Sans réponse, il est refusé sans rien lire de la page ; si la personne a la main, il est refusé avec « la personne a repris la main sur le PC ». La garde finale du geste lié (`tool-desk.ts`) vérifie le bail en premier, de façon synchrone, juste avant la commande CDP. Un arrêt `interrupt`, `takeover` ou `quit` annule aussi les travaux en cours de la conversation du mode bureau.
 
+**Pilote du bureau GNOME.** Le pilote d’« Agir sur mon bureau » (`desktop-pilot.ts`) vit dans le processus principal, à côté de l’autorité. Il n’a donc aucun message sur le canal privé : son bail se renouvelle dans le même tour, par `stops.authority.answer('desktop', lease.challenge())`.
+
+- Au démarrage, le pilote renouvelle son bail et lie la session à sa génération. Si la personne a la main, rien ne s’ouvre : ni fenêtre, ni auxiliaire, ni question de GNOME. Un message le dit : « Vous avez repris la main sur le PC. Choisissez « Rendre la main au Bot » dans le widget pour qu’il agisse de nouveau. »
+- Avant chaque commande à l’auxiliaire (geste ou image), le pilote renouvelle son bail, puis le vérifie de façon synchrone (`depart`) juste avant l’envoi. Refus sans rien envoyer : `held` si la personne a la main (« la personne a repris la main sur le PC »), `expired` si la réponse de l’autorité arrive après l’échéance de 500 ms, `stopped` si la génération a changé.
+- `interrupt`, `takeover` et `quit` révoquent le bail, puis arrêtent la session GNOME dans le même tour, qu’elle attende l’accord ou qu’elle agisse. L’auxiliaire coupe le geste en cours (`cut`) et relâche ce qui est appuyé. Le pilote confirme ensuite à l’autorité avec l’heure de sa dernière commande partie. Toute révocation ferme la session GNOME : pour continuer, la personne en ouvre une nouvelle depuis le menu, et GNOME redemande son accord.
+- `mute` ne touche pas le pilote.
+- Le pilote n’utilise pas `createInputGate` : il envoie une commande par geste, et l’auxiliaire presse puis relâche lui-même chaque touche. À l’arrêt, c’est l’auxiliaire qui relâche ce qui est tenu (voir [Agir sur mon bureau](#agir-sur-mon-bureau)).
+- Côté serveur, une fois la session fermée, un geste est refusé avant tout envoi (« aucune session de contrôle n’est ouverte dans GNOME »). Un geste déjà en route reçoit la raison du pilote.
+
 **Messages sur le canal privé.**
 
 ```
@@ -318,14 +328,7 @@ serveur → app  desktop:stop:done       { driver: 'browser', generation, at, la
 
 Le serveur valide chaque message avec un schéma strict. L’application n’accepte qu’un `nonce` UUID. Le journal note `stop-requested`, `stop-settled` (délais au dixième de ms : révocation, confirmation ou expiration de chaque pilote, dernier départ) et `stop-restored`, jamais la référence du mode.
 
-**Brancher le pilote du bureau (#392).** Le pilote GNOME vit dans le processus principal, à côté de l’autorité :
-
-1. `createDriverLease('desktop')` pour son bail, et `stops.authority.attach('desktop', revocation => lease.revoke(revocation) …)` ; la confirmation repart par `stops.authority.confirm(...)`.
-2. Avant chaque pas : `lease.challenge()`, puis `lease.answer(stops.authority.answer('desktop', challenge))`. Dans le même processus, la réponse arrive dans le même tour.
-3. Toutes les entrées passent par `createInputGate(lease, port)`. `port.neutralizes` dit si le pilote sait relâcher une touche tenue sans effet.
-4. L’époque du bail (`lease.epoch()`) sert de signal d’autorisation pour #312.
-
-`desktop/test/driver-lease.test.ts` et `server/test/driver-lease.test.ts` montrent un faux pilote branché ainsi. L’arrêt dit à la voix (« arrête ») passera par le même `stops.stop(...)` (#286, #393).
+`desktop/test/desktop-pilot.test.ts` vérifie le pilote branché à une vraie autorité ; `desktop/test/driver-lease.test.ts` et `server/test/driver-lease.test.ts` montrent le contrat sur un faux pilote. L’arrêt dit à la voix (« arrête ») passera par le même `stops.stop(...)` (#286, #393).
 
 **Limites.**
 
@@ -334,7 +337,8 @@ Le serveur valide chaque message avec un schéma strict. L’application n’acc
 - Le Bot reçoit le texte du refus ; il ne relance pas le geste de lui-même.
 - `quit` ne coupe pas le partage de fenêtre : **Arrêter le partage de fenêtre** reste un geste à part.
 - Le micro n’est pas encore livré : `mute` existe dans le contrat seulement.
-- Le pilote du bureau GNOME n’est pas livré ici ; seul un faux pilote suit le contrat dans les tests.
+- Dans un geste déjà remis à l’auxiliaire du bureau GNOME, les entrées continuent jusqu’à ce que l’auxiliaire voie l’arrêt, entre deux pas du geste : environ 30 ms au p95, mesuré dans #392. Le pilote confirme la révocation dès qu’aucune nouvelle commande ne peut partir, sans attendre cette coupure.
+- Les arrêts propres au pilote du bureau (main sur la souris, Ctrl+Alt+B, indicateur de GNOME, bouton **Arrêter**, verrouillage, veille) arrêtent la session GNOME seulement. Ils ne passent pas par l’autorité : ils n’arrêtent pas le tour du Bot et ne retirent pas la main. En faire des arrêts de l’autorité reste un choix pour #393.
 
 ## Architecture
 
@@ -344,7 +348,7 @@ desktop/src/backend.ts   lance server/dist/src/main.js, lit ses événements JSO
 desktop/src/tray.ts      icône et menu de la zone de notification
 desktop/src/logger.ts    journal NDJSON rotatif, sans Electron
 desktop/src/desktop-mode.ts      session du mode bureau côté processus principal, sans Electron
-desktop/src/desktop-stop.ts      autorité des arrêts : bail du pilote Chromium sur le canal privé, « Arrêt demandé », sans Electron
+desktop/src/desktop-stop.ts      autorité des arrêts : bail du pilote Chromium sur le canal privé, « Arrêt demandé », sans Electron ; le pilote du bureau s'y attache
 desktop/src/driver-lease.ts      contrat des pilotes, copie exacte de server/src/driver-lease.ts
 desktop/src/desktop-settings.ts  réglages du bureau et entrée autostart XDG, sans Electron
 desktop/src/restart-policy.ts    délais de reprise après un arrêt inattendu, sans Electron
@@ -368,7 +372,7 @@ desktop/src/desktop-widget.ts  mode bureau, widget et barre de menus (Partage, M
 desktop/src/widget-window.ts   fenêtre isolée du widget
 desktop/src/widget-preload.ts  dessine le widget, envoie une commande sur une vraie entrée
 desktop/helper/window-share.py auxiliaire Gio et GStreamer : portail ScreenCast et flux PipeWire
-desktop/src/desktop-pilot.ts   seul propriétaire d'Agir sur mon bureau (repos, accord, action, arrêt), sans Electron
+desktop/src/desktop-pilot.ts   seul propriétaire d'Agir sur mon bureau (repos, accord, action, arrêt), pilote `desktop` des arrêts, sans Electron
 desktop/src/pilot-helper.ts    lance l'auxiliaire du pilote et lit ses messages, sans Electron
 desktop/src/pilot-link.ts      gestes et images demandés par le serveur sur le canal IPC privé
 desktop/src/pilot-indicator.ts fenêtre isolée « Le Bot agit » et son bouton Arrêter
