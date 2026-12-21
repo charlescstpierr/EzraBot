@@ -38,7 +38,7 @@ import { useChatViewport } from './src/chat-viewport';
 import { ChatMarkdown } from './src/ChatMarkdown';
 import { ThreadList } from './src/ThreadList';
 import { MenuButton, MenuContent, PushMenu, TabBar, type FocusRef, type Tab } from './src/navigation';
-import { projectThreads } from './src/threads';
+import { inRoom, projectThreads, roomThreadIds } from './src/threads';
 import { createMissionsClient, missionDrafts } from './src/missions/client';
 import { MissionsSheet, useMissionsView } from './src/missions/Missions';
 import { HandoffCard, MissionChatCard } from './src/missions/HandoffCard';
@@ -68,6 +68,7 @@ type Panel =
   | { kind: "work"; workId: string }
   | { kind: "mission"; missionId: string }
   | { kind: "botThread"; botId: string }
+  | { kind: "room"; botId: string; threadId: string }
   | { kind: "bot"; botId: string; segment: BotSegment }
   | null;
 export default function App() {
@@ -196,9 +197,10 @@ function Main() {
   useEffect(() => {
     if (ready && connectRequest && (snapshot || online)) setConnectRequest(0);
   }, [ready, connectRequest, snapshot, online]);
+  const rooms = useMemo(() => roomThreadIds(snapshot?.bots ?? []), [snapshot?.bots]);
   const messages = useMemo(
-    () => snapshot?.messages.filter((m) => m.threadBotId === bot?.id) ?? [],
-    [snapshot?.messages, bot?.id],
+    () => snapshot?.messages.filter((m) => m.threadBotId === bot?.id && !inRoom(m, rooms)) ?? [],
+    [snapshot?.messages, bot?.id, rooms],
   );
   const relatedWorks = useMemo(() => worksByRequest(snapshot?.works ?? []), [snapshot?.works]);
   const leads = useMemo(() => snapshot?.bots.filter(b => b.id !== 'mino') ?? [], [snapshot?.bots]);
@@ -267,10 +269,12 @@ function Main() {
   const narrator = snapshot?.bots.find(b => b.id === 'mino');
   const pageBot = typeof panel === 'object' && panel?.kind === 'bot' ? snapshot?.bots.find(b => b.id === panel.botId) : undefined;
   const detailBot = typeof panel === 'object' && panel?.kind === 'botThread' ? snapshot?.bots.find(b => b.id === panel.botId) : undefined;
+  const roomBot = typeof panel === 'object' && panel?.kind === 'room' ? snapshot?.bots.find(b => b.id === panel.botId) : undefined;
+  const room = typeof panel === 'object' && panel?.kind === 'room' ? roomBot?.threads?.find(t => t.id === panel.threadId && t.room) : undefined;
   const voice = { name: narrator?.name ?? 'Mino', shape: narrator?.shape ?? 'sprout', color: narrator?.color ?? '#8de343' };
   const proposalIds = new Set(snapshot?.messages.filter(m => m.handoff && m.botId === 'mino' && m.threadBotId === 'mino').map(m => m.id));
   const otherMissions = missionsView?.missions.filter(m => !m.parentId && (!m.originMessageId || !proposalIds.has(m.originMessageId))).slice(0, 3) ?? [];
-  const chatWorks = snapshot?.works.filter(w => w.threadBotId === bot?.id && !w.taskId) ?? [];
+  const chatWorks = snapshot?.works.filter(w => w.threadBotId === bot?.id && !w.taskId && !inRoom(w, rooms)) ?? [];
   const activeChat = chatWorks.find(w => w.state === 'running') ?? chatWorks.find(w => w.state === 'pending');
   const activeActor = snapshot?.bots.find(b => b.id === activeChat?.botId);
   const photo = controller.profilePhoto;
@@ -435,6 +439,7 @@ function Main() {
           createBot={() => openPanel('create')} openMissions={() => openPanel('missions')}
           choose={row => {
             if (row.kind === 'mission') { openPanel({ kind: 'mission', missionId: row.missionId }); return; }
+            if (row.kind === 'room') { openPanel({ kind: 'room', botId: row.botId, threadId: row.threadId }); return; }
             if (row.botId === 'mino') goToChat();
             else openPanel({ kind: 'botThread', botId: row.botId });
           }} />}
@@ -446,9 +451,13 @@ function Main() {
         {detailBot && snapshot && <Sheet title={`Conversation avec ${detailBot.name}`} close={closePanel}>
           <Text style={s.muted}>Ce fil est conservé dans les détails. Pour poursuivre une demande, parle à Mino dans le chat principal.</Text>
           <ThreadBrowser online={online} key={snapshot.spaceId + detailBot.id} client={browserClient} bot={detailBot} />
-          {snapshot.messages.filter(m => m.threadBotId === detailBot.id).map(item => <Message key={item.id} enter={false} motion={false} item={item} {...messageContext(snapshot, relatedWorks, item)} photo={controller.profilePhoto} openWork={openWork} />)}
+          {snapshot.messages.filter(m => m.threadBotId === detailBot.id && !inRoom(m, rooms)).map(item => <Message key={item.id} enter={false} motion={false} item={item} {...messageContext(snapshot, relatedWorks, item)} photo={controller.profilePhoto} openWork={openWork} />)}
         </Sheet>}
-        {panel && panel !== "threads" && panel !== "waiting" && panel !== "missions" && !(typeof panel === "object" && (panel.kind === "mission" || panel.kind === "botThread")) && (
+        {room && roomBot && snapshot && <Sheet title={`Salon · ${room.title}`} close={closePanel}>
+          <Text style={s.muted}>{`Lecture seule : ce fil reçoit les messages d’un salon Telegram ou Slack et les réponses de ${roomBot.name}. Rien ne part d’ici vers le salon.`}</Text>
+          {snapshot.messages.filter(m => m.threadId === room.id).map(item => <Message key={item.id} enter={false} motion={false} room item={item} {...messageContext(snapshot, relatedWorks, item)} photo={controller.profilePhoto} openWork={openWork} />)}
+        </Sheet>}
+        {panel && panel !== "threads" && panel !== "waiting" && panel !== "missions" && !(typeof panel === "object" && (panel.kind === "mission" || panel.kind === "botThread" || panel.kind === "room")) && (
           <Sheet
             title={
               typeof panel === "object"
@@ -764,6 +773,8 @@ type MessageProps = {
   enter: boolean;
   motion: boolean;
   item: ChatMessage;
+  /** Shown in the thread of a room: its requests come from the room, never from the person. */
+  room?: boolean;
   actor: MobileBot | undefined;
   profile: MobileSnapshot["profile"];
   related: MobileWork[];
@@ -815,6 +826,7 @@ const Message = memo(function Message({
   missions,
   enter,
   motion,
+  room,
 }: MessageProps) {
   const opacity = useRef(new Animated.Value(1)).current;
   const lift = useRef(new Animated.Value(0)).current;
@@ -834,7 +846,7 @@ const Message = memo(function Message({
     }
   }, [enter, motion, opacity, lift]);
   const user = item.role === 'user';
-  const author = user ? userMessageAuthor(item, profile) : null;
+  const author = user ? userMessageAuthor(item, profile, room) : null;
   const labels = { pending: 'En attente', running: 'En cours', review: 'À valider', done: 'Terminé', failed: 'Échoué', cancelled: 'Annulé' };
   return (
     <Animated.View

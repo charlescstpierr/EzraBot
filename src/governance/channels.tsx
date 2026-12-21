@@ -195,7 +195,8 @@ export function Channels({
         échanges de ce salon : jamais votre profil, ses consignes, sa mémoire,
         vos documents, vos fichiers ni vos services connectés. Tout le salon
         peut lire ses réponses. Une conversation privée avec le Bot rejoint son
-        fil principal, comme avant.
+        fil principal, comme avant. Sur le PC et le téléphone, le fil d’un salon
+        reste en lecture seule : rien ne part de l’application vers le salon.
       </p>
       {notice && (
         <p className="notice" role="alert">

@@ -545,6 +545,7 @@ function Thread({
 }: Props & { threadId: string; pickThread(id: string): void }) {
   const bot = port.view.bots.find((b) => b.id === botId);
   const thread = bot?.threads.find((t) => t.id === threadId);
+  const room = thread?.room === true;
   const draftId = draftIdOf(port.view.spaceId, botId, threadId);
   /** Shows an error in the composer of this thread shown now. */
   const report = useCallback(
@@ -763,7 +764,8 @@ function Thread({
       for (const id of scope.authorizedMessageIds) ids.add(id);
     return ids;
   }, [port.view.memory.scopes, botId, proposalIds]);
-  const profileName = port.view.profile.name;
+  // In a room, the requests come from the room, never from the person.
+  const profileName = room ? "Salon" : port.view.profile.name;
   const rows = useMemo(
     () =>
       visibleMessages.map((m) => {
@@ -798,7 +800,7 @@ function Thread({
                 : Boolean(port.view.memory.recalls[m.id])
             }
             theme={theme}
-            photo={m.role === "user" ? photo : null}
+            photo={m.role === "user" && !room ? photo : null}
             focused={focused === m.id}
             speaking={speech.speakingId === m.id}
             listening={m.role === "assistant" ? dictation.listening : false}
@@ -812,6 +814,7 @@ function Thread({
       subscriptionsById,
       routineSlots,
       profileName,
+      room,
       port.go,
       port.view.memory.recalls,
       slots,
@@ -924,8 +927,8 @@ function Thread({
           selected={thread}
           select={pickThread}
           fail={report}
-          teach={messages.length ? () => setTeaching(true) : undefined}
-          actions={<DesktopModeButton mode={desktop} />}
+          teach={messages.length && !room ? () => setTeaching(true) : undefined}
+          actions={room ? undefined : <DesktopModeButton mode={desktop} />}
         />
       )}
       {teaching && thread && (
@@ -1057,7 +1060,7 @@ function Thread({
             </div>
           );
         })}
-        {browser && (
+        {browser && !room && (
           <div ref={browserBox} className="ez-chat-browser">
             {browser({ botId, threadId })}
           </div>
@@ -1083,22 +1086,37 @@ function Thread({
         </button>
       )}
       </div>
-      <DesktopModeStatus mode={desktop} />
-      <ChatComposer
-        port={port}
-        bot={bot}
-        botId={botId}
-        threadId={threadId}
-        thread={thread}
-        source={source}
-        desktopMode={desktop.ref}
-        drafts={drafts}
-        book={book}
-        pickThread={pickThread}
-        attach={attach}
-        dictation={dictation}
-        speech={speech}
-      />
+      {room ? (
+        <div className="ez-chat-compose-area">
+          <p className="ez-chat-room" role="status">
+            Lecture seule : ce fil reçoit les messages d’un salon Telegram ou
+            Slack et les réponses de {bot.name}. Rien ne part d’ici vers le
+            salon.{" "}
+            <button type="button" onClick={() => pickThread(botId)}>
+              Ouvrir le fil principal
+            </button>
+          </p>
+        </div>
+      ) : (
+        <>
+          <DesktopModeStatus mode={desktop} />
+          <ChatComposer
+            port={port}
+            bot={bot}
+            botId={botId}
+            threadId={threadId}
+            thread={thread}
+            source={source}
+            desktopMode={desktop.ref}
+            drafts={drafts}
+            book={book}
+            pickThread={pickThread}
+            attach={attach}
+            dictation={dictation}
+            speech={speech}
+          />
+        </>
+      )}
     </section>
   );
 }

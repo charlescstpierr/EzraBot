@@ -3005,6 +3005,7 @@ export function openStore(options: StoreOptions): Store {
       list.push({
         id: str(row, 'id'), botId: str(row, 'bot_id'), title: str(row, 'title'), isDefault: int(row, 'is_default') === 1,
         createdAt: str(row, 'created_at'), updatedAt: str(row, 'updated_at'), archivedAt: strOrNull(row, 'archived_at'),
+        ...(strOrNull(row, 'channel_room') === null ? {} : { room: true as const }),
       });
       threadsByBot.set(str(row, 'bot_id'), list);
     }

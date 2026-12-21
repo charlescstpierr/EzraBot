@@ -926,8 +926,16 @@ function App() {
     if (outcome.result.kind === "thread")
       openThread(botId, outcome.result.threadId);
   }
-  /** Opens the thread of a Bot with the dictation started, as its microphone in the composer would. */
+  /** Opens the thread of a Bot with the dictation started, as its microphone in the composer would. A room thread gives way to the main one. */
   function talk(botId: string) {
+    const shown = view?.bots
+      .find((b) => b.id === botId)
+      ?.threads.find((t) => t.id === threadShown(botId));
+    const key = threadKey(botId);
+    if (shown?.room && key) {
+      storageWrite(key, null);
+      setThreadPick((n) => n + 1);
+    }
     go({ page: "chat", botId, dictate: true });
   }
   function openPage(id: string) {
