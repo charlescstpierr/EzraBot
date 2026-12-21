@@ -3,7 +3,7 @@ import { chmodSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import {
-  AGENT_LIMITS, AgentCommandSchema, ATTEMPT_KINDS, ATTEMPT_STATES, DECISION_KINDS, MISSION_MODES,
+  AGENT_LIMITS, AgentCommandSchema, ATTEMPT_KINDS, ATTEMPT_STATES, DECISION_KINDS, MISSION_MODES, refusedDecisionReason,
   type AgentCommand, type AgentEventKind, type AgentEventView, type AgentOutcome, type AgentRefusalCode,
   type AttemptKind, type AttemptState, type AttemptView, type CheckView, type DecisionView, type EvidenceView, type GoalView, type LeadIdentity,
   type MissionDetail, type MissionStatus, type MissionSummary, type ObservedView, type ProjectView, type Usage,
@@ -187,8 +187,7 @@ function observedLines(observed: ObservedView | null): string {
   return observed.status.length ? observed.status.slice(0, 60).join('\n') : 'Aucun fichier modifié par rapport au dernier commit.';
 }
 
-/** What the attempts after the last one that may have acted did: a refused request was sent, the others sent no turn. */
-function laterAttempts(work: AttemptView[], acted: AttemptView | undefined): string {
+function laterAttemptSummary(work: AttemptView[], acted: AttemptView | undefined): string {
   const later = work.filter(a => a.n > (acted?.n ?? 0));
   const refused = later.findLast(a => a.errorCode === 'turn_refused');
   if (refused) return `La tentative n° ${refused.n} a envoyé sa demande de tour : elle a été refusée et aucun tour n’a été confirmé.`;
@@ -282,12 +281,11 @@ export function openMissions(options: {
   const treeUsed = (rootId: string) => n(get(`SELECT COUNT(*) AS n FROM attempts a JOIN missions m ON m.id=a.mission_id WHERE (m.id=? OR m.parent_id=?) AND ${TREE_BUDGET_ATTEMPT_SQL}`, rootId, rootId) ?? { n: 0 }, 'n');
   const treeBusy = (rootId: string, except: string | null = null) =>
     get(`SELECT 1 AS x FROM attempts a JOIN missions m ON m.id=a.mission_id WHERE (m.id=? OR m.parent_id=?) AND a.state IN (${ACTIVE_SQL}) AND a.id IS NOT ?`, rootId, rootId, except) !== undefined;
-  /** The attempt whose unknown result nothing that left has settled yet: a queued or preparing resume does not hide it. */
   const unresolvedTurn = (missionId: string): AttemptView | undefined => {
-    const standing = standingAttempt(attemptsOf(missionId).filter(a => !ACTIVE.has(a.state)));
+    const finished = attemptsOf(missionId).filter(attempt => !ACTIVE.has(attempt.state));
+    const standing = standingAttempt(finished);
     return standing?.state === 'interrupted' ? standing : undefined;
   };
-  /** A step with an unknown result. It blocks every new attempt of the tree but its own explicit resume. */
   const unknownChildOf = (rootId: string): Row | undefined =>
     childrenOf(rootId).find(child => unresolvedTurn(s(child, 'id')) !== undefined);
   const currentChild = (child: Row, root: Row) => child.parent_rev !== null && n(child, 'parent_rev') === n(root, 'goal_rev');
@@ -355,7 +353,7 @@ export function openMissions(options: {
     if (kind === 'lead') {
       const decision = get('SELECT * FROM decisions WHERE attempt_id=?', s(last, 'id'));
       if (!decision) return `Le responsable n’a pas rendu de décision. ${sn(last, 'error_message') ?? ''}`.trim();
-      if (s(decision, 'outcome') === 'refused') return `Décision du responsable refusée : ${sn(decision, 'refusal') ?? ''}`;
+      if (s(decision, 'outcome') === 'refused') return refusedDecisionReason(sn(decision, 'refusal'));
       const payload = json(decision, 'payload', z.object({ question: z.string().nullable().optional() }).passthrough());
       if (s(decision, 'kind') === 'ask') return `Question du responsable : ${payload?.question ?? ''}`;
     }
@@ -649,7 +647,6 @@ export function openMissions(options: {
     run('UPDATE missions SET updated_at=? WHERE id=?', now(), s(root, 'id'));
   }
 
-  /** Only the explicit resume of the same nature may leave over a mission's own unknown result: a review stays a read-only review. */
   function blockedByOwnResult(mission: Row, attempt: Row, kind: AttemptKind): string | null {
     if (isRoot(mission)) return null;
     const own = unresolvedTurn(s(mission, 'id'));
@@ -665,8 +662,7 @@ export function openMissions(options: {
     return blockedInTree(mission, rootIdOf(mission), attempt, kind);
   }
 
-  /** Stops each queued attempt that could not leave now, so a legacy one never hides an unknown result before the first claim. */
-  function stopBlockedQueue(): number {
+  function stopBlockedAttemptsOnStartup(): number {
     let stopped = 0;
     for (const attempt of all("SELECT * FROM attempts WHERE state='queued' ORDER BY created_at, n")) {
       const fence = blockedDeparture(requireMission(s(attempt, 'mission_id')), attempt);
@@ -913,7 +909,7 @@ export function openMissions(options: {
     const changed = basis && basis.goalRev !== goalRev ? `\nL’objectif a changé depuis ta tentative précédente (version ${basis.goalRev}). Seule la version ${goalRev} compte maintenant.` : '';
     if (kind === 'resume') {
       const latest = work.at(-1);
-      const afterActed = laterAttempts(work, acted);
+      const afterActed = laterAttemptSummary(work, acted);
       const outcome = !acted ? afterActed || 'Aucune tentative précédente n’est partie : aucun tour n’a été envoyé.'
         : [acted.state === 'interrupted'
           ? `La tentative précédente (n° ${acted.n}) s’est terminée sans confirmation de résultat (interrupted). Des commandes ou des modifications ont pu être appliquées.`
@@ -1288,7 +1284,6 @@ export function openMissions(options: {
       const row = get('SELECT p.path FROM attempts a JOIN missions m ON m.id=a.mission_id JOIN projects p ON p.id=m.project_id WHERE a.id=?', attemptId);
       return row ? s(row, 'path') : null;
     },
-    /** A queued request that will read this attempt's observation: the lead's wake, a review retry or a resume. */
     awaitsObservation(attemptId: string): boolean {
       return get(`SELECT 1 AS x FROM attempts a JOIN attempts b ON b.mission_id=a.mission_id
         WHERE a.id=? AND b.state='queued' AND b.kind IN ('lead','review','resume')`, attemptId) !== undefined;
@@ -1302,7 +1297,7 @@ export function openMissions(options: {
     },
     /** A previous server run that stopped mid-attempt leaves an unknown result, never a silent retry. */
     recoverInterrupted(): number {
-      let unordered = 0;
+      let stoppedOnStartup = 0;
       const count = tx(() => {
         const departed = interruptAlreadyDepartedAttempts();
         const lost = all("SELECT id FROM attempts WHERE state IN ('running','verifying','stopping') AND (generation IS NULL OR generation<>?)", generation);
@@ -1314,13 +1309,13 @@ export function openMissions(options: {
         }
         for (const wake of all("SELECT * FROM attempts WHERE kind='lead' AND state='queued' AND trigger LIKE 'rev:%'")) {
           const unknown = unresolvedTurn(s(wake, 'mission_id'));
-          if (unknown && !legacyRevisionAfterInterruption(wake, unknown)) unordered += stopQueuedLeadWakes(unknown.id);
+          if (unknown && !legacyRevisionAfterInterruption(wake, unknown)) stoppedOnStartup += stopQueuedLeadWakes(unknown.id);
         }
-        unordered += stopBlockedQueue();
+        stoppedOnStartup += stopBlockedAttemptsOnStartup();
         return departed + lost.length;
       });
       gate.reconcileMissions(departureOf);
-      if (count || unordered) changed();
+      if (count || stoppedOnStartup) changed();
       return count;
     },
     onChange(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },

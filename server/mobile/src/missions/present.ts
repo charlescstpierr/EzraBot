@@ -1,4 +1,4 @@
-import { AGENT_LIMITS, type AgentEventView, type AttemptView, type DecisionKind, type DecisionView, type MissionDetail, type MissionStatus, type MissionSummary } from '../generated/agent-protocol';
+import { AGENT_LIMITS, refusedDecisionReason, type AgentEventView, type AttemptView, type DecisionKind, type DecisionView, type MissionDetail, type MissionStatus, type MissionSummary } from '../generated/agent-protocol';
 
 export const STATUS: Record<MissionStatus, { label: string; tone: 'busy' | 'attention' | 'done' | 'quiet' }> = {
   queued: { label: 'En attente', tone: 'busy' },
@@ -97,7 +97,6 @@ const unknownPart = (m: Pick<MissionDetail, 'children' | 'attempts'>): 'step' | 
   return standingAttempt(m.attempts)?.kind === 'final' ? 'final' : 'lead';
 };
 
-/** An attempt that ended without Mino's observation is not still being checked. */
 export const missingObservation = (a: AttemptView) => ACTIVE.has(a.state) ? 'Vérification en cours…' : 'Constat du dossier indisponible.';
 
 export function tokens(a: AttemptView): string {
@@ -192,8 +191,8 @@ export function minoCoordinationSays(m: Pick<MissionDetail, 'status' | 'waiting'
     case 'review': return m.acceptBlocked ?? 'La synthèse est prête. Regarde les preuves et le contrôle final avant de valider.';
     case 'waiting': {
       const decision = m.decisions.at(-1);
-      const stepSince = decision !== undefined && m.children.some(c => c.updatedAt >= decision.createdAt);
-      if (decision?.outcome === 'refused' && decision.attemptId === m.attempts.at(-1)?.id && !stepSince) {
+      if (decision?.outcome === 'refused' && decision.attemptId === m.attempts.at(-1)?.id
+        && m.waiting === refusedDecisionReason(decision.refusal)) {
         return 'Le résultat proposé n’est pas encore complet. Regarde les actions disponibles pour choisir la suite.';
       }
       return m.waiting ?? 'Le responsable attend une décision. Tu peux me donner une précision ici.';
