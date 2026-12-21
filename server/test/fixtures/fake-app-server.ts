@@ -616,6 +616,8 @@ createInterface({ input: process.stdin }).on('line', line => {
   if (typeof message.method !== 'string') {
     const waiting = typeof message.id === 'string' || typeof message.id === 'number' ? answers.get(message.id) : undefined;
     if (waiting) {
+      if (process.env.MINO_TEST_INTERRUPT_PROBE && isRecord(message.error) && message.error.code === -32000)
+        appendFileSync(process.env.MINO_TEST_INTERRUPT_PROBE, 'refused\n');
       waiting.count += 1;
       waiting.settle(message);
     }

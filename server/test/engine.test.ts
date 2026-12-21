@@ -672,6 +672,22 @@ test('a tool call for another turn, another thread, a namespace or an unregister
   }
 });
 
+test('a tool request for another turn is refused before interrupting the confirmed turn', async () => {
+  const probe = join(mkdtempSync(join(tmpdir(), 'mino-interrupt-')), 'rpc.log');
+  process.env.MINO_TEST_INTERRUPT_PROBE = probe;
+  try {
+    const { calls, tools } = gateway();
+    assert.equal(failureCode(await runWithTools('tool-call-wrong-turn', tools)), 'request_refused');
+    assert.deepEqual(calls, []);
+    const order = interruptsOf(probe);
+    assert.equal(order.length, 2);
+    assert.equal(order[0], 'refused');
+    assert.match(order[1] ?? '', /^turn-/);
+  } finally {
+    delete process.env.MINO_TEST_INTERRUPT_PROBE;
+  }
+});
+
 test('a tool call of another turn that arrives before the answer to turn/start is refused without reaching the gateway', async () => {
   const { calls, tools } = gateway();
   assert.equal(failureCode(await runWithTools('stale-tool-call', tools)), 'request_refused');
