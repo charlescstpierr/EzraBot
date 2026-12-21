@@ -673,8 +673,11 @@ export function createCodexEngine(options: EngineOptions): Engine {
         afterTurnStart(() => stop(engineFailure('request_refused')));
       };
       const answerToolCall = async (request: ServerRequest, call: z.infer<typeof ToolCallSchema>, offer: TurnTools) => {
+        afterTurnStart(() => {
+          if (call.turnId !== turnId) stop(engineFailure('request_refused'));
+        });
         await turnKnownOrSettled;
-        if (settled || aborting || call.turnId !== turnId) return refuse(request);
+        if (settled || aborting || call.turnId !== turnId) return request.refuse();
         const reply = await offer.call({ callId: call.callId, tool: call.tool, arguments: call.arguments }, toolCalls.signal)
           .catch((): ToolReply => ({ success: false, text: 'Action refusée : le service est indisponible. Rien n’a été enregistré.' }));
         request.respond({ contentItems: [{ type: 'inputText', text: reply.text }], success: reply.success });

@@ -176,8 +176,9 @@ const Scoped = z.object({ threadId: z.string() });
 /** A request names its thread by `threadId`, or by `conversationId` in the legacy approvals. A blank one names none. */
 const NamedThreadSchema = z.object({ threadId: NonBlankCodexIdSchema });
 const LegacyApprovalSchema = z.object({ conversationId: NonBlankCodexIdSchema });
+const legacyApproval = (method: string) => method === 'execCommandApproval' || method === 'applyPatchApproval';
 const namedThread = (method: string, params: unknown): string | null => {
-  const schema = method === 'execCommandApproval' || method === 'applyPatchApproval' ? LegacyApprovalSchema : NamedThreadSchema;
+  const schema = legacyApproval(method) ? LegacyApprovalSchema : NamedThreadSchema;
   const named = schema.safeParse(params);
   if (!named.success) return null;
   return 'threadId' in named.data ? named.data.threadId : named.data.conversationId;
@@ -322,7 +323,7 @@ class Connection {
       return;
     }
     if (method === 'item/commandExecution/requestApproval' || method === 'item/fileChange/requestApproval') this.respond(id, { decision: 'decline' });
-    else if (method === 'execCommandApproval' || method === 'applyPatchApproval') this.respond(id, { decision: 'denied' });
+    else if (legacyApproval(method)) this.respond(id, { decision: 'denied' });
     else this.respondError(id, 'Mino refuse cette demande pour un exécutant.');
     this.onServerRequest?.(method, params);
   }
@@ -715,7 +716,7 @@ export function createAgentEngine(options: AgentEngineOptions): AgentEngine {
       };
 
       const logDeclinedApproval = (method: string, params: unknown) => {
-        if (namesOtherTurn(params, turnId)) return;
+        if (!legacyApproval(method) && namesOtherTurn(params, turnId)) return;
         const command = params !== null && typeof params === 'object' && 'command' in params && typeof params.command === 'string' ? clip(params.command, 500) : null;
         const reason = params !== null && typeof params === 'object' && 'reason' in params && typeof params.reason === 'string' ? clip(params.reason, 500) : null;
         input.onEvent({ kind: 'approval_declined', data: { method, command, reason } });
