@@ -408,7 +408,7 @@ const server = createHttpServer({
   xaiOAuth,
   integrationsConfig: integrationsDesk,
   desktopBridge,
-  ...(desktopApp ? { desktopMode: desktopApp.mode } : {}),
+  ...(desktopApp ? { desktopMode: desktopApp.mode, desktopPilot: desktopApp.pilot } : {}),
   csrfToken: randomBytes(32).toString('hex'),
   sessions: pcSessions,
 });

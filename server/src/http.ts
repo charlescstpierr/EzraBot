@@ -28,6 +28,8 @@ import { createFileCache } from './browser-static.js';
 import { matchesEtag } from './etag.js';
 import { BROWSER_SESSIONS_PATH, type BrowserSessionReceipt } from './browser-session-protocol.js';
 import type { ProviderDesk, XaiOAuthDesk } from './provider-config-protocol.js';
+import type { DesktopPilotGateway } from './desktop-pilot.js';
+import { PILOT_BUSY, decisionCommand, decisionRoute } from './pc-decisions.js';
 import { DesktopSettingsPatchSchema, type IntegrationsDesk } from './integrations-config-protocol.js';
 import { DesktopBridgeError, type DesktopBridge } from './desktop-bridge.js';
 import { inlineVisuals } from './lazy-visuals.js';
@@ -69,6 +71,8 @@ export type HttpOptions = {
   desktopBridge?: DesktopBridge;
   /** The desktop mode sessions the desktop app opened. Without it every message sent in desktop mode is refused. */
   desktopMode?: DesktopModeRegistry;
+  /** The desktop app's pilot. While it may click on this desktop, the person's decisions on the PC are refused (pc-decisions.ts). */
+  desktopPilot?: Pick<DesktopPilotGateway, 'busy'>;
   longPollMs?: number;
   log?: (entry: { event: 'command'; type: string; ok: boolean; code?: RefusalCode | MemoryRefusalCode }) => void;
   /** Server-side log of the « Navigateur des Bots » routes. Its detail never reaches the page. */
@@ -357,6 +361,11 @@ export function createHttpServer(options: HttpOptions): Server {
     if ((req.headers['content-type'] ?? '').split(';')[0]!.trim().toLowerCase() !== 'application/json') throw new HttpRefusal(415, 'Format refusé.');
   }
 
+  /** #443: a decision waits while the desktop pilot may click on this desktop. Nothing is kept to replay. */
+  function refuseWhilePilot(decision: boolean): void {
+    if (decision && options.desktopPilot?.busy()) throw new HttpRefusal(409, PILOT_BUSY);
+  }
+
   /** A same-origin GET carries no `Origin`, so the page proves itself with the token; a foreign `Origin` is refused. */
   function requireLocalGet(req: IncomingMessage): void {
     const origin = req.headers.origin;
@@ -389,7 +398,12 @@ export function createHttpServer(options: HttpOptions): Server {
   function browserSessions(registry: BrowserSessionRegistry): Promise<BrowserSessionHandler> {
     if (browserSessionHandler?.registry === registry) return browserSessionHandler.handler;
     const handler = import('./browser-session-http.js').then(({ createBrowserSessionHttpHandler }) => createBrowserSessionHttpHandler({
-      registry, checkLocalGet: requireLocalGet, checkLocalPost: requireLocalCaller, conversation, receipts,
+      registry, checkLocalGet: requireLocalGet, conversation, receipts,
+      // The panel reads its own refusal shape: the pilot's refusal goes through the handler's check.
+      checkLocalPost: req => {
+        requireLocalCaller(req);
+        refuseWhilePilot(decisionRoute(req.method, new URL(req.url ?? '/', 'http://127.0.0.1').pathname));
+      },
       ...(options.browserSessionLog ? { logger: options.browserSessionLog } : {}),
     }), error => {
       if (browserSessionHandler?.handler === handler) browserSessionHandler = undefined;
@@ -448,6 +462,7 @@ export function createHttpServer(options: HttpOptions): Server {
       checkedEngine = checked.engine;
     }
     const parsed = CommandSchema.safeParse(input);
+    refuseWhilePilot(parsed.success && decisionCommand(parsed.data.type));
     const desktop = desktopTicket(req, parsed.success ? parsed.data : null);
     const outcome = store.dispatch(input, {
       activeWorkIds: worker.activeWorkIds, entry: 'pc',
@@ -601,6 +616,7 @@ export function createHttpServer(options: HttpOptions): Server {
     }
     if (!await samePcAccount(req.socket)) throw new HttpRefusal(403, 'Impossible de confirmer le compte Linux de cette connexion locale.');
     if (signingIn) return openSession(req, res);
+    if (!path.startsWith(BROWSER_SESSIONS_PATH)) refuseWhilePilot(decisionRoute(req.method, path));
     if (path === '/api/session') throw new HttpRefusal(405, 'Méthode refusée.');
     if (path === '/devices' && req.method === 'GET') return send(res, 200, 'text/html; charset=utf-8', readFileSync(join(root, 'web/devices.html'), 'utf8').replace('__MINO_CSRF__', csrfToken));
     if (path.startsWith('/api/devices')) {
@@ -658,7 +674,7 @@ export function createHttpServer(options: HttpOptions): Server {
       if (!options.agents) throw new HttpRefusal(503, 'Les missions ne sont pas disponibles.');
       if (req.method === 'POST') requireLocalPost(req);
       else if (req.method !== 'GET') throw new HttpRefusal(405, 'Méthode refusée.');
-      if (await options.agents.handle(req, res, url, 'pc')) return;
+      if (await options.agents.handle(req, res, url, 'pc', type => refuseWhilePilot(decisionCommand(type)))) return;
     }
     if (path.startsWith('/api/tools/')) {
       if (req.method === 'POST') requireLocalPost(req);
@@ -667,7 +683,9 @@ export function createHttpServer(options: HttpOptions): Server {
       else if (path !== '/api/tools/callback' && !sameSecret(typeof req.headers['x-mino-csrf'] === 'string' ? req.headers['x-mino-csrf'] : undefined, csrfToken)) {
         throw new HttpRefusal(403, 'Session expirée. Rechargez la page.');
       }
-      const reply = await options.actions?.route({ method: req.method, route: path.slice('/api/tools/'.length), query: url.searchParams, body: req.method === 'POST' ? await readJson(req) : null });
+      const body = req.method === 'POST' ? await readJson(req) : null;
+      refuseWhilePilot(path === '/api/tools/commands' && typeof body === 'object' && body !== null && 'type' in body && decisionCommand(body.type));
+      const reply = await options.actions?.route({ method: req.method, route: path.slice('/api/tools/'.length), query: url.searchParams, body });
       if (!reply) throw new HttpRefusal(404, 'Introuvable.');
       if ('page' in reply) return send(res, reply.status, 'text/html; charset=utf-8', reply.page, { 'content-security-policy': "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" });
       if ('outcome' in reply) return sendWithView(res, reply.status, reply.outcome);
@@ -748,6 +766,7 @@ export function createHttpServer(options: HttpOptions): Server {
     if (path === '/api/memory/commands' && req.method === 'POST') {
       requireLocalPost(req);
       const parsed = MemoryCommandSchema.safeParse(await readJson(req));
+      refuseWhilePilot(parsed.success && decisionCommand(parsed.data.type));
       const outcome = parsed.success ? store.memory.apply(parsed.data)
         : { ok: false as const, code: 'invalid_command' as const, message: 'Cette commande est incomplète ou invalide.' };
       options.log?.({ event: 'command', type: parsed.success ? parsed.data.type : 'unknown', ok: outcome.ok, ...(outcome.ok ? {} : { code: outcome.code }) });
