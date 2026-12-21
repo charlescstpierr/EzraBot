@@ -794,6 +794,9 @@ test('Telegram : un autre compte ne reprend pas le curseur du premier, même apr
   assert.equal(tg.sends()[1]?.body.text, 'Réponse suivant');
 });
 
+const telegramSeen = (store: ReturnType<typeof openStore>, updateId: string) =>
+  store.channels.seen({ adapter: 'telegram', accountId: '987654321', updateId });
+
 test('Telegram : une rotation du secret du même compte garde le curseur et ne crée aucune seconde demande', async (t) => {
   const keep = closing(t);
   const update = tgUpdate(940, TG_USER, 'premier');
@@ -805,6 +808,7 @@ test('Telegram : une rotation du secret du même compte garde le curseur et ne c
   const runtime = keep(createChannelRuntime({ config: config({ telegram: telegram(tg.url).telegram }), onMessage, ...FAST, ledger: store.channels }), (opened) => opened.stop());
   await runtime.start();
   await until(() => tg.sends().length === 1 && tg.calls.some((c) => c.body.offset === 941), 'premier curseur confirmé');
+  await until(() => telegramSeen(store, '940'), 'reçu 940 enregistré');
   await runtime.stopChannel('telegram');
   redeliver = true;
   await runtime.setCredentials({ kind: 'telegram', token: ROTATED_TOKEN });
@@ -1200,6 +1204,7 @@ test('Telegram : un numéro déjà reçu il y a plus de 24 h est refusé de faç
   let life = open();
   await life.runtime.start();
   await until(() => tg.sends().length === 1 && tg.calls.some((c) => c.body.offset === 941), 'premier curseur confirmé');
+  await until(() => telegramSeen(life.store, '940'), 'reçu 940 enregistré');
   redeliver = true;
   const calls = tg.calls.length;
   await until(() => tg.calls.length >= calls + 3, 'doublon ordinaire');
@@ -1212,6 +1217,7 @@ test('Telegram : un numéro déjà reçu il y a plus de 24 h est refusé de faç
   await until(() => /24 h/.test(refusal(life)), 'collision signalée en service');
   updates.splice(0, updates.length, tgUpdate(950, TG_USER, 'SECOND'));
   await until(() => tg.sends().length === 2 && tg.calls.some((c) => c.body.offset === 951), 'seconde demande');
+  await until(() => telegramSeen(life.store, '950'), 'reçu 950 enregistré');
   await life.worker.idle();
   assert.equal(life.counter.turns, 2);
   await life.close();
