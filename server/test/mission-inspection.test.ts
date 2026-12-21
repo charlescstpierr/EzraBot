@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { DEFAULT_POLICY } from '../src/admission.js';
 import { createAgentEngine } from '../src/agent-engine.js';
 import * as protocol from '../src/agent-protocol.js';
-import type { AgentOutcome, MissionDetail, ObservedView } from '../src/agent-protocol.js';
+import type { AgentOutcome, AgentRefusalCode, MissionDetail, ObservedView } from '../src/agent-protocol.js';
 import { createAgentWorker } from '../src/agent-worker.js';
 import { loadMascots } from '../src/domain.js';
 import { openMissions, type AttemptClaim, type Missions } from '../src/missions.js';
@@ -876,5 +876,281 @@ test('a coordinated mission needs room for the lead and its step: the shared bud
     assert.deepEqual([m.tree?.used, m.can.authorize], [19, null]);
     assert.match(m.authorizeBlocked ?? '', /Budget commun.*nouvelle mission/);
     assert.doesNotMatch(m.authorizeBlocked ?? '', /Accordez/);
+  } finally { open.close(); rmSync(box.base, { recursive: true, force: true }); }
+});
+
+const gitIn = (box: Box, ...args: string[]) => execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], { cwd: box.project });
+const inProject = (box: Box, ...path: string[]) => join(box.project, ...path);
+const NOTE = 'note.txt';
+const removeGit = (box: Box) => rmSync(inProject(box, '.git'), { recursive: true, force: true });
+const breakIndex = (box: Box) => writeFileSync(inProject(box, '.git', 'index'), 'illisible');
+const commitNothing = (box: Box) => { gitIn(box, 'commit', '--allow-empty', '-qm', 'deux'); };
+const editReadme = (text: string) => (box: Box) => writeFileSync(inProject(box, 'README.md'), text);
+const nothing = () => {};
+
+/** Mino's real worker and Git; only the lead's answers are scripted. Returns the sandbox of each turn that left. */
+async function drainLead(box: Box, missions: Missions, beforeDeparture = nothing): Promise<string[]> {
+  const left: string[] = [];
+  const engine = createAgentEngine({ command: process.execPath, args: [fixture, 'edit'], tmpDir: join(box.dataDir, 'agent-tmp'), clientVersion: 'test', interruptGraceMs: 300 });
+  const worker = createAgentWorker({ missions, sandbox: null, engine: { ...engine, run: async input => {
+    beforeDeparture();
+    const departure = input.depart();
+    if (!departure.ok) return { kind: 'failed', code: 'admission_refused', message: departure.reason, effects: false };
+    left.push(input.sandbox);
+    input.onThread('thread-1', 'fake-sol', 'low');
+    input.onTurn(rid());
+    const finalText = input.outputSchema ? left.length > 2 ? decision({ kind: 'ask', question: 'La suite ?' }) : STEP : 'Rapport écrit.';
+    return { kind: 'completed', finalText, threadId: 'thread-1', turnId: 'turn' };
+  } } });
+  try {
+    worker.kick();
+    await worker.idle();
+  } finally {
+    await worker.close();
+    await engine.close();
+  }
+  return left;
+}
+
+for (const [name, before, during] of [
+  ['un fichier non suivi disparaît', box => writeFileSync(inProject(box, NOTE), 'avant\n'), box => rmSync(inProject(box, NOTE))],
+  ['une modification est annulée', editReadme('modifié\n'), editReadme('site\n')],
+  ['le dépôt Git disparaît', nothing, removeGit],
+  ['un autre commit garde la même liste', nothing, commitNothing],
+  ['un fichier déjà modifié gagne une ligne', editReadme('modifié\n'), editReadme('modifié\nencore\n')],
+  ['Git est illisible au départ, puis lisible', breakIndex, box => { rmSync(inProject(box, '.git', 'index')); gitIn(box, 'reset', '-q'); }],
+  ['la liste dépasse ce que Mino garde', box => { for (let i = 0; i < 501; i += 1) writeFileSync(inProject(box, `a${i}.txt`), 'a'); }, nothing],
+] as [string, (box: Box) => void, (box: Box) => void][]) {
+  test(`an inspection whose folder cannot be vouched for from start to end allows no write: ${name}`, async () => {
+    const box = sandbox();
+    const open = registries(box);
+    try {
+      const id = unknownAfterWrite(open.missions, box);
+      before(box);
+      ok(resume(open.missions, id));
+      await drain(box, open.missions, 'edit', () => during(box));
+      const m = detail(open.missions, id);
+      const inspection = m.attempts.at(-1);
+      assert.deepEqual([inspection?.state, m.can.authorize, m.status], ['completed', null, 'interrupted']);
+      assert.match(m.authorizeBlocked ?? '', /dossier|Git/);
+      const late = refused(authorize(open.missions, id, inspection?.id ?? ''));
+      assert.equal(!late.ok && late.code, 'stale');
+      await drain(box, open.missions);
+      assert.deepEqual(probe(box), [READ]);
+      assert.equal(m.can.inspect, m.attempts[0]?.id, 'a new inspection stays possible');
+    } finally { open.close(); rmSync(box.base, { recursive: true, force: true }); }
+  });
+}
+
+for (const [name, change] of [
+  ['le dépôt Git disparaît', removeGit],
+  ['Git devient illisible', breakIndex],
+  ['un autre commit garde la même liste', commitNothing],
+  ['un fichier déjà modifié gagne une ligne', editReadme('modifié\nencore\n')],
+] as const) {
+  for (const mode of ['directe', 'coordonnée'] as const) {
+    test(`an accord whose folder changed before the departure sends no turn and no check, after a restart: ${name}, mission ${mode}`, async () => {
+      const box = sandbox();
+      let open = registries(box);
+      try {
+        const run = async () => mode === 'coordonnée' ? drainLead(box, open.missions) : (await drain(box, open.missions), probe(box));
+        const id = mode === 'directe' ? unknownAfterWrite(open.missions, box) : unknownLead(open.missions, box).rootId;
+        editReadme('modifié\n')(box);
+        ok(resume(open.missions, id));
+        assert.deepEqual(await run(), [mode === 'directe' ? READ : 'read-only']);
+        ok(authorize(open.missions, id, detail(open.missions, id).can.authorize ?? ''));
+        open.close();
+        open = registries(box);
+        change(box);
+        assert.deepEqual(await run(), mode === 'directe' ? [READ] : []);
+        const m = detail(open.missions, id);
+        assert.equal(m.attempts.at(-1)?.state, 'failed');
+        assert.equal(m.can.authorize, null);
+        assert.match(m.authorizeBlocked ?? '', /dossier|Git/);
+        assert.equal(m.attempts.at(-1)?.check, null);
+        assert.equal(open.store.admission.reservationState('codex.mission', { kind: 'mission', id: m.attempts.at(-1)?.id ?? '' }), 'released');
+      } finally { open.close(); rmSync(box.base, { recursive: true, force: true }); }
+    });
+  }
+}
+
+for (const [name, prepare] of [['Git avec un fichier modifié', editReadme('modifié\n')], ['sans Git', removeGit]] as const) {
+  test(`a folder that stays the same lets the accord write once: ${name}`, async () => {
+    const box = sandbox();
+    let open = registries(box);
+    try {
+      const id = unknownAfterWrite(open.missions, box);
+      prepare(box);
+      ok(resume(open.missions, id));
+      await drain(box, open.missions);
+      ok(authorize(open.missions, id, detail(open.missions, id).can.authorize ?? ''));
+      open.close();
+      open = registries(box);
+      await drain(box, open.missions);
+      assert.deepEqual(probe(box), [READ, WRITE, CHECK]);
+    } finally { open.close(); rmSync(box.base, { recursive: true, force: true }); }
+  });
+}
+
+test('a coordinated accord on an unchanged folder wakes the lead, whose step then writes', async () => {
+  const box = sandbox();
+  const open = registries(box);
+  try {
+    const { rootId } = unknownLead(open.missions, box);
+    ok(resume(open.missions, rootId));
+    assert.deepEqual(await drainLead(box, open.missions), ['read-only']);
+    ok(authorize(open.missions, rootId, detail(open.missions, rootId).can.authorize ?? ''));
+    assert.deepEqual(await drainLead(box, open.missions), ['read-only', 'workspace-write', 'read-only']);
+  } finally { open.close(); rmSync(box.base, { recursive: true, force: true }); }
+});
+
+const resumeShown = (missions: Missions, missionId: string, attemptId?: string, requestId = rid()) =>
+  missions.dispatch({ type: 'mission.resume', requestId, missionId, ...(attemptId ? { attemptId } : {}) }, nova);
+const stopMission = (missions: Missions, missionId: string) => ok(missions.dispatch({ type: 'mission.stop', requestId: rid(), missionId }));
+/** The unknown result was inspected, an accord followed, and the mission can be resumed as an ordinary one. */
+function settledAfterAccord(missions: Missions, box: Box, mode: 'directe' | 'coordonnée') {
+  const lead = mode === 'directe' ? null : unknownLead(missions, box);
+  const id = lead?.rootId ?? unknownAfterWrite(missions, box);
+  const unknownId = detail(missions, id).can.inspect ?? '';
+  if (!lead) grant(missions, id);
+  ok(inspect(missions, id, unknownId));
+  const inspection = claimed(missions);
+  completed(missions, inspection, lead ? STEP : INSPECTED);
+  ok(authorize(missions, id, inspection.attemptId));
+  const accorded = claimed(missions);
+  if (lead) completed(missions, accorded, decision({ kind: 'ask', question: 'Quel format ?' }));
+  else {
+    departed(missions, accorded);
+    stopMission(missions, id);
+    assert.equal(missions.finish(accorded, { kind: 'stopped', threadId: 'thread-1', turnId: 'turn' }), 'stopped');
+  }
+  const m = detail(missions, id);
+  assert.deepEqual([m.can.inspect, m.can.resume], [null, true]);
+  return { id, unknownId, inspectionId: inspection.attemptId, lastId: accorded.attemptId };
+}
+
+for (const mode of ['directe', 'coordonnée'] as const) {
+  for (const gesture of ['ancien, sans essai nommé', 'sur le résultat inconnu', 'sur le constat'] as const) {
+    test(`a resume that arrives after an inspection and its accord starts nothing: ${gesture}, mission ${mode}`, () => {
+      const box = sandbox();
+      let open = registries(box);
+      try {
+        const { id, unknownId, inspectionId } = settledAfterAccord(open.missions, box, mode);
+        open.close();
+        open = registries(box);
+        const before = detail(open.missions, id).attempts.length;
+        const shown = gesture === 'sur le constat' ? inspectionId : gesture === 'sur le résultat inconnu' ? unknownId : undefined;
+        const requestId = rid();
+        for (let delivery = 0; delivery < 2; delivery += 1) {
+          const late = refused(resumeShown(open.missions, id, shown, requestId));
+          assert(!late.ok);
+          assert.equal(late.code, 'stale' satisfies AgentRefusalCode);
+          assert.match(late.message, /Rouvrez la mission/);
+        }
+        assert.equal(detail(open.missions, id).attempts.length, before);
+        assert.equal(open.missions.claimNext(), null);
+      } finally { open.close(); rmSync(box.base, { recursive: true, force: true }); }
+    });
+  }
+
+  test(`a resume of the attempt on screen starts once, replays and a restart included: mission ${mode}`, () => {
+    const box = sandbox();
+    let open = registries(box);
+    try {
+      const { id, lastId } = settledAfterAccord(open.missions, box, mode);
+      const before = detail(open.missions, id).attempts.length;
+      const requestId = rid();
+      ok(resumeShown(open.missions, id, lastId, requestId));
+      open.close();
+      open = registries(box);
+      assert.equal(ok(resumeShown(open.missions, id, lastId, requestId)).replayed, true);
+      assert.equal(detail(open.missions, id).attempts.length, before + 1);
+      assert.equal(claimed(open.missions).sandbox, mode === 'directe' ? 'workspace-write' : 'read-only');
+    } finally { open.close(); rmSync(box.base, { recursive: true, force: true }); }
+  });
+
+  test(`an earlier client still resumes an ordinary stop and still inspects a current unknown result: mission ${mode}`, () => {
+    const box = sandbox();
+    const open = registries(box);
+    try {
+      const unknown = mode === 'directe' ? unknownAfterWrite(open.missions, box) : unknownLead(open.missions, box).rootId;
+      ok(resume(open.missions, unknown));
+      const inspection = claimed(open.missions);
+      assert.deepEqual([inspection.sandbox, inspection.inspects], ['read-only', detail(open.missions, unknown).can.inspect ?? detail(open.missions, unknown).attempts.at(-1)?.inspects]);
+      completed(open.missions, inspection, mode === 'directe' ? INSPECTED : STEP);
+      ok(resume(open.missions, unknown));
+      assert.equal(claimed(open.missions).inspects, inspection.inspects, 'a second read stays a read');
+
+      const stopped = mode === 'directe' ? newMission(open.missions, detail(open.missions, unknown).projectId) : coordinatedRoot(open.missions, box);
+      stopMission(open.missions, stopped);
+      ok(resume(open.missions, stopped));
+      const ordinary = claimed(open.missions);
+      assert.deepEqual([ordinary.missionId, ordinary.inspects, ordinary.sandbox], [stopped, null, mode === 'directe' ? 'workspace-write' : 'read-only']);
+    } finally { open.close(); rmSync(box.base, { recursive: true, force: true }); }
+  });
+}
+
+test('an earlier client still asks again for a review that ended unknown after an inspection: it only reads', () => {
+  const box = sandbox();
+  const open = registries(box);
+  try {
+    const { id, inspectionId } = inspected(open.missions, box);
+    grant(open.missions, id);
+    ok(authorize(open.missions, id, inspectionId));
+    completed(open.missions, claimed(open.missions), 'Page écrite.');
+    ok(open.missions.dispatch({ type: 'mission.review', requestId: rid(), missionId: id }));
+    interrupted(open.missions, claimed(open.missions));
+    ok(resume(open.missions, id));
+    const again = claimed(open.missions);
+    assert.deepEqual([again.kind, again.sandbox], ['review', 'read-only']);
+  } finally { open.close(); rmSync(box.base, { recursive: true, force: true }); }
+});
+
+for (const mode of ['directe', 'coordonnée'] as const) {
+  for (const end of ['annulé en file', 'refusé', 'interrompu'] as const) {
+    test(`the report of an earlier unknown result never comes back when the new inspection does not finish: ${end}, mission ${mode}`, () => {
+      const box = sandbox();
+      const open = registries(box);
+      try {
+        const lead = mode === 'directe' ? null : unknownLead(open.missions, box);
+        const id = lead?.rootId ?? unknownAfterWrite(open.missions, box);
+        grant(open.missions, id);
+        ok(resume(open.missions, id));
+        const first = claimed(open.missions);
+        completed(open.missions, first, lead ? STEP : INSPECTED);
+        assert.equal(protocol.inspectionToRead(detail(open.missions, id))?.id, first.attemptId);
+        ok(authorize(open.missions, id, first.attemptId));
+        const write = claimed(open.missions);
+        interrupted(open.missions, write);
+        assert.equal(protocol.inspectionToRead(detail(open.missions, id)), undefined);
+        ok(resume(open.missions, id));
+        if (end === 'annulé en file') stopMission(open.missions, id);
+        else {
+          const second = claimed(open.missions);
+          if (end === 'interrompu') interrupted(open.missions, second);
+          else assert.equal(open.missions.finish(second, { kind: 'failed', code: 'turn_refused', message: 'Tour refusé.', effects: false }), 'failed');
+        }
+        const m = detail(open.missions, id);
+        const last = m.attempts.at(-1);
+        assert.equal(last?.inspects, write.attemptId);
+        assert.equal(protocol.inspectionToRead(m), undefined, 'only the history keeps the earlier report');
+        assert.equal(m.can.authorize, null);
+        assert.ok(last?.errorMessage && m.authorizeBlocked?.includes(last.errorMessage), m.authorizeBlocked ?? 'aucune raison');
+      } finally { open.close(); rmSync(box.base, { recursive: true, force: true }); }
+    });
+  }
+}
+
+test('an accord refused before it left still shows the inspection it was given on', () => {
+  const box = sandbox();
+  const open = registries(box);
+  try {
+    const { id, projectId, inspectionId } = inspected(open.missions, box);
+    ok(authorize(open.missions, id, inspectionId));
+    setCheck(open.missions, projectId, '');
+    assert.equal(open.missions.claimNext(), null);
+    const m = detail(open.missions, id);
+    assert.equal(m.can.authorize, null);
+    assert.equal(protocol.inspectionToRead(m)?.id, inspectionId);
   } finally { open.close(); rmSync(box.base, { recursive: true, force: true }); }
 });

@@ -199,6 +199,21 @@ test('an inspection reads as its report, a lead’s one as a proposal that was n
   assert.doesNotMatch(inspectionReport(lead) ?? '', /[{}]/);
 });
 
+test('a resume names the attempt on screen, and only the inspection of the current unknown result is shown', () => {
+  const unknown = attempt({ state: 'interrupted', finalText: null });
+  const read = attempt({ id: 'att_2', n: 2, kind: 'resume', sandbox: 'read-only', finalText: 'Ancien rapport.', inspects: 'att_1' });
+  const accord = attempt({ id: 'att_3', n: 3, kind: 'resume', state: 'interrupted', trigger: 'accord:att_2' });
+  const cancelled = attempt({ id: 'att_4', n: 4, kind: 'resume', sandbox: 'read-only', state: 'stopped', finalText: null, inspects: 'att_3' });
+  const blocked = { status: 'interrupted' as const, authorizeBlocked: 'Le constat n’a pas abouti.' };
+  const shown = (attempts: AttemptView[]) => protocol.inspectionToRead(mission({ ...blocked, attempts }))?.id;
+  assert.equal(shown([unknown, read, accord, cancelled]), undefined);
+  assert.equal(shown([unknown, read, { ...cancelled, inspects: 'att_1' }]), undefined);
+  assert.equal(shown([unknown, read]), 'att_2');
+  assert.equal(shown([unknown, read, { ...accord, state: 'failed' }]), 'att_2', 'an accord refused before it left keeps its inspection on screen');
+  assert.deepEqual(protocol.resumeCommand(mission({ attempts: [unknown, attempt({ id: 'att_9', n: 2, state: 'stopped' })] })),
+    { type: 'mission.resume', missionId: 'msn_1', attemptId: 'att_9' });
+});
+
 test('a lead’s accord that lacks room in the shared budget offers the grant before the budget is spent', () => {
   const can = { stop: false, resume: true, continue: false, revise: false, review: false, accept: null, budget: true, authorize: null, inspect: 'att_1' };
   const blocked = coordinated({ can, tree: { used: 7, max: 8 }, authorizeBlocked: 'Budget commun insuffisant.' });
