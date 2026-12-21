@@ -352,6 +352,9 @@ test("le refus d’une liste Slack reste visible quand le jeton Telegram change"
   await governance(page, "Canaux");
   const telegram = page.getByRole("article", { name: "Canal Telegram" });
   const slack = page.getByRole("article", { name: "Canal Slack" });
+  await telegram.getByLabel("Jeton du bot").fill(TOKEN);
+  await telegram.getByRole("button", { name: "Enregistrer le jeton" }).click();
+  await expect(telegram.getByText("Désactivé")).toBeVisible();
   let release!: () => void;
   const held = new Promise<void>((resolve) => {
     release = resolve;
@@ -367,15 +370,20 @@ test("le refus d’une liste Slack reste visible quand le jeton Telegram change"
   await slack.getByRole("button", { name: "Remplacer la liste" }).click();
   try {
     await expect.poll(() => status).toBe(400);
-    await telegram.getByLabel("Jeton du bot").fill(TOKEN);
-    await telegram.getByRole("button", { name: "Enregistrer le jeton" }).click();
-    await expect(telegram.getByRole("status")).toHaveText("Jeton Telegram enregistré.");
+    await telegram.getByRole("button", { name: "Retirer le jeton" }).click();
+    await telegram.getByRole("button", { name: "Confirmer" }).click();
+    await expect(telegram.getByText("Non configuré")).toBeVisible();
   } finally {
     release();
   }
   await expect(slack.getByRole("button", { name: "Remplacer la liste" })).toBeEnabled();
   if (errors.length) expect(errors.shift()).toMatch(/^console: .*400 .*\/api\/channels\/slack\/config$/);
   const alert = page.getByRole("alert");
+  await expect(alert).toContainText("Une entrée de la liste autorisée doit être");
+  await expect(telegram.getByText("Non configuré")).toBeVisible();
+  await telegram.getByLabel("Jeton du bot").fill(TOKEN);
+  await telegram.getByRole("button", { name: "Enregistrer le jeton" }).click();
+  await expect(telegram.getByRole("status")).toHaveText("Jeton Telegram enregistré.");
   await expect(alert).toContainText("Une entrée de la liste autorisée doit être");
   await telegram.getByRole("button", { name: "Retirer le jeton" }).click();
   await telegram.getByRole("button", { name: "Confirmer" }).click();
@@ -430,5 +438,51 @@ for (const refused of [false, true]) {
       expect(errors.shift()).toMatch(/^console: .*403 .*\/api\/channels\/telegram\/stop$/);
     await replace.click();
     await expect(telegram.getByText("0 identifiant autorisé")).toBeVisible();
+  });
+}
+
+for (const result of ["acceptée", "refusée", "sans réponse complète"] as const) {
+  test(`le retrait précède la réponse de liste Telegram ${result}`, async ({ page }) => {
+    await governance(page, "Canaux");
+    const telegram = page.getByRole("article", { name: "Canal Telegram" });
+    await telegram.getByLabel("Jeton du bot").fill(TOKEN);
+    await telegram.getByRole("button", { name: "Enregistrer le jeton" }).click();
+    await expect(telegram.getByText("Désactivé")).toBeVisible();
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let posts = 0;
+    await page.route("**/api/channels/telegram/config", async (route) => {
+      if (++posts > 1) return route.continue();
+      await held;
+      const response = await route.fetch();
+      if (result === "sans réponse complète") await route.fulfill({ response, body: "{" });
+      else await route.fulfill({ response });
+    });
+    const replace = telegram.getByRole("button", { name: "Remplacer la liste" });
+    await telegram.getByLabel("Nouvelle liste autorisée (remplace toute la liste)")
+      .fill(result === "refusée" ? "user:" : "user:123456789");
+    await replace.click();
+    try {
+      await expect.poll(() => posts).toBe(1);
+      await telegram.getByRole("button", { name: "Retirer le jeton" }).click();
+      await telegram.getByRole("button", { name: "Confirmer" }).click();
+      await expect(telegram.getByText("Non configuré")).toBeVisible();
+    } finally {
+      release();
+    }
+    await expect(replace).toBeEnabled();
+    if (result === "refusée") {
+      if (errors.length) expect(errors.shift()).toMatch(/^console: .*400 .*\/api\/channels\/telegram\/config$/);
+      await expect(page.getByRole("alert")).toContainText("Une entrée de la liste autorisée doit être");
+    } else {
+      await expect(telegram.getByText("1 identifiant autorisé")).toBeVisible();
+    }
+    expect(posts).toBe(1);
+    await expect(telegram.getByText("Non configuré")).toBeVisible();
+    await replace.click();
+    await expect(telegram.getByText("0 identifiant autorisé")).toBeVisible();
+    await expect(replace).toBeEnabled();
   });
 }
