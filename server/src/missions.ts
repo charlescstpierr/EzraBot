@@ -150,16 +150,9 @@ const ADDED_COLUMNS = [
   ['goals', 'origin', "TEXT NOT NULL DEFAULT 'person'"],
   ['goals', 'decision_id', 'TEXT'],
 ] as const;
-/**
- * Mino's own check of the integrated folder is not a model turn, so it does not use the tree budget. An attempt interrupted
- * without a start time was found queued with a permit that had already left: it counts too.
- */
-const COUNTED_SQL = "a.kind<>'final' AND (a.started_at IS NOT NULL OR a.state IN ('queued','interrupted'))";
-/**
- * Marks a goal-change wake asked while a lead turn or final check had an unknown result. Any other goal-change wake still
- * queued over such a result was asked before it, by a version that did not stop it then: it never starts.
- */
-const AFTER_UNKNOWN = ':apres-constat';
+/** Mino's own check of the integrated folder is not a model turn, so it does not use the tree budget. */
+const TREE_BUDGET_ATTEMPT_SQL = "a.kind<>'final' AND (a.started_at IS NOT NULL OR a.state IN ('queued','interrupted'))";
+const REVISION_AFTER_INTERRUPTION = 'rev-apres-interruption:';
 const ALREADY_DEPARTED = 'Cette tentative est peut-être déjà partie : son permis de départ a déjà servi. '
   + 'Le résultat est inconnu : vérifiez les changements observés, puis reprenez explicitement.';
 
@@ -271,13 +264,12 @@ export function openMissions(options: {
   const leadOf = (mission: Row): LeadIdentity | null => json(mission, 'lead', leadSchema);
   /** Every attempt of a coordinated tree, in the order they were queued. */
   const treeRows = (rootId: string) => all('SELECT a.* FROM attempts a JOIN missions m ON m.id=a.mission_id WHERE m.id=? OR m.parent_id=? ORDER BY a.rowid', rootId, rootId);
-  const treeUsed = (rootId: string) => n(get(`SELECT COUNT(*) AS n FROM attempts a JOIN missions m ON m.id=a.mission_id WHERE (m.id=? OR m.parent_id=?) AND ${COUNTED_SQL}`, rootId, rootId) ?? { n: 0 }, 'n');
+  const treeUsed = (rootId: string) => n(get(`SELECT COUNT(*) AS n FROM attempts a JOIN missions m ON m.id=a.mission_id WHERE (m.id=? OR m.parent_id=?) AND ${TREE_BUDGET_ATTEMPT_SQL}`, rootId, rootId) ?? { n: 0 }, 'n');
   const treeBusy = (rootId: string, except: string | null = null) =>
     get(`SELECT 1 AS x FROM attempts a JOIN missions m ON m.id=a.mission_id WHERE (m.id=? OR m.parent_id=?) AND a.state IN (${ACTIVE_SQL}) AND a.id IS NOT ?`, rootId, rootId, except) !== undefined;
   /** A step whose standing attempt ended without a confirmed result. It blocks every new attempt of the tree but its own explicit resume. */
   const unknownChildOf = (rootId: string): Row | undefined =>
     childrenOf(rootId).find(child => standingAttempt(attemptsOf(s(child, 'id')))?.state === 'interrupted');
-  /** The lead turn or Mino's final check whose result is unknown and still stands. Only the person's explicit wake of the lead may follow it. */
   const unknownLeadOf = (rootId: string): AttemptView | undefined => {
     const standing = standingAttempt(attemptsOf(rootId).filter(a => !ACTIVE.has(a.state)));
     return standing?.state === 'interrupted' ? standing : undefined;
@@ -774,7 +766,8 @@ export function openMissions(options: {
           const refusal = wakeRefusal(fresh, true);
           if (refusal) throw new Refusal(refusal.startsWith('Budget') ? 'budget' : 'state', `Objectif non modifié, rien n’a démarré. ${refusal} Vous pouvez aussi enregistrer l’objectif sans relancer.`);
           run('UPDATE missions SET halted=0 WHERE id=?', command.missionId);
-          return wake(fresh, `rev:${rev}${unknownLeadOf(command.missionId) ? AFTER_UNKNOWN : ''}`) ?? command.missionId;
+          const cause = unknownLeadOf(command.missionId) ? REVISION_AFTER_INTERRUPTION : 'rev:';
+          return wake(fresh, cause + rev) ?? command.missionId;
         }
         if (!command.start) return command.missionId;
         const fresh = requireMission(command.missionId);
@@ -878,7 +871,9 @@ export function openMissions(options: {
     if (trigger === 'start') return 'la personne vient de créer cette mission coordonnée.';
     if (trigger.startsWith('note:')) return 'la personne t’a écrit une précision (ci-dessus).';
     if (trigger.startsWith('resume:')) return 'la personne t’a réveillé explicitement.';
-    if (trigger.startsWith('rev:')) return `la personne a changé l’objectif (version ${trigger.split(':')[1]}). Les étapes d’un ancien objectif ne peuvent plus servir de preuve.`;
+    if (trigger.startsWith('rev:') || trigger.startsWith(REVISION_AFTER_INTERRUPTION)) {
+      return `la personne a changé l’objectif (version ${n(attempt, 'goal_rev')}). Les étapes d’un ancien objectif ne peuvent plus servir de preuve.`;
+    }
     if (trigger.startsWith('child:')) {
       const step = get('SELECT a.n, a.kind, m.title FROM attempts a JOIN missions m ON m.id=a.mission_id WHERE a.id=?', trigger.slice(6));
       return step ? `l’étape « ${s(step, 'title')} » a terminé son essai n° ${n(step, 'n')} (${s(step, 'kind') === 'review' ? 'relecture' : 'travail'}), contrôlé et constaté par Mino.` : 'une étape a terminé.';
@@ -886,7 +881,6 @@ export function openMissions(options: {
     return `réveil ${trigger}.`;
   }
 
-  /** What the person's wake leaves unsettled: the lead turn or final check whose result is unknown, and what Mino observed after it. */
   function uncertainty(rootId: string): string {
     const unknown = unknownLeadOf(rootId);
     if (!unknown) return '';
@@ -942,6 +936,16 @@ export function openMissions(options: {
         attemptN: view?.n ?? null, check: view?.check ?? null, checkCommand: view?.checkCommand ?? null, observed: view?.observed ?? null,
       };
     });
+  }
+
+  function interruptAlreadyDepartedAttempts(): number {
+    let found = 0;
+    for (const row of all("SELECT id FROM attempts WHERE state='queued' AND kind<>'final'")) {
+      const permit = gate.settle(CAPABILITY, { kind: 'mission', id: s(row, 'id') }, 'unknown');
+      if (permit !== 'unknown' && permit !== 'settled') continue;
+      if (setState(s(row, 'id'), 'interrupted', { errorCode: 'unknown_result', errorMessage: ALREADY_DEPARTED })) found += 1;
+    }
+    return found;
   }
 
   function treeTokens(rows: Row[]): { total: number; unknownAttempts: number } {
@@ -1219,7 +1223,7 @@ export function openMissions(options: {
           run("UPDATE attempts SET state='interrupted', ended_at=?, error_code='unknown_result', error_message=? WHERE id=?", now(), message, s(row, 'id'));
           stopQueuedLeadWakes(s(row, 'id'));
         }
-        const asked = all(`SELECT mission_id FROM attempts WHERE kind='lead' AND state='queued' AND trigger LIKE 'rev:%' AND trigger NOT LIKE '%${AFTER_UNKNOWN}'`);
+        const asked = all("SELECT mission_id FROM attempts WHERE kind='lead' AND state='queued' AND trigger LIKE 'rev:%'");
         for (const row of asked) {
           const unknown = unknownLeadOf(s(row, 'mission_id'));
           if (unknown) stopQueuedLeadWakes(unknown.id);
@@ -1227,17 +1231,7 @@ export function openMissions(options: {
         return lost.length;
       });
       gate.reconcileMissions(departureOf);
-      // Only a registry restored from before a departure has a queued attempt whose permit was already used. After the
-      // reconciliation above, settling it changes no permit: a used one stays as it is and tells the attempt apart.
-      const departed = tx(() => {
-        let found = 0;
-        for (const row of all("SELECT id FROM attempts WHERE state='queued' AND kind<>'final'")) {
-          const permit = gate.settle(CAPABILITY, { kind: 'mission', id: s(row, 'id') }, 'unknown');
-          if (permit !== 'unknown' && permit !== 'settled') continue;
-          if (setState(s(row, 'id'), 'interrupted', { errorCode: 'unknown_result', errorMessage: ALREADY_DEPARTED })) found += 1;
-        }
-        return found;
-      });
+      const departed = tx(interruptAlreadyDepartedAttempts);
       if (count || departed) changed();
       return count + departed;
     },

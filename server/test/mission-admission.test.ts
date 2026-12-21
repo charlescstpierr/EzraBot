@@ -452,7 +452,6 @@ test('a restored missions registry: the lead turn that may have left counts in t
   rmSync(box.base, { recursive: true, force: true });
 });
 
-/** An attempt that left and ended without a confirmed result, with what Mino observed after it, then a resume queued. */
 function unknownThenResume(missions: Missions, box: Box): string {
   const missionId = created(missions, box);
   const first = claimed(missions);

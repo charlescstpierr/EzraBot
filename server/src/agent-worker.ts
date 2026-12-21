@@ -185,8 +185,8 @@ export function createAgentWorker(options: {
         }).catch((): Parameters<Missions['finish']>[1] => ({ kind: 'interrupted', message: 'L’exécutant a rencontré une erreur interne. Le résultat est inconnu.' }));
       const outcome: typeof ran = ran.kind === 'completed' && claim.kind !== 'final' && !departed
         ? { kind: 'failed', code: 'admission_refused', message: 'L’exécutant a répondu sans prendre son permis de départ.', effects: true } : ran;
-      // Once Mino closes, only what is known is written: a confirmed end, or a refusal before the permit was taken.
-      if (closed && (outcome.kind === 'interrupted' || (outcome.kind === 'failed' && departed))) return;
+      const unconfirmed = outcome.kind === 'interrupted' || (outcome.kind === 'failed' && departed);
+      if (closed && unconfirmed) return;
       let state: ReturnType<Missions['finish']> = null;
       guarded(() => { state = missions.finish(claim, outcome); });
       log({ event: 'agents.finished', missionId: claim.missionId, attempt: claim.n, outcome: outcome.kind, recorded: state !== null });

@@ -765,7 +765,6 @@ test('a step resume replayed after its stop in the queue adds nothing, and a com
 
 const FIXED = () => '2026-12-21T00:00:00.000Z';
 
-/** A step is done, then the lead turn or Mino’s final check ends without a confirmed result, with what Mino observed after it. */
 function unknownOnRoot(r: ReturnType<typeof registry>, which: 'lead' | 'final') {
   const rootId = r.coordinated();
   r.turn(r.claim(), decision({ title: 'Étape', goal: 'Teste.' }), 'thread-lead');
@@ -878,7 +877,6 @@ test('a registry written before this fix: a goal-change wake queued before Mino�
   first.close();
   const db = new DatabaseSync(join(b.dataDir, 'm.sqlite'));
   try {
-    // What an earlier version left: the wake asked during the check still queued over its unknown result.
     db.exec("UPDATE attempts SET state='queued', ended_at=NULL, error_message=NULL WHERE kind='lead' AND state='stopped'");
   } finally { db.close(); }
   for (let restart = 0; restart < 2; restart += 1) {
