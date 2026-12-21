@@ -366,6 +366,8 @@ export class Controller {
   private unsavedView = false;
   private secret: Secret | null = null;
   private bootFailure: { kind: "secret" } | { kind: "cache"; scope: string } | null = null;
+  private wipe: { scope: string | null } | null = null;
+  private savedDrafts = new WeakSet<Draft>();
   private listeners = new Set<() => void>();
   private writer: Promise<unknown> = Promise.resolve();
   private refreshFlight: RefreshFlight | null = null;
@@ -436,6 +438,7 @@ export class Controller {
       ? { ...base }
       : { ...this.held?.drafts, ...this.local.drafts };
     let dirty = !base;
+    const written: Draft[] = [];
     for (const id of changedBotIds) {
       const next = this.local.drafts[id];
       if (next === undefined) {
@@ -445,13 +448,15 @@ export class Controller {
         }
       } else {
         merged[id] = next;
+        written.push(next);
         dirty = true;
       }
     }
     if (dirty) await this.storage.write(key, JSON.stringify(merged));
+    for (const draft of written) this.savedDrafts.add(draft);
   }
   private async reset(message: string) {
-    const old = this.secret ? scope(this.secret.session) : this.bootFailure?.kind === "cache" ? this.bootFailure.scope : null;
+    const old = this.secret ? scope(this.secret.session) : this.bootFailure?.kind === "cache" ? this.bootFailure.scope : (this.wipe?.scope ?? null);
     this.refreshFlight?.controller.abort();
     this.dropPhoto();
     this.secret = null;
@@ -460,13 +465,20 @@ export class Controller {
     this.held = null;
     this.unsavedView = false;
     this.bootFailure = null;
+    this.wipe = { scope: old };
     this.connection = { kind: "revoked", message };
     this.emit();
+    await this.finishWipe();
+  }
+  private async finishWipe() {
+    if (!this.wipe) return;
     await this.storage.writeSecret(null);
+    const old = this.wipe.scope;
     if (old) {
       await this.storage.remove(old);
       await this.storage.remove(draftsOf(old));
     }
+    this.wipe = null;
   }
   private refuseUnreadableSecret() {
     if (this.bootFailure?.kind === "secret") throw Error(UNREADABLE);
@@ -494,13 +506,14 @@ export class Controller {
   }
   async boot() {
     return this.serial(async () => {
+      await this.finishWipe();
       this.bootFailure = null;
       let raw: string | null;
       try {
         raw = await this.storage.readSecret();
-      } catch {
+      } catch (error) {
         this.bootFailure = { kind: "secret" };
-        throw Error(UNREADABLE);
+        throw error instanceof RemoteError ? error : Error(UNREADABLE);
       }
       if (!raw) return;
       const invalid = "Données locales invalides. Associez à nouveau.";
@@ -539,12 +552,16 @@ export class Controller {
       this.emit();
     });
   }
+  async recover() {
+    if (await this.serial(async () => this.bootFailure !== null || this.wipe !== null)) await this.boot();
+  }
   async pair(
     grant: PairGrant,
     device: { deviceId: string; deviceName: string; deviceToken: string },
   ) {
     return this.serial(async () => {
       this.refuseUnreadableSecret();
+      await this.finishWipe();
       if (this.secret || this.bootFailure) await this.reset("Nouvelle association.");
       const claim = PairClaimSchema.parse({
         pairingId: grant.pairingId,
@@ -567,7 +584,7 @@ export class Controller {
   }
   async connectBrowser(session: BrowserSession) {
     return this.serial(async () => {
-      if (this.bootFailure) throw Error(UNREADABLE);
+      if (this.bootFailure || this.wipe) throw Error(UNREADABLE);
       const parsed = BrowserSessionSchema.parse(session);
       safeBase(parsed.url);
       if (this.secret && scope(this.secret.session) !== scope(parsed))
@@ -621,9 +638,12 @@ export class Controller {
       throw new RemoteError(409, "space_mismatch", "Base différente");
     if (this.held) {
       const latest = draftsRecord(await this.storage.read(draftsScope(secret.session)));
+      const drafts = restoreDrafts(this.held.drafts, latest);
+      for (const [id, draft] of Object.entries(this.local.drafts))
+        if (!this.savedDrafts.has(draft) || !DraftSchema.safeParse(latest?.[id]).success) drafts[id] = draft;
       this.local = {
         ...this.local,
-        drafts: { ...restoreDrafts(this.held.drafts, latest), ...this.local.drafts },
+        drafts,
         queue: [...this.held.queue, ...this.local.queue],
       };
       this.held = null;

@@ -81,14 +81,13 @@ test('a failed browser logout does not silently erase the local identity', async
 
 type Access = ReturnType<typeof createBrowserAccess>;
 const offlineTransport = async () => { throw Error('offline'); };
-const recover = (controller: Controller) => (controller as Controller & { recover(): Promise<void> }).recover();
 async function requestAccess(controller: Controller, access: Access) {
-  await recover(controller);
+  await controller.recover();
   if (controller.connection.kind !== 'pairing' && controller.connection.kind !== 'online')
     await controller.connectBrowser(await access.claim('Téléphone fictif'));
 }
 async function disconnect(controller: Controller, access: Access) {
-  await recover(controller);
+  await controller.recover();
   await access.forget();
   await controller.forget('Cet appareil est déconnecté.');
 }

@@ -615,8 +615,12 @@ function Main() {
                   title="Déconnecter cet appareil"
                   onPress={() => {
                     void (async () => {
-                      if (browserAccess) await browserAccess.forget();
+                      if (browserAccess) {
+                        await controller.recover();
+                        await browserAccess.forget();
+                      }
                       await controller.forget(browserAccess ? 'Cet appareil est déconnecté.' : undefined);
+                      setError("");
                       goToChat();
                     })().catch((e: unknown) => setError(readableError(e)));
                   }}
@@ -678,8 +682,10 @@ function Pairing({
     if (!browserAccess || busy.current) return;
     busy.current = true;
     try {
-      const session = await browserAccess.claim(deviceName);
-      await controller.connectBrowser(session);
+      await controller.recover();
+      if (controller.connection.kind !== 'pairing' && controller.connection.kind !== 'online')
+        await controller.connectBrowser(await browserAccess.claim(deviceName));
+      report('');
       changed();
     } catch (error) { report(readableError(error)); }
     finally { busy.current = false; }

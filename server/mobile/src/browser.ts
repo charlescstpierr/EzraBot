@@ -44,8 +44,9 @@ export function createBrowserAccess(cache: Cache, origin: string, fetcher: typeo
       let value: unknown;
       try { value = await request('/m/browser/session'); }
       catch (error) {
-        if (prior && !(error instanceof RemoteError)) return JSON.stringify(prior);
-        throw error;
+        if (error instanceof RemoteError) throw error;
+        if (prior) return JSON.stringify(prior);
+        throw new RemoteError(0, 'offline', 'PC injoignable. Vérifie le réseau, puis réessaie.');
       }
       const status = checked(value);
       if (status.state === 'unpaired') {
