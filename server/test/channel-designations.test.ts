@@ -178,6 +178,13 @@ test('un fil privé à part se distingue d’un salon par la donnée, même reno
   const phone = MobileSnapshotSchema.parse({ ...space.store.view(), engine: { state: 'starting' }, schemaVersion: 1 });
   assert.deepEqual(kinds(phone.bots.find(bot => bot.id === BOT)?.threads), expected, 'so does the phone');
 
+  const send = space.store.dispatch({
+    type: 'message.send', requestId: randomUUID(), botId: BOT, threadId: telegram.thread!, text: 'Bonjour', attachments: [],
+  }, { activeWorkIds: [], entry: 'pc' });
+  assert(!send.ok);
+  assert.match(send.message, /conversation privée/);
+  assert.doesNotMatch(send.message, /salon/);
+
   const lines = space.store.exportThread(BOT).content.split('\n');
   const authorOf = (marker: string) => lines[lines.findIndex(line => line.includes(marker)) - 2]?.split(' → ')[0];
   assert.deepEqual([MARK.peer, MARK.peer2, MARK.group].map(authorOf), ['**Conversation privée', '**Conversation privée', '**Salon'],
@@ -592,19 +599,22 @@ test('/api/channels/:channel/personal désigne sur le compte vérifié de la car
   }
 });
 
-test('un premier envoi refusé pendant le retrait ne signale pas une réponse partiellement envoyée', async (t) => {
-  const model = await startFakeProvider(echoModel(() => model.requests));
-  t.after(model.close);
-  const space = openSpace(t, freshPath(), model);
-  await personalSide(space);
-  designate(space.store, 'telegram', 0, ['owner']);
-  const message = inbound('telegram', 0, 'owner', MARK.owner);
-  const refused = handlerOf(space)(message, async () => {
-    designate(space.store, 'telegram', 0, []);
-    return { ok: false, outcome: 'failed', reason: 'HTTP 400' };
-  }, new AbortController().signal);
-  await assert.rejects(Promise.resolve(refused), /Réponse retenue.*Rien n’a été envoyé/);
-});
+for (const outcome of ['failed', 'unknown'] as const) {
+  test('livraison non confirmée au retrait de la désignation, ' + outcome, async (t) => {
+    const model = await startFakeProvider(echoModel(() => model.requests));
+    t.after(model.close);
+    const space = openSpace(t, freshPath(), model);
+    await personalSide(space);
+    designate(space.store, 'telegram', 0, ['owner']);
+    const message = inbound('telegram', 0, 'owner', MARK.owner);
+    const refused = handlerOf(space)(message, async () => {
+      designate(space.store, 'telegram', 0, []);
+      return { ok: false, outcome, reason: outcome === 'failed' ? 'HTTP 400' : 'HTTP 500' };
+    }, new AbortController().signal);
+    const reason = outcome === 'failed' ? /Réponse retenue.*Rien n’a été envoyé/ : /Réponse interrompue.*incertaine/;
+    await assert.rejects(Promise.resolve(refused), reason);
+  });
+}
 
 test('une limite de fils dans une conversation privée ne renvoie pas vers un salon', async (t) => {
   const model = await startFakeProvider([]);
