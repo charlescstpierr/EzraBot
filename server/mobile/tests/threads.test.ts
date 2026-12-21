@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { filterThreads, projectThreads, type ThreadAgents, type ThreadSnapshot } from '../src/threads';
+import { filterThreads, inRoom, projectThreads, roomThreadIds, type ThreadAgents, type ThreadSnapshot } from '../src/threads';
 
 const bot = (id: string, name: string) => ({ id, name, shape: 'sprout', color: '#8de343' });
 const message = (id: string, threadBotId: string, botId: string, role: 'user' | 'assistant', text: string, createdAt = '2026-11-07T02:00:00Z'): ThreadSnapshot['messages'][number] => ({ id, threadBotId, botId, role, text, createdAt });
@@ -155,4 +155,56 @@ test('single-pass projection matches the per-bot filters on 50 bots and 2,000 me
   const expected = quadraticProjection(source);
   assert.equal(rows.size, 50);
   assert.deepEqual(expected.map(row => rows.get(row.botId)), expected);
+});
+
+test('each room gets its own read-only row, apart from the main chat, the other rooms and the other Bots', () => {
+  const thread = (id: string, botId: string, title: string, room = false) => ({
+    id, botId, title, isDefault: id === botId, createdAt: '2026-12-21T10:00:00Z', updatedAt: '2026-12-21T10:00:00Z', archivedAt: null, ...(room ? { room: true as const } : {}),
+  });
+  const inThread = (threadId: string, item: ThreadSnapshot['messages'][number]) => ({ ...item, threadId });
+  const source = snapshot({
+    bots: [
+      { ...bot('mino', 'Mino'), threads: [thread('mino', 'mino', 'Fil principal'), thread('th-a', 'mino', 'Programme du quartier', true), thread('th-b', 'mino', 'Salon Telegram -1••••22', true), thread('th-p', 'mino', 'Recherche')] },
+      { ...bot('nova', 'Nova'), threads: [thread('nova', 'nova', 'Fil principal'), thread('th-n', 'nova', 'Salon Slack C0••••NA', true)] },
+    ],
+    messages: [
+      message('m-1', 'mino', 'mino', 'user', 'Notre répétition privée aura lieu à huit heures.', '2026-12-21T10:01:00Z'),
+      inThread('th-p', message('m-2', 'mino', 'mino', 'assistant', 'Note du fil Recherche', '2026-12-21T10:02:00Z')),
+      inThread('th-a', message('m-3', 'mino', 'mino', 'user', '[Telegram · Camille] À quelle heure commence le concert ?', '2026-12-21T10:03:00Z')),
+      inThread('th-a', message('m-4', 'mino', 'nova', 'assistant', 'Le concert commence à dix-neuf heures.', '2026-12-21T10:04:00Z')),
+      inThread('th-b', message('m-5', 'mino', 'mino', 'user', '[Telegram · Ada] Le marché ouvre-t-il dimanche ?', '2026-12-21T10:05:00Z')),
+      inThread('th-n', message('m-6', 'nova', 'nova', 'assistant', 'Réponse du salon Slack', '2026-12-21T10:06:00Z')),
+    ],
+    works: [{ ...work('w-a', 'mino', 'running', '2026-12-21T10:07:00Z'), threadId: 'th-a' }],
+  });
+  const rows = projectThreads(source);
+  const mino = rows.find(row => row.key === 'conversation:mino');
+  assert.ok(mino?.kind === 'conversation');
+  assert.equal(mino.preview, 'Note du fil Recherche', 'a private side thread still feeds the conversation of its Bot');
+  assert.deepEqual(mino.participants, [{ id: 'mino', name: 'Mino' }], 'a reply in a room adds no participant to the main chat');
+  assert.equal(mino.status.state, 'idle', 'work in a room never shows as work of the main chat');
+  assert.equal(rows.find(row => row.key === 'conversation:nova')?.preview, null, 'the room of another Bot stays out of its conversation');
+
+  const rooms = rows.filter(row => row.kind === 'room');
+  assert.deepEqual(rooms.map(row => [row.title, row.botId, row.bot.name, row.preview, row.status.state]), [
+    ['Programme du quartier', 'mino', 'Mino', 'Le concert commence à dix-neuf heures.', 'running'],
+    ['Salon Slack C0••••NA', 'nova', 'Nova', 'Réponse du salon Slack', 'idle'],
+    ['Salon Telegram -1••••22', 'mino', 'Mino', '[Telegram · Ada] Le marché ouvre-t-il dimanche ?', 'idle'],
+  ]);
+  assert.deepEqual(rooms.map(row => row.kind === 'room' && row.threadId), ['th-a', 'th-n', 'th-b']);
+  assert.deepEqual(filterThreads(rows, 'quartier').map(row => row.key), ['room:th-a'], 'a renamed room is found by its new title');
+  assert.deepEqual(filterThreads(rows, 'concert').map(row => row.key), ['room:th-a'], 'its exchanges never surface in the main chat');
+
+  const roomIds = roomThreadIds(source.bots);
+  assert.deepEqual(source.messages.filter(item => item.threadBotId === 'mino' && !inRoom(item, roomIds)).map(item => item.id), ['m-1', 'm-2']);
+});
+
+test('a snapshot without the room mark keeps every thread in the conversation of its Bot', () => {
+  const thread = { id: 'th-old', botId: 'mino', title: 'Salon Telegram -1••••02', isDefault: false, createdAt: '2026-12-21T10:00:00Z', updatedAt: '2026-12-21T10:00:00Z', archivedAt: null };
+  const source = snapshot({
+    bots: [{ ...bot('mino', 'Mino'), threads: [thread] }],
+    messages: [{ ...message('m-1', 'mino', 'mino', 'user', 'Message d’un ancien PC'), threadId: 'th-old' }],
+  });
+  assert.deepEqual(projectThreads(source).map(row => [row.key, row.preview]), [['conversation:mino', 'Message d’un ancien PC']]);
+  assert.equal(inRoom(source.messages[0]!, roomThreadIds(source.bots)), false);
 });

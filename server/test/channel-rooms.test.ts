@@ -14,6 +14,7 @@ import {
 } from '../src/channel-runtime.js';
 import { loadMascots } from '../src/domain.js';
 import { codexSlots, createEnginePool, createEngineRouter } from '../src/engine-pool.js';
+import { MobileSnapshotSchema } from '../src/mobile-protocol.js';
 import { THREAD_LIMITS, type Command, type DispatchOutcome } from '../src/protocol.js';
 import { openStore, type Store } from '../src/store.js';
 import { createActionDesk, type ActionDesk } from '../src/tool-desk.js';
@@ -520,3 +521,25 @@ for (const open of [telegramKit, slackKit]) {
     }
   });
 }
+
+test('la vue marque le fil d’un salon, même renommé, pour le PC et le téléphone, et pas les autres fils', (t) => {
+  const store = openStore({ path: join(mkdtempSync(join(tmpdir(), 'mino-salons-vue-')), 'mino.sqlite'), mascots });
+  t.after(() => store.close());
+  const fromChannel = (text: string, conversation: { kind: 'room'; key: string; title: string } | { kind: 'direct' }) =>
+    ok(store.dispatch({ type: 'message.send', requestId: randomUUID(), botId: BOT, text, attachments: [] },
+      { activeWorkIds: [], channelKind: 'telegram', channelConversation: conversation, entry: 'channel', transport: text }));
+  fromChannel(MARK.roomA, { kind: 'room', key: 'a'.repeat(64), title: 'Salon Telegram -1••••11' });
+  fromChannel(MARK.roomB, { kind: 'room', key: 'b'.repeat(64), title: 'Salon Telegram -1••••22' });
+  fromChannel(MARK.direct, { kind: 'direct' });
+  command(store, { type: 'thread.create', requestId: randomUUID(), botId: BOT });
+  const roomA = roomThreadOf(store, MARK.roomA)!;
+  command(store, { type: 'thread.rename', requestId: randomUUID(), threadId: roomA, title: 'Programme du quartier' });
+
+  const marks = (threads: readonly { title: string; isDefault: boolean; room?: true | undefined }[]) =>
+    threads.map(thread => [thread.isDefault ? 'principal' : thread.title, 'room' in thread ? thread.room : 'absent']);
+  const expected = [['principal', 'absent'], ['Programme du quartier', true], ['Salon Telegram -1••••22', true], ['Nouveau fil', 'absent']];
+  assert.deepEqual(marks(store.view().bots.find(bot => bot.id === BOT)!.threads), expected, 'the PC reads which threads are rooms');
+  const phone = MobileSnapshotSchema.parse({ ...store.view(), engine: { state: 'starting' }, schemaVersion: 1 });
+  assert.deepEqual(marks(phone.bots.find(bot => bot.id === BOT)!.threads ?? []), expected, 'the phone snapshot keeps the mark');
+  assert.ok(!JSON.stringify(phone.bots.flatMap(bot => bot.threads)).includes('a'.repeat(64)), 'the room key never leaves the server');
+});
