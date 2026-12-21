@@ -1326,3 +1326,37 @@ for (const first of ['stopped by Codex', 'failed after acting', 'interrupted', '
     rmSync(box.base, { recursive: true, force: true });
   });
 }
+
+for (const end of ['stop', 'refusal'] as const) {
+  test(`a ${end} before departure shows the file in the folder without attributing it to the attempt`, async () => {
+    const box = sandbox();
+    const open = registries(box);
+    const missionId = created(open.missions, box);
+    let readings = 0;
+    const worker = createAgentWorker({ missions: open.missions, sandbox: null, engine: {
+      exec: async (input: ExecInput) => {
+        let stdout = '';
+        if (input.argv.includes('status')) {
+          readings += 1;
+          if (readings === 1 && end === 'stop') assert.ok(open.missions.dispatch({ type: 'mission.stop', requestId: rid(), missionId }).ok);
+          if (readings > 1) stdout = '?? externe.txt\n';
+        }
+        return { kind: 'exited', exitCode: 0, stdout, stderr: '' };
+      },
+      run: async () => ({ kind: 'failed', code: 'thread_refused', message: 'Fil refusé.', effects: false }),
+    } as unknown as AgentEngine });
+    try {
+      worker.kick();
+      await worker.idle();
+      const attempt = lastAttempt(open.missions, missionId);
+      assert.equal(attempt.state, end === 'stop' ? 'stopped' : 'failed');
+      assert.equal(attempt.turnId, null);
+      assert.deepEqual(attempt.observed?.status, ['?? externe.txt']);
+      assert.deepEqual(attempt.observed?.changedDuringAttempt, []);
+    } finally {
+      await worker.close();
+      open.close();
+      rmSync(box.base, { recursive: true, force: true });
+    }
+  });
+}

@@ -1102,3 +1102,36 @@ test('a registry written before this fix: stopping an old goal-change wake at th
   } finally { again.close(); }
   b.cleanup();
 });
+
+for (const source of ['queued step', 'automatic wake after a step'] as const) {
+  test(`a legacy ${source} cannot start over an unknown lead turn after a restart`, () => {
+    const b = box();
+    const first = registry(b, 'm.sqlite', FIXED);
+    const { rootId, stepId } = unknownOnRoot(first, 'lead');
+    const step = first.missions.detail(stepId)?.attempts.at(-1);
+    assert.ok(step);
+    first.close();
+
+    const db = new DatabaseSync(join(b.dataDir, 'm.sqlite'));
+    const isStep = source === 'queued step';
+    const id = isStep ? stepId : rootId;
+    try {
+      const n = Number(db.prepare('SELECT MAX(n) AS n FROM attempts WHERE mission_id=?').get(id)?.n) + 1;
+      db.prepare(`INSERT INTO attempts(id, mission_id, n, kind, goal_rev, state, sandbox, created_at, trigger)
+        VALUES ('att_old_child', ?, ?, ?, 1, 'queued', ?, ?, ?)`)
+        .run(id, n, isStep ? 'continue' : 'lead', isStep ? 'workspace-write' : 'read-only', FIXED(), isStep ? null : `child:${step.id}`);
+    } finally { db.close(); }
+    for (let restart = 0; restart < 2; restart += 1) {
+      const again = openMissions({ path: join(b.dataDir, 'm.sqlite'), minoRoot: b.minoRoot, dataDir: b.dataDir, home: b.home, admission: admissionIn(b.dataDir), now: FIXED });
+      try {
+        again.recoverInterrupted();
+        assert.equal(again.claimNext(), null, 'no automatic start above an unknown lead turn');
+        const last = again.detail(id)?.attempts.at(-1);
+        assert.deepEqual([last?.id, last?.state, last?.startedAt], ['att_old_child', 'stopped', null]);
+        assert.match(last?.errorMessage ?? '', /responsable.*inconnu/);
+        assert.equal(again.detail(rootId)?.can.resume, true, 'the person can still wake the lead');
+      } finally { again.close(); }
+    }
+    b.cleanup();
+  });
+}

@@ -212,3 +212,15 @@ test('a coordinated mission shows what Mino observed after the lead’s turn or 
   assert.equal(unknownLeadTurn(coordinated({ attempts: [attempt({ kind: 'lead', state: 'interrupted' }), woken] })), undefined, 'a lead turn that left replaces it');
   assert.equal(unknownLeadTurn(coordinated({ attempts: [attempt({ kind: 'lead' })] })), undefined);
 });
+
+test('the inline message reports a refused proposal only for the current turn and keeps a later unknown result visible', () => {
+  const refused: DecisionView = { id: 'd', n: 1, attemptId: 'a', attemptN: 1, goalRev: 1, kind: 'finish', decision: null, raw: '{}', outcome: 'refused', refusal: 'preuve absente', childId: null, createdAt: '' };
+  const lead = attempt({ id: 'a', kind: 'lead' });
+  const before = coordinated({ attempts: [lead], decisions: [refused], waiting: 'Décision du responsable refusée : preuve absente' });
+  assert.match(minoCoordinationSays(before), /résultat proposé/);
+  const after = coordinated({
+    attempts: [lead, attempt({ id: 'b', n: 2, kind: 'lead', state: 'interrupted' })],
+    decisions: [refused], waiting: 'Le dernier tour du responsable a un résultat inconnu.',
+  });
+  assert.equal(minoCoordinationSays(after), after.waiting);
+});
