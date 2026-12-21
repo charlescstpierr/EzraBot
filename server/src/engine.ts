@@ -162,8 +162,11 @@ const TokenUsageUpdatedSchema = z.object({
   usage: { last: n.tokenUsage.last, total: n.tokenUsage.total, modelContextWindow: n.tokenUsage.modelContextWindow ?? null },
 }));
 
-const ThreadStartSchema = z.object({ thread: z.object({ id: z.string() }), model: z.unknown().optional() });
-const TurnStartSchema = z.object({ turn: z.object({ id: z.string() }) });
+/** A thread or turn id that Codex gave: Mino binds nothing to a blank one. */
+export const CodexIdSchema = z.string().regex(/\S/);
+const ThreadStartSchema = z.object({ thread: z.object({ id: CodexIdSchema }), model: z.unknown().optional() });
+/** Only the answer to `turn/start` names the turn Mino asked for; `turn/started` may belong to another turn of the thread. */
+export const TurnStartSchema = z.object({ turn: z.object({ id: CodexIdSchema }) });
 const ThreadScopedSchema = z.object({ threadId: z.string() });
 const ItemEventSchema = z.object({ threadId: z.string(), turnId: z.string(), item: z.object({
   type: z.string(), id: z.string().optional(), text: z.string().optional(), tool: z.string().optional(), namespace: z.string().nullish(),
@@ -182,7 +185,6 @@ export function serviceNamespace(description: string, specs: readonly ToolSpec[]
 }
 const AgentDeltaSchema = z.object({ threadId: z.string(), turnId: z.string(), itemId: z.string(), delta: z.string() });
 const AGENT_DELTA = 'item/agentMessage/delta';
-const TurnStartedSchema = z.object({ threadId: z.string(), turn: z.object({ id: z.string() }) });
 const ErrorEventSchema = z.object({ threadId: z.string(), willRetry: z.boolean(), error: z.object({ codexErrorInfo: z.unknown().optional() }) });
 const TurnCompletedSchema = z.object({
   threadId: z.string(),
@@ -557,6 +559,7 @@ export function createCodexEngine(options: EngineOptions): Engine {
       const received = new Map<string, string>();
       const early: z.infer<typeof AgentDeltaSchema>[] = [];
       const earlyItems: { method: string; event: z.infer<typeof ItemEventSchema> }[] = [];
+      const earlyEnds: z.infer<typeof TurnCompletedSchema>['turn'][] = [];
       let resolveTurnKnownOrSettled = () => {};
       const turnKnownOrSettled = new Promise<void>(resolve => { resolveTurnKnownOrSettled = resolve; });
       const toolCalls = new AbortController();
@@ -567,11 +570,11 @@ export function createCodexEngine(options: EngineOptions): Engine {
         onText?.({ threadId, turnId: delta.turnId, itemId: delta.itemId, text, final: false });
       };
       const knowTurn = (id: string) => {
-        if (turnId !== null) return;
         turnId = id;
         resolveTurnKnownOrSettled();
         for (const delta of early.splice(0)) accept(delta);
         for (const item of earlyItems.splice(0)) acceptItem(item.method, item.event);
+        for (const completed of earlyEnds.splice(0)) end(completed);
       };
 
       const acceptItem = (method: string, event: z.infer<typeof ItemEventSchema>) => {
@@ -590,6 +593,26 @@ export function createCodexEngine(options: EngineOptions): Engine {
             received.set(itemId, text);
             onText?.({ threadId, turnId: event.turnId, itemId, text, final: true });
           }
+        }
+      };
+
+      const end = (completed: z.infer<typeof TurnCompletedSchema>['turn']) => {
+        if (aborting) {
+          finish(aborting);
+          return;
+        }
+        if (completed.id !== turnId) {
+          finish(engineFailure('rpc_refused', 'Codex a terminé un autre tour que celui lancé. Mino n’a rien enregistré.'));
+          return;
+        }
+        if (completed.status === 'completed') {
+          const reply = finalText === null ? null : parseEngineReply(finalText);
+          finish(reply ? { kind: 'succeeded', reply, used, threadId, turnId: completed.id } : engineFailure('invalid_output'));
+        } else if (completed.status === 'interrupted') {
+          finish(signal.aborted ? { kind: 'cancelled' } : engineFailure('turn_failed'));
+        } else {
+          const info = completed.error?.codexErrorInfo;
+          finish(engineFailure(info === undefined || info === null ? lastErrorCode ?? 'turn_failed' : turnErrorCode(info)));
         }
       };
 
@@ -651,11 +674,6 @@ export function createCodexEngine(options: EngineOptions): Engine {
             else accept(delta.data);
             return;
           }
-          if (method === 'turn/started') {
-            const started = TurnStartedSchema.safeParse(params);
-            if (started.success) knowTurn(started.data.turn.id);
-            return;
-          }
           if (method === 'model/rerouted') {
             stop(engineFailure('rpc_refused', 'Codex a voulu changer de modèle pendant l’appel. Mino l’a arrêté.'));
             return;
@@ -678,24 +696,8 @@ export function createCodexEngine(options: EngineOptions): Engine {
               finish(aborting ?? engineFailure('invalid_output'));
               return;
             }
-            if (aborting) {
-              finish(aborting);
-              return;
-            }
-            const completed = event.data.turn;
-            if (turnId !== null && completed.id !== turnId) {
-              finish(engineFailure('rpc_refused', 'Codex a terminé un autre tour que celui lancé. Mino n’a rien enregistré.'));
-              return;
-            }
-            if (completed.status === 'completed') {
-              const reply = finalText === null ? null : parseEngineReply(finalText);
-              finish(reply ? { kind: 'succeeded', reply, used, threadId, turnId: completed.id } : engineFailure('invalid_output'));
-            } else if (completed.status === 'interrupted') {
-              finish(signal.aborted ? { kind: 'cancelled' } : engineFailure('turn_failed'));
-            } else {
-              const info = completed.error?.codexErrorInfo;
-              finish(engineFailure(info === undefined || info === null ? lastErrorCode ?? 'turn_failed' : turnErrorCode(info)));
-            }
+            if (turnId === null) earlyEnds.push(event.data.turn);
+            else end(event.data.turn);
           }
         },
       };
@@ -721,10 +723,6 @@ export function createCodexEngine(options: EngineOptions): Engine {
           const parsed = TurnStartSchema.safeParse(result);
           if (!parsed.success) {
             finish(engineFailure('rpc_refused'));
-            return;
-          }
-          if (turnId !== null && turnId !== parsed.data.turn.id) {
-            stop(engineFailure('rpc_refused', 'Codex a annoncé deux tours différents. Mino a arrêté l’appel.'));
             return;
           }
           onTurn(parsed.data.turn.id);

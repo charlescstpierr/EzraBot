@@ -9,7 +9,7 @@ import { census, reap, type Census, type Liveness, type Proc } from './process-t
 import { childEnv } from './child-env.js';
 import { McpServersEnabled, mcpMaskArgs, requireMasked } from './codex-mcp.js';
 import type { Departure } from './admission.js';
-import { DYNAMIC_TOOL_ITEM, SERVICE_TOOL_CONFIG_ARGS, SERVICE_TOOL_NAMESPACE, TOOL_CALL, ToolCallSchema, serviceNamespace, type ToolReply, type TurnTools } from './engine.js';
+import { CodexIdSchema, DYNAMIC_TOOL_ITEM, SERVICE_TOOL_CONFIG_ARGS, SERVICE_TOOL_NAMESPACE, TOOL_CALL, ToolCallSchema, TurnStartSchema, serviceNamespace, type ToolReply, type TurnTools } from './engine.js';
 
 /**
  * Executor sessions on the official `codex app-server`.
@@ -163,19 +163,16 @@ const SandboxSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('dangerFullAccess') }),
   z.object({ type: z.literal('externalSandbox') }),
 ]);
-const ThreadIdSchema = z.string().regex(/\S/);
-const StoredThreadIdSchema = ThreadIdSchema.nullable();
+const StoredThreadIdSchema = CodexIdSchema.nullable();
 const ThreadOpenSchema = z.object({
-  thread: z.object({ id: ThreadIdSchema }),
+  thread: z.object({ id: CodexIdSchema }),
   model: z.string(),
   cwd: z.string(),
   approvalPolicy: z.unknown(),
   sandbox: SandboxSchema,
   reasoningEffort: z.string().nullable().optional(),
 });
-const TurnStartSchema = z.object({ turn: z.object({ id: z.string() }) });
 const Scoped = z.object({ threadId: z.string() });
-const TurnStartedSchema = z.object({ threadId: z.string(), turn: z.object({ id: z.string() }) });
 const ItemSchema = z.object({
   threadId: z.string(), turnId: z.string(),
   item: z.object({
@@ -688,7 +685,7 @@ export function createAgentEngine(options: AgentEngineOptions): AgentEngine {
         }
         if (method === 'turn/completed') {
           const event = CompletedSchema.safeParse(params);
-          if (!event.success || (turnId !== null && event.data.turn.id !== turnId)) return;
+          if (!event.success || event.data.turn.id !== turnId) return;
           const status = event.data.turn.status;
           if (status === 'completed' && !stopping) finish({ kind: 'completed', finalText, threadId, turnId: event.data.turn.id });
           else if (status === 'interrupted' || stopping) {
@@ -702,7 +699,7 @@ export function createAgentEngine(options: AgentEngineOptions): AgentEngine {
       };
 
       const knowTurn = (id: string) => {
-        if (phase !== 'active' || turnId !== null) return;
+        if (phase !== 'active') return;
         turnId = id;
         input.onTurn(id);
         for (const pending of early.splice(0)) handle(pending.method, pending.params);
@@ -747,11 +744,6 @@ export function createAgentEngine(options: AgentEngineOptions): AgentEngine {
       conn.onNotification = (method, params) => {
         const scoped = Scoped.safeParse(params);
         if (!scoped.success || scoped.data.threadId !== threadId) return;
-        if (method === 'turn/started') {
-          const ev = TurnStartedSchema.safeParse(params);
-          if (ev.success) knowTurn(ev.data.turn.id);
-          return;
-        }
         if (turnId === null) {
           early.push({ method, params });
           return;
