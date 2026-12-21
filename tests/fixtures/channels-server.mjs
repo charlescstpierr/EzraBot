@@ -31,8 +31,6 @@ const ACCOUNTS = ["123456789", "987654321"];
 const blockedKey = (account) => JSON.stringify(["telegram", account, "reply:1"]);
 let holdIdentity = false;
 const heldIdentities = [];
-// Test controls, on the fake Bot API only: hold the next identification, let it answer, switch to account B, read
-// both blocked sends. Each account starts with one send whose outcome is uncertain.
 const controls = {
   "/qa/hold": async () => {
     holdIdentity = true;

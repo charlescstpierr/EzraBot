@@ -6,7 +6,6 @@ import { qaReady, qaServerTest, qaStorageWith } from "./fixtures/pc-login";
 // Telegram runs against a local fake Bot API; Slack has tokens but an empty allowlist. Every value is synthetic.
 
 const QA = "http://127.0.0.1:4394";
-// The fake Bot API of the QA server, with its test controls.
 const TELEGRAM = "http://127.0.0.1:4374";
 // This spec starts its own QA server: each test signs in on it through its login route.
 const test = qaServerTest(startQaServer, stopQaServer);

@@ -122,10 +122,8 @@ type Slot = {
   refused: string | null;
   /** Start and stop of one channel run one after the other, in call order. */
   chain: Promise<unknown>;
-  /** The identified account and its card reference. Kept by a stop from the PC, forgotten when the tokens change. */
   account: { id: string; ref: string } | null;
-  /** Token changes called and not finished yet. While one is pending, no account is shown, counted or released. */
-  replacing: number;
+  pendingCredentialChanges: number;
 };
 
 export type ChannelRuntimeOptions = {
@@ -170,7 +168,7 @@ export type ChannelRuntime = {
  */
 export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRuntime {
   const fresh = (config: ChannelConfig | null): Slot => ({
-    config, running: null, lastError: null, failed: false, refused: null, chain: Promise.resolve(), account: null, replacing: 0,
+    config, running: null, lastError: null, failed: false, refused: null, chain: Promise.resolve(), account: null, pendingCredentialChanges: 0,
   });
   const slots: Record<ChannelKind, Slot> = { telegram: fresh(options.config.telegram), slack: fresh(options.config.slack) };
   const { ledger } = options;
@@ -202,18 +200,17 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
     return slots[kind].refused;
   };
 
-  /** Stops the channel, forgets what its old tokens learned, then runs `step`. Counted from the call: no queued step shows the old account. */
-  function replace(kind: ChannelKind, step: (slot: Slot) => ChannelStatus | Promise<ChannelStatus>): Promise<ChannelStatus> {
+  function queueCredentialChange(kind: ChannelKind, step: (slot: Slot) => ChannelStatus | Promise<ChannelStatus>): Promise<ChannelStatus> {
     const slot = slots[kind];
-    slot.replacing += 1;
+    slot.pendingCredentialChanges += 1;
     return serial(kind, async () => {
       await stopNow(kind);
       Object.assign(slot, { account: null, refused: null, failed: false, lastError: null });
       return step(slot);
-    }).finally(() => { slot.replacing -= 1; });
+    }).finally(() => { slot.pendingCredentialChanges -= 1; });
   }
 
-  const shownAccount = (kind: ChannelKind) => (slots[kind].replacing > 0 ? null : slots[kind].account);
+  const shownAccount = (kind: ChannelKind) => (slots[kind].pendingCredentialChanges > 0 ? null : slots[kind].account);
   const identified = (slot: Slot, id: string) => { if (slot.account?.id !== id) slot.account = { id, ref: randomUUID() }; };
 
   function statusOf(kind: ChannelKind): ChannelStatus {
@@ -239,7 +236,6 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
     };
   }
 
-  /** Records an error of one run, redacted with that run's tokens. Once the run is stopped, its errors are dropped. */
   const recorder = (kind: ChannelKind, config: ChannelConfig, signal: AbortSignal) => (error: unknown, fatal: boolean) => {
     if (signal.aborted) return;
     const slot = slots[kind];
@@ -382,7 +378,7 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
       ledger.releaseUnknown(kind, account.id);
       return statusOf(kind);
     },
-    setCredentials: (credentials) => replace(credentials.kind, (slot) => {
+    setCredentials: (credentials) => queueCredentialChange(credentials.kind, (slot) => {
       const { kind } = credentials;
       const base = slot.config ?? options.config.defaults?.[kind] ?? { allowlist: { chatIds: [], userIds: [] } };
       const shared = { allowlist: base.allowlist, ...(base.apiBaseUrl ? { apiBaseUrl: base.apiBaseUrl } : {}) };
@@ -391,7 +387,7 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
         : { kind: 'slack', appToken: credentials.appToken, botToken: credentials.botToken, ...(credentials.botUserId ? { botUserId: credentials.botUserId } : {}), ...shared };
       return settingsOf(kind).enabled ? startNow(kind) : statusOf(kind);
     }),
-    removeCredentials: (kind) => replace(kind, (slot) => { slot.config = null; return statusOf(kind); }),
+    removeCredentials: (kind) => queueCredentialChange(kind, (slot) => { slot.config = null; return statusOf(kind); }),
   };
 }
 

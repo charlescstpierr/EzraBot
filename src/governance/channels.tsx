@@ -30,7 +30,6 @@ const TRANSPORT: Record<ChannelStatus["kind"], string> = {
   telegram: "Connexion sortante seulement, aucune adresse publique.",
   slack: "Connexion sortante seulement, aucune adresse publique.",
 };
-/** How often a card reads the channels again while a running channel has not identified its account yet. */
 const IDENTIFYING_READ_MS = 1_000;
 const STATES: Record<ChannelStatus["state"], string> = {
   unconfigured: "Non configuré",
@@ -110,14 +109,10 @@ export function Channels({
       setBusy(null);
     }
   }
-  /** A refused release leaves its message and reads the cards again, so the operator checks the account now shown. */
   async function release({ kind, accountRef }: ChannelStatus) {
-    if (
-      accountRef &&
-      (await act(kind, () => releaseUnknownSends(kind, accountRef)))
-    )
-      return;
-    readChannels();
+    const released =
+      accountRef && (await act(kind, () => releaseUnknownSends(kind, accountRef)));
+    if (!released) readChannels();
   }
   async function replaceAllowlist(
     event: FormEvent<HTMLFormElement>,

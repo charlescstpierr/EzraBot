@@ -378,8 +378,7 @@ function installationOf(me: z.infer<typeof AuthTest>, refuse: (missing: string) 
 
 /**
  * Only `authorizations` name the installation that receives an event: the top-level `team_id` and `event.team` may
- * name the author's workspace in a shared channel. A workspace matches on `team_id`, an organization on
- * `enterprise_id`. A contrary `is_enterprise_install`, organization or bot user refuses the claim.
+ * name the author's workspace in a shared channel.
  */
 function namesInstallation(claim: z.infer<typeof Authorization>, own: SlackInstallation): boolean {
   if (claim.is_enterprise_install != null && claim.is_enterprise_install !== (own.scope === 'enterprise')) return false;

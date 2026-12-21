@@ -49,7 +49,6 @@ function ledger() {
   return store.channels;
 }
 
-/** The release the PC card sends, with the reference of the account it shows. */
 function release(runtime: ChannelRuntime, kind: 'telegram' | 'slack') {
   return runtime.releaseUnknown(kind, runtime.status().find((status) => status.kind === kind)?.accountRef ?? '');
 }
