@@ -171,6 +171,18 @@
 .ez-bss-status .ez-bss-url {
   max-width: 100%;
 }
+.ez-bss-receipt {
+  display: grid;
+  gap: 6px;
+  font-size: var(--ez-text-caption);
+  color: var(--ez-muted-foreground);
+}
+.ez-bss-receipt p {
+  margin: 0;
+}
+.ez-bss-receipt.ez-tint {
+  color: inherit;
+}
 .ez-bss-actions {
   display: flex;
   flex-wrap: wrap;

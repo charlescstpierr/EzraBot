@@ -45,7 +45,11 @@ window.fetch = async (url, init = {}) => {
 };
 const app = createRoot(document.getElementById("root"));
 const asked = query.get("asked");
-const listed = query.has("fetch") ? undefined : [view("s1"), view("s2")].map((session) => session.id === asked ? { ...session, approval: { id: "b1", action: "click", detail: "Cliquer sur « Payer »", requestedAt: 0, target: ${JSON.stringify(TARGET)} } } : session);
+const receiptState = query.get("receipt");
+const receipt = receiptState && { id: "rcp_1", action: "click", state: receiptState, sentAt: "2026-12-20T15:04:05.000Z", endedAt: "2026-12-20T15:04:06.000Z", locked: receiptState === "unknown" };
+const listed = query.has("fetch") ? undefined : [view("s1"), view("s2")]
+  .map((session) => session.id === asked ? { ...session, approval: { id: "b1", action: "click", detail: "Cliquer sur « Payer »", requestedAt: 0, target: ${JSON.stringify(TARGET)} } } : session)
+  .map((session) => ({ ...session, receipt: session.id === "s1" && receipt ? receipt : null }));
 app.render(createElement(BrowserSessionPanel, { csrfToken: "t", sessions: listed }));
 window.__bss = {
   calls,
@@ -300,6 +304,38 @@ const consent = (page: Page) =>
   page
     .getByRole("group", { name: "Approuver l’action du Bot" })
     .getByRole("button", { name: "Approuver", exact: true });
+
+test("a gesture with no reliable answer shows its receipt, and « débloquer » sends that receipt once the person checked the page", async ({
+  page,
+}) => {
+  await load(page, "?receipt=unknown");
+  await expect(page.getByRole("button", { name: /^s1/ })).toContainText("geste à vérifier");
+  await expect(page.getByRole("button", { name: /^s2/ })).not.toContainText("geste à vérifier");
+  await page.getByRole("button", { name: /^s1/ }).click();
+  const receipt = page.getByRole("status", { name: "Reçu du dernier geste du Bot" });
+  await expect(receipt).toContainText("Dernier clic du Bot");
+  await expect(receipt).toContainText("sans réponse fiable : il a peut-être agi.");
+  await receipt.getByRole("button", { name: "J’ai vérifié la page : débloquer" }).click();
+  await expect
+    .poll(async () => (await calls(page)).filter((call) => call.path.endsWith("/unlock")))
+    .toEqual([{ method: "POST", path: "/api/browser-sessions/s1/unlock", body: { receiptId: "rcp_1" } }]);
+});
+
+test("a click with no effect seen reads « à vérifier », and a seen change never reads as a success outside the page; neither offers an unlock", async ({
+  page,
+}) => {
+  for (const [state, words] of [
+    ["unverified", "transmis, aucun effet constaté sur la page : à vérifier."],
+    ["observed", "Ce changement ne prouve pas que l’action a réussi hors de la page."],
+  ] as const) {
+    await load(page, `?receipt=${state}`);
+    await page.getByRole("button", { name: /^s1/ }).click();
+    const receipt = page.getByRole("status", { name: "Reçu du dernier geste du Bot" });
+    await expect(receipt).toContainText(words);
+    await expect(receipt.getByRole("button")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /^s1/ })).not.toContainText("geste à vérifier");
+  }
+});
 
 test("the panel marks the requested target only on its own painted session", async ({ page }) => {
   await load(page, "?asked=s2");
