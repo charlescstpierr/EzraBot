@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { ChannelConfigError, type ChannelInboundMessage, type ChannelKind } from './channel-adapter.js';
 import type { ChannelLedger } from './channel-ledger.js';
+import type { ChannelReply } from './channel-runtime.js';
 import type { DispatchContext } from './store.js';
 
 const SENDER_ID: Record<ChannelKind, RegExp> = { telegram: /^[1-9]\d{0,19}$/, slack: /^[UW][A-Z0-9]{2,40}$/ };
@@ -25,8 +26,8 @@ export function maskChannelId(prefix: 'chat' | 'user', id: string): string {
 
 type Entered = 'personal' | 'private' | 'room';
 
-export const WITHHELD_REPLY = 'Réponse retenue : cette personne n’est plus désignée pour le contexte personnel. Rien n’a été envoyé.';
-export const CUT_REPLY = 'Réponse interrompue : cette personne n’est plus désignée pour le contexte personnel. La suite n’a pas été envoyée. '
+const WITHHELD_REPLY = 'Réponse retenue : cette personne n’est plus désignée pour le contexte personnel. Rien n’a été envoyé.';
+const CUT_REPLY = 'Réponse interrompue : cette personne n’est plus désignée pour le contexte personnel. La suite n’a pas été envoyée. '
   + 'Ce qui est déjà parti ne peut pas être repris.';
 
 export function channelEntry(message: ChannelInboundMessage, ledger: Pick<ChannelLedger, 'currentDesignationId'>): {
@@ -48,4 +49,11 @@ export function channelEntry(message: ChannelInboundMessage, ledger: Pick<Channe
     ? `Privé ${label} ${maskChannelId('user', message.senderId).slice('user:'.length)}`
     : `Salon ${label} ${maskChannelId('chat', message.chatId).slice('chat:'.length)}`;
   return { conversation: { kind: entered, key, title }, transport, canSendNextPart };
+}
+
+export async function sendWhileAuthorized(reply: ChannelReply, text: string, canSendNextPart: () => boolean) {
+  if (!canSendNextPart()) throw new Error(WITHHELD_REPLY);
+  const sent = await reply(text, canSendNextPart);
+  if (!sent.ok && !canSendNextPart()) throw new Error(CUT_REPLY);
+  return sent;
 }

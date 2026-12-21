@@ -12,7 +12,7 @@ import {
   type ChannelSendResult,
 } from './channel-adapter.js';
 import { channelReplyKey, type ChannelLedger } from './channel-ledger.js';
-import { CUT_REPLY, WITHHELD_REPLY, channelEntry, maskChannelId } from './channel-personal.js';
+import { channelEntry, maskChannelId, sendWhileAuthorized } from './channel-personal.js';
 import type { ChannelState, ChannelStatus } from './channel-protocol.js';
 import { createSlackAdapter, createSlackIdentity } from './channel-slack.js';
 import { createTelegramAdapter, createTelegramIdentity, runTelegramPollingLoop } from './channel-telegram.js';
@@ -426,13 +426,6 @@ function firstChannelResult(store: ReplyStore, message: ChannelInboundMessage, r
     throw new Error('Rejeu refusé : ce numéro a déjà été reçu avant l’identification du compte. Aucune réponse ni nouveau tour.');
   }
   return prior;
-}
-
-async function sendWhileAuthorized(reply: ChannelReply, text: string, canSendNextPart: () => boolean) {
-  if (!canSendNextPart()) throw new Error(WITHHELD_REPLY);
-  const sent = await reply(text, canSendNextPart);
-  if (!sent.ok && !canSendNextPart()) throw new Error(CUT_REPLY);
-  return sent;
 }
 
 export function createThreadReplyHandler(options: {
