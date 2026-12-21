@@ -322,6 +322,10 @@ export function openMissions(options: {
     return last.state as MissionStatus;
   }
 
+  function cancelledResume(row: Row): boolean {
+    return s(row, 'kind') === 'resume' && s(row, 'state') === 'stopped' && row.turn_id === null;
+  }
+
   /** The derived state of a coordinated mission, from its whole tree. */
   function rootState(root: Row): { status: MissionStatus; waiting: string | null } {
     const id = s(root, 'id');
@@ -339,7 +343,7 @@ export function openMissions(options: {
       return { status: n(last, 'goal_rev') === n(root, 'goal_rev') ? 'review' : 'outdated', waiting: null };
     }
     const current = rows.findLast(row => s(row, 'mission_id') === id
-      || (currentChild(row, root) && !(s(row, 'state') === 'stopped' && row.started_at === null)));
+      || (currentChild(row, root) && !cancelledResume(row)));
     const reason = last && s(last, 'state') === 'interrupted' ? last : current;
     return { status: 'waiting', waiting: waitingReason(root, reason, unknown) };
   }
@@ -349,13 +353,16 @@ export function openMissions(options: {
     const goalRev = n(root, 'goal_rev');
     const used = treeUsed(id);
     const max = n(root, 'max_attempts');
-    const budget = `Budget commun atteint : ${used} essais sur ${max}.` + (max < AGENT_LIMITS.coordinatedMax
-      ? ` Accordez-en ${AGENT_LIMITS.coordinatedStep} de plus pour réveiller le responsable.` : '');
+    const limit = `Budget commun atteint : ${used} essais sur ${max}.`;
+    const extra = max < AGENT_LIMITS.coordinatedMax ? ` Accordez-en ${AGENT_LIMITS.coordinatedStep} de plus` : '';
+    const budget = extra ? `${limit}${extra} pour réveiller le responsable.` : limit;
     const revised = used >= max ? `Objectif modifié (version ${goalRev}). ${budget}`
       : `Objectif modifié : réveillez le responsable pour la version ${goalRev}.`;
     if (unknown) {
       const issue = `« ${s(unknown, 'title')} » s’est arrêtée sans résultat confirmé.`;
-      return used >= max ? `${issue} ${budget}` : `${issue} Vérifiez ce que Mino a constaté dans le dossier, puis reprenez-la.`;
+      if (used >= max && !extra) return `${issue} ${limit}`;
+      const more = used >= max ? ` ${limit}${extra}.` : '';
+      return `${issue}${more} Vérifiez ce que Mino a constaté dans le dossier, puis reprenez-la.`;
     }
     if (!last) return 'Le responsable attend un réveil.';
     const state = pick(last, 'state', ATTEMPT_STATES);
@@ -367,16 +374,22 @@ export function openMissions(options: {
     if (state !== 'interrupted' && n(last, 'goal_rev') !== goalRev) return revised;
     const kind = s(last, 'kind');
     if (kind === 'lead') {
-      const decision = get('SELECT * FROM decisions WHERE attempt_id=?', s(last, 'id'));
-      if (!decision) return `Le responsable n’a pas rendu de décision. ${sn(last, 'error_message') ?? ''}`.trim();
-      if (s(decision, 'outcome') === 'refused') return refusedDecisionReason(sn(decision, 'refusal'));
-      const payload = json(decision, 'payload', z.object({ question: z.string().nullable().optional() }).passthrough());
-      if (s(decision, 'kind') === 'ask') return `Question du responsable : ${payload?.question ?? ''}`;
+      const reason = leadWaitingReason(last);
+      if (reason) return used >= max ? `${reason} ${limit}` : reason;
     }
     if (kind === 'final' && state !== 'completed') return sn(last, 'error_message') ?? 'Le contrôle final du dossier n’a pas abouti.';
     if (used >= max) return budget;
-    if (kind === 'final') return 'Une ancienne étape a été rouverte après le contrôle final. Réveillez le responsable pour vérifier à nouveau le dossier.';
+    if (kind === 'final') return 'Une étape a été rouverte après le contrôle final. Réveillez le responsable pour vérifier à nouveau le dossier.';
     return 'Le responsable attend un réveil.';
+  }
+
+  function leadWaitingReason(last: Row): string | null {
+    const decision = get('SELECT * FROM decisions WHERE attempt_id=?', s(last, 'id'));
+    if (!decision) return `Le responsable n’a pas rendu de décision. ${sn(last, 'error_message') ?? ''}`.trim();
+    if (s(decision, 'outcome') === 'refused') return refusedDecisionReason(sn(decision, 'refusal'));
+    const payload = json(decision, 'payload', z.object({ question: z.string().nullable().optional() }).passthrough());
+    if (s(decision, 'kind') === 'ask') return `Question du responsable : ${payload?.question ?? ''}`;
+    return null;
   }
 
   function summary(row: Row, attempts = attemptsOf(s(row, 'id'))): MissionSummary {
