@@ -162,6 +162,48 @@ test("la Gouvernance désigne sur le compte vérifié qui utilise le contexte pe
   await expect(personal.getByRole("list", { name: "Personnes désignées" })).toHaveCount(0);
 });
 
+test("une saisie préparée pour un compte ne désigne personne sur le compte suivant, même relue par une autre carte", async ({
+  page,
+}) => {
+  await openChannels(page);
+
+  const telegram = page.getByRole("article", { name: "Canal Telegram" });
+  const personal = telegram.getByRole("region", { name: "Contexte personnel" });
+  const field = personal.getByLabel(/Personnes désignées sur ce compte du Bot/);
+  const slackBot = page.getByRole("article", { name: "Canal Slack" }).getByLabel("Bot qui répond");
+  const telegramRef = async () => {
+    const response = await page.request.get(`${QA}/api/channels`, { headers: { "x-mino-csrf": "test-only-token" } });
+    const { channels } = (await response.json()) as { channels: { kind: string; accountRef: string | null }[] };
+    return channels.find((channel) => channel.kind === "telegram")?.accountRef ?? null;
+  };
+  const refreshFromSlack = async () => {
+    const current = await slackBot.inputValue();
+    const values = await slackBot.locator("option").evaluateAll((options) => options.map((option) => (option as HTMLOptionElement).value));
+    await Promise.all([
+      page.waitForResponse((response) => response.url().endsWith("/api/channels/slack/config") && response.ok()),
+      slackBot.selectOption(values.find((value) => value !== current) ?? ""),
+    ]);
+  };
+  await expect.poll(telegramRef).not.toBeNull();
+  const first = await telegramRef();
+
+  await field.fill("626262");
+  await refreshFromSlack();
+  await expect(field, "the same account keeps the draft").toHaveValue("626262");
+
+  await control("/qa/switch");
+  await expect.poll(telegramRef).not.toBe(first);
+  await expect.poll(telegramRef).not.toBeNull();
+  await refreshFromSlack();
+  await expect(field, "another account starts from an empty field").toHaveValue("");
+  const [posted] = await Promise.all([
+    page.waitForRequest((request) => request.url().endsWith("/api/channels/telegram/personal")),
+    personal.getByRole("button", { name: "Remplacer les personnes désignées" }).click(),
+  ]);
+  expect((posted.postDataJSON() as { senderIds: string[] }).senderIds).toEqual([]);
+  await expect(personal.getByText("0 personne désignée pour votre contexte personnel")).toBeVisible();
+});
+
 async function control(path: string): Promise<unknown> {
   const response = await fetch(TELEGRAM + path, { method: "POST" });
   expect(response.status).toBe(200);
