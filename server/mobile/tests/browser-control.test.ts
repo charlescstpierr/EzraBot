@@ -23,6 +23,7 @@ test('the picker lists open threads of their own Bot, including a second thread'
   const next = { ...first, id: 'other', title: 'Café Boréal', isDefault: false };
   const bots = [{ id: 'mino', name: 'Mino', threads: [
     first, next, { ...next, id: 'closed', archivedAt: '2026-12-16' }, { ...next, id: 'third', botId: 'nova' },
+    { ...next, id: 'room', room: true as const },
   ] }];
   assert.deepEqual(browserThreads(bots), [
     { botId: 'mino', threadId: 'mino', label: 'Mino' },

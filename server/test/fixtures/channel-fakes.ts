@@ -1,6 +1,17 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo, Socket } from 'node:net';
+import type { Store } from '../../src/store.js';
+
+export function askFromRoom(store: Store, botId: string): string {
+  const outcome = store.dispatch({ type: 'message.send', requestId: randomUUID(), botId, text: 'Programme du salon', attachments: [] },
+    { activeWorkIds: [], entry: 'channel', channelKind: 'telegram', transport: randomUUID(),
+      channelConversation: { kind: 'room', key: 'd'.repeat(64), title: 'Concert du quartier' } });
+  if (!outcome.ok) throw new Error(outcome.message);
+  const thread = store.view().bots.find(bot => bot.id === botId)?.threads.find(thread => thread.room);
+  if (!thread) throw new Error('Salon introuvable.');
+  return thread.id;
+}
 
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 

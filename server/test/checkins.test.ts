@@ -18,6 +18,7 @@ import { openStore, type Store } from '../src/store.js';
 import { createWorker, type Worker } from '../src/worker.js';
 import { mkdtempSync } from './fixtures/temp.js';
 import { UNDO_V21 } from './fixtures/undo-v21.js';
+import { askFromRoom } from './fixtures/channel-fakes.js';
 
 const mascots = loadMascots(new URL('../../assets/mascots.json', import.meta.url));
 const fixture = fileURLToPath(new URL('./fixtures/fake-app-server.js', import.meta.url));
@@ -117,6 +118,25 @@ async function askedAndLeft(s: Space, text = 'Prépare la liste', threadId?: str
   minutes(s, 16);
   return sent;
 }
+
+test('un salon ne déclenche aucun bilan personnel et ne retarde pas celui du PC', async () => {
+  const s = space();
+  try {
+    activate(s);
+    askFromRoom(s.store, 'mino');
+    await settle(s);
+    minutes(s, 30);
+    assert.equal(await tick(s), false);
+    assert.equal(s.checkinCalls().length, 0);
+    await askedAndLeft(s);
+    minutes(s, 14);
+    askFromRoom(s.store, 'mino');
+    await settle(s);
+    assert.equal(await tick(s), true);
+    assert.equal(s.checkinCalls().length, 1);
+    assert.doesNotMatch(s.checkinCalls()[0]!.input, /Programme du salon/);
+  } finally { await s.close(); }
+});
 
 test('check-ins are off by default: hours of ticks after a finished request decide nothing and call nothing', async () => {
   const s = space();

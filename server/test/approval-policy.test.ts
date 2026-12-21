@@ -1,5 +1,6 @@
 import { mkdtempSync } from './fixtures/temp.js';
 import assert from 'node:assert/strict';
+import { askFromRoom } from './fixtures/channel-fakes.js';
 import { UNDO_V19 } from './fixtures/undo-v19.js';
 import { UNDO_V22 } from './fixtures/undo-v22.js';
 import { tmpdir } from 'node:os';
@@ -474,6 +475,17 @@ test('a rule created in the same millisecond as a proposal does not cover it; th
   } finally {
     await app.stop();
   }
+});
+
+test('une règle personnelle de lecture ne peut pas cibler un salon', async () => {
+  const app = await start();
+  try {
+    await app.connect('nova', ['GMAIL_FETCH_EMAILS']);
+    const threadId = askFromRoom(app.store, 'nova');
+    const rule = (id: string) => app.pinnedRule('GMAIL_FETCH_EMAILS', 'nova', id);
+    assert.equal((await app.post('/api/tools/rules', await rule(threadId))).status, 404);
+    assert.equal((await app.post('/api/tools/rules', await rule('nova'))).status, 200);
+  } finally { await app.stop(); }
 });
 
 test('rule, what-if and audit routes are PC-only and refuse what is not a pinned read, a bad scope or a bad limit', async () => {

@@ -13,6 +13,7 @@ import type { EngineStatus } from '../src/protocol.js';
 import { openStore } from '../src/store.js';
 import { createWorker } from '../src/worker.js';
 import { fakeSessionDriver, PUBLIC_LOOKUP } from './fixtures/fake-session-driver.js';
+import { askFromRoom } from './fixtures/channel-fakes.js';
 import { pcSession, sessionCookie, sessionFetch as fetch } from './fixtures/pc-session.js';
 
 // The real `createHttpServer`, with the browser sessions mounted as `main.ts` mounts them, over a driver with no container.
@@ -58,7 +59,7 @@ async function start(browserSessions?: BrowserSessionRegistry) {
     await worker.close();
     store.close();
   }
-  return { port, origin, call, local, localPost, close };
+  return { port, origin, call, local, localPost, close, store };
 }
 
 function setup() {
@@ -141,6 +142,24 @@ test('the real app serves /api/browser-sessions*: list, frame, stream, suspend, 
     assert.equal((await app.call('DELETE', '/api/browser-sessions/s1', app.localPost)).status, 200);
     assert.equal(fake.containers.size, 0, 'DELETE leaves no container');
     assert.equal((await app.call('GET', '/api/browser-sessions/s1/frame', app.local)).status, 404);
+  } finally {
+    await app.close();
+    await registry.closeAll();
+  }
+});
+
+test('le navigateur du PC refuse un salon et reste disponible pour une conversation personnelle', async () => {
+  const { registry } = setup();
+  const app = await start(registry);
+  try {
+    const threadId = askFromRoom(app.store, 'nova');
+    const opened = await app.call('POST', '/api/browser-sessions', app.localPost, { url: 'https://example.com/', sessionId: 'pc-room' });
+    assert.equal(opened.status, 201);
+    const { instance } = opened.json().session as { instance: string };
+    const attach = (id: string) => app.call('POST', '/api/browser-sessions/pc-room/attach', app.localPost, { botId: 'nova', threadId: id, instance });
+    assert.equal((await attach(threadId)).status, 404);
+    assert.equal(registry.info('pc-room')?.owner, null);
+    assert.equal((await attach('nova')).status, 200);
   } finally {
     await app.close();
     await registry.closeAll();
