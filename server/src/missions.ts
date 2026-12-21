@@ -164,6 +164,7 @@ const THREAD_MISMATCH = 'Mino a refusé la reprise car les fils enregistrés pou
 const THREAD_LOST = 'Mino a refusé la reprise car il ne peut pas retrouver le fil du tour précédent.';
 const THREAD_REFUSAL = ' Pour cette tentative, aucun tour n’est parti. Vérifiez le dossier avant de créer une nouvelle mission.';
 const REDO_INSPECTION = 'Refaites un constat en lecture seule avant d’autoriser la reprise.';
+const ANSWER_LEAD = 'Répondez-lui dans une précision.';
 const OLD_GOAL_STEP = 'Cette étape appartient à un ancien objectif. '
   + 'Elle ne peut plus être modifiée ou relancée en écriture ; une reprise reste en lecture seule.';
 const RESUME_MOVED_ON = 'La mission a changé depuis cette demande de reprise. Rien n’a démarré. Rouvrez la mission pour décider à nouveau.';
@@ -443,8 +444,8 @@ export function openMissions(options: {
   function unusableProposal(root: Row, inspection: AttemptView): string | null {
     const parsed = parseDecision(inspection.finalText ?? '');
     if (!parsed.ok) return `Le responsable n’a pas proposé d’action utilisable. ${parsed.refusal}`;
-    if (parsed.decision.kind === 'ask') return 'Le responsable pose une question au lieu de proposer une action : répondez-lui dans une précision.';
-    const verdict = judge({ ...treeOf(root, null, inspection.goalRev, 'after-lead-turn'), halted: false, busy: false }, parsed.decision);
+    const afterGrant = { ...treeOf(root, null, inspection.goalRev, 'after-lead-turn'), max: Number.POSITIVE_INFINITY };
+    const verdict = judge({ ...afterGrant, halted: false, busy: false }, parsed.decision);
     return verdict.ok ? null : `Mino refuserait l’action proposée. ${verdict.refusal}`;
   }
 
@@ -473,13 +474,21 @@ export function openMissions(options: {
     return inspection && proposalOf(inspection)?.kind === 'finish' ? LEAD_TURN_ATTEMPTS : LEAD_THEN_STEP_ATTEMPTS;
   }
 
-  const withNextStep = (mission: Row, reason: string) => ofOldGoal(mission) ? reason : `${reason} ${budgetRefusal(mission) ?? REDO_INSPECTION}`;
+  const withNextStep = (mission: Row, reason: string, next = REDO_INSPECTION) =>
+    ofOldGoal(mission) ? reason : `${reason} ${budgetRefusal(mission) ?? next}`;
+
+  function questionOf(inspection: Row | undefined): string | null {
+    const proposal = inspection ? proposalOf(inspection) : null;
+    return proposal?.kind === 'ask' ? proposal.content : null;
+  }
 
   function accordRefusal(mission: Row, attempts: AttemptView[], inspectionId: string): { code: AgentRefusalCode; message: string } | null {
     const resume = isRoot(mission) ? wakeRefusal(mission) : admission(mission, attempts, 'resume');
     if (resume && !resume.startsWith('Budget')) return { code: 'state', message: resume };
     const stale = refusalToAuthorize(mission, inspectionId);
     if (stale) return { code: 'stale', message: withNextStep(mission, stale) };
+    const question = questionOf(inspectionIn(mission, inspectionId));
+    if (question) return { code: 'state', message: withNextStep(mission, `Question du responsable : ${question}`, ANSWER_LEAD) };
     const budget = budgetRefusal(mission, attemptsToWrite(mission, inspectionId));
     return budget ? { code: 'budget', message: budget } : null;
   }
@@ -657,7 +666,7 @@ export function openMissions(options: {
     if (sn(mission, 'accepted_attempt_id') && action !== 'review' && !(action === 'resume' && last?.state === 'interrupted')) return 'Ce résultat est validé. Créez une nouvelle mission pour aller plus loin.';
     if (n(project, 'archived') === 1) return 'Ce projet est retiré de Mino.';
     if (parentId) {
-      const budget = budgetRefusal(mission);
+      const budget = moment === 'now' ? budgetRefusal(mission) : null;
       if (budget) return budget;
       const unknown = unknownChildOf(parentId);
       if (unknown && s(unknown, 'id') !== s(mission, 'id')) return `« ${s(unknown, 'title')} » a un résultat inconnu : reprenez-la d’abord après vérification.`;
@@ -1232,6 +1241,14 @@ export function openMissions(options: {
       + clip(inspectionReport(inspection) ?? 'Aucun rapport.', AGENT_LIMITS.eventOutputChars);
   }
 
+  function questionAnswered(root: Row, attempt: Row): string {
+    if (!sn(attempt, 'trigger')?.startsWith('note:')) return '';
+    const latest = get("SELECT * FROM attempts WHERE mission_id=? AND kind='lead' AND state='completed' AND n<? ORDER BY n DESC LIMIT 1",
+      s(root, 'id'), n(attempt, 'n'));
+    const question = latest?.goal_rev === attempt.goal_rev ? questionOf(latest) : null;
+    return question ? `Elle répond à la question de ton constat en lecture seule :\n${question}` : '';
+  }
+
   function promptFor(mission: Row, attempt: Row, project: Row): string {
     const goalRev = n(attempt, 'goal_rev');
     const goal = goalText(s(mission, 'id'), goalRev);
@@ -1348,8 +1365,10 @@ export function openMissions(options: {
       leadName: leadOf(root)?.name ?? 'Responsable', title: s(root, 'title'),
       goal: { rev: goalRev, text: goalText(rootId, goalRev) }, origin: sn(root, 'origin_text'),
       accepted, children, notes, decisions,
-      event: [eventOf(root, attempt), inspectionRead(attempt), uncertainty(rootId), sn(attempt, 'inspects') === null ? '' : LEAD_INSPECTION]
-        .filter(Boolean).join('\n'),
+      event: [
+        eventOf(root, attempt), questionAnswered(root, attempt), inspectionRead(attempt), uncertainty(rootId),
+        sn(attempt, 'inspects') === null ? '' : LEAD_INSPECTION,
+      ].filter(Boolean).join('\n'),
       budget: { used: treeUsed(rootId), max: n(root, 'max_attempts') },
     });
   }
@@ -1639,7 +1658,8 @@ export function openMissions(options: {
       const permit = gate.settle(CAPABILITY, { kind: 'mission', id: claim.attemptId }, outcome.kind === 'interrupted' ? 'unknown' : 'ended');
       if (!this.owns(claim)) return null;
       const result = tx((): AttemptState | null => {
-        if (neverActed(outcome, permit)) forgetWrite(claim.attemptId);
+        const checkNeverLaunched = claim.kind === 'final' && outcome.kind === 'stopped';
+        if (checkNeverLaunched || neverActed(outcome, permit)) forgetWrite(claim.attemptId);
         if (outcome.kind === 'completed') {
           run('UPDATE attempts SET final_text=? WHERE id=?', outcome.finalText, claim.attemptId);
           return setState(claim.attemptId, 'verifying') ? 'verifying' : null;
