@@ -1684,3 +1684,39 @@ test('GET /api/channels : pendant l’identification, la carte n’a ni compte n
   assert.equal(typeof identified.accountRef, 'string');
   assert.equal(identified.unknownOutboxCount, 1);
 });
+
+test('Slack : un salon autorisé reste lié à l’installation qui reçoit l’événement', async (t) => {
+  const workspace = { ok: true, team_id: 'T0ICI', user_id: 'U0BOT', enterprise_id: 'E0ICI' };
+  const own = { team_id: 'T0ICI', user_id: 'U0BOT', enterprise_id: 'E0ICI' };
+  for (const organization of [false, true]) {
+    await t.test(organization ? 'organisation' : 'espace de travail', async (t) => {
+      const keep = closing(t);
+      const identity = { ...workspace, is_enterprise_install: organization };
+      const events = [
+        ['AUTRE_ORGANISATION', { context_enterprise_id: 'E0AUTRE' }],
+        ['ORGANISATION_CONTRADICTOIRE', { context_enterprise_id: 'E0AUTRE', authorizations: [own] }],
+        ['CONTEXTE_ILLISIBLE', { context_team_id: 42 }],
+        ['AUTRE_ESPACE', { context_team_id: 'T0MEMBRE', context_enterprise_id: 'E0ICI', authorizations: [own] }],
+        ['CONNECT', { context_team_id: 'T0ICI', context_enterprise_id: 'E0ICI', authorizations: [own] }],
+      ] as const;
+      const slack = keep(await fakeSlack((send) => {
+        send(slackEvent(1, identity.user_id, 'MESSAGE_DU_BOT'));
+        for (const [i, [text, context]] of events.entries()) {
+          const frame = slackEvent(i + 2, SLACK_USER, text);
+          send({ ...frame, payload: { ...frame.payload, team_id: 'T0EXTERNE', ...context } });
+        }
+        send(slackEvent(7, SLACK_USER, 'TEMOIN'));
+      }, undefined, (_auth, res) => reply(res, 200, identity)), (server) => server.close());
+      const channel = slackConfig(slack.api);
+      assert.ok(channel);
+      const seen: string[] = [];
+      const runtime = keep(createChannelRuntime({
+        config: config({ slack: { ...channel, allowlist: { chatIds: [SLACK_CHANNEL], userIds: [] } } }),
+        onMessage: (message) => { seen.push(message.text); }, ledger: ledger(), ...FAST,
+      }), (opened) => opened.stop());
+      await runtime.start();
+      await until(() => slack.acks.length === 7 && seen.includes('TEMOIN'), 'dernier événement de la file reçu');
+      assert.deepEqual(seen, organization ? ['AUTRE_ESPACE', 'CONNECT', 'TEMOIN'] : ['CONNECT', 'TEMOIN']);
+    });
+  }
+});
