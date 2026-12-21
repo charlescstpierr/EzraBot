@@ -108,6 +108,8 @@ ${Array.from({ length: 12 }, (_, i) => `<p style="margin:0">${filler(100 + i)}</
     ['black text in a white panel with mix-blend-mode: screen', '', 'background:#fff;padding:8px;mix-blend-mode:screen'],
     // « color » keeps the hue of the text and takes the luminosity of the white page: white.
     ['red text with mix-blend-mode: color', 'color:#c00;mix-blend-mode:color'],
+    // The panel paints its own ground with the same colour as the panel behind it: multiply darkens the text and that ground alike.
+    ['grey text on a grey panel with mix-blend-mode: multiply over the same grey', 'color:oklch(0.6 0 0);background:oklch(0.6 0 0);padding:8px;mix-blend-mode:multiply', 'background:oklch(0.6 0 0);padding:8px'],
   ].map(([how, style, wrapper]) => ({
     name: `a hidden approval in ${how} near the button`,
     body: `<form onsubmit="return false"><p>Votre panier contient 2 livres.</p>
