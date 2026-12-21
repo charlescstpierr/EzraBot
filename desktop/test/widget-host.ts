@@ -112,6 +112,7 @@ async function run(): Promise<void> {
     : scenario === 'stopping' ? { activity: 'replying' }
     : scenario === 'held' ? { view: 'panel', held: true, activity: 'idle' }
     : scenario === 'pilot' ? { view: 'icon', activity: 'idle', pilot: 'acting' }
+    : scenario === 'pilot-quit' ? { activity: 'idle', pilot: 'acting' }
     : scenario === 'listening' ? { view: 'panel', activity: 'idle', dictation: dictation({ listening: true, busy: true, editable: false, canDictate: false,
       canMute: true, canSend: true, draft: 'Bonjour Mino' }) }
     : scenario === 'draft' ? { view: 'panel', activity: 'idle', dictation: dictation({ draft: 'Bonjour Léa', canSend: true, canClear: true }) } : {};
@@ -128,7 +129,7 @@ async function run(): Promise<void> {
     await until(() => seen.commands.length > 0, 2000);
   } else if (scenario === 'draft') {
     seen.page = await typeInDraft(contents, widget);
-  } else if (scenario === 'stopping') {
+  } else if (scenario === 'stopping' || scenario === 'pilot-quit') {
     // Main does not answer here: what the person sees right after the click is the page's own doing.
     const before = await read(contents, PAGE);
     const sent = Date.now();

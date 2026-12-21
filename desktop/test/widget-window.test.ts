@@ -125,6 +125,15 @@ test('while the Bot acts on the desktop, every view shows « Arrêter le Bot »;
   assert.ok(after.buttons.includes('stop'), 'the mode’s own stop stays');
 });
 
+test('a real click on the red square while the Bot acts hides « Arrêter le Bot » at once, before main answers', async () => {
+  const seen = await widget('pilot-quit');
+  const { before, after } = seen.page as { before: Page; after: Page };
+  assert.ok(before.buttons.includes('stop-pilot'));
+  assert.deepEqual(seen.commands, ['stop']);
+  assert.equal(after.status, 'Escapade à Québec · Arrêt demandé');
+  assert.ok(!after.buttons.includes('stop-pilot'), 'the quit stops the pilot too: no second stop to press while the first is under way');
+});
+
 test('when the person holds the PC, the panel says so and offers to give it back, not to take it again', async () => {
   const page = (await widget('held')).page as Page;
   assert.equal(page.view, 'panel');

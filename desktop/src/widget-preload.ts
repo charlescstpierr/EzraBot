@@ -20,10 +20,11 @@ const VIEW_OF: Partial<Record<WidgetCommand, WidgetView>> = { 'view:icon': 'icon
 const STOPS: readonly WidgetCommand[] = ['stop', 'interrupt', 'takeover'];
 /**
  * The buttons a stop hides on this frame, before main answers: no second stop to press while the first is under way.
- * « Arrêter le Bot » shows no « Arrêt demandé »: main answers with « Arrêt… » on the « Agir » line.
+ * Each of these stops also ends the desktop pilot's session. « Arrêter le Bot » shows no « Arrêt demandé »: main answers
+ * with « Arrêt… » on the « Agir » line.
  */
 const HIDDEN_BY: Partial<Record<WidgetCommand, readonly string[]>> = {
-  ...Object.fromEntries(STOPS.map(command => [command, ['interrupt', 'takeover', 'restore']])), 'stop-pilot': ['stop-pilot'],
+  ...Object.fromEntries(STOPS.map(command => [command, ['interrupt', 'takeover', 'restore', 'stop-pilot']])), 'stop-pilot': ['stop-pilot'],
 };
 /** Ctrl with these keys zooms the widget, as in a browser. */
 const ZOOM_KEYS: Record<string, (zoom: number) => number> = {
