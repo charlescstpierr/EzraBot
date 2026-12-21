@@ -906,7 +906,6 @@ function App() {
     setThreadPick((n) => n + 1);
     return true;
   }
-  /** Shows a thread of a Bot: the chat reads the thread to show from the same key as its own thread picker. */
   function openThread(botId: string, threadId: string) {
     if (selectThread(botId, threadId)) go({ page: "chat", botId });
   }
@@ -929,7 +928,6 @@ function App() {
     if (outcome.result.kind === "thread")
       openThread(botId, outcome.result.threadId);
   }
-  /** Opens the thread of a Bot with the dictation started, as its microphone in the composer would. */
   function talk(botId: string) {
     const shown = view?.bots
       .find((b) => b.id === botId)
