@@ -211,6 +211,86 @@ test('a server stop mid-attempt survives restart as an unknown result, never res
   } finally { await second.close(); box.cleanup(); }
 });
 
+const codexCalls = (dataDir: string) => admissionIn(dataDir).usage().find(entry => entry.budget === 'codex')?.calls ?? 0;
+const answering = (threadId: string) => ({ args: [fixture, `thread-id@${threadId}`] });
+
+async function interruptedMission(box: ReturnType<typeof sandbox>) {
+  const first = harness('exit-mid', box);
+  try {
+    const created = first.say({ type: 'mission.create', projectId: first.addProject(), goal: 'Travail', model: null, effort: null });
+    assert.ok(created.ok);
+    assert.equal((await first.settle(created.id, s => s === 'interrupted'))?.threadId, 'thread-1');
+    return created.id;
+  } finally { await first.close(); }
+}
+
+test('a resume that Codex answers on another thread is refused before the turn, releases the permit and keeps the original thread for a later resume', async () => {
+  const box = sandbox();
+  const missionId = await interruptedMission(box);
+  const calls = codexCalls(box.dataDir);
+  const swapped = harness('swapped', box, 'missions.sqlite', undefined, answering('thread-autre'));
+  try {
+    assert.ok(swapped.say({ type: 'mission.resume', missionId }).ok);
+    const refused = await swapped.settle(missionId, ended);
+    assert.equal(refused?.status, 'failed');
+    assert.equal(refused?.attempts[1]?.errorCode, 'thread_refused');
+    assert.match(refused?.attempts[1]?.errorMessage ?? '', /Aucune action/);
+    assert.equal(refused?.attempts[1]?.threadId, null);
+    assert.equal(refused?.attempts[1]?.turnId, null);
+    assert.equal(refused?.threadId, 'thread-1');
+    assert.equal(existsSync(join(box.project, 'result.txt')), false, 'no turn ran');
+    assert.equal(codexCalls(box.dataDir), calls, 'the permit was not used');
+  } finally { await swapped.close(); }
+
+  const later = harness('edit', box);
+  try {
+    assert.equal(later.missions.detail(missionId)?.threadId, 'thread-1', 'the first thread survives a restart');
+    assert.ok(later.say({ type: 'mission.resume', missionId }).ok);
+    const resumed = await later.settle(missionId, ended);
+    assert.equal(resumed?.status, 'review');
+    assert.equal(resumed?.attempts.length, resumed?.maxAttempts, 'the existing budget is enough');
+    assert.equal(resumed?.attempts[2]?.threadId, 'thread-1');
+    assert.equal(resumed?.threadId, 'thread-1');
+    assert.ok(existsSync(join(box.project, 'result.txt')));
+    assert.equal(codexCalls(box.dataDir), calls + 1);
+  } finally { await later.close(); box.cleanup(); }
+});
+
+for (const threadId of ['', '   ']) test(`a thread that Codex opens with the id ${JSON.stringify(threadId)} is refused before the turn and never kept`, async () => {
+  const h = harness('blank', sandbox(), 'missions.sqlite', undefined, answering(threadId));
+  try {
+    const created = h.say({ type: 'mission.create', projectId: h.addProject(), goal: 'Travail', model: null, effort: null });
+    assert.ok(created.ok);
+    const refused = await h.settle(created.id, ended);
+    assert.equal(refused?.status, 'failed');
+    assert.equal(refused?.attempts[0]?.errorCode, 'thread_refused');
+    assert.equal(refused?.attempts[0]?.turnId, null);
+    assert.equal(refused?.threadId, null);
+    assert.equal(existsSync(join(h.box.project, 'result.txt')), false, 'no turn ran');
+    assert.equal(codexCalls(h.box.dataDir), 0, 'the permit was not used');
+  } finally { await h.close(); h.box.cleanup(); }
+});
+
+for (const threadId of ['', '   ']) test(`a mission thread stored empty or blank (${JSON.stringify(threadId)}) is refused before contacting Codex`, async () => {
+  const box = sandbox();
+  const missionId = await interruptedMission(box);
+  const db = new DatabaseSync(join(box.dataDir, 'missions.sqlite'));
+  try {
+    db.prepare('UPDATE missions SET thread_id = ? WHERE id = ?').run(threadId, missionId);
+  } finally { db.close(); }
+  const calls = codexCalls(box.dataDir);
+  const h = harness('edit', box, 'missions.sqlite', undefined, { command: join(box.base, 'no-codex') });
+  try {
+    assert.ok(h.say({ type: 'mission.resume', missionId }).ok);
+    const refused = await h.settle(missionId, ended);
+    assert.equal(refused?.status, 'failed');
+    assert.equal(refused?.attempts[1]?.errorCode, 'thread_refused');
+    assert.equal(refused?.threadId, threadId);
+    assert.equal(codexCalls(box.dataDir), calls);
+    assert.equal(existsSync(join(box.project, 'result.txt')), false);
+  } finally { await h.close(); box.cleanup(); }
+});
+
 test('a second instance of the registry is refused with the text the desktop launcher reads', () => {
   const box = sandbox();
   const { dataDir, minoRoot, home } = box;

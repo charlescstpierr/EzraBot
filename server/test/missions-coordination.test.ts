@@ -1,7 +1,7 @@
 import { mkdtempSync } from './fixtures/temp.js';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -391,6 +391,29 @@ test('through the engine, only the lead turn receives an outputSchema, and each 
     assert.ok(turns.every(t => t.prompt.includes(ORIGIN)), 'every turn carried the exact origin text');
     assert.equal(root?.can.accept, root?.synthesis?.final?.id);
   } finally { await worker.close(); await engine.close(); missions.close(); b.cleanup(); }
+});
+
+test('through the engine, a lead resume that Codex answers on another thread is refused before the turn and keeps the lead thread', async () => {
+  const r = registry();
+  const engine = createAgentEngine({ command: process.execPath, args: [fixture, 'thread-id@thread-autre'], tmpDir: join(r.b.dataDir, 'agent-tmp'), clientVersion: 'test', interruptGraceMs: 300 });
+  const worker = createAgentWorker({ missions: r.missions, engine });
+  try {
+    const rootId = r.coordinated();
+    r.turn(r.claim(), decision({ title: 'Étape', goal: 'Fais-la.' }), 'thread-lead');
+    r.turn(r.claim(), 'fait', 'thread-step');
+    const calls = () => admissionIn(r.b.dataDir).usage().find(entry => entry.budget === 'codex')?.calls ?? 0;
+    const before = calls();
+    worker.kick();
+    await worker.idle();
+    const root = r.missions.detail(rootId);
+    const lead = root?.attempts.at(-1);
+    assert.equal(lead?.kind, 'lead');
+    assert.equal(lead?.errorCode, 'thread_refused');
+    assert.equal(lead?.turnId, null);
+    assert.equal(root?.threadId, 'thread-lead');
+    assert.equal(calls(), before);
+    assert.equal(existsSync(join(r.b.project, 'result.txt')), false);
+  } finally { await worker.close(); await engine.close(); r.close(); r.b.cleanup(); }
 });
 
 test('mission model selectors accept catalog names containing dots without widening mission identities', () => {
