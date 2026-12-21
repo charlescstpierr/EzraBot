@@ -1298,17 +1298,26 @@ const backdrop = memo((el, up) => {
   const style = getComputedStyle(el);
   return style.backgroundImage === 'none' ? rgba(style.backgroundColor) : null;
 }, [255, 255, 255, 1]);
-/** Chromium writes each opacity() of filter as a number: opacity(40%) reads opacity(0.4). */
+/**
+ * Chromium writes each opacity() of filter as a number: opacity(40%) reads opacity(0.4). The address of a url() filter is no
+ * opacity() function, and each amount counts between 0 and 1, as Chromium paints it.
+ */
 const opacityOf = memo((el, up) => {
   const style = getComputedStyle(el);
   let fade = Number(style.opacity);
-  for (const [, amount] of style.filter.matchAll(/opacity\(([^)]*)\)/g)) fade *= Number(amount || 1);
+  for (const [, amount] of style.filter.replace(/url\("(?:[^"\\]|\\.)*"\)/g, '').matchAll(/opacity\(([^)]*)\)/g)) {
+    const value = Number(amount || 1);
+    if (Number.isFinite(value)) fade *= Math.min(1, Math.max(0, value));
+  }
   return fade * up(el.parentElement);
 }, 1);
-/** What background-clip: text paints through the glyphs: null for an image or a gradient, transparent when nothing does. */
+/**
+ * What background-clip: text paints through the glyphs: null for an image or a gradient, transparent when nothing does. A ground
+ * painted between the text and that background covers it.
+ */
 const throughText = memo((el, up) => {
   const style = getComputedStyle(el);
-  if (!clipsText(style)) return up(el.parentElement);
+  if (!clipsText(style)) return paintsGround(el) ? [0, 0, 0, 0] : up(el.parentElement);
   if (style.backgroundImage !== 'none') return null;
   const colour = rgba(style.backgroundColor);
   return colour && colour[3] < 0.1 ? up(el.parentElement) : colour;
@@ -1398,12 +1407,17 @@ const STACKING = [
   ['content-visibility', value => value === 'auto'],
   ['will-change', value => value.split(', ').some(name => WILL_STACK.has(name.replace(/^-webkit-/, '')))],
 ];
-/** True when the element makes a stacking context: the root, a z-index on a positioned element or a flex or grid item, or a STACKING row. */
+/**
+ * True when the element makes a stacking context: the root, a z-index (or will-change: z-index) on a positioned element or on a
+ * flex or grid item, or a STACKING row. A display: contents parent makes no box: the item's container is the first box above it.
+ */
 const stacks = el => {
   const style = getComputedStyle(el);
-  const parent = el.parentElement;
   if (el === document.documentElement) return true;
-  if (style.zIndex !== 'auto' && (style.position !== 'static' || (parent && /flex|grid/.test(getComputedStyle(parent).display)))) return true;
+  let box = el.parentElement;
+  while (box && getComputedStyle(box).display === 'contents') box = box.parentElement;
+  const zIndexed = style.zIndex !== 'auto' || style.willChange.split(', ').includes('z-index');
+  if (zIndexed && (style.position !== 'static' || (box && /flex|grid/.test(getComputedStyle(box).display)))) return true;
   // An unknown property reads '': it makes no stacking context.
   return STACKING.some(([name, test]) => {
     const value = style.getPropertyValue(name);
