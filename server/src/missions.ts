@@ -175,6 +175,13 @@ export function titleOf(goal: string): string {
   return `${cut.slice(0, cut.lastIndexOf(' ') > 40 ? cut.lastIndexOf(' ') : 70)}…`;
 }
 
+/** An unused permit settles as released: that turn never left, so Codex confirmed nothing. */
+function stopMessage(kind: AttemptKind, permit: ReturnType<Admission['settle']>): string {
+  if (kind === 'final') return 'Arrêté avant le contrôle de Mino : la commande de contrôle n’a pas été lancée.';
+  if (permit === 'released') return 'Arrêtée avant son départ : aucun tour n’a été envoyé.';
+  return 'Arrêt confirmé par Codex. Les changements déjà faits restent dans le dossier.';
+}
+
 function observedLines(observed: ObservedView | null): string {
   if (!observed) return 'Mino n’a pas encore observé le dossier.';
   if (observed.error) return observed.error;
@@ -313,7 +320,7 @@ export function openMissions(options: {
     if (sn(root, 'accepted_attempt_id')) return { status: 'accepted', waiting: null };
     const unknown = unknownChildOf(id);
     if (n(root, 'halted') === 1) return { status: unknown || unknownLeadOf(id) ? 'interrupted' : 'stopped', waiting: null };
-    const standing = standingAttempt(rows.map(attemptView));
+    const standing = unknownLeadOf(id) ?? standingAttempt(rows.map(attemptView));
     const last = rows.find(row => s(row, 'id') === standing?.id);
     if (last && s(last, 'mission_id') === id && s(last, 'kind') === 'final' && s(last, 'state') === 'completed') {
       return { status: n(last, 'goal_rev') === n(root, 'goal_rev') ? 'review' : 'outdated', waiting: null };
@@ -566,15 +573,15 @@ export function openMissions(options: {
     return true;
   }
 
-  function stopQueuedLeadWakes(attemptId: string): void {
+  function stopQueuedLeadWakes(attemptId: string): number {
     const row = get('SELECT a.kind, m.* FROM attempts a JOIN missions m ON m.id=a.mission_id WHERE a.id=?', attemptId);
-    if (!row || (!isRoot(row) && sn(row, 'parent_id') === null)) return;
+    if (!row || (!isRoot(row) && sn(row, 'parent_id') === null)) return 0;
     const step = sn(row, 'parent_id') !== null;
     const lead = s(row, 'kind') === 'final' ? 'le contrôle final de Mino' : 'le tour précédent du responsable';
     const what = step ? `l’étape « ${s(row, 'title')} »` : lead;
     const next = step ? 'reprenez-la' : 'réveillez le responsable';
     const message = `Réveil non démarré : ${what} a un résultat inconnu. Vérifiez ce que Mino a constaté, puis ${next}.`;
-    run("UPDATE attempts SET state='stopped', ended_at=?, error_message=? WHERE mission_id=? AND kind='lead' AND state='queued'",
+    return run("UPDATE attempts SET state='stopped', ended_at=?, error_message=? WHERE mission_id=? AND kind='lead' AND state='queued'",
       now(), message, rootIdOf(row));
   }
 
@@ -944,6 +951,17 @@ export function openMissions(options: {
     return !!get("SELECT 1 AS x FROM events WHERE attempt_id=? AND kind='stop_requested'", attemptId);
   }
 
+  /**
+   * An older version queued a goal change as `rev:<n>` with no mark of its order against an unknown lead turn. It may start only
+   * when nothing stopped that turn and it names the mission's current goal, which exists and is newer than the turn's.
+   */
+  function legacyRevisionOrdered(wake: Row, unknown: AttemptView): boolean {
+    const goalRev = n(wake, 'goal_rev');
+    const mission = requireMission(s(wake, 'mission_id'));
+    return !stopWasRequested(unknown.id) && sn(wake, 'trigger') === `rev:${goalRev}` && goalRev === n(mission, 'goal_rev')
+      && goalRev > unknown.goalRev && get('SELECT 1 AS x FROM goals WHERE mission_id=? AND rev=?', s(mission, 'id'), goalRev) !== undefined;
+  }
+
   function interruptAlreadyDepartedAttempts(): number {
     const departed = all("SELECT id FROM attempts WHERE state='queued' AND kind<>'final'").map(row => s(row, 'id'))
       .filter(id => ['unknown', 'settled'].includes(gate.settle(CAPABILITY, { kind: 'mission', id }, 'unknown') ?? ''));
@@ -958,7 +976,9 @@ export function openMissions(options: {
     let total = 0;
     let unknownAttempts = 0;
     for (const row of rows) {
-      if (s(row, 'kind') === 'final' || (sn(row, 'started_at') === null && s(row, 'state') !== 'interrupted')) continue;
+      // Without a bound turn, a queued, stopped or failed attempt sent no model turn: no usage is missing.
+      const neverLeft = sn(row, 'turn_id') === null && ['queued', 'stopped', 'failed'].includes(s(row, 'state'));
+      if (s(row, 'kind') === 'final' || neverLeft) continue;
       const usage = json(row, 'usage', usageSchema);
       if (usage) total += usage.total;
       else unknownAttempts += 1;
@@ -1161,19 +1181,14 @@ export function openMissions(options: {
     },
     /** Records how the Codex turn ended. A completed turn goes to verification, not yet to a result. */
     finish(claim: AttemptClaim, outcome: AgentRunOutcome): AttemptState | null {
-      gate.settle(CAPABILITY, { kind: 'mission', id: claim.attemptId }, outcome.kind === 'interrupted' ? 'unknown' : 'ended');
+      const permit = gate.settle(CAPABILITY, { kind: 'mission', id: claim.attemptId }, outcome.kind === 'interrupted' ? 'unknown' : 'ended');
       if (!this.owns(claim)) return null;
       const result = tx((): AttemptState | null => {
         if (outcome.kind === 'completed') {
           run('UPDATE attempts SET final_text=? WHERE id=?', outcome.finalText, claim.attemptId);
           return setState(claim.attemptId, 'verifying') ? 'verifying' : null;
         }
-        if (outcome.kind === 'stopped') {
-          const errorMessage = claim.kind === 'final'
-            ? 'Arrêté avant le contrôle de Mino : la commande de contrôle n’a pas été lancée.'
-            : 'Arrêt confirmé par Codex. Les changements déjà faits restent dans le dossier.';
-          return setState(claim.attemptId, 'stopped', { errorMessage }) ? 'stopped' : null;
-        }
+        if (outcome.kind === 'stopped') return setState(claim.attemptId, 'stopped', { errorMessage: stopMessage(claim.kind, permit) }) ? 'stopped' : null;
         if (outcome.kind === 'interrupted') return setState(claim.attemptId, 'interrupted', { errorCode: 'unknown_result', errorMessage: outcome.message }) ? 'interrupted' : null;
         const message = outcome.effects ? `${outcome.message} Des actions ont pu avoir lieu avant l’échec.` : `${outcome.message} Aucune action n’a été lancée.`;
         return setState(claim.attemptId, 'failed', { errorCode: outcome.code, errorMessage: message }) ? 'failed' : null;
@@ -1217,12 +1232,13 @@ export function openMissions(options: {
       return row ? s(row, 'path') : null;
     },
     unobserved(): string[] {
-      const stoppedAfterWork = "state='stopped' AND (turn_id IS NOT NULL OR check_result IS NOT NULL)";
+      const stoppedAfterWork = "state IN ('stopped','failed') AND (turn_id IS NOT NULL OR check_result IS NOT NULL)";
       return all(`SELECT id FROM attempts WHERE observed IS NULL
         AND (state='interrupted' OR (${stoppedAfterWork}))`).map(row => s(row, 'id'));
     },
     /** A previous server run that stopped mid-attempt leaves an unknown result, never a silent retry. */
     recoverInterrupted(): number {
+      let unordered = 0;
       const count = tx(() => {
         const departed = interruptAlreadyDepartedAttempts();
         const lost = all("SELECT id FROM attempts WHERE state IN ('running','verifying','stopping') AND (generation IS NULL OR generation<>?)", generation);
@@ -1232,15 +1248,14 @@ export function openMissions(options: {
           run("UPDATE attempts SET state='interrupted', ended_at=?, error_code='unknown_result', error_message=? WHERE id=?", now(), message, s(row, 'id'));
           stopQueuedLeadWakes(s(row, 'id'));
         }
-        const asked = all("SELECT mission_id FROM attempts WHERE kind='lead' AND state='queued' AND trigger LIKE 'rev:%'");
-        for (const row of asked) {
-          const unknown = unknownLeadOf(s(row, 'mission_id'));
-          if (unknown && stopWasRequested(unknown.id)) stopQueuedLeadWakes(unknown.id);
+        for (const wake of all("SELECT * FROM attempts WHERE kind='lead' AND state='queued' AND trigger LIKE 'rev:%'")) {
+          const unknown = unknownLeadOf(s(wake, 'mission_id'));
+          if (unknown && !legacyRevisionOrdered(wake, unknown)) unordered += stopQueuedLeadWakes(unknown.id);
         }
         return departed + lost.length;
       });
       gate.reconcileMissions(departureOf);
-      if (count) changed();
+      if (count || unordered) changed();
       return count;
     },
     onChange(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },

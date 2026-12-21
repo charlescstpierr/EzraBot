@@ -4,6 +4,7 @@ import type { AgentsView, AttemptView, MissionDetail, MissionMode, ProjectView }
 import { Button, Mascot, Sheet, s } from '../ui';
 import type { MissionCommand, MissionDrafts, MissionPage, MissionsClient } from './client';
 import { Coordination } from './Coordination';
+import { Evidence } from './Evidence';
 import { useMissionFollowup } from './use-followup';
 import { attemptTitle, backTarget, defaultLead, draftKey, group, latestReview, latestWork, lines, minoSays, plain, STATUS, tokens } from './present';
 import { T } from '../theme';
@@ -319,34 +320,6 @@ export function MissionThread({ client, id, voice, open, back, inline = false, d
       )}
       </>}
       {inline && <Button title="Détails de la mission" plain onPress={() => open(id)} />}
-    </View>
-  );
-}
-
-function Evidence({ attempt, compact = false }: { attempt: AttemptView; compact?: boolean }) {
-  const observed = attempt.observed;
-  return (
-    <View style={st.card}>
-      {attempt.errorMessage ? <Text style={[s.text, { fontWeight: '600' }]}>{attempt.errorMessage}</Text> : null}
-      {!compact && attempt.finalText ? <>
-        <Text style={s.label}>Rapport de l’exécutant</Text>
-        <Text style={s.text} selectable>{plain(attempt.finalText)}</Text>
-      </> : null}
-      <Text style={[s.label, { marginTop: 12 }]}>Constaté par Mino dans le dossier</Text>
-      {!observed ? <Text style={s.muted}>Vérification en cours…</Text>
-        : observed.error ? <Text style={s.muted}>{observed.error}</Text>
-          : observed.status.length === 0 ? <Text style={s.muted}>Aucun fichier modifié depuis le dernier commit.</Text>
-            : <View style={{ gap: 2 }}>
-              {observed.status.slice(0, 12).map(line => <Text key={line} style={st.mono}>{line.slice(0, 2).trim() === '??' ? '+ ' : '✎ '}{line.slice(3)}</Text>)}
-              {observed.status.length > 12 && <Text style={s.muted}>et {observed.status.length - 12} autres</Text>}
-              {observed.changedDuringAttempt.length > 0 && <Text style={s.muted}>{observed.changedDuringAttempt.length} changement{observed.changedDuringAttempt.length > 1 ? 's' : ''} apparu{observed.changedDuringAttempt.length > 1 ? 's' : ''} pendant cet essai.</Text>}
-            </View>}
-      {attempt.check && (
-        <>
-          <Text style={[s.label, { marginTop: 12 }]}>Contrôle</Text>
-          <Text style={s.text}>{attempt.check.error ?? (attempt.check.exitCode === 0 ? `✓ « ${attempt.check.command.join(' ')} » réussit` : `✗ « ${attempt.check.command.join(' ')} » échoue (code ${attempt.check.exitCode})`)}</Text>
-        </>
-      )}
     </View>
   );
 }

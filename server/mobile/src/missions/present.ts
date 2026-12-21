@@ -88,6 +88,11 @@ function standingAttempt(attempts: AttemptView[]): AttemptView | undefined {
 }
 export const latestWork = (m: MissionDetail) => standingAttempt(m.attempts.filter(a => a.kind !== 'review'));
 export const latestReview = (m: MissionDetail) => { const shown = standingAttempt(m.attempts); return shown?.kind === 'review' ? shown : undefined; };
+/** The lead's turn or Mino's final check of a coordinated mission whose result stays unknown until the lead is woken. */
+export const unknownLeadTurn = (m: Pick<MissionDetail, 'attempts'>) => {
+  const shown = standingAttempt(m.attempts.filter(a => !ACTIVE.has(a.state)));
+  return shown?.state === 'interrupted' ? shown : undefined;
+};
 const unknownPart = (m: Pick<MissionDetail, 'children' | 'attempts'>): 'step' | 'lead' | 'final' => {
   if (m.children.some(c => c.status === 'interrupted')) return 'step';
   return standingAttempt(m.attempts)?.kind === 'final' ? 'final' : 'lead';

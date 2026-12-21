@@ -144,7 +144,7 @@ export function createAgentWorker(options: {
       end = 'unknown';
       message = [message, `Le constat du dossier n’a pas confirmé sa fin. ${observation.message}`].filter(Boolean).join(' ');
     } else if (observation.kind === 'cancelled' && end === 'done') end = 'cancelled';
-    guarded(() => missions.verified(claim, { check, observed: observation.observed, end, ...(message ? { message } : {}) }));
+    guarded(() => missions.verified(claim, { check, observed: finished(observation), end, ...(message ? { message } : {}) }));
     if (observation.kind !== 'complete' && !closed) {
       const after = await observe(claim.cwd, baseline, closing.signal);
       if (after.kind === 'complete') guarded(() => missions.setObserved(claim.attemptId, after.observed));
@@ -155,7 +155,9 @@ export function createAgentWorker(options: {
     if (before.kind === 'unknown') {
       return { kind: 'failed', code: 'tools_alive', message: `Le constat initial n’a pas confirmé sa fin. ${before.message}`, effects: false };
     }
-    return closed && claim.kind !== 'final' ? { kind: 'failed', code: 'admission_refused', message: NOT_LEFT_ON_CLOSE, effects: false } : null;
+    if (claim.kind === 'final') return null;
+    if (closed) return { kind: 'failed', code: 'admission_refused', message: NOT_LEFT_ON_CLOSE, effects: false };
+    return missions.stopRequested(claim.attemptId) ? { kind: 'stopped', threadId: null, turnId: null } : null;
   }
 
   async function runClaim(claim: AttemptClaim): Promise<void> {
@@ -210,10 +212,11 @@ export function createAgentWorker(options: {
   }
 
   async function drain(): Promise<void> {
+    // Observed late, the folder may also hold what changed after the attempt: nothing is attributed to it.
     for (const attemptId of missions.unobserved()) {
       const path = missions.attemptPath(attemptId);
       if (path && !closed) {
-        const observation = await observe(path, missions.baseline(attemptId), closing.signal);
+        const observation = await observe(path, null, closing.signal);
         if (observation.kind === 'complete') guarded(() => missions.setObserved(attemptId, observation.observed));
       }
     }
@@ -253,6 +256,11 @@ export function createAgentWorker(options: {
       log({ event: 'agents.sandbox_closed', sweep: await sandbox.sweep() });
     },
   };
+}
+
+/** An observation cut short is no evidence: the next start observes the folder again. */
+function finished(observation: Observation): ObservedView | null {
+  return observation.kind === 'complete' ? observation.observed : null;
 }
 
 function finalCheck(signal: AbortSignal): Parameters<Missions['finish']>[1] {
