@@ -179,8 +179,10 @@ export function titleOf(goal: string): string {
   return `${cut.slice(0, cut.lastIndexOf(' ') > 40 ? cut.lastIndexOf(' ') : 70)}…`;
 }
 
+const STOPPED_BEFORE_CHECK = 'Arrêté avant le contrôle de Mino : la commande de contrôle n’a pas été lancée.';
+
 function stopMessage(kind: AttemptKind, settledPermit: ReturnType<Admission['settle']>): string {
-  if (kind === 'final') return 'Arrêté avant le contrôle de Mino : la commande de contrôle n’a pas été lancée.';
+  if (kind === 'final') return STOPPED_BEFORE_CHECK;
   if (settledPermit === 'released') return 'Arrêtée avant son départ : aucun tour n’a été envoyé.';
   return 'Arrêt confirmé par Codex. Les changements déjà faits restent dans le dossier.';
 }
@@ -281,7 +283,7 @@ export function openMissions(options: {
   const childrenOf = (rootId: string) => all('SELECT * FROM missions WHERE parent_id=? ORDER BY rowid', rootId);
   const leadOf = (mission: Row): LeadIdentity | null => json(mission, 'lead', leadSchema);
   /** Every attempt of a coordinated tree, in the order they were queued. */
-  const treeRows = (rootId: string) => all('SELECT a.* FROM attempts a JOIN missions m ON m.id=a.mission_id WHERE m.id=? OR m.parent_id=? ORDER BY a.rowid', rootId, rootId);
+  const treeRows = (rootId: string) => all('SELECT a.*, m.parent_rev FROM attempts a JOIN missions m ON m.id=a.mission_id WHERE m.id=? OR m.parent_id=? ORDER BY a.rowid', rootId, rootId);
   const treeUsed = (rootId: string) => n(get(`SELECT COUNT(*) AS n FROM attempts a JOIN missions m ON m.id=a.mission_id WHERE (m.id=? OR m.parent_id=?) AND ${TREE_BUDGET_ATTEMPT_SQL}`, rootId, rootId) ?? { n: 0 }, 'n');
   const treeBusy = (rootId: string, except: string | null = null) =>
     get(`SELECT 1 AS x FROM attempts a JOIN missions m ON m.id=a.mission_id WHERE (m.id=? OR m.parent_id=?) AND a.state IN (${ACTIVE_SQL}) AND a.id IS NOT ?`, rootId, rootId, except) !== undefined;
@@ -336,7 +338,9 @@ export function openMissions(options: {
     if (last && s(last, 'mission_id') === id && s(last, 'kind') === 'final' && s(last, 'state') === 'completed') {
       return { status: n(last, 'goal_rev') === n(root, 'goal_rev') ? 'review' : 'outdated', waiting: null };
     }
-    return { status: 'waiting', waiting: waitingReason(root, last, unknown) };
+    const current = rows.findLast(row => s(row, 'mission_id') === id || currentChild(row, root));
+    const reason = last && s(last, 'state') === 'interrupted' ? last : current;
+    return { status: 'waiting', waiting: waitingReason(root, reason, unknown) };
   }
 
   function waitingReason(root: Row, last: Row | undefined, unknown: Row | undefined): string {
@@ -344,13 +348,14 @@ export function openMissions(options: {
     const goalRev = n(root, 'goal_rev');
     const used = treeUsed(id);
     const max = n(root, 'max_attempts');
-    const budget = `Budget commun atteint : ${used} essais sur ${max}. Accordez-en ${AGENT_LIMITS.coordinatedStep} de plus pour réveiller le responsable.`;
-    const revised = `Objectif modifié : réveillez le responsable pour la version ${goalRev}.`;
+    const budget = `Budget commun atteint : ${used} essais sur ${max}.` + (max < AGENT_LIMITS.coordinatedMax
+      ? ` Accordez-en ${AGENT_LIMITS.coordinatedStep} de plus pour réveiller le responsable.` : '');
+    const revised = used >= max ? `Objectif modifié (version ${goalRev}). ${budget}`
+      : `Objectif modifié : réveillez le responsable pour la version ${goalRev}.`;
     if (unknown) return `« ${s(unknown, 'title')} » s’est arrêtée sans résultat confirmé. Vérifiez ce que Mino a constaté dans le dossier, puis reprenez-la.`;
     if (!last) return 'Le responsable attend un réveil.';
     const state = pick(last, 'state', ATTEMPT_STATES);
     if (s(last, 'mission_id') !== id) {
-      if (!currentChild(requireMission(s(last, 'mission_id')), root)) return revised;
       if (state !== 'completed') return 'Une étape s’est arrêtée sans résultat confirmé. Reprenez-la, ou réveillez le responsable.';
       return used >= max ? budget : 'Une étape est terminée. Réveillez le responsable pour la suite.';
     }
@@ -363,7 +368,7 @@ export function openMissions(options: {
       const payload = json(decision, 'payload', z.object({ question: z.string().nullable().optional() }).passthrough());
       if (s(decision, 'kind') === 'ask') return `Question du responsable : ${payload?.question ?? ''}`;
     }
-    if (kind === 'final') return sn(last, 'error_message') ?? 'Le contrôle final du dossier n’a pas abouti.';
+    if (kind === 'final' && state !== 'completed') return sn(last, 'error_message') ?? 'Le contrôle final du dossier n’a pas abouti.';
     return used >= max ? budget : 'Le responsable attend un réveil.';
   }
 
@@ -902,7 +907,8 @@ export function openMissions(options: {
     const lastReview = standing?.kind === 'review' ? standing : undefined;
     const interruptedReview = lastReview?.state === 'interrupted' ? lastReview : undefined;
     const acted = work.findLast(mayHaveActed);
-    return { work, lastWork, lastReview, interruptedReview, acted, resumed: acted ?? work.at(-1) };
+    const resumed = acted ?? work.findLast(a => a.errorCode === 'turn_refused') ?? work.findLast(a => a.startedAt !== null);
+    return { work, lastWork, lastReview, interruptedReview, acted, resumed };
   }
 
   function promptFor(mission: Row, attempt: Row, project: Row): string {
@@ -934,7 +940,7 @@ export function openMissions(options: {
         reconcile
           ? 'La personne a changé l’objectif de la mission coordonnée depuis cette étape. Cette reprise est en lecture seule : inspecte l’état réel du dossier (par exemple git status et git diff), rapporte ce qui a été fait de cette étape et ce qui diverge de l’objectif actuel. Ne modifie rien et ne refais rien.'
           : 'Avant toute action, inspecte l’état réel du dossier (par exemple git status et git diff). Ne refais pas une étape déjà faite.',
-        'État observé par Mino après cette tentative :', observedLines(resumed?.observed ?? null)].join('\n');
+        ...(resumed ? ['État observé par Mino après cette tentative :', observedLines(resumed.observed)] : [])].join('\n');
     }
     const note = sn(attempt, 'note');
     const fromLead = sn(attempt, 'trigger')?.startsWith('decision:') ?? false;
@@ -1293,7 +1299,9 @@ export function openMissions(options: {
           return setState(claim.attemptId, 'interrupted', { errorCode: 'unknown_result', errorMessage: evidence.message ?? 'Le contrôle n’a pas confirmé sa fin. Le résultat est inconnu.' }) ? 'interrupted' : null;
         }
         if (evidence.end === 'cancelled' || this.stopRequested(claim.attemptId)) {
-          return setState(claim.attemptId, 'stopped', { errorMessage: 'Arrêtée pendant le contrôle de Mino. Le rapport de l’exécutant reste visible ; ce résultat ne peut pas être validé sans nouvel essai.' }) ? 'stopped' : null;
+          const errorMessage = claim.kind === 'final' && !evidence.check ? STOPPED_BEFORE_CHECK
+            : 'Arrêtée pendant le contrôle de Mino. Le rapport de l’exécutant reste visible ; ce résultat ne peut pas être validé sans nouvel essai.';
+          return setState(claim.attemptId, 'stopped', { errorMessage }) ? 'stopped' : null;
         }
         if (!setState(claim.attemptId, 'completed')) return null;
         const mission = requireMission(claim.missionId);
