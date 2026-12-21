@@ -18,6 +18,14 @@ const NEXT_VIEW: Record<WidgetView, WidgetView> = { icon: 'bar', bar: 'panel', p
 const VIEW_OF: Partial<Record<WidgetCommand, WidgetView>> = { 'view:icon': 'icon', 'view:bar': 'bar', 'view:panel': 'panel' };
 /** The commands that stop something: the page shows « Arrêt demandé » at once, before main answers. */
 const STOPS: readonly WidgetCommand[] = ['stop', 'interrupt', 'takeover'];
+/**
+ * The buttons a stop hides on this frame, before main answers: no second stop to press while the first is under way.
+ * Each of these stops also ends the desktop pilot's session. « Arrêter le Bot » shows no « Arrêt demandé »: main answers
+ * with « Arrêt… » on the « Agir » line.
+ */
+const HIDDEN_BY: Partial<Record<WidgetCommand, readonly string[]>> = {
+  ...Object.fromEntries(STOPS.map(command => [command, ['interrupt', 'takeover', 'restore', 'stop-pilot']])), 'stop-pilot': ['stop-pilot'],
+};
 /** Ctrl with these keys zooms the widget, as in a browser. */
 const ZOOM_KEYS: Record<string, (zoom: number) => number> = {
   '+': zoom => zoom + ZOOM.step, '=': zoom => zoom + ZOOM.step, '-': zoom => zoom - ZOOM.step, '0': () => 1,
@@ -49,14 +57,14 @@ function drawTexts(next: WidgetDrawing, slots: Record<'name' | 'thread' | 'activ
 const CLICKS: readonly (readonly [string, (view: WidgetView) => WidgetCommand])[] = [
   ['face', view => `view:${NEXT_VIEW[view]}`],
   ['more', view => (view === 'panel' ? 'view:bar' : 'view:panel')],
-  ['stop', () => 'stop'], ['interrupt', () => 'interrupt'], ['takeover', () => 'takeover'], ['restore', () => 'restore'],
+  ['stop', () => 'stop'], ['interrupt', () => 'interrupt'], ['takeover', () => 'takeover'], ['restore', () => 'restore'], ['stop-pilot', () => 'stop-pilot'],
   ['share-stop', () => 'share-stop'], ['share-start', () => 'share-start'], ['open-thread', () => 'open-thread'], ['to-icon', () => 'view:icon'],
   ['dictate', () => 'dictate'], ['mute', () => 'mute'], ['send-draft', () => 'send-draft'], ['clear-draft', () => 'clear-draft'],
 ];
 /** The buttons each drawing shows or hides. */
-const TOGGLED = ['share-start', 'share-stop', 'interrupt', 'takeover', 'restore', 'dictate', 'mute'] as const;
+const TOGGLED = ['stop-pilot', 'share-start', 'share-stop', 'interrupt', 'takeover', 'restore', 'dictate', 'mute'] as const;
 const SHOWN: Record<(typeof TOGGLED)[number], (next: WidgetDrawing) => boolean> = {
-  'share-start': next => next.shareStart, 'share-stop': next => next.shareStop,
+  'stop-pilot': next => next.stopPilot, 'share-start': next => next.shareStart, 'share-stop': next => next.shareStop,
   interrupt: next => next.interrupt, takeover: next => next.takeover, restore: next => next.restore,
   dictate: next => next.draft.dictate, mute: next => next.draft.mute,
 };
@@ -118,13 +126,13 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!drawn) return;
     root.dataset.stopping = 'true';
     activity.textContent = ` · ${drawn.stoppingLabel}`;
-    for (const id of ['interrupt', 'takeover', 'restore']) button(id).hidden = true;
   };
   /** The press in wall-clock milliseconds. « Envoyer » carries the draft the person sees: main sends it only if it is still its own. */
   const send = (command: WidgetCommand, event: Event) => {
     const local = VIEW_OF[command];
     if (local) setView(local);
     if (STOPS.includes(command)) showStopping();
+    for (const id of HIDDEN_BY[command] ?? []) button(id).hidden = true;
     ipcRenderer.send(COMMAND_CHANNEL, command, performance.timeOrigin + event.timeStamp, ...(command === 'send-draft' ? [field.value] : []));
   };
   for (const [id, command] of CLICKS) button(id).addEventListener('click', event => { if (event.isTrusted) send(command(view()), event); });

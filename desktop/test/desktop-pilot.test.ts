@@ -2,11 +2,11 @@ import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import {
   COMMAND_MS, createDesktopPilot, HELPER_START_MS, INDICATOR_READY_MS, parseGesture, pilotEndedMessage, pilotUnsupported, STOP_GRACE_MS,
-  type IndicatorEvents, type IndicatorStop, type PilotSession, type PilotStop,
+  type IndicatorEvents, type IndicatorStop, type PilotKind, type PilotSession, type PilotStop,
 } from '../src/desktop-pilot';
 import { createStopAuthority, LEASE_MS, type Clock, type StopAuthority } from '../src/driver-lease';
 import type { PilotCommand, PilotHelperCallbacks, PilotHelperMessage } from '../src/pilot-helper';
-import { PILOT_MESSAGES, servePilotLink } from '../src/pilot-link';
+import { holdServerLink, PILOT_MESSAGES, pilotState, servePilotLink, type ServerLink } from '../src/pilot-link';
 
 const JPEG = Buffer.from([0xff, 0xd8, 1, 2, 0xff, 0xd9]);
 const STARTED: PilotHelperMessage = { event: 'started', width: 1920, height: 1080, logicalWidth: 1280, logicalHeight: 720, shortcut: true };
@@ -16,7 +16,11 @@ const timed = new WeakSet<TestContext>();
 
 /** A pilot wired to doubles that record what reaches the indicator, the helper and the person. */
 type Authority = Pick<StopAuthority, 'attach' | 'answer' | 'confirm'>;
-type HarnessOptions = { unsupported?: PilotStop; spawnThrows?: boolean; indicatorThrows?: boolean; sendFails?: boolean; sendThrows?: boolean; authority?: Authority; clock?: Clock };
+type HarnessOptions = {
+  unsupported?: PilotStop; spawnThrows?: boolean; indicatorThrows?: boolean; sendFails?: boolean; sendThrows?: boolean; authority?: Authority; clock?: Clock;
+  /** Also hears each change, as the app's link to the server does. */
+  onChange?: (kind: PilotKind, session: PilotSession | null) => void;
+};
 
 function harness(t: TestContext, options: HarnessOptions = {}) {
   if (!timed.has(t)) {
@@ -56,7 +60,7 @@ function harness(t: TestContext, options: HarnessOptions = {}) {
         kill: () => { seen.kills++; },
       };
     },
-    onChange: (kind, session) => { seen.kinds.push(kind); seen.sessions.push(session); },
+    onChange: (kind, session) => { seen.kinds.push(kind); seen.sessions.push(session); options.onChange?.(kind, session); },
     onEnded: reason => seen.ended.push(reason),
     log: event => seen.logs.push(event),
   });
@@ -294,7 +298,7 @@ test('the server link runs a gesture on the named session, answers once, and its
   const logs: Record<string, unknown>[] = [];
   const instance = h.acting();
   const detach = servePilotLink(h.pilot, { send: message => sent.push(message), on: l => { listener = l; }, off: () => { listener = null; } }, event => logs.push(event));
-  assert.deepEqual(sent.shift(), { type: PILOT_MESSAGES.state, instance, width: 1920, height: 1080 }, 'the server hears of the open session at once');
+  assert.deepEqual(sent.shift(), { type: PILOT_MESSAGES.state, kind: 'acting', instance, width: 1920, height: 1080 }, 'the server hears of the open session at once');
   listener!({ type: PILOT_MESSAGES.gesture, id: 'g1', instance, gesture: { kind: 'type', text: 'Montréal' } });
   listener!({ type: PILOT_MESSAGES.gesture, id: 'g2', instance, gesture: { kind: 'shell', command: 'rm -rf /' } });
   h.send({ event: 'done', id: 1, outcome: 'done', reason: 'sent' });
@@ -310,6 +314,48 @@ test('the server link runs a gesture on the named session, answers once, and its
   assert.equal(listener, null);
   h.press();
   h.exit();
+});
+
+// #443: while the pilot is not idle, the server refuses the person's decisions on the PC. It must hear every state.
+test('the server hears each state of the pilot, the consent included, and idle only once the helper is gone', async t => {
+  const h = harness(t);
+  h.pilot.start();
+  h.ready();
+  h.send({ event: 'consenting' });
+  const sent: Record<string, unknown>[] = [];
+  servePilotLink(h.pilot, { send: message => sent.push(message), on: () => undefined, off: () => undefined }, () => undefined);
+  assert.deepEqual(sent, [{ type: PILOT_MESSAGES.state, kind: 'consenting', instance: null }], 'a link opened during the consent says so at once');
+  h.send(STARTED);
+  h.press();
+  const told = () => h.seen.kinds.map((kind, n) => pilotState(kind as Parameters<typeof pilotState>[0], h.seen.sessions[n] ?? null));
+  assert.deepEqual(told().map(state => state.kind), ['consenting', 'acting', 'stopping'], 'the helper may still send input: not idle yet');
+  assert.equal(told()[1]?.instance, h.seen.sessions[1]?.instance);
+  h.exit();
+  assert.deepEqual(told().at(-1), { type: PILOT_MESSAGES.state, kind: 'idle', instance: null });
+});
+
+// The app's own wiring (desktop-pilot-app.ts): the server must hear every state on the link it holds, and only on that one.
+test('the app tells the server the pilot’s state at once on each new link, then each change, and nothing once the link is gone', async t => {
+  let server: ServerLink | null = null;
+  const h = harness(t, { onChange: (kind, session) => server?.changed(kind, session) });
+  server = holdServerLink(() => h.pilot, () => undefined);
+  const first: Record<string, unknown>[] = [];
+  const second: Record<string, unknown>[] = [];
+  const sink = (sent: Record<string, unknown>[]) => ({ send: (message: Record<string, unknown>) => { sent.push(message); }, on: () => undefined, off: () => undefined });
+  server.attach(sink(first));
+  assert.deepEqual(first, [{ type: PILOT_MESSAGES.state, kind: 'idle', instance: null }], 'idle at once: the server may take decisions');
+  const instance = h.acting();
+  assert.deepEqual(first.map(state => state.kind), ['idle', 'consenting', 'acting']);
+  assert.equal(first.at(-1)?.instance, instance);
+  server.attach(sink(second));
+  assert.deepEqual(second, [{ type: PILOT_MESSAGES.state, kind: 'acting', instance, width: 1920, height: 1080 }], 'a new link hears the open session at once');
+  h.press();
+  h.exit();
+  assert.deepEqual(second.map(state => state.kind), ['acting', 'stopping', 'idle']);
+  assert.equal(first.length, 3, 'the old link hears nothing more');
+  server.attach(null);
+  h.pilot.start();
+  assert.equal(second.length, 3, 'without a link nothing is sent');
 });
 
 test('the server link reads the newest image of the session with its scale, and nothing of another session', async t => {

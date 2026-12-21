@@ -13,7 +13,7 @@ export type BrowserSessionMode = 'observing' | 'pausing_agent' | 'control' | 'pa
 export type BrowserSessionErrorCode =
   | 'not_found' | 'exists' | 'closed' | 'observe_only' | 'busy' | 'limit' | 'bad_url' | 'other_host' | 'bad_input' | 'failed' | 'timeout'
   | 'takeover_pending' | 'human_control' | 'conflict' | 'pause_timeout' | 'pause_failed' | 'stale_lease' | 'stale_session' | 'clipboard_disabled'
-  | 'forbidden' | 'unsupported' | 'method' | 'viewers' | 'denied' | 'bad_target' | 'stale_target';
+  | 'forbidden' | 'unsupported' | 'method' | 'viewers' | 'denied' | 'bad_target' | 'stale_target' | 'pilot_busy';
 
 /**
  * The one node an agent step acts on, bound before the PC is asked: its role and name from Chromium's accessibility tree,
