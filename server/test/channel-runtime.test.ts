@@ -1699,6 +1699,8 @@ test('Slack : un salon autorisé reste lié à l’installation qui reçoit l’
       const keep = closing(t);
       const identity = { ...workspace, is_enterprise_install: organization };
       const events = [
+        ['SANS_ORGANISATION', { context_team_id: 'T0MEMBRE', context_enterprise_id: null }],
+        ['INSTALLATION_CONFIRMEE', { context_enterprise_id: null, authorizations: [own] }],
         ['AUTRE_ORGANISATION', { context_enterprise_id: 'E0AUTRE' }],
         ['ORGANISATION_CONTRADICTOIRE', { context_enterprise_id: 'E0AUTRE', authorizations: [own] }],
         ['CONTEXTE_ILLISIBLE', { context_team_id: 42 }],
@@ -1711,7 +1713,7 @@ test('Slack : un salon autorisé reste lié à l’installation qui reçoit l’
           const frame = slackEvent(i + 2, SLACK_USER, text);
           send({ ...frame, payload: { ...frame.payload, team_id: 'T0EXTERNE', ...context } });
         }
-        send(slackEvent(7, SLACK_USER, 'TEMOIN'));
+        send(slackEvent(events.length + 2, SLACK_USER, 'TEMOIN'));
       }, undefined, (_auth, res) => reply(res, 200, identity)), (server) => server.close());
       const channel = slackConfig(slack.api);
       assert.ok(channel);
@@ -1721,8 +1723,10 @@ test('Slack : un salon autorisé reste lié à l’installation qui reçoit l’
         onMessage: (message) => { seen.push(message.text); }, ledger: ledger(), ...FAST,
       }), (opened) => opened.stop());
       await runtime.start();
-      await until(() => slack.acks.length === 7 && seen.includes('TEMOIN'), 'dernier événement de la file reçu');
-      assert.deepEqual(seen, organization ? ['AUTRE_ESPACE', 'CONNECT', 'TEMOIN'] : ['CONNECT', 'TEMOIN']);
+      await until(() => slack.acks.length === events.length + 2 && seen.includes('TEMOIN'), 'dernier événement de la file reçu');
+      assert.deepEqual(seen, organization
+        ? ['INSTALLATION_CONFIRMEE', 'AUTRE_ESPACE', 'CONNECT', 'TEMOIN']
+        : ['INSTALLATION_CONFIRMEE', 'CONNECT', 'TEMOIN']);
     });
   }
 });
