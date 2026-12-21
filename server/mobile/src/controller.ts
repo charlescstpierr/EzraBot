@@ -299,7 +299,6 @@ function readJson(raw: string): unknown {
     return undefined;
   }
 }
-/** The valid drafts of a record, or `null` when the record itself is unreadable. */
 function readDrafts(value: unknown): Record<string, Draft> | null {
   if (!isRecord(value)) return null;
   return Object.fromEntries(
@@ -309,11 +308,6 @@ function readDrafts(value: unknown): Record<string, Draft> | null {
     }),
   );
 }
-/**
- * Reads the cache field by field. The space and the purges come first: another space or an altered
- * command returns `null` and the pairing is reset. An unverifiable cache exposes nothing and keeps the
- * drafts key on disk. Any other damaged field is dropped alone.
- */
 function restoreLocal(spaceId: string, cached: string | null, typed: string | null) {
   const local = blank();
   let purged: readonly string[] = [];
