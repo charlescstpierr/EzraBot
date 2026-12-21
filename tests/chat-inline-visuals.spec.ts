@@ -804,6 +804,16 @@ test("Agrandir et Télécharger HTML : la fenêtre se ferme à Échap, l’expor
   await expect(
     inlineFrame(page, 0).contentFrame().locator("#root svg"),
   ).toBeVisible({ timeout: 20_000 });
+  // The reloaded frame first takes the height of its empty document: the buttons move until it fits the diagram.
+  const reopened = inlineFrame(page, 0);
+  await settled(reopened);
+  const drawnHeight = await reopened
+    .contentFrame()
+    .locator("html")
+    .evaluate((el) => Math.ceil(el.getBoundingClientRect().height));
+  await expect
+    .poll(() => reopened.evaluate((el) => el.getBoundingClientRect().height))
+    .toBe(drawnHeight);
 
   // Télécharger HTML: the diagram exports its static SVG, the chart its PNG, and neither keeps a script.
   const download = async (index: number) => {
