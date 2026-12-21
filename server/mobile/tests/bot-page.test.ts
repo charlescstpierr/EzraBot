@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { MobileSnapshotSchema } from '../src/generated/mobile-protocol';
-import { phoneActivityRows, phoneApprovalRows, phoneBotStatus, phoneMemoryRows, phoneRoutineRows } from '../src/bot-page';
+import { phoneActivityRows, phoneApprovalRows, phoneBotStatus, phoneMemoryRows, phoneRoutineRows, settingsEngine } from '../src/bot-page';
 
 const work = (id: string, botId: string, state: string, updatedAt: string, proposals: object[] = []) => ({
   next: { kind: 'none', reason: '' }, lastFact: { kind: 'none' }, id, threadBotId: botId, botId, taskId: null, requestMessageId: `m_${id}`,
@@ -47,4 +47,20 @@ test('the status says what the Bot does now, « Connecté » at rest, and the PC
 
 test('a Bot whose memory moved to Honcho lists no local memory on the phone', () => {
   assert.deepEqual(phoneMemoryRows({ ...snapshot.bots[0]!, memoryScope: { label: 'Projet', state: 'active' } }), []);
+});
+
+test('the model settings of a Bot offer the default catalog only when it follows the default engine', () => {
+  const ready = (id: string) => MobileSnapshotSchema.shape.engine.parse({ state: 'ready', account: 'chatgpt', models: [{ id, displayName: id, isDefault: true, efforts: [], defaultEffort: 'low', speeds: [] }] });
+  const codex = ready('codex-test');
+  const opus = ready('opus-test');
+  const view = { ...snapshot, engine: codex };
+  const mino = view.bots[0]!;
+  assert.equal(settingsEngine(view, mino, null), codex, 'a PC that sends no pin');
+  assert.equal(settingsEngine(view, { ...mino, engine: null }, null), codex);
+  const claude = { ...mino, engine: 'claude' as const };
+  const read = { spaceId: 's', botId: 'mino', engine: 'claude', catalog: opus };
+  assert.equal(settingsEngine(view, claude, read), opus);
+  for (const other of [null, { ...read, engine: 'codex' }, { ...read, botId: 'nova' }, { ...read, spaceId: 'autre' }]) {
+    assert.deepEqual(settingsEngine(view, claude, other), { state: 'starting' }, JSON.stringify(other));
+  }
 });
