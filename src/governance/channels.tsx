@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { Play, Square } from "lucide-react";
 import type { ChannelStatus } from "../../server/src/channel-protocol";
 import type {
@@ -7,6 +7,7 @@ import type {
   IntegrationsConfigView,
 } from "../../server/src/integrations-config-protocol";
 import {
+  ChannelRequestRefused,
   configureChannel,
   fetchChannels,
   releaseUnknownSends,
@@ -54,7 +55,8 @@ export function Channels({
   const [integrations, setIntegrations] =
     useState<IntegrationsConfigView | null>(null);
   const [error, setError] = useState("");
-  const [readFailed, setReadFailed] = useState(false);
+  const [readError, setReadError] = useState("");
+  const [readNow, setReadNow] = useState(true);
   const [busy, setBusy] = useState<ChannelStatus["kind"] | null>(null);
   useEffect(() => {
     const controller = new AbortController();
@@ -62,49 +64,47 @@ export function Channels({
       if (!controller.signal.aborted)
         setError(failure instanceof Error ? failure.message : "Échec.");
     };
-    fetchChannels(controller.signal).then(setChannels, failed);
     fetchIntegrationsConfig(controller.signal).then(setIntegrations, failed);
     return () => controller.abort();
   }, []);
-  const identifying =
-    channels?.some(
-      (channel) => channel.running && channel.accountRef === null,
-    ) ?? false;
+  const showChannels = useCallback((status: ChannelStatus[]) => {
+    setChannels(status);
+    setReadNow(false);
+    setReadError("");
+  }, []);
   useEffect(() => {
-    if (!identifying) return;
+    const identifying = channels?.some(
+      (channel) => channel.running && channel.accountRef === null,
+    );
+    if (busy || (!readNow && !identifying)) return;
     const controller = new AbortController();
-    let timer = setTimeout(readAccount, IDENTIFYING_READ_MS);
+    let timer: ReturnType<typeof setTimeout> | undefined;
     async function readAccount() {
       try {
         const status = await fetchChannels(controller.signal);
+        if (!controller.signal.aborted) showChannels(status);
+      } catch (failure) {
         if (controller.signal.aborted) return;
-        setReadFailed(false);
-        setChannels(status);
-      } catch {
-        if (controller.signal.aborted) return;
-        setReadFailed(true);
+        if (failure instanceof ChannelRequestRefused) {
+          setReadError(failure.message);
+          return;
+        }
+        setReadError("Lecture des canaux interrompue. Nouvelle tentative en cours.");
         timer = setTimeout(readAccount, IDENTIFYING_READ_MS);
       }
     }
+    if (readNow) void readAccount();
+    else timer = setTimeout(readAccount, IDENTIFYING_READ_MS);
     return () => {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [identifying, channels]);
-  const notice =
-    error ||
-    (identifying && readFailed
-      ? "Lecture des canaux interrompue. Nouvelle tentative en cours."
-      : "");
-  function readChannels() {
-    fetchChannels().then(setChannels, (failure: unknown) =>
-      setError(failure instanceof Error ? failure.message : "Échec."),
-    );
-  }
+  }, [busy, channels, readNow, showChannels]);
+  const notice = [error, readError].filter(Boolean).join(" ");
   /** New tokens start or stop a channel: its status is read again at once. */
   function credentialsSaved(view: IntegrationsConfigView) {
     setIntegrations(view);
-    readChannels();
+    setReadNow(true);
   }
   async function act(
     kind: ChannelStatus["kind"],
@@ -113,7 +113,7 @@ export function Channels({
     setBusy(kind);
     setError("");
     try {
-      setChannels(await request());
+      showChannels(await request());
       return true;
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "Échec.");
@@ -125,7 +125,7 @@ export function Channels({
   async function release({ kind, accountRef }: ChannelStatus) {
     const released =
       accountRef && (await act(kind, () => releaseUnknownSends(kind, accountRef)));
-    if (!released) readChannels();
+    if (!released) setReadNow(true);
   }
   async function replaceAllowlist(
     event: FormEvent<HTMLFormElement>,
@@ -155,7 +155,7 @@ export function Channels({
         <VaultNotice persistent={integrations.vaultPersistent} />
       )}
       {!channels ? (
-        !error && <p className="ez-gov-empty">Lecture des canaux…</p>
+        !notice && <p className="ez-gov-empty">Lecture des canaux…</p>
       ) : (
         <div className="ez-gov-grid">
           {channels.map((channel) => (
