@@ -144,7 +144,7 @@ export function createAgentWorker(options: {
       end = 'unknown';
       message = [message, `Le constat du dossier n’a pas confirmé sa fin. ${observation.message}`].filter(Boolean).join(' ');
     } else if (observation.kind === 'cancelled' && end === 'done') end = 'cancelled';
-    guarded(() => missions.verified(claim, { check, observed: finished(observation), end, ...(message ? { message } : {}) }));
+    guarded(() => missions.verified(claim, { check, observed: completedObservation(observation), end, ...(message ? { message } : {}) }));
     if (observation.kind !== 'complete' && !closed) {
       const after = await observe(claim.cwd, baseline, closing.signal);
       if (after.kind === 'complete') guarded(() => missions.setObserved(claim.attemptId, after.observed));
@@ -212,11 +212,11 @@ export function createAgentWorker(options: {
   }
 
   async function drain(): Promise<void> {
-    // Observed late, the folder may also hold what changed after the attempt: nothing is attributed to it.
+    const noBaselineAfterRestart = null;
     for (const attemptId of missions.unobserved()) {
       const path = missions.attemptPath(attemptId);
       if (path && !closed) {
-        const observation = await observe(path, null, closing.signal);
+        const observation = await observe(path, noBaselineAfterRestart, closing.signal);
         if (observation.kind === 'complete') guarded(() => missions.setObserved(attemptId, observation.observed));
       }
     }
@@ -258,8 +258,7 @@ export function createAgentWorker(options: {
   };
 }
 
-/** An observation cut short is no evidence: the next start observes the folder again. */
-function finished(observation: Observation): ObservedView | null {
+function completedObservation(observation: Observation): ObservedView | null {
   return observation.kind === 'complete' ? observation.observed : null;
 }
 

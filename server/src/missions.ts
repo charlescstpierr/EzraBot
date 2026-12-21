@@ -175,10 +175,9 @@ export function titleOf(goal: string): string {
   return `${cut.slice(0, cut.lastIndexOf(' ') > 40 ? cut.lastIndexOf(' ') : 70)}…`;
 }
 
-/** An unused permit settles as released: that turn never left, so Codex confirmed nothing. */
-function stopMessage(kind: AttemptKind, permit: ReturnType<Admission['settle']>): string {
+function stopMessage(kind: AttemptKind, settledPermit: ReturnType<Admission['settle']>): string {
   if (kind === 'final') return 'Arrêté avant le contrôle de Mino : la commande de contrôle n’a pas été lancée.';
-  if (permit === 'released') return 'Arrêtée avant son départ : aucun tour n’a été envoyé.';
+  if (settledPermit === 'released') return 'Arrêtée avant son départ : aucun tour n’a été envoyé.';
   return 'Arrêt confirmé par Codex. Les changements déjà faits restent dans le dossier.';
 }
 
@@ -951,15 +950,15 @@ export function openMissions(options: {
     return !!get("SELECT 1 AS x FROM events WHERE attempt_id=? AND kind='stop_requested'", attemptId);
   }
 
-  /**
-   * An older version queued a goal change as `rev:<n>` with no mark of its order against an unknown lead turn. It may start only
-   * when nothing stopped that turn and it names the mission's current goal, which exists and is newer than the turn's.
-   */
-  function legacyRevisionOrdered(wake: Row, unknown: AttemptView): boolean {
+  function namesCurrentGoal(wake: Row, goalRev: number): boolean {
+    const missionId = s(wake, 'mission_id');
+    return sn(wake, 'trigger') === `rev:${goalRev}` && goalRev === n(requireMission(missionId), 'goal_rev')
+      && get('SELECT 1 AS x FROM goals WHERE mission_id=? AND rev=?', missionId, goalRev) !== undefined;
+  }
+
+  function legacyRevisionAfterInterruption(wake: Row, unknown: AttemptView): boolean {
     const goalRev = n(wake, 'goal_rev');
-    const mission = requireMission(s(wake, 'mission_id'));
-    return !stopWasRequested(unknown.id) && sn(wake, 'trigger') === `rev:${goalRev}` && goalRev === n(mission, 'goal_rev')
-      && goalRev > unknown.goalRev && get('SELECT 1 AS x FROM goals WHERE mission_id=? AND rev=?', s(mission, 'id'), goalRev) !== undefined;
+    return !stopWasRequested(unknown.id) && goalRev > unknown.goalRev && namesCurrentGoal(wake, goalRev);
   }
 
   function interruptAlreadyDepartedAttempts(): number {
@@ -976,7 +975,6 @@ export function openMissions(options: {
     let total = 0;
     let unknownAttempts = 0;
     for (const row of rows) {
-      // Without a bound turn, a queued, stopped or failed attempt sent no model turn: no usage is missing.
       const neverLeft = sn(row, 'turn_id') === null && ['queued', 'stopped', 'failed'].includes(s(row, 'state'));
       if (s(row, 'kind') === 'final' || neverLeft) continue;
       const usage = json(row, 'usage', usageSchema);
@@ -1250,7 +1248,7 @@ export function openMissions(options: {
         }
         for (const wake of all("SELECT * FROM attempts WHERE kind='lead' AND state='queued' AND trigger LIKE 'rev:%'")) {
           const unknown = unknownLeadOf(s(wake, 'mission_id'));
-          if (unknown && !legacyRevisionOrdered(wake, unknown)) unordered += stopQueuedLeadWakes(unknown.id);
+          if (unknown && !legacyRevisionAfterInterruption(wake, unknown)) unordered += stopQueuedLeadWakes(unknown.id);
         }
         return departed + lost.length;
       });

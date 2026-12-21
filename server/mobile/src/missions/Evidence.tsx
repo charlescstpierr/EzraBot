@@ -5,7 +5,6 @@ import { s } from '../ui';
 import { plain } from './present';
 import { T } from '../theme';
 
-/** What Mino observed in the folder after an attempt, with its check: never more than the registry recorded. */
 export function Evidence({ attempt, compact = false }: { attempt: AttemptView; compact?: boolean }) {
   const observed = attempt.observed;
   return (
