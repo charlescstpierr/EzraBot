@@ -17,8 +17,12 @@ export type AgentWorker = {
 
 const OBSERVE_TIMEOUT_MS = 15_000;
 const NOT_LEFT_ON_CLOSE = 'Mino s’arrête. La tentative n’est pas partie.';
+/** No baseline: the observation shows the folder as it is and attributes nothing to the attempt. */
+const NOTHING_ATTRIBUTED = null;
 type Observation = { observed: ObservedView } & ({ kind: 'complete' | 'cancelled' } | { kind: 'unknown'; message: string });
 type CheckEnd = 'done' | 'cancelled' | 'unknown';
+/** `launched`: the executor accepted the command, so it may have changed the folder. */
+type Checked = { check: CheckView | null; end: CheckEnd; launched: boolean; message?: string };
 
 /** One executor at a time, taken from the global queue. The registry owns state; this loop only drives Codex. */
 export function createAgentWorker(options: {
@@ -108,20 +112,22 @@ export function createAgentWorker(options: {
     return { kind: signal.aborted && outcomes.some(result => result.kind !== 'exited') ? 'cancelled' : 'complete', observed };
   }
 
-  async function projectCheck(claim: AttemptClaim, signal: AbortSignal): Promise<{ check: CheckView | null; end: CheckEnd; message?: string }> {
+  async function projectCheck(claim: AttemptClaim, signal: AbortSignal): Promise<Checked> {
     const command = claim.checkCommand;
-    if (!command) return { check: null, end: 'done' };
+    if (!command) return { check: null, end: 'done', launched: false };
     missions.setLive(claim.attemptId, `Contrôle de Mino : ${clip(command.join(' '), 160)}`, '');
     const result = await exec({ cwd: claim.cwd, argv: command, sandbox: 'workspace-write', signal, timeoutMs: AGENT_LIMITS.checkTimeoutMs });
     const at = now();
     if (result.kind === 'exited') {
       const output = clip(`${result.stdout}${result.stderr ? `\n${result.stderr}` : ''}`, AGENT_LIMITS.eventOutputChars);
-      return { check: { command, exitCode: result.exitCode, output, at, error: null }, end: 'done' };
+      return { check: { command, exitCode: result.exitCode, output, at, error: null }, end: 'done', launched: true };
     }
-    if (result.kind === 'cancelled') return { check: { command, exitCode: null, output: '', at, error: 'Contrôle arrêté avant sa fin.' }, end: 'cancelled' };
+    if (result.kind === 'cancelled') {
+      return { check: { command, exitCode: null, output: '', at, error: 'Contrôle arrêté avant sa fin.' }, end: 'cancelled', launched: true };
+    }
     const check = { command, exitCode: null, output: '', at, error: result.message };
-    if (result.kind === 'refused') return { check, end: 'done' };
-    return { check, end: 'unknown', message: `Le contrôle « ${command.join(' ')} » n’a pas confirmé sa fin. ${result.message}` };
+    if (result.kind === 'refused') return { check, end: 'done', launched: false };
+    return { check, end: 'unknown', launched: true, message: `Le contrôle « ${command.join(' ')} » n’a pas confirmé sa fin. ${result.message}` };
   }
 
   async function observeAfterEnd(attemptId: string, path: string, baseline: string[] | null): Promise<void> {
@@ -142,7 +148,7 @@ export function createAgentWorker(options: {
       return;
     }
     missions.setLive(claim.attemptId, 'Mino constate le dossier', '');
-    const baseline = missions.baseline(claim.attemptId);
+    const baseline = claim.kind === 'final' && !checked.launched ? NOTHING_ATTRIBUTED : missions.baseline(claim.attemptId);
     const observation = await observe(claim.cwd, baseline, signal);
     if (closed && end === 'done' && observation.kind !== 'unknown') {
       if (observation.kind === 'complete') guarded(() => missions.setObserved(claim.attemptId, observation.observed));
@@ -154,6 +160,13 @@ export function createAgentWorker(options: {
     } else if (observation.kind === 'cancelled' && end === 'done') end = 'cancelled';
     guarded(() => missions.verified(claim, { check, observed: completedObservation(observation), end, ...(message ? { message } : {}) }));
     if (observation.kind !== 'complete' && !closed) await observeAfterEnd(claim.attemptId, claim.cwd, baseline);
+  }
+
+  /** Reads once more the unknown observations the prompt of this claim quotes, then writes its prompt again. */
+  async function withQuotedObservations(claim: AttemptClaim): Promise<AttemptClaim> {
+    const quoted = missions.unobservedQuotes(claim.attemptId);
+    for (const attemptId of quoted) await observeAfterEnd(attemptId, claim.cwd, NOTHING_ATTRIBUTED);
+    return quoted.length ? missions.requote(claim) : claim;
   }
 
   function failureBeforeDeparture(claim: AttemptClaim, before: Observation): Parameters<Missions['finish']>[1] | null {
@@ -170,6 +183,7 @@ export function createAgentWorker(options: {
     active = { claim, controller };
     try {
       log({ event: 'agents.claimed', missionId: claim.missionId, attempt: claim.n, kind: claim.kind });
+      claim = await withQuotedObservations(claim);
       const before = await observe(claim.cwd, null, controller.signal);
       guarded(() => missions.setBaseline(claim, before.observed.git && !before.observed.error ? before.observed.status : null));
       if (missions.stopRequested(claim.attemptId)) controller.abort();
@@ -208,8 +222,8 @@ export function createAgentWorker(options: {
         if (missions.stopRequested(claim.attemptId)) controller.abort();
         await verify(claim, controller.signal);
       } else if (state !== null && !closed) {
-        const couldHaveActed = departed || state === 'interrupted';
-        const baseline = couldHaveActed ? missions.baseline(claim.attemptId) : null;
+        const couldHaveActed = state === 'interrupted' || (departed && (outcome.kind !== 'failed' || outcome.effects));
+        const baseline = couldHaveActed ? missions.baseline(claim.attemptId) : NOTHING_ATTRIBUTED;
         await observeAfterEnd(claim.attemptId, claim.cwd, baseline);
       }
     } finally {
@@ -218,12 +232,11 @@ export function createAgentWorker(options: {
   }
 
   async function drain(): Promise<void> {
-    const noBaselineAfterRestart = null;
-    const due = missions.unobserved().filter(id => !deferredObservations.has(id) || missions.awaitsObservation(id));
+    const due = missions.unobserved().filter(id => !deferredObservations.has(id));
     for (const attemptId of due) {
       if (closed) return;
       const path = missions.attemptPath(attemptId);
-      if (path) await observeAfterEnd(attemptId, path, noBaselineAfterRestart);
+      if (path) await observeAfterEnd(attemptId, path, NOTHING_ATTRIBUTED);
     }
     do {
       again = false;
