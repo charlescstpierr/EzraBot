@@ -16,8 +16,15 @@ export const STATUS: Record<MissionStatus, { label: string; tone: 'busy' | 'atte
 const KIND: Record<AttemptView['kind'], string> = { start: 'Premier essai', continue: 'Suite', resume: 'Reprise après vérification', review: 'Relecture', lead: 'Décision du responsable', final: 'Contrôle final de Mino' };
 export const attemptTitle = (a: AttemptView) => `Essai ${a.n} · ${KIND[a.kind]}`;
 
+function refusedThread(m: Pick<MissionDetail, 'attempts'>) {
+  const latest = m.attempts.at(-1);
+  return latest?.state === 'failed' && latest.errorCode === 'thread_refused' ? latest.errorMessage : null;
+}
+
 /** What Mino says about the mission, in the voice of the coordinator, never more than what was observed. */
 export function minoSays(m: MissionDetail, project: string): string {
+  const refusal = refusedThread(m);
+  if (refusal && m.status === 'interrupted') return refusal;
   const work = [...m.attempts].reverse().find(a => a.kind !== 'review');
   switch (m.status) {
     case 'queued': return `J’ai confié la mission. L’exécutant commence dès qu’il est libre, dans « ${project} ».`;
@@ -149,6 +156,8 @@ export function coordinationActions(m: MissionDetail): { id: CoordinationAction;
 
 /** What the lead says about its mission, never more than the registry recorded. */
 export function leadSays(m: MissionDetail): string {
+  const refusal = refusedThread(m);
+  if (refusal) return refusal;
   switch (m.status) {
     case 'queued': return 'Je regarde le dossier et je choisis la première étape.';
     case 'running': return m.children.some(c => c.status === 'running' || c.status === 'stopping') ? 'Une étape est en cours chez un exécutant. Je décide la suite quand Mino l’a contrôlée.' : 'Je lis le dossier et je décide la prochaine étape.';
@@ -184,6 +193,8 @@ export function linkedMission<T extends { originMessageId: string | null; parent
 
 /** The main chat always speaks as Mino, including when a lead is doing the work. */
 export function minoCoordinationSays(m: Pick<MissionDetail, 'status' | 'waiting' | 'acceptBlocked' | 'goalRev' | 'children' | 'attempts' | 'decisions'>): string {
+  const refusal = refusedThread(m);
+  if (refusal) return refusal;
   switch (m.status) {
     case 'queued': return 'J’ai confié la mission. Le responsable commence dès qu’il est libre.';
     case 'running': return 'Je suis le travail du responsable et des exécutants. Je te montre leur résultat après les contrôles.';

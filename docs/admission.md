@@ -182,10 +182,10 @@ Quand la mission ou son responsable a déjà un fil Codex, la reprise demande ce
 
 - Si des pointeurs manquent, Mino reprend le fil que les pointeurs restants désignent.
 - Si deux pointeurs désignent des fils différents, ou si un identifiant est vide ou ne contient que des espaces, Mino refuse la tentative.
-- Si aucun pointeur ne reste alors qu’un tour précédent est parti, Mino refuse aussi la tentative. Un tour est parti s’il a un identifiant, s’il est terminé ou si son permis a servi.
+- Si tous les pointeurs manquent, Mino refuse la reprise dès qu’un tour a un identifiant, a terminé son travail ou a utilisé son permis. Il la refuse aussi si le résultat reste inconnu et que le registre des permis a perdu la trace du départ. Un permis libéré prouve que le tour n’est pas parti.
 - Si aucun tour précédent n’est parti, Mino ouvre un fil neuf : premier essai, arrêt avant l’ouverture du fil ou fil refusé par Codex.
 
-Ce refus arrête la tentative avec `thread_refused` avant toute réservation. Codex ne reçoit rien. Mino ne réécrit aucun pointeur et ne réserve aucun permis. Le résultat inconnu précédent reste inconnu. Dans une mission directe, la tentative refusée compte dans la limite de la mission ; dans une mission coordonnée, elle n’utilise pas le budget commun. Une nouvelle reprise est refusée de la même façon : créez une nouvelle mission pour continuer.
+Ce refus arrête la tentative avec `thread_refused` avant toute réservation. Codex ne reçoit rien. Mino ne réécrit aucun pointeur. Le PC et le téléphone indiquent la cause du refus. Le résultat inconnu précédent reste inconnu. La tentative refusée compte dans la limite d’une mission directe. Elle ne consomme aucun essai du budget commun d’une mission coordonnée. Si aucun fil fiable ne peut être retrouvé, vérifiez le dossier avant de créer une nouvelle mission.
 
 À l’ouverture, Codex doit fournir un identifiant non vide. À la reprise, il doit renvoyer exactement l’identifiant demandé. Sinon la tentative s’arrête avec `thread_refused` avant `turn/start`. Le fil enregistré reste intact et le permis est libéré. La tentative compte dans la limite de la mission. La personne peut redemander une reprise tant que cette limite le permet. Mino n’ouvre pas un autre fil à la place d’une session disparue.
 

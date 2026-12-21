@@ -159,10 +159,9 @@ const TREE_BUDGET_ATTEMPT_SQL = "a.kind<>'final' AND (a.started_at IS NOT NULL O
 const REVISION_AFTER_INTERRUPTION = 'rev-apres-interruption:';
 const ALREADY_DEPARTED = 'Cette tentative est peut-être déjà partie : son permis de départ a déjà servi. '
   + 'Le résultat est inconnu : vérifiez les changements observés, puis reprenez explicitement.';
-const THREAD_MISMATCH = 'Tentative non démarrée : les fils enregistrés pour cette mission ne concordent pas. '
-  + 'Mino n’envoie pas l’objectif sur un autre fil ; aucun tour n’est parti. Créez une nouvelle mission pour continuer.';
-const THREAD_LOST = 'Tentative non démarrée : un tour précédent est parti, mais son fil n’est plus enregistré. '
-  + 'Mino n’ouvre pas un nouveau fil à sa place ; aucun tour n’est parti. Créez une nouvelle mission pour continuer.';
+const THREAD_MISMATCH = 'Mino a refusé la reprise car les fils enregistrés pour cette mission ne concordent pas.';
+const THREAD_LOST = 'Mino a refusé la reprise car il ne peut pas retrouver le fil du tour précédent.';
+const THREAD_REFUSAL = ' Pour cette tentative, aucun tour n’est parti. Vérifiez le dossier avant de créer une nouvelle mission.';
 
 const DEVELOPER_RULES = (path: string, sandbox: AgentSandbox) => [
   'Tu es un exécutant de Mino, sur l’ordinateur de la personne.',
@@ -689,21 +688,22 @@ export function openMissions(options: {
     return allowed ? null : `Non démarrée : la tentative n° ${own.n} a un résultat inconnu. Reprenez-la après vérification.`;
   }
 
-  /**
-   * The thread the next ordinary turn continues: the mission's, else the one its earlier turns were bound to. A blank or
-   * contradictory pointer, or a departed turn whose pointers are all gone, is refused: the goal never goes to another thread.
-   */
+  function mayHaveDeparted(attempt: AttemptView): boolean {
+    if (attempt.turnId !== null || attempt.state === 'completed') return true;
+    const permit = gate.reservationState(CAPABILITY, { kind: 'mission', id: attempt.id });
+    if (permit === null) return attempt.state === 'interrupted';
+    return permit !== 'released' && permit !== 'reserved';
+  }
+
   function missionThread(mission: Row, attempt: Row): { threadId: string | null } | { refusal: string } {
     const earlier = attemptsOf(s(mission, 'id')).filter(a => a.n < n(attempt, 'n') && a.kind !== 'review' && a.kind !== 'final');
     const stored = new Set([sn(mission, 'thread_id'), ...earlier.map(a => a.threadId)].filter(id => id !== null));
     const [threadId = null] = stored;
     if (stored.size > 1 || threadId?.trim() === '') {
-      return { refusal: THREAD_MISMATCH };
+      return { refusal: THREAD_MISMATCH + THREAD_REFUSAL };
     }
-    const left = (a: AttemptView) => a.turnId !== null || a.state === 'completed'
-      || ['unknown', 'settled'].includes(gate.settle(CAPABILITY, { kind: 'mission', id: a.id }, 'unknown') ?? '');
-    if (threadId === null && earlier.some(left)) {
-      return { refusal: THREAD_LOST };
+    if (threadId === null && earlier.some(mayHaveDeparted)) {
+      return { refusal: THREAD_LOST + THREAD_REFUSAL };
     }
     return { threadId };
   }

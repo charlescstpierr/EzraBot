@@ -2466,7 +2466,6 @@ test('a final check stopped before choosing a runner does not look for Podman', 
   }
 });
 
-/** Turns that left on `thread-1` and ended with an unknown result, the registries then closed as a restart finds them. */
 function unknownTurnsOnThread(box: Box, rounds: 1 | 2, withTurn: boolean): string {
   const open = registries(box);
   try {

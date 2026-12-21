@@ -370,6 +370,7 @@ function MissionContent({
     if (result) setRefresh((value) => value + 1);
   }
   const mission = response?.mission;
+  const latest = mission?.attempts.at(-1);
   const locked = command.locked || Boolean(error);
   const running = mission ? RUNNING.includes(mission.status) : false;
   const openMission = (id: string) =>
@@ -396,6 +397,9 @@ function MissionContent({
             project={response.project?.name ?? "Projet indisponible"}
             running={running}
           />
+          {latest?.state === "failed" && latest.errorCode === "thread_refused" && (
+            <p role="alert">{latest.errorMessage}</p>
+          )}
           {mission.waiting && (
             <section className="missions-card">
               <h2>Décision attendue</h2>
