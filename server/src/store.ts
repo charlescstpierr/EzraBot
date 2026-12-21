@@ -620,14 +620,15 @@ const DESKTOP_MODE_MIGRATION = `
 ALTER TABLE origins ADD COLUMN desktop_mode TEXT CHECK(desktop_mode IS NULL OR (kind = 'human' AND entry = 'pc' AND desktop_mode GLOB 'dm_*'));
 `;
 
-/**
- * The conversation a channel request came from: `direct` for a chat the platform marks private, `room` for any other. A
- * channel request admitted before has NULL and counts as a room. Each room has its own thread per Bot, found again by
- * `channel_room`, the digest of its channel, account and chat.
- */
 const CHANNEL_ROOMS_MIGRATION = `
 ALTER TABLE origins ADD COLUMN channel_conversation TEXT
-  CHECK(channel_conversation IS NULL OR (channel_kind IS NOT NULL AND channel_conversation IN ('direct', 'room')));
+  CHECK(channel_conversation IS NULL OR (channel_kind IS NOT NULL AND channel_conversation IN ('direct', 'room', 'legacy')));
+DROP TRIGGER origins_immutable;
+UPDATE origins SET channel_conversation = 'legacy' WHERE channel_kind IS NOT NULL;
+CREATE TRIGGER origins_immutable BEFORE UPDATE ON origins BEGIN SELECT RAISE(ABORT, 'origins are immutable'); END;
+CREATE TRIGGER origins_channel_conversation BEFORE INSERT ON origins
+  WHEN NEW.channel_kind IS NOT NULL AND NEW.channel_conversation IS NOT 'direct' AND NEW.channel_conversation IS NOT 'room'
+  BEGIN SELECT RAISE(ABORT, 'a channel request names its conversation'); END;
 ALTER TABLE threads ADD COLUMN channel_room TEXT CHECK(channel_room IS NULL OR (is_default = 0 AND length(channel_room) = 64));
 CREATE UNIQUE INDEX threads_by_channel_room ON threads(bot_id, channel_room) WHERE channel_room IS NOT NULL;
 `;
@@ -991,6 +992,7 @@ const PURGE_ORDER = [
 ] as const;
 
 const DELETED_BOT_NAME = 'Bot supprimé';
+const ROOM_BOT_NAME = 'Bot du salon';
 /** Who a request is attributed to in an export. Only `human` is the person. */
 const ORIGIN_LABELS: Record<Origin['kind'], string> = { human: 'Vous', routine: 'Routine', event: 'Événement', voice: 'Voix', checkin: 'Bilan' };
 /** The coordinator of the space: only its own thread can propose a mission. */
@@ -1840,7 +1842,6 @@ export function openStore(options: StoreOptions): Store {
     origin: Origin; channelKind?: ChannelKind; channelConversation?: DispatchContext['channelConversation']; entry?: RequestEntry; desktopMode?: string;
   };
 
-  /** The thread of a room for this Bot: found again, reopened if archived, or created. */
   function roomThread(botId: string, room: { key: string; title: string }): string {
     const known = get('SELECT id, archived_at, updated_at FROM threads WHERE bot_id = ? AND channel_room = ?', botId, room.key);
     if (known && strOrNull(known, 'archived_at') === null) return str(known, 'id');
@@ -1910,12 +1911,12 @@ export function openStore(options: StoreOptions): Store {
     const at = now();
     run(`INSERT INTO messages(id, bot_id, role, text, attempt_id, created_at, chat_thread_id) VALUES (?, ?, 'user', ?, NULL, ?, ?)`,
       messageId, request.botId, request.text, at, chatThreadId);
-    const conversation = channelKind === undefined ? null : channelConversation?.kind ?? null;
+    const conversation = channelKind === undefined ? null : channelConversation?.kind ?? 'room';
     run(`INSERT INTO origins(message_id, bot_id, kind, occurrence, fingerprint, created_at, channel_kind, entry, desktop_mode, channel_conversation)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       messageId, request.botId, origin.kind, occurrence, print, at, channelKind ?? null, entry ?? null, desktopMode ?? null, conversation);
-    // A room's text never becomes a source of the person's memory.
-    if (origin.kind === 'human' && (channelKind === undefined || conversation === 'direct')) memory.observe({ id: messageId, threadBotId: request.botId });
+    const personal = channelKind === undefined || conversation === 'direct';
+    if (origin.kind === 'human' && personal) memory.observe({ id: messageId, threadBotId: request.botId });
     for (const file of request.attachments) {
       run('INSERT INTO attachments(message_id, name, text) VALUES (?, ?, ?)', messageId, file.name, file.text);
     }
@@ -2291,7 +2292,6 @@ export function openStore(options: StoreOptions): Store {
   const pcWork = (workId: string): boolean =>
     get(`SELECT 1 AS x FROM works w JOIN origins o ON o.message_id = w.request_message_id WHERE w.id = ? AND ${PC_WORK}`, workId) !== undefined;
 
-  /** A Telegram or Slack request not positively private, including one admitted before rooms had their own thread. */
   const roomRequest = (messageId: string): boolean =>
     get(`SELECT 1 AS x FROM origins WHERE message_id = ? AND channel_kind IS NOT NULL AND channel_conversation IS NOT 'direct'`, messageId) !== undefined;
   const inRoomThread = (messageId: string): boolean =>
@@ -2350,25 +2350,27 @@ export function openStore(options: StoreOptions): Store {
     builtOn?: string[];
   };
 
-  /**
-   * What a room's turn keeps: the Bot's name and style, the request and the exchanges of its own room. Never the person's
-   * instructions, memory, recall, tasks or documents, nor the history of a thread the room shares with the PC.
-   */
-  function roomOnly(prepared: Prepared): Prepared {
-    const { recall: _recall, ongoing: _ongoing, orchestrator: _orchestrator, chosen: _chosen, ...source } = prepared.source;
-    const { recalled: _recalled, ...rest } = prepared;
+  function roomTurn(prepared: Prepared): Prepared {
+    const { workId, botId, bot, threadBotId, requestMessageId, source } = prepared;
+    const ownRoomThread = inRoomThread(requestMessageId);
     return {
-      ...rest, memories: [], exchanges: inRoomThread(prepared.requestMessageId) ? prepared.exchanges : [],
-      source: { ...source, bot: { ...source.bot, instructions: '' }, memories: [] },
+      workId, botId, bot, threadBotId, requestMessageId, memories: [],
+      exchanges: ownRoomThread
+        ? prepared.exchanges.map(({ request, replies }) => ({ request, replies: replies.map(reply => ({ ...reply, by: ROOM_BOT_NAME })), deliverable: null }))
+        : [],
+      source: {
+        bot: { name: ROOM_BOT_NAME, title: '', instructions: '', replyStyle: source.bot.replyStyle, contextSize: source.bot.contextSize },
+        memories: [],
+        request: { text: source.request.text, attachments: [] },
+      },
     };
   }
 
   function startAttempt(lane: Lane, given: Prepared, frozen: {
     step: TaskStep; taskRevision: number; baseVersionId: string | null; eventsThrough: number; handoffId: string | null; continued: boolean;
   } | null, purpose: Claim['purpose'] = { kind: 'request' }): Claim {
-    // A room never gets a right, a read, a skill, a mission or the profile name.
     const fromRoom = roomRequest(given.requestMessageId);
-    const prepared = fromRoom ? roomOnly(given) : given;
+    const prepared = fromRoom ? roomTurn(given) : given;
     const trigger = prepared.source.request.trigger;
     // An event never gets a right, an MCP read, a connection or a skill; a check-in gets nothing beyond its fact list.
     const fromEvent = trigger === 'event' || trigger === 'checkin';

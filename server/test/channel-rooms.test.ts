@@ -182,7 +182,7 @@ const config = (overrides: Partial<ChannelEnvConfig> = {}): ChannelEnvConfig => 
 
 type ChannelKit = {
   kind: 'telegram' | 'slack'; roomA: string; roomB: string; direct: string;
-  config: ChannelEnvConfig; ready(): boolean; fire(room: string, text: string): unknown; redeliver(raw: unknown): void;
+  config: ChannelEnvConfig; connections(): number; fire(room: string, text: string): unknown; redeliver(raw: unknown): void;
   deliveries(): { room: string; text: string }[]; close(): Promise<void>;
 };
 
@@ -195,7 +195,7 @@ async function telegramKit(): Promise<ChannelKit> {
   return {
     kind: 'telegram', roomA: TG_ROOM_A, roomB: TG_ROOM_B, direct: TG_USER,
     config: config({ telegram: takeChannelConfig({ EZRABOT_TELEGRAM_TOKEN: TG_TOKEN, EZRABOT_TELEGRAM_ALLOWLIST: allowlist, EZRABOT_TELEGRAM_API_BASE: fake.url }).telegram }),
-    ready: () => true,
+    connections: () => fake.calls.filter(call => call.method === 'getUpdates').length,
     fire: (room, text) => {
       const update = tgUpdate(++n, TG_USER, text, room);
       updates.push(update);
@@ -214,7 +214,7 @@ async function slackKit(): Promise<ChannelKit> {
   return {
     kind: 'slack', roomA: SLACK_ROOM_A, roomB: SLACK_ROOM_B, direct: SLACK_DIRECT,
     config: config({ slack: takeChannelConfig({ EZRABOT_SLACK_APP_TOKEN: 'xapp-1-A0SALONS-secret', EZRABOT_SLACK_BOT_TOKEN: 'xoxb-1-salons-secret', EZRABOT_SLACK_ALLOWLIST: allowlist, EZRABOT_SLACK_API_BASE: fake.api }).slack }),
-    ready: () => fake.opened() > 0,
+    connections: fake.opened,
     fire: (room, text) => {
       n += 1;
       const event = { type: 'message', channel: room, channel_type: room.startsWith('D') ? 'im' : 'channel', user: SLACK_USER, text, ts: `1700000000.00010${n}` };
@@ -228,15 +228,20 @@ async function slackKit(): Promise<ChannelKit> {
   };
 }
 
+async function startOn(runtime: ChannelRuntime, kit: ChannelKit) {
+  const before = kit.connections();
+  const statuses = await runtime.start();
+  assert.equal(statuses.find(status => status.kind === kit.kind)?.state, 'running');
+  await until(() => kit.connections() > before, `connexion ${kit.kind}`);
+}
+
 async function withRuntime(space: Space, kit: ChannelKit, body: (runtime: ChannelRuntime) => Promise<void>) {
   const runtime = createChannelRuntime({
     config: kit.config, ledger: space.store.channels, ...FAST,
     onMessage: createThreadReplyHandler({ store: space.store, worker: space.worker, botFor: () => BOT }),
   });
   try {
-    const statuses = await runtime.start();
-    assert.equal(statuses.find(status => status.kind === kit.kind)?.state, 'running');
-    await until(kit.ready, `connexion ${kit.kind}`);
+    await startOn(runtime, kit);
     await body(runtime);
   } finally {
     await runtime.stop();
@@ -391,8 +396,7 @@ for (const open of [telegramKit, slackKit]) {
     });
     let replayed: unknown;
     try {
-      await runtime.start();
-      await until(kit.ready, `connexion ${kit.kind}`);
+      await startOn(runtime, kit);
       replayed = kit.fire(kit.roomA, MARK.legacy);
       await until(() => admitted.length === 1 && old.store.channels.seen(admitted[0]!), 'demande de salon de l’ancienne version');
       kit.fire(kit.roomA, MARK.queued);
@@ -429,6 +433,7 @@ for (const open of [telegramKit, slackKit]) {
       assert.deepEqual(markersIn(next.delivery.text), ['after']);
     });
     assert.deepEqual(kit.deliveries().slice(deliveredBefore).map(delivery => markersIn(delivery.text)), [['after']], 'only the new message is answered');
+    await space.close();
     const db = new DatabaseSync(path, { readOnly: true });
     const kept = db.prepare(`SELECT m.text, o.channel_conversation AS conversation FROM messages m LEFT JOIN origins o ON o.message_id = m.id ORDER BY m.seq`).all()
       .map(row => ({ text: String(row.text), conversation: row.conversation }));
@@ -490,8 +495,7 @@ for (const open of [telegramKit, slackKit]) {
       },
     });
     try {
-      await runtime.start();
-      await until(kit.ready, `connexion ${kit.kind}`);
+      await startOn(runtime, kit);
       await exchange(space, kit, kit.roomA, MARK.roomA);
       const roomA = roomThreadOf(space.store, MARK.roomA)!;
       command(space.store, { type: 'thread.archive', requestId: randomUUID(), threadId: roomA, archived: true });

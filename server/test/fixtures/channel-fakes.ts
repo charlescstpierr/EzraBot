@@ -2,7 +2,6 @@ import { createHash } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo, Socket } from 'node:net';
 
-/** Local Telegram Bot API and Slack Web API plus Socket Mode doubles, shared by the channel tests. */
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 
 export async function until(condition: () => boolean, label: string, ms = 5_000): Promise<void> {
