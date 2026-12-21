@@ -126,7 +126,7 @@ Un seul geste à la fois : un second geste pendant le premier est refusé, pas m
 - **Arrêter** dans la fenêtre **Le Bot agit**, sa fermeture, ou **Arrêter le Bot** dans les menus ;
 - l'indicateur de GNOME, en haut de l'écran, même si EzraBot ne répond plus ;
 - le verrouillage de l'écran, la mise en veille ;
-- la perte du serveur d'EzraBot, du portail, de GNOME Shell ou du service ScreenCast de Mutter, la fin du flux, la fermeture d'EzraBot, de l'entrée ou de la sortie de l'auxiliaire, une panne de l'auxiliaire ou de la fenêtre **Le Bot agit** ;
+- la perte du serveur d'EzraBot, du portail, de GNOME Shell ou du service ScreenCast de Mutter, la fin du flux, la fermeture d'EzraBot ou de l'entrée de l'auxiliaire, la fermeture de sa sortie (vue à la prochaine écriture), une panne de l'auxiliaire ou de la fenêtre **Le Bot agit** ;
 - un geste ou une image sans réponse en 15 s.
 
 À l'arrêt, l'auxiliaire relâche, du dernier au premier, chaque touche et bouton qu'il a pressés, puis ferme la session RemoteDesktop, la session GlobalShortcuts et le flux. Le geste en cours finit `cut` (une partie a pu agir) ou `refused` (rien n'est parti) : il n'est jamais rejoué. S'il ne finit pas en 1 s, il reçoit `SIGKILL` : le portail ferme alors ses sessions, car il quitte le bus, et Mutter retire ses périphériques virtuels.
