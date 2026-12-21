@@ -68,8 +68,11 @@ export type DriverLease = {
   revoke(revocation: Revocation): Confirmation;
   /** The one synchronous check before an input leaves. */
   refusal(bound: number): LeaseRefusal | null;
-  /** `refusal` and, when it is null, the record of the departure. */
-  depart(bound: number): boolean;
+  /**
+   * `refusal`, then, when it is null, `leave` sends the input in the same step. The departure is recorded only when `leave`
+   * says the input left. Without `leave`, the input leaves right after.
+   */
+  depart(bound: number, leave?: () => boolean): boolean;
   /** Hears each new generation, before any input of it can leave, and each hold of the current one. */
   onRevoked(listener: (grant: Grant) => void): () => void;
 };
@@ -138,9 +141,11 @@ export function createDriverLease(driver: string, options: { clock?: Clock; nonc
       return { driver, generation, at: clock.wall(), lastDepartureAt };
     },
     refusal,
-    depart(bound) {
+    depart(bound, leave = () => true) {
       if (refusal(bound) !== null) return false;
-      lastDepartureAt = clock.wall();
+      const at = clock.wall();
+      if (!leave()) return false;
+      lastDepartureAt = at;
       return true;
     },
     onRevoked(listener) {

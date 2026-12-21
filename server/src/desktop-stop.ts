@@ -39,8 +39,8 @@ export type BoundLease =
 export type DesktopStops = {
   /** Holds the renewals and waits for a valid lease, so the step binds to the current generation. */
   bind(signal?: AbortSignal): Promise<BoundLease>;
-  /** The final synchronous check of a gesture, just before its command leaves. */
-  depart(generation: number): boolean;
+  /** The final synchronous check of a gesture: `leave` runs only while the lease holds, and says whether the command left. */
+  depart(generation: number, leave?: () => boolean): boolean;
   readonly lease: DriverLease;
 };
 
@@ -111,7 +111,7 @@ export function serveDesktopStops(channel: DesktopStopChannel, options: {
 
   return {
     lease,
-    depart: generation => lease.depart(generation),
+    depart: (generation, leave) => lease.depart(generation, leave),
     bind(signal) {
       hold();
       const since = heard;

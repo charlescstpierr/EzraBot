@@ -301,17 +301,24 @@ function command(owner: Owner, instance: string, build: (id: number) => Paramete
   const current = owner.active;
   if (!current || !live(owner, current) || current.step !== 'acting' || current.session?.instance !== instance) return Promise.resolve('no_session');
   if (current.pending) return Promise.resolve('busy');
-  // The one check of the lease before the command leaves: nothing waits between it and the send below.
-  const refusal = owner.lease.refusal(current.bound);
-  if (refusal !== null) return Promise.resolve(refusal);
-  owner.lease.depart(current.bound);
-  const id = ++current.nextId;
   return new Promise(resolve => {
+    const id = current.nextId + 1;
     current.pending = { id, settle: resolve };
-    current.commandTimer = setTimeout(() => stopActive(owner, current, 'timeout'), COMMAND_MS);
-    if (current.helper?.send(build(id))) return;
-    settlePending(current, 'stopped');
-    stopActive(owner, current, 'helper-exit');
+    const send = { tried: false };
+    // The one check of the lease, then the send in the same step: nothing waits between them. The lease records the
+    // departure only when the helper took the command.
+    const left = owner.lease.depart(current.bound, () => {
+      send.tried = true;
+      current.nextId = id;
+      return current.helper?.send(build(id)) === true;
+    });
+    if (left) {
+      current.commandTimer = setTimeout(() => stopActive(owner, current, 'timeout'), COMMAND_MS);
+      return;
+    }
+    // A refused lease stays refused for this generation: its reason is read again, and nothing left.
+    settlePending(current, send.tried ? 'stopped' : owner.lease.refusal(current.bound) ?? 'stopped');
+    if (send.tried) stopActive(owner, current, 'helper-exit');
   });
 }
 

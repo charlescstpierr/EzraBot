@@ -731,11 +731,7 @@ export function createActionDesk(options: {
     }
     let receiptId: string | null = null;
     let guarded = false;
-    const guard = () => {
-      if (guarded) return false;
-      guarded = true;
-      // The lease first: a stop on the PC, a late answer or a blocked loop refuses here, with nothing else read.
-      if (lease !== null && !options.stops?.depart(lease)) return false;
+    const leave = () => {
       if (signal?.aborted || refusal() !== null || !store.attemptRunning(claim.attemptId) || !store.holds(claim.attemptId)) return false;
       const departure = store.gestures.depart({
         surface: 'browser', reservationId: reserved.reservationId, readId, approvalId: binding.approvalId, botId: claim.botId, threadId: claim.chatThreadId,
@@ -745,6 +741,14 @@ export function createActionDesk(options: {
       receiptId = departure.receiptId;
       options.onReceipt?.(binding.sessionId);
       return true;
+    };
+    const guard = () => {
+      if (guarded) return false;
+      guarded = true;
+      // The lease first: a stop on the PC, a late answer or a blocked loop refuses here, with nothing else read. The lease
+      // records the departure only once every other check let the command leave.
+      if (lease === null) return leave();
+      return options.stops?.depart(lease, leave) ?? false;
     };
     return tracked(async () => {
       const outcome = await prepared.run(signal, guard).catch((): SessionRun => ({
