@@ -773,7 +773,6 @@ type MessageProps = {
   enter: boolean;
   motion: boolean;
   item: ChatMessage;
-  /** Shown in the thread of a room: its requests come from the room, never from the person. */
   room?: boolean;
   actor: MobileBot | undefined;
   profile: MobileSnapshot["profile"];

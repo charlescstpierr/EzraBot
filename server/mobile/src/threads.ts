@@ -23,7 +23,6 @@ type Exchange = {
   participants: ThreadParticipant[];
 };
 export type ConversationRow = CommonRow & Exchange & { kind: 'conversation'; primary: boolean };
-/** The thread of a Telegram or Slack room: read-only, never part of the conversation of its Bot. */
 export type RoomRow = CommonRow & Exchange & { kind: 'room'; threadId: string };
 export type MissionRow = CommonRow & {
   kind: 'mission';
@@ -70,15 +69,13 @@ const missionStatus: Record<MissionStatus, Omit<ThreadStatus, 'state'>> = {
 const timestamp = (value: string | null) => value === null ? 0 : Date.parse(value) || 0;
 const normalized = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase('fr').trim();
 
-/** The threads of the rooms. A PC that does not mark them leaves the set empty, and every thread stays with its Bot. */
 export function roomThreadIds(bots: readonly Pick<MobileBot, 'threads'>[]): ReadonlySet<string> {
   return new Set(bots.flatMap(bot => bot.threads?.filter(thread => thread.room).map(thread => thread.id) ?? []));
 }
 export const inRoom = (item: { threadId?: string }, rooms: ReadonlySet<string>) => item.threadId !== undefined && rooms.has(item.threadId);
 const roomKey = (threadId: string) => `room:${threadId}`;
 
-/** By the Bot of their conversation, or by their own room. */
-function byThread<T extends { threadBotId: string; threadId?: string }>(items: readonly T[], rooms: ReadonlySet<string>) {
+function groupByBotOrRoom<T extends { threadBotId: string; threadId?: string }>(items: readonly T[], rooms: ReadonlySet<string>) {
   const groups = new Map<string, T[]>();
   for (const item of items) {
     const key = item.threadId !== undefined && rooms.has(item.threadId) ? roomKey(item.threadId) : item.threadBotId;
@@ -102,11 +99,11 @@ function latest<T>(items: readonly T[], date: (item: T) => string | null): T | u
 export function projectThreads(snapshot: ThreadSnapshot, agents: ThreadAgents | null = null): ThreadRow[] {
   const bots = new Map(snapshot.bots.map(bot => [bot.id, bot]));
   const rooms = roomThreadIds(snapshot.bots);
-  const messagesByThread = byThread(snapshot.messages, rooms);
-  const worksByThread = byThread(snapshot.works, rooms);
+  const messagesByBotOrRoom = groupByBotOrRoom(snapshot.messages, rooms);
+  const worksByBotOrRoom = groupByBotOrRoom(snapshot.works, rooms);
   const exchange = (bot: ThreadSnapshot['bots'][number], key: string): Exchange & Pick<CommonRow, 'updatedAt' | 'status'> => {
-    const messages = messagesByThread.get(key) ?? [];
-    const works = worksByThread.get(key) ?? [];
+    const messages = messagesByBotOrRoom.get(key) ?? [];
+    const works = worksByBotOrRoom.get(key) ?? [];
     const newest = latest(messages, message => message.createdAt);
     const dates = [...messages.map(message => message.createdAt), ...works.map(work => work.updatedAt)];
     const updatedAt = latest(dates.reverse(), date => date) ?? null;

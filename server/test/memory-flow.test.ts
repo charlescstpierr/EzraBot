@@ -813,8 +813,7 @@ test('an edited deliverable sent without its old exchange keeps exactly its prod
 test('a room turn holds no private memory: a declaration excluded during it stops nothing, and the room never enters the memory', async () => {
   const honcho = await startFakeHoncho();
   const app = await startMemory({ honcho, scenario: 'gated' });
-  /** Memory rows bound to the attempts of a work. The store locks its file: read once it is closed. */
-  const frozen = (workId: string) => {
+  const memoryRowsOnceClosed = (workId: string) => {
     const db = new DatabaseSync(app.path, { readOnly: true });
     try {
       return Number(db.prepare('SELECT COUNT(*) AS n FROM attempt_memory m JOIN attempts a ON a.id = m.attempt_id WHERE a.work_id = ?').get(workId)?.n);
@@ -854,5 +853,5 @@ test('a room turn holds no private memory: a declaration excluded during it stop
     await app.stop();
     await honcho.close();
   }
-  assert.deepEqual([frozen(roomWork), frozen(personalWork)], [0, 1], 'only the personal turn is bound to the memory');
+  assert.deepEqual([memoryRowsOnceClosed(roomWork), memoryRowsOnceClosed(personalWork)], [0, 1], 'only the personal turn is bound to the memory');
 });

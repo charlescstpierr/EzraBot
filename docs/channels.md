@@ -66,7 +66,7 @@ Dans « Nouvelle liste autorisée », indiquez les salons et les expéditeurs do
 
 **Un salon est isolé.** Son tour ne reçoit jamais votre profil, le nom et le titre que vous avez donnés au Bot, ses consignes, sa mémoire ni ses rappels, vos documents, les fichiers joints du PC, les tâches en cours, les lectures de service passées, les compétences ou les outils. Aucune lecture ni action de service ne part d’un salon. Ce que le salon écrit n’entre pas dans la mémoire du Bot. Un autre salon, le même numéro de salon sur un autre compte et un autre Bot ont chacun leur fil.
 
-**Une conversation privée doit être reconnue.** Telegram : `chat.type` vaut `private` et `chat.id` vaut l’identifiant de l’expéditeur. Slack : `channel_type` vaut `im` et le salon commence par `D`. Une nature absente, inconnue ou incohérente compte comme un salon.
+**Une conversation privée doit être reconnue.** Telegram : `chat.type` vaut `private` et `chat.id` est un entier positif égal à l’identifiant de l’expéditeur. Slack : `channel_type` vaut `im` et le salon commence par `D`. Une nature absente, inconnue ou incohérente compte comme un salon.
 
 Le fil d’un salon porte le titre « Salon Telegram » ou « Salon Slack » suivi du salon masqué (`-1••••90`). Le serveur marque ce fil comme un salon. Le titre ne compte pas : un fil renommé reste un salon, et un autre fil renommé « Salon… » n’en devient pas un.
 
@@ -77,7 +77,7 @@ L’application montre ce fil en lecture seule. Le fil reçoit seulement les mes
 
 Un PC ou un téléphone d’une version antérieure ne connaît pas cette marque. Il affiche le salon comme avant, dans la conversation de son Bot. Mettez à jour les deux pour séparer les salons. Un salon archivé se rouvre à son message suivant, dans la limite des fils ouverts du Bot. À cette limite, le message du salon reste sans réponse et n’entre dans aucun autre fil. L’onglet « Canaux » affiche « Message refusé » et le nombre de fils ouverts. Archivez un fil sur le PC pour que le salon reçoive de nouveau des réponses.
 
-Les demandes de salon reçues avant cette version restent dans le fil principal, avec leurs réponses. Elles ne sont pas effacées. Elles n’ont pas de fil de salon : l’application ne peut pas les distinguer de vos messages et les montre dans le fil principal, comme avant. La migration 33 les marque `legacy`. Si l’une d’elles attend encore ou repart vers le modèle, elle ne reçoit ni l’historique de ce fil ni aucune donnée personnelle. Leur réponse déjà écrite ne repart jamais vers le canal : une redélivrance est refusée avec « Rejeu refusé », même après une libération.
+Les demandes de salon reçues avant cette version restent dans le fil principal, avec leurs réponses. Elles ne sont pas effacées. Elles n’ont pas de fil de salon : l’application ne peut pas les distinguer de vos messages et les montre dans le fil principal, comme avant. La migration 33 les marque `legacy`. Si l’une d’elles attend encore ou repart vers le modèle, elle ne reçoit ni l’historique de ce fil ni aucune donnée personnelle. Leur réponse déjà écrite ne repart jamais vers le canal : une redélivrance est refusée avec « Rejeu refusé », même après une libération. Si vous approuvez sur le PC une ancienne action de canal, le reçu reste consultable sur le PC. Le modèle ne reçoit aucune demande de compte rendu pour cette action.
 
 Le choix « Bot actif » suit votre sélection dans l’application. Le canal revient à ce réglage si vous supprimez le Bot choisi. Un nouveau Bot qui répond dans un salon commence un nouveau fil, sans l’historique de l’ancien Bot.
 

@@ -32,6 +32,7 @@ import {
   type AttemptView,
   ENGINE_KINDS,
   type EngineKind,
+  type EngineReply,
   type StoreDiagnostics,
   type BotChoice,
   type BotView,
@@ -2523,16 +2524,17 @@ export function openStore(options: StoreOptions): Store {
     return plan;
   }
 
+  function suppressRoomReport(report: ReportClaim): 'suppressed' {
+    tools.beginReport(report.executionId);
+    tools.endReport(report.executionId, 'suppressed');
+    return 'suppressed';
+  }
+
   function claimChat(recall: RecallOutcome | undefined): Claim | 'replan' | 'suppressed' | null {
     const recalledFor = recall && 'workId' in recall ? recall.workId : null;
     const next = peekChat(recalledFor);
     const report = next && str(next, 'work_id') === recalledFor ? null : nextReport();
-    if (report && roomRequest(report.requestMessageId)) {
-      // Its turn would get no receipt and invent one: the receipt stays on the PC, and the room gets nothing.
-      tools.beginReport(report.executionId);
-      tools.endReport(report.executionId, 'suppressed');
-      return 'suppressed';
-    }
+    if (report && roomRequest(report.requestMessageId)) return suppressRoomReport(report);
     if (report) return claimReport(report);
     if (!next) return null;
     if (str(next, 'origin_kind') === 'checkin') return claimCheckin(next);
@@ -2656,33 +2658,33 @@ export function openStore(options: StoreOptions): Store {
   function claimNext(lane: Lane): Claim | null;
   function claimNext(lane: Lane, recall: RecallOutcome): Claim | 'replan' | null;
   function claimNext(lane: Lane, recall?: RecallOutcome): Claim | 'replan' | null {
-    let refused = false;
+    let queueChanged = false;
     const claim = transaction((): Claim | 'replan' | null => {
       if (lane === 'chat' ? chatFull() : get(`SELECT id FROM attempts WHERE state = 'running' AND lane = 'doc'`)) return null;
       if (lane === 'chat') {
         for (const pending of all(`SELECT w.* FROM works w JOIN origins o ON o.message_id = w.request_message_id WHERE w.state = 'pending' AND o.kind = 'event'`)) {
           if (events.holdsRequest(str(pending, 'request_message_id')).ok) continue;
           setWorkState(pending, 'cancelled');
-          refused = true;
+          queueChanged = true;
         }
         for (const pending of all(`SELECT w.* FROM works w JOIN origins o ON o.message_id = w.request_message_id WHERE w.state = 'pending' AND o.kind = 'checkin'`)) {
           if (checkins.holdsRequest(str(pending, 'request_message_id')).ok) continue;
           setWorkState(pending, 'cancelled');
           checkins.resolve(str(pending, 'id'));
-          refused = true;
+          queueChanged = true;
         }
       }
       for (;;) {
         const candidate = lane === 'chat' ? claimChat(recall) : claimDoc();
         if (candidate === 'suppressed') {
-          refused = true;
+          queueChanged = true;
           continue;
         }
         if (!candidate || candidate === 'replan') return candidate;
         const moved = holdOf(candidate.attemptId);
         const unrunnable = moved ? engineFailure(moved) : engineRefusal(candidate);
         if (unrunnable) {
-          refused = true;
+          queueChanged = true;
           finishAttempt(candidate, unrunnable);
           tools.syncDrafts();
           continue;
@@ -2695,12 +2697,12 @@ export function openStore(options: StoreOptions): Store {
           target: targetOf(candidate, facts.task_revision === null ? null : int(facts, 'task_revision')),
         });
         if (reserved.ok) return candidate;
-        refused = true;
+        queueChanged = true;
         finishAttempt(candidate, engineFailure('admission_refused', reserved.message));
         tools.syncDrafts();
       }
     });
-    if (claim || refused) changed();
+    if (claim || queueChanged) changed();
     return claim;
   }
 
@@ -2827,11 +2829,12 @@ export function openStore(options: StoreOptions): Store {
         const fromEvent = origin === 'event';
         const checkin = origin === 'checkin';
         const inDesktopMode = desktopWork(claim.workId);
-        // A room's turn was offered its reply and a document only: anything else an engine returns stays unread.
-        const fromRoom = roomRequest(str(work, 'request_message_id'));
-        const handoff = reportOf === null && !fromEvent && !checkin && !inDesktopMode && !fromRoom && str(work, 'bot_id') === MINO_ID && threadBot === MINO_ID ? outcome.reply.handoff ?? null : null;
+        const reply: EngineReply = roomRequest(str(work, 'request_message_id'))
+          ? { reply: outcome.reply.reply, deliverable: outcome.reply.deliverable }
+          : outcome.reply;
+        const handoff = reportOf === null && !fromEvent && !checkin && !inDesktopMode && str(work, 'bot_id') === MINO_ID && threadBot === MINO_ID ? reply.handoff ?? null : null;
         run(`INSERT INTO messages(id, bot_id, role, text, attempt_id, created_at, handoff) VALUES (?, ?, 'assistant', ?, ?, ?, ?)`,
-          newId('m'), str(work, 'bot_id'), outcome.reply.reply, claim.attemptId, at, handoff ? JSON.stringify(handoff) : null);
+          newId('m'), str(work, 'bot_id'), reply.reply, claim.attemptId, at, handoff ? JSON.stringify(handoff) : null);
         if (checkin) {
           // A check-in publishes its reply only, whatever else the engine returned, and consumes its facts in this transaction.
           setWorkState(work, 'done');
@@ -2842,12 +2845,12 @@ export function openStore(options: StoreOptions): Store {
           setWorkState(work, 'done');
           return { kind: 'recorded', state: 'done' };
         }
-        if (serviceTools() && reportOf === null && !fromEvent && !fromRoom && outcome.reply.connection) {
-          connections.offer({ botId: str(work, 'bot_id'), workId: claim.workId, attemptId: claim.attemptId }, outcome.reply.connection.service);
+        if (serviceTools() && reportOf === null && !fromEvent && reply.connection) {
+          connections.offer({ botId: str(work, 'bot_id'), workId: claim.workId, attemptId: claim.attemptId }, reply.connection.service);
         }
         if (reportOf !== null) return { kind: 'recorded', state: tools.endReport(reportOf, 'done') };
         tools.reportInlineReads(claim.attemptId);
-        const deliverable = outcome.reply.deliverable;
+        const deliverable = reply.deliverable;
         if (deliverable) {
           insertVersion({ workId: claim.workId, title: deliverable.title, body: deliverable.body, source: 'result', restoredFrom: null, attemptId: claim.attemptId });
           setWorkState(work, 'review', deliverable.title);

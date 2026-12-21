@@ -14,7 +14,6 @@ import { openStore, type DispatchContext, type Store } from "../server/src/store
 import { createWorker } from "../server/src/worker";
 import { openSession } from "./fixtures/pc-login";
 
-// The real store, worker and HTTP server. The engine answers at once and every message is synthetic: no call leaves 127.0.0.1.
 const root = fileURLToPath(new URL("..", import.meta.url));
 const ROOM = "Salon Telegram -1••••02";
 const PRIVATE = "Notre répétition privée aura lieu à huit heures.";
