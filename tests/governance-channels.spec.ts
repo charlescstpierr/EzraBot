@@ -183,3 +183,27 @@ test("la carte suit l’identification du compte, puis refuse l’autorisation d
   const html = await page.content();
   for (const secret of TOKENS) expect(html).not.toContain(secret);
 });
+
+test("la carte retrouve la réponse bloquée après une panne pendant l’identification", async ({
+  page,
+}) => {
+  await control("/qa/hold");
+  let reads = 0;
+  await page.route("**/api/channels", (route) => {
+    if (++reads !== 2) return route.continue();
+    return route.fulfill({
+      status: 503,
+      json: { ok: false, message: "Canal temporairement indisponible." },
+    });
+  });
+  await page.goto(QA);
+  await page.getByRole("button", { name: /^Préférences/ }).click();
+  await page.getByRole("button", { name: /^Gouvernance/ }).click();
+  await page.getByRole("tab", { name: "Canaux" }).click();
+  const telegram = page.getByRole("article", { name: "Canal Telegram" });
+  await expect(telegram.getByText("En marche")).toBeVisible();
+  await control("/qa/identify");
+  await expect(telegram.getByText(/réponse bloquée/)).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  expect(reads).toBeGreaterThanOrEqual(3);
+});
