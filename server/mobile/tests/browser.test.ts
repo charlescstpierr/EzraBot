@@ -721,9 +721,10 @@ test('a failed erase during recovery remains revoked until the next recovery fin
   c.values.set(scope(session), 'mino:effacement-a-terminer');
   const replies = [unavailable, response, unpaired];
   const remove = c.remove;
+  let failOnce = true;
   c.remove = async key => {
-    if (key === draftsScope(session)) {
-      c.remove = remove;
+    if (key === draftsScope(session) && failOnce) {
+      failOnce = false;
       throw Error('EIO');
     }
     await remove(key);
