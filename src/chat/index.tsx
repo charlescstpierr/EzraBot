@@ -36,11 +36,13 @@ import {
   useDesktopMode,
   useModeReport,
 } from "./desktop-mode";
+import { useWidgetDrafts } from "./widget-drafts";
 import { SkillDraftModal } from "./skill-draft-modal";
 import { MessageFiles } from "./files";
 import { NonTaskWorkControls, answeringInChat } from "../documents/work";
 import {
   ChatComposer,
+  appendDraft,
   composers,
   type AttachPage,
   draftIdOf,
@@ -724,6 +726,14 @@ function Thread({
     activity,
     replies.find((p) => p.workId === animatedReply)?.reply || lastReply,
   );
+  useWidgetDrafts({
+    mode: desktop,
+    botId,
+    threadId,
+    book,
+    keep: (place, text) =>
+      appendDraft(drafts, port.view.spaceId, place, text),
+  });
   const subscriptionsById = useMemo(
     () => new Map(port.view.events.subscriptions.map((s) => [s.id, s])),
     [port.view.events.subscriptions],

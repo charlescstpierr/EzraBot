@@ -44,7 +44,8 @@ import {
   storageRead,
   storageWrite,
 } from "./pending";
-import type { FrozenSend, SendAttempt, SendBook } from "./send-book";
+import { BLOCKED, keepsRequestId } from "./blocked-sends";
+import type { FrozenSend, SendBook } from "./send-book";
 import { FrozenSendNote } from "./frozen-send";
 import { PROVIDER, type useDictation, type useSpeechPlayback } from "./voice";
 import { proposeFrom } from "../memory/proposals";
@@ -62,25 +63,6 @@ import {
 import { readStaged, updateStaged, useStaged } from "./staged";
 import type { SourceChoice } from ".";
 
-const BLOCKED: Record<
-  Extract<SendAttempt, { kind: "blocked" }>["reason"],
-  string
-> = {
-  invalid:
-    "Cet envoi en attente est illisible. Écrivez à nouveau votre message.",
-  conflict:
-    "Un autre onglet a gardé une version différente de cet envoi. Rechargez la page avant de réessayer.",
-  purged: "Ce Bot a été supprimé. Le message n’est pas parti.",
-  "desktop-mode":
-    "Cet envoi ne correspond pas au mode actuel. Revenez au mode d’origine avant de réessayer.",
-  durable: "Le message n’est pas parti. Réessayez.",
-  unavailable:
-    "Le stockage local est indisponible : le message n’est pas parti. Réessayez.",
-  "storage-error":
-    "Le stockage local est plein ou en erreur : le message n’est pas parti. Libérez de l’espace puis réessayez.",
-  saturated:
-    "Trop d’envois attendent encore leur confirmation. Le message n’est pas parti : réessayez plus tard.",
-};
 const empty = (): PromptContent => ({ text: "", files: [], mentions: [] });
 export const picked = (files: ArrayLike<File>): Picked[] =>
   Array.from(files, (file) => ({ file, name: file.name }));
@@ -106,6 +88,33 @@ export const composers = new Map<
 export function draftIdOf(spaceId: string, botId: string, threadId: string) {
   const key = `mimobot:${spaceId}:${botId}`;
   return `${key}|${threadId === botId ? botId : `${botId}::${threadId}`}`;
+}
+/**
+ * Adds `text` after the draft of a thread, in its composer shown now or in storage. Nothing is sent.
+ * docs/desktop.md#dictée-locale-dans-le-widget
+ */
+export function appendDraft(
+  drafts: DraftBook,
+  spaceId: string,
+  place: { botId: string; threadId: string },
+  text: string,
+) {
+  const edit: DraftEdit = (draft) => {
+    const before = draft.text;
+    const joined =
+      before && !/\s$/.test(before) ? `${before} ${text}` : before + text;
+    return withText(draft, joined.slice(0, LIMITS.messageChars));
+  };
+  const live = composers.get(draftIdOf(spaceId, place.botId, place.threadId));
+  if (live) return live.apply(edit, true);
+  const scope = {
+    kind: "prompt",
+    botId:
+      place.threadId === place.botId
+        ? place.botId
+        : `${place.botId}::${place.threadId}`,
+  } as const;
+  drafts.write(scope, edit(drafts.read(scope) ?? empty()));
 }
 /** The draft with new text: its mentions follow the characters they named. */
 export function withText(draft: PromptContent, value: string): PromptContent {
@@ -752,11 +761,7 @@ export function ChatComposer({
       if (attempt.kind === "blocked") {
         setError(BLOCKED[attempt.reason]);
         // Keep the frozen copy on storage failure or mode mismatch so the same requestId can be retried.
-        if (
-          attempt.reason !== "storage-error" &&
-          attempt.reason !== "unavailable" &&
-          attempt.reason !== "desktop-mode"
-        ) {
+        if (!keepsRequestId(attempt.reason)) {
           hold(null);
           captureRef.current = null;
         }

@@ -258,7 +258,8 @@ export async function smoke({ executable, appArgs, path }) {
   check(surface.require === 'undefined' && surface.process === 'undefined' && surface.module === 'undefined' && surface.buffer === 'undefined',
     `aucune API Node dans le rendu (require=${surface.require}, process=${surface.process}, module=${surface.module}, Buffer=${surface.buffer})`);
   check(surface.frozen && /^\{"version":"[^"]+","platform":"linux","mode":\{\}\}$/.test(surface.desktop), `seul objet exposé : ezrabotDesktop ${surface.desktop}`);
-  check(surface.modeFrozen && surface.mode === 'enter,leave,report,onEnded', `le mode bureau n’expose que quatre appels figés (${surface.mode})`);
+  check(surface.modeFrozen && surface.mode === 'enter,leave,report,onEnded,onDictated,dictatedResult,onDraftReturned',
+    `le mode bureau n’expose que sept appels figés, dont trois pour la dictée du widget (${surface.mode})`);
 
   for (const target of ['https://example.com/', 'file:///etc/passwd', 'http://localhost:1/', 'javascript:void(0)']) {
     await page.evaluate(url => { window.location.href = url; }, target).catch(() => undefined);

@@ -23,7 +23,7 @@ import { fakeSlack, fakeTelegram, reply, tgUpdate, until } from './fixtures/chan
 import { createFakeProvider, type FakeProvider } from './fixtures/fake-composio.js';
 import { sse, startFakeProvider, type ProviderRequest, type Scripted } from './fixtures/fake-provider.js';
 import { mkdtempSync } from './fixtures/temp.js';
-import { UNDO_V32 } from './fixtures/undo-v32.js';
+import { UNDO_V33 } from './fixtures/undo-v33.js';
 
 const mascots = loadMascots(new URL('../../assets/mascots.json', import.meta.url));
 const appServer = fileURLToPath(new URL('./fixtures/fake-app-server.js', import.meta.url));
@@ -370,7 +370,7 @@ const prefixOf = (message: ChannelInboundMessage) =>
 const statusOf = (runtime: ChannelRuntime, kit: ChannelKit) => runtime.status().find(status => status.kind === kit.kind);
 
 for (const open of [telegramKit, slackKit]) {
-  test(`${open.name.replace('Kit', '')} : après la migration 32, une réponse de salon écrite par l’ancienne version ne repart pas, même libérée et redélivrée`, async (t) => {
+  test(`${open.name.replace('Kit', '')} : après la migration 33, une réponse de salon écrite par l’ancienne version ne repart pas, même libérée et redélivrée`, async (t) => {
     const kit = await open();
     t.after(kit.close);
     const model = await startFakeProvider(echoModel(() => model.requests));
@@ -412,7 +412,7 @@ for (const open of [telegramKit, slackKit]) {
     old.store.channels.outbox(kit.kind).set(JSON.stringify([kit.kind, legacy!.accountId, `reply:${legacy!.updateId}`]), { state: 'unknown', reason: 'envoi incertain' });
     await old.close();
     const raw = new DatabaseSync(path);
-    raw.exec(`${UNDO_V32} PRAGMA user_version = 31;`);
+    raw.exec(`${UNDO_V33} PRAGMA user_version = 32;`);
     raw.close();
 
     const space = await openSpace(t, path, model, provider);

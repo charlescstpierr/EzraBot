@@ -25,6 +25,8 @@ Le paquet n'exige ni `node` ni `npm` dans `PATH`. Le serveur tourne sur le Node 
 
 Le partage de fenêtre ajoute ces dépendances Ubuntu : `python3`, `python3-gi`, `python3-pil`, `gir1.2-glib-2.0`, `gir1.2-gstreamer-1.0`, `gstreamer1.0-pipewire` et `gstreamer1.0-plugins-base`. Le paquet installe l'auxiliaire dans `/opt/ezrabot/resources/app/helper/window-share.py`. `gir1.2-gst-plugins-base-1.0` n'est pas nécessaire : l'auxiliaire lit `appsink` par son signal d'action, sans `GstApp` ni `GstVideo`. GNOME envoie la fenêtre avec une marge transparente pour son ombre. L'auxiliaire reçoit chaque image en RGBA, retire seulement cette marge entièrement transparente, pose les pixels en partie transparents sur le gris du fond de l'aperçu, clair ou sombre selon le thème au début du partage, puis encode le JPEG avec Pillow (`python3-pil`). Le noir opaque et les bordures noires de la fenêtre restent. Une image dont la taille ne correspond pas à largeur × hauteur × 4 arrête le partage.
 
+[Agir sur mon bureau](#agir-sur-mon-bureau) ajoute `libpipewire-0.3-0t64` (ou `libpipewire-0.3-0`) et installe son auxiliaire dans `/opt/ezrabot/resources/app/helper/desktop-pilot.py`. Il lit PipeWire directement par `ctypes` : GStreamer jette les tampons qui ne portent qu'un mouvement du pointeur, et le pilote en a besoin pour voir une main sur la souris.
+
 ## Prérequis du moteur
 
 Pour que les bots répondent, installez la commande `codex` (ou `claude`) et connectez-vous. L'application la cherche dans `PATH`, puis dans `~/.local/bin`, `~/bin`, `~/.npm-global/bin`, `~/.bun/bin`, `~/.volta/bin` et `/usr/local/bin`. Sans aucun moteur, la fenêtre s'ouvre et un avis l'indique. Sans Codex mais avec Claude, le serveur utilise Claude. Autre choix : **Préférences → Gouvernance → Fournisseurs IA** ajoute une clé OpenAI, Anthropic ou Gemini, ou l'adresse d'Ollama ou de vLLM sur cet ordinateur, sans redémarrage. Chaque clé est chiffrée par le trousseau du système dans `<fournisseur>.key.enc` (voir [providers.md](providers.md)). L'avis vient après le démarrage du serveur : il reste absent seulement si le serveur a rétabli au moins un fournisseur. Une clé que le trousseau ne peut pas lire ne compte pas.
@@ -93,6 +95,66 @@ Un arrêt demandé pendant le choix de GNOME ferme aussi la demande en cours. L'
 **Arrêt indépendant par GNOME.** GNOME Shell affiche son propre indicateur de partage, avec un arrêt, pour chaque capture de Mutter (`js/ui/status/remoteAccess.js`). Aucune API D-Bus ne dit si cet indicateur est visible. Avant le choix, l'auxiliaire exige donc une réponse réelle, pas seulement un nom présent sur le bus : `ShellVersion` de `org.gnome.Shell` et `Version` de `org.gnome.Mutter.ScreenCast`. Pendant le partage, il surveille séparément le portail, GNOME Shell, le service ScreenCast de Mutter et le moniteur d'inactivité. La perte d'un seul arrête le partage. Limite : une extension ou un mode de GNOME Shell qui masque l'indicateur passe ce contrôle. **Arrêter** dans l'aperçu et les menus d'EzraBot restent disponibles.
 
 **Fonctionnement.** Le processus principal lance `/usr/bin/python3 -I helper/window-share.py`. Cet auxiliaire parle au portail [ScreenCast](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.ScreenCast.html) par Gio et lit PipeWire par GStreamer. Il ne reçoit que le bus de session, l'identité du bureau, `HOME` et la langue. `PYTHONPATH`, `GST_PLUGIN_PATH` et `LD_PRELOAD` ne passent pas. Sa sortie standard porte des messages de taille fixe. Tout message inattendu arrête le partage. La fermeture de son entrée standard vaut un arrêt : il s'arrête aussi si EzraBot meurt.
+
+## Agir sur mon bureau
+
+Sous GNOME Wayland, après l'accord de la personne dans la fenêtre de GNOME, le pilote du bureau voit un écran et envoie de vrais gestes de souris et de clavier, dans toutes les applications. Il passe par les portails [RemoteDesktop](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.RemoteDesktop.html), [ScreenCast](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.ScreenCast.html) et [GlobalShortcuts](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.GlobalShortcuts.html). Ce ticket (#392) livre le pilote, ses arrêts et ses reçus. Le Bot ne le commande pas encore : l'outil « bureau » et la boucle « parler, puis agir » viennent avec #393.
+
+**Commencer.** Menu **Mode bureau** de la fenêtre EzraBot (Alt+M), puis **Agir sur mon bureau…**. Le même choix existe dans le menu de l'icône de notification.
+
+1. La fenêtre **Le Bot agit** s'ouvre d'abord, avec **Arrêter**. Son préchargement signale qu'il écoute le bouton. Sans ce signal en 5 s, rien d'autre ne démarre.
+2. L'auxiliaire vérifie, avant toute question, que GNOME Shell et le service ScreenCast de Mutter répondent (arrêt indépendant par l'indicateur de GNOME), que le portail RemoteDesktop est en version 2 au moins avec clavier et pointeur, et que ScreenCast offre un écran entier et la position du pointeur en métadonnées. Sinon : refus avec un message, aucune question.
+3. Il demande le raccourci d'arrêt **Ctrl+Alt+B** à GlobalShortcuts. GNOME peut le refuser : la session continue, et la fenêtre **Le Bot agit** le dit.
+4. GNOME affiche sa fenêtre de partage et de contrôle à distance. EzraBot demande clavier et pointeur (`types=3`), un seul écran (`types=MONITOR`, `multiple=false`), le pointeur en métadonnées (`cursor_mode=METADATA`) et aucune restauration (`persist_mode=0`). Aucun jeton n'est gardé : l'accord est demandé à chaque session. L'attente de la personne n'a pas de limite.
+5. La réponse doit donner clavier et pointeur, et un seul flux de type écran. Une fenêtre, deux écrans ou un refus : aucun geste, un message.
+6. La session ne compte comme ouverte qu'après la première image, dans les 5 s. Elle reçoit alors un identifiant aléatoire nouveau (`instance`).
+
+**Image et gestes.** Le pilote garde en mémoire la dernière image complète de l'écran et la position du pointeur. Une demande d'image renvoie ce JPEG (qualité 70), sa taille en pixels, la position du pointeur, l'âge de l'image et l'échelle (taille logique donnée par GNOME). Les coordonnées d'un geste sont des pixels de cette image : c'est l'espace que Mutter utilise pour un flux d'écran, quelle que soit l'échelle. Gestes possibles :
+
+- déplacer le pointeur à une position absolue ;
+- cliquer à gauche, à droite, ou double-cliquer à gauche ;
+- faire défiler, au plus 20 crans ;
+- presser une combinaison de 1 à 4 touches ordinaires (Ctrl, Alt, Maj, Super, Entrée, Tab, Échap, flèches, F1 à F12, un caractère imprimable) ;
+- taper jusqu'à 200 caractères imprimables, accents compris (keysym Unicode), sans tabulation ni caractère de contrôle.
+
+Un seul geste à la fois : un second geste pendant le premier est refusé, pas mis en file. Le serveur et l'application refusent un geste hors de l'image ou de forme inconnue avant tout envoi, et la session continue. Si un tel geste atteint quand même l'auxiliaire, l'auxiliaire arrête la session sans rien envoyer. Chaque appui est suivi de son relâchement. Le pilote ne connaît ni presse-papiers, ni commande, ni fichier, ni appel D-Bus d'une application.
+
+**Arrêter.** Chacun de ces événements arrête la session tout de suite, sans nouveau geste :
+
+- la personne bouge la souris. Dès la première demande du Bot, le pointeur ne peut être qu'à la dernière position envoyée (à 2 pixels près) ou à la cible du mouvement en cours. Une autre position est une main : arrêt. Un pointeur qui quitte l'écran partagé pour un autre écran est aussi une main : le Bot ne l'envoie jamais hors de l'image ;
+- **Ctrl+Alt+B**, dans toutes les applications si GNOME a accepté le raccourci. Sinon, ce raccourci marche seulement quand une fenêtre d'EzraBot a le focus : c'est l'élément **Arrêter le Bot** du menu **Mode bureau** ;
+- **Arrêter** dans la fenêtre **Le Bot agit**, sa fermeture, ou **Arrêter le Bot** dans les menus ;
+- l'indicateur de GNOME, en haut de l'écran, même si EzraBot ne répond plus ;
+- **Interrompre la réponse**, **Reprendre la main** ou la fin du mode bureau dans le widget : voir [Arrêt et reprise de la main](#arrêt-et-reprise-de-la-main) ;
+- le verrouillage de l'écran, la mise en veille ;
+- la perte du serveur d'EzraBot, du portail, de GNOME Shell ou du service ScreenCast de Mutter, la fin du flux, la fermeture d'EzraBot ou de l'entrée de l'auxiliaire, la fermeture de sa sortie (vue à la prochaine écriture), une panne de l'auxiliaire ou de la fenêtre **Le Bot agit** ;
+- un geste ou une image sans réponse en 15 s.
+
+À l'arrêt, l'auxiliaire relâche, du dernier au premier, chaque touche et bouton qu'il a pressés, puis ferme la session RemoteDesktop, la session GlobalShortcuts et le flux. Le geste en cours finit `cut` (une partie a pu agir) ou `refused` (rien n'est parti) : il n'est jamais rejoué. S'il ne finit pas en 1 s, il reçoit `SIGKILL` : le portail ferme alors ses sessions, car il quitte le bus, et Mutter retire ses périphériques virtuels.
+
+**Droit d'agir et reçus (#272).** Côté serveur, un geste ne part que d'un tour d'une demande tapée dans le chat du PC, pendant une session GNOME ouverte, avec son propre droit `desktop.act` (2 000 gestes par jour, budget `desktop`, déclaré seulement à côté de l'application de bureau). Dans une seule étape synchrone, le serveur vérifie le verrou du travail, prend une réservation, puis écrit le reçu `sent` (surface `desktop`, session `gnome`, `instance` et `approval_id` = la session approuvée dans GNOME). Il envoie alors le geste à l'application sur le canal IPC privé. La réponse termine le reçu :
+
+| Réponse du pilote | Reçu | Raison |
+| --- | --- | --- |
+| geste envoyé | `unverified` | `sent` : l'image suivante montre l'effet |
+| refusé (occupé, hors de l'écran, pas de session, la personne a la main, droit expiré) | `refused` | la raison (`held`, `expired`…) |
+| coupé par un arrêt | `unknown` | `cut` |
+| auxiliaire mort, canal perdu, aucune réponse en 20 s | `unknown` | `helper_exit`, `link`, `timeout` |
+
+Un reçu `unknown` bloque les gestes de ce travail sur le bureau jusqu'à ce que la personne vérifie l'écran et débloque sur le PC. Le reçu garde seulement le type du geste (`move`, `click`, `double_click`, `right_click`, `scroll`, `keys`, `type`), jamais le texte, les touches, la position ni l'image. Un geste nomme la session GNOME pour laquelle il a été décidé : après un nouvel accord, l'ancien est refusé. Lire l'image ne bouge rien et ne laisse pas de reçu. Elle reste en mémoire, jamais dans un fichier, le journal ou le fil.
+
+**Journal.** `pilot-state` (`idle`, `consenting`, `acting`, `stopping`), `pilot-step` (`helper`, `dialog`, `acting`, avec la taille de l'écran), `pilot-ended` avec la raison, `pilot-gesture` avec le type, l'issue et la raison. Jamais le texte tapé, les touches, une position, un chemin ou l'image.
+
+**Fonctionnement.** Le processus principal lance `/usr/bin/python3 -I helper/desktop-pilot.py` avec le même environnement fermé que le partage. Ses commandes sont des lignes JSON sur l'entrée standard : `frame`, `gesture`, `stop`. Sa sortie porte des messages de taille fixe : `consenting`, `started`, `frame` suivi aussitôt de son JPEG, `done`, `ended`. Tout message inattendu arrête la session. L'auxiliaire lit PipeWire par `libpipewire-0.3` (`ctypes`), à 30 images par seconde au plus : Mutter envoie une image complète à chaque changement de l'écran, et un tampon sans image à chaque mouvement du pointeur. Ce tampon suffit à voir une main.
+
+**Limites.**
+
+- GNOME sous Wayland seulement. Pas de X11, pas d'autre bureau.
+- Le clavier va toujours à la fenêtre active. Juste après l'accord, ce peut être la fenêtre **Le Bot agit** : le Bot doit cliquer dans la fenêtre visée avant de taper.
+- La fenêtre **Le Bot agit** est sur l'écran partagé : elle apparaît dans l'image.
+- Une extension ou un mode de GNOME Shell qui masque l'indicateur de partage passe le contrôle d'arrêt indépendant.
+- La détection d'une main suppose que Mutter envoie la position du pointeur à chaque mouvement. Un mouvement de 2 pixels ou moins n'est pas vu.
+- Avec plusieurs écrans, GNOME en partage un seul. Le pilote voit le pointeur quitter l'écran partagé, mais pas ses mouvements sur un autre écran. Si le pointeur est déjà sur un autre écran à la première demande du Bot, une main sur cet écran n'est pas vue tant que le Bot n'a pas ramené le pointeur sur l'écran partagé. Le clavier va alors à la fenêtre active, qui peut être sur l'autre écran.
 
 ## Redémarrage automatique
 
@@ -166,7 +228,7 @@ Dans ce mode, le Bot reçoit la consigne de donner sa réponse complète dans le
 
 - aucun outil, aucune lecture, aucun service connecté et aucune session du « Navigateur des Bots » ne sont proposés au Bot. Un appel d’outil forgé est refusé avant d’être examiné ;
 - pas d’invitation `@`, pas de relecture, pas de document, pas d’offre de connexion ni de proposition de mission, même sur relance ou sortie imprévue du moteur ;
-- aucune vue de l’écran, aucun micro, aucun nouveau droit, aucun modèle externe. Observer, Guider et Agir restent trois droits séparés, tous fermés.
+- aucune vue de l’écran, aucun nouveau droit, aucun modèle externe. Le micro s’ouvre seulement pour la [dictée locale](#dictée-locale-dans-le-widget), sur **Dicter**, et le son reste sur ce PC. Observer, Guider et Agir restent trois droits séparés, tous fermés. Le pilote d’[Agir sur mon bureau](#agir-sur-mon-bureau) existe, mais aucun Bot ne le commande encore (#393).
 
 Fonctionnement :
 
@@ -177,7 +239,7 @@ Fonctionnement :
 
 Le mode ouvre aussi le [widget du mode bureau](#widget-du-mode-bureau). Fermer le widget ferme le mode.
 
-Le mode se ferme quand la personne le quitte, après 30 minutes sans message, quand le fil est archivé ou le Bot supprimé, quand le moteur du Bot change, quand un autre fil ou un panneau superposé (Recherche, Préférences) s’ouvre, quand la fenêtre se cache, se ferme, change de page ou plante, quand l’écran se verrouille ou que l’ordinateur se met en veille, et quand le serveur s’arrête. Rien ne le rouvre seul : après un redémarrage, l’ancienne référence est refusée. Le journal note `desktop-mode-entered` et `desktop-mode-ended` avec la raison, jamais la référence.
+Le mode se ferme quand la personne le quitte, après 30 minutes sans message, quand le fil est archivé ou le Bot supprimé, quand le moteur du Bot change, quand un autre fil ou un panneau superposé (Recherche, Préférences) s’ouvre, quand la fenêtre se cache, se ferme, change de page ou plante, quand l’écran se verrouille ou que l’ordinateur se met en veille, et quand le serveur s’arrête. Chaque fin vaut un arrêt `quit` (voir [Arrêt et reprise de la main](#arrêt-et-reprise-de-la-main)). Rien ne le rouvre seul : après un redémarrage, l’ancienne référence est refusée. Le journal note `desktop-mode-entered` et `desktop-mode-ended` avec la raison, jamais la référence.
 
 ## Widget du mode bureau
 
@@ -188,16 +250,18 @@ Quand le mode bureau s’ouvre, un widget apparaît. EzraBot le place en bas à 
 **Trois vues.**
 
 - Icône : la mascotte et le bouton d’arrêt.
-- Barre : la mascotte, le nom du Bot, le fil, l’activité, le bouton du panneau et l’arrêt.
-- Panneau : la barre, la dernière réponse du Bot, les détails, **Revenir au fil** et **Réduire en icône**.
+- Barre : la mascotte, le nom du Bot, le fil, l’activité, **Interrompre la réponse** pendant que le Bot réfléchit ou répond, **Dicter** (ou **Terminer** pendant l’écoute), le bouton du panneau et l’arrêt.
+- Panneau : la barre, la dernière réponse du Bot, le brouillon de la [dictée](#dictée-locale-dans-le-widget) avec **Envoyer** et **Effacer**, les détails, **Reprendre la main** (ou **Rendre la main au Bot**), **Revenir au fil** et **Réduire en icône**.
 
-Un clic sur la mascotte passe de l’icône à la barre, puis de la barre au panneau. Les détails indiquent séparément Observer, Guider et Agir (tous fermés), la fenêtre partagée, le micro (coupé) et la destination des envois. Pendant un partage de fenêtre, **Arrêter le partage de fenêtre** reste visible dans les trois vues. **Partager une fenêtre** apparaît dans le panneau seulement si le partage est possible (GNOME sous Wayland).
+Un clic sur la mascotte passe de l’icône à la barre, puis de la barre au panneau. Les détails indiquent séparément Observer, Guider et Agir (tous fermés), la fenêtre partagée, le micro (« Coupé », « Ouverture du micro… » tant que l’auxiliaire n’a pas confirmé l’ouverture, « Ouvert : la dictée écoute », ou « Fermeture du micro… » tant que l’auxiliaire n’a pas confirmé la fermeture) et la destination des envois. Pendant un partage de fenêtre, **Arrêter le partage de fenêtre** reste visible dans les trois vues, comme **Terminer** pendant l’écoute. **Partager une fenêtre** apparaît dans le panneau seulement si le partage est possible (GNOME sous Wayland).
 
 **Déplacer.** Faites glisser la barre par le nom du Bot. Un widget hors de tout écran (écran débranché, changement de résolution) revient dans le coin de l’écran principal.
 
-**Clavier.** Tab passe d’un bouton à l’autre. Entrée ou Espace active le bouton. Échap ferme le panneau ouvert ; depuis la barre ou l’icône, Échap arrête le mode. Les raccourcis de la barre de menus (Ctrl+Alt+P, Ctrl+Alt+W…) n’agissent pas depuis le widget. Ctrl+= et Ctrl+- agrandissent ou réduisent le widget, de 100 % à 200 %. Ctrl+0 revient à 100 %. La fenêtre suit la taille du widget.
+**Clavier.** Tab passe d’un bouton à l’autre. Entrée ou Espace active le bouton. Échap ferme le panneau ouvert ; depuis la barre ou l’icône, Échap arrête le mode. Dans le brouillon, Échap quitte le champ sans arrêter le mode, et Ctrl+Entrée vaut **Envoyer**. Les raccourcis de la barre de menus (Ctrl+Alt+P, Ctrl+Alt+W…) n’agissent pas depuis le widget ; seuls passent Ctrl avec une touche de zoom ou d’édition (Ctrl+A, C, V, X, Z, Y, flèches, Début, Fin, Retour arrière, Suppr, Entrée). Ctrl+= et Ctrl+- agrandissent ou réduisent le widget, de 100 % à 200 %. Ctrl+0 revient à 100 %. La fenêtre suit la taille du widget.
 
-**Arrêter.** Chacun de ces gestes ferme le mode et le widget : le carré rouge, Échap depuis la barre ou l’icône, la fermeture de la fenêtre du widget, **Mode bureau → Arrêter le mode bureau**, et toute cause de fin du [mode bureau](#mode-bureau). Le mode s’arrête aussi si la page du widget ne se charge pas en 5 s, plante ou ne répond plus : aucun widget sans son bouton d’arrêt.
+**Arrêter.** Chacun de ces gestes ferme le mode et le widget : le carré rouge, Échap depuis la barre ou l’icône, la fermeture de la fenêtre du widget, **Mode bureau → Arrêter le mode bureau**, et toute cause de fin du [mode bureau](#mode-bureau). Le mode s’arrête aussi si la page du widget ne se charge pas en 5 s, plante ou ne répond plus : aucun widget sans son bouton d’arrêt. Le carré rouge, Échap et le menu retirent d’abord le droit d’agir : le widget affiche « Arrêt demandé » sur l’image même du clic, puis se ferme quand chaque pilote a confirmé ou que son dernier bail a expiré (voir [Arrêt et reprise de la main](#arrêt-et-reprise-de-la-main)).
+
+**Interrompre et reprendre la main.** **Interrompre la réponse** arrête le tour du Bot et ses gestes, sans fermer le mode. **Reprendre la main** fait de même et ferme Agir : le détail affiche « Fermé : vous avez la main », jusqu’à **Rendre la main au Bot**. Chacun affiche « Arrêt demandé » jusqu’à la confirmation des pilotes.
 
 **Accessibilité.** Chaque bouton a un nom. Une zone d’état annonce le Bot et son activité à chaque changement, pas à chaque mot de la réponse. Le mouvement réduit coupe l’animation de l’activité. Le contraste élevé fonce le texte secondaire. Les couleurs forcées du système sont respectées.
 
@@ -205,7 +269,7 @@ Un clic sur la mascotte passe de l’icône à la barre, puis de la barre au pan
 
 - Sous Wayland, GNOME décide de la position et de l’empilement des fenêtres. EzraBot ne peut pas placer le widget dans le coin ni le ramener dans le coin ; il ne promet pas non plus un widget toujours au-dessus. À l’ouverture du mode, le widget s’affiche sans prendre le focus.
 - Sous X11, le widget n’apparaît pas dans Alt+Tab. Pour le clavier, utilisez **Mode bureau → Afficher le widget** dans la barre de menus, qui lui donne le focus.
-- La dictée (#286) et les gestes (#317) ne sont pas livrés. Le widget n’affiche jamais « Écoute… » ni « Agit… ». Le processus principal refuse ces états.
+- « Écoute… » vient du processus principal seulement, pendant que le micro de la dictée est vraiment ouvert. La page du chat ne peut pas l’annoncer : le processus principal refuse ce rapport. Les gestes (#317) ne sont pas livrés : le widget n’affiche jamais « Agit… ».
 - Le titre du fil et la mascotte sont lus à l’ouverture du mode. Un changement pendant le mode apparaît à l’ouverture suivante.
 - Sous Xvfb, sans compositeur, les coins transparents du widget sont noirs.
 
@@ -213,10 +277,170 @@ Un clic sur la mascotte passe de l’icône à la barre, puis de la barre au pan
 
 - Le serveur ajoute à la session du mode le titre du fil, la forme et la couleur du Bot, lus dans le magasin.
 - Le processus principal ouvre une fenêtre sans cadre par session. Elle a sa propre session en mémoire (`ezrabot-widget`), sans permission ni requête réseau, sans navigation ni nouvelle fenêtre. Sa page n’a pas de script. La mascotte vient de `server/assets/symbols.svg`, lu par le processus principal. La forme doit être un nom en lettres minuscules et la couleur une couleur `#rrggbb`.
-- Le préchargement du widget dessine l’état reçu sur `widget:state`, en texte seulement. Il envoie `widget:ready` une fois ses boutons branchés, `widget:size` quand la taille du widget change, et `widget:command` seulement sur un vrai clic ou une vraie touche (`isTrusted`). Le processus principal vérifie l’émetteur de chaque message : la page du widget, cadre principal, adresse `data:`. Il refuse une commande dont le bouton est caché.
+- Le préchargement du widget dessine l’état reçu sur `widget:state`, en texte seulement. Il envoie `widget:ready` une fois ses boutons branchés, `widget:size` quand la taille du widget change, `widget:draft` quand la personne tape dans le brouillon, et `widget:command` seulement sur un vrai clic ou une vraie touche (`isTrusted`). Le processus principal vérifie l’émetteur de chaque message : la page du widget, cadre principal, adresse `data:`. Il refuse une commande dont le bouton est caché.
 - La page du chat envoie l’activité du fil et la dernière réponse, coupée à 600 caractères, par `window.ezrabotDesktop.mode.report` (`desktop:mode:report`). Le processus principal accepte seulement le cadre principal de la fenêtre, à l’origine du serveur, pour la session ouverte.
 - **Afficher le widget** sans mode ouvert envoie `desktop:mode:summon` à la page. Le préchargement le traite comme un clic sur le bouton du mode, une seule fois.
 - Le journal note `widget-shown` et `widget-ended` avec la raison (`stop`, `widget-closed`, `widget-failed`), jamais le texte du fil.
+
+## Dictée locale dans le widget
+
+La personne dicte un message au Bot du mode bureau, depuis le widget. Le son reste sur ce PC : le moteur Parakeet de Baruch le transcrit. Rien ne part sans **Envoyer**.
+
+**Accord.** La dictée est coupée par défaut. **Préférences → Ordinateur → Application de bureau → Dictée locale dans le widget du mode bureau** l’active. Décocher l’arrête tout de suite : le micro se ferme, l’auxiliaire de capture et le moteur s’arrêtent. Sans accord, **Dicter** dit où l’activer et laisse le clavier. Le menu de l’icône de notification ne propose pas ce choix.
+
+**Dicter.**
+
+- Le bouton micro de la barre ouvre le micro et le panneau. Le micro s’ouvre seulement sur ce geste : jamais au démarrage, au survol, ni à l’ouverture du mode.
+- Pendant l’écoute, le widget affiche « Écoute… », la mascotte pulse en rouge, et **Terminer** remplace **Dicter**, dans les trois vues.
+- Le texte arrive dans le brouillon phrase par phrase. Une pause de 200 ms envoie la phrase au moteur ; le micro reste ouvert. Une pause pour réfléchir, un « euh » ou un souffle ne ferment pas le micro.
+- Le micro se ferme seulement :
+  - sur **Terminer** ou **Envoyer** ;
+  - après 3 s de silence qui suivent des mots ;
+  - après 6 s de silence sans aucun mot (« Aucune parole entendue. Le micro est coupé. ») ;
+  - après une minute d’écoute ;
+  - sur tout arrêt (`mute`, `quit`), un refus ou une panne.
+- Le silence compte depuis la dernière voix. Un bruit trop court pour ouvrir la parole (moins de 60 ms) est du silence. Un souffle est une voix sans mot : il ne raccourcit pas l’attente des 6 s.
+- **Dicter** de nouveau ajoute la suite au brouillon, sans le remplacer.
+- « euh », « heu », « hum », « mmh » ne restent pas dans le brouillon. « mm » reste : c’est une unité.
+
+**Relire et envoyer.**
+
+- Le brouillon est un champ de texte : le clavier le corrige. C’est le retour au clavier, à tout moment et après chaque refus.
+- Le brouillon est final dès qu’aucune parole n’attend : aucune voix commencée sans sa phrase, et aucune phrase chez le moteur. **Envoyer** est alors disponible, même micro ouvert ; il reste grisé pendant qu’une parole attend. Une transcription partielle ne part jamais.
+- **Envoyer** ferme d’abord le micro, puis envoie le brouillon affiché. Le widget joint à **Envoyer** le texte que la personne voit. Le processus principal vérifie de nouveau à la réception : si une parole attend, ou si du texte est arrivé depuis ce que le widget montrait, rien ne part et le widget dit « Du texte arrive encore dans le brouillon : rien n’est parti. Relisez-le, puis appuyez de nouveau sur Envoyer. ». L’état du bouton ne suffit pas : un appui qui croise une nouvelle phrase arrive quand même au processus principal, qui le refuse avec ce message.
+- Le champ se corrige au clavier une fois le micro fermé.
+- **Envoyer** passe par le carnet d’envoi du chat, comme un message tapé, avec un `requestId` stable : renvoyer après un résultat inconnu ne crée pas un second travail. Une correction du brouillon donne un nouveau `requestId`. Le message va au Bot et au fil du mode, avec la personnalité du Bot. « Envoyé à <Bot>. » confirme ; un refus garde le brouillon et dit pourquoi.
+- Un envoi que le carnet bloque avant son départ garde le brouillon et affiche la raison, avec les mots du champ de message du chat : par exemple « Le stockage local est plein ou en erreur : le message n’est pas parti. Libérez de l’espace puis réessayez. ». Après un blocage du stockage local ou du mode, la nouvelle tentative garde le même `requestId`, comme au clavier : le carnet garde une copie sous ce `requestId`. Après un autre blocage ou un refus, elle en prend un nouveau.
+- **Effacer** vide le brouillon.
+
+**Ce que le serveur garde.** La commande porte `desktopMode: true` et `dictated: true`. Le serveur refuse `dictated` hors du mode bureau. Le travail garde `origins.input = 'dictation'` (migration 32) : le texte vient du brouillon du widget, dicté, relu et parfois corrigé au clavier. Cette marque n’ouvre aucun droit : un travail du mode bureau reste sans outil. Un « oui » dicté n’approuve rien : il devient un message dans le fil, et une proposition en attente reste en attente. Les voix automatiques (origine `voice`) restent hors des travaux PC (`PC_WORK`) : seule une personne qui appuie sur **Envoyer** crée un travail.
+
+**Arrêts.**
+
+- **Terminer** est l’arrêt `mute` : le micro se ferme tout de suite ; le mode, le tour du Bot et les pilotes continuent. Le texte déjà dit va au moteur et reste dans le brouillon.
+- Jusqu’à la confirmation `closed` de l’auxiliaire, le panneau dit « Fermeture du micro… », jamais « Coupé », et le brouillon reste en lecture seule. Sans `closed` après 500 ms, l’auxiliaire est tué (SIGKILL) : la fin de son processus ferme le micro, et sa sortie termine la fermeture. La confirmation prend 19 ms au p95 (voir les mesures) : 500 ms laisse une large marge à un auxiliaire qui marche. L’arrêt de l’auxiliaire envoie SIGTERM, puis SIGKILL après 1 s s’il vit encore.
+- Toute fin du mode bureau vaut `quit`, verrouillage et veille compris. Elle ferme le micro avant tout le reste, puis arrête l’auxiliaire et le moteur.
+- Le journal note `dictation-closed` avec la raison, le nombre de blocs et `cutMs`, le délai entre la demande d’arrêt et la confirmation de l’auxiliaire que le micro est fermé. Un bloc arrivé après l’arrêt n’est jamais utilisé. Le texte dicté n’est jamais écrit dans le journal.
+
+**Brouillon à la fin du mode.** Si le mode se ferme avec un brouillon non vide, rien n’est perdu ni envoyé. Les phrases en cours de transcription finissent d’abord. Puis le texte s’ajoute au champ de message du même Bot et du même fil, dans le chat, après le texte déjà présent. Le processus principal le renvoie chaque seconde jusqu’à ce que la page confirme, pendant au plus 5 minutes : un rechargement de la page ne le perd pas, et la page le garde une seule fois. Un brouillon envoyé avec **Envoyer** revient aussi, avec son `requestId`, car la page a pu se recharger, changer de fil ou planter avant de le prendre. La page le remet dans le champ seulement si cet envoi n’a rien laissé partir : elle attend l’issue d’un envoi qu’elle a lancé, et lit son carnet d’envoi après un rechargement. Un envoi accepté, ou gardé par le carnet comme envoi en attente ou au résultat inconnu, ne revient pas : le texte n’apparaît jamais deux fois.
+
+**Refus.** Chaque refus garde le texte déjà transcrit et propose le clavier. Aucun autre moteur ne prend le relais, ni Whisper ni la reconnaissance vocale du navigateur.
+
+| Cas | Message |
+| --- | --- |
+| accord coupé | La dictée locale est coupée. Activez-la dans Préférences → Ordinateur → Application de bureau, ou écrivez ici au clavier. |
+| moteur absent | Le moteur de dictée de Baruch est introuvable sur ce PC. Écrivez ici au clavier. |
+| moteur qui ne démarre pas (20 s) | Le moteur de dictée de Baruch ne démarre pas. Écrivez ici au clavier. |
+| moteur arrêté ou muet (10 s) | Le moteur de dictée ne répond plus. Le texte déjà transcrit reste ; continuez ici au clavier. |
+| micro refusé | Le micro n’a pas pu s’ouvrir. Écrivez ici au clavier. |
+| aucun « opened » 3 s après **Dicter**, ou aucun son 1,5 s après | Aucun micro ne répond. Vérifiez le micro, ou écrivez ici au clavier. |
+| micro débranché pendant la dictée | Le micro s’est coupé pendant la dictée. Le texte déjà transcrit reste ; continuez ici au clavier. |
+| GStreamer ou PipeWire absent | GStreamer ou PipeWire manque sur ce PC : la dictée est indisponible. Écrivez ici au clavier. |
+| aucune parole en 6 s | Aucune parole entendue. Le micro est coupé. |
+| fenêtre d’EzraBot fermée à l’envoi | La fenêtre d’EzraBot est fermée : le message n’est pas parti. |
+| pas de réponse de la page en 20 s | Résultat inconnu. Regardez le fil avant d’envoyer de nouveau. |
+| envoi bloqué par le carnet d’envoi | la raison du champ de message du chat, par exemple : Le stockage local est plein ou en erreur : le message n’est pas parti. Libérez de l’espace puis réessayez. |
+
+**Fonctionnement.**
+
+- Moteur : `~/Baruch/.runtime/sherpa-onnx/bin/baruch-parakeet` avec `~/Baruch/.runtime/models/parakeet-tdt-0.6b-v3-int8` (encodeur, décodeur et joiner int8, `tokens.txt`), 4 fils. EzraBot ne télécharge rien et ne lit rien d’autre dans `~/Baruch`. Arguments : dossier du modèle, fils, PID d’EzraBot (le moteur s’arrête avec lui). Le moteur écrit l’octet `R` une fois chargé. Chaque demande est une longueur sur 4 octets (petit-boutiste) puis du son 16 kHz mono int16 ; chaque réponse est une longueur puis du texte UTF-8. Le moteur démarre quand le mode s’ouvre avec l’accord, et reste chaud tant que le mode est ouvert.
+- Capture : `desktop/helper/dictation-capture.py`, lancé par `/usr/bin/python3 -I` avec la même liste fermée d’environnement que les autres auxiliaires. GStreamer lit `pipewiresrc`, puis convertit en 16 kHz mono int16. L’auxiliaire attend fermé ; `open` ouvre le micro et confirme `opened` avant le premier bloc : un son livré pendant l’ouverture est jeté. `close` le ferme et confirme `closed` avec le nombre de blocs : aucun bloc ne suit. Chaque bloc fait 20 ms (640 octets). La fin de son entrée ferme le micro. SIGTERM termine le processus tout de suite, sans rien écrire ni attendre de verrou ; la mort d’EzraBot le tue par SIGKILL. Si l’auxiliaire meurt micro ouvert, le widget dit que le micro s’est coupé. Le rendu ne capte jamais : la page du chat et celle du widget gardent le micro refusé.
+- Découpage (`dictation-segmenter.ts`) : détecteur d’énergie par bloc de 20 ms, avec un plancher de bruit qui suit le silence. Trois blocs au-dessus du plancher ouvrent la parole. Une pause de 200 ms envoie la phrase au moteur, pendant que la personne parle encore. Une parole de 3 s sans pause est coupée au bloc le plus calme ; à cette coupure seulement, jusqu’à trois mots en double sont retirés. Un « nous » ou un « vous » seul en double reste deux fois : le français dit « nous nous » et « vous vous ». Après une vraie pause, un mot dit deux fois reste deux fois. Le découpage ne ferme jamais le micro.
+- Fermeture (`dictation.ts`) : chaque phrase envoyée note la fin de sa voix. Une phrase où le moteur entend des mots, « euh » compris, compte comme parole. Le micro se ferme 3 s (`closeMs`) après la dernière voix une fois des mots entendus, ou 6 s (`noSpeechMs`) après la dernière voix sans aucun mot, et jamais pendant qu’une parole attend. 3 s est choisi avant toute mesure : une pause de réflexion dépasse souvent une seconde et rarement trois ; un micro fermé trop tôt perd ce que la personne dit ensuite, un micro fermé tard écoute seulement un peu plus, et le brouillon est déjà prêt pour **Envoyer**.
+- Développement seulement : `EZRABOT_PARAKEET_RUNTIME` remplace le dossier de Baruch et `EZRABOT_DICTATION_TEST_SOURCE` remplace le micro par un fichier de son brut. L’application empaquetée ignore ces deux variables.
+
+**Mesures.**
+
+Mesurées le 2026-12-21 sur un Intel Core i7-9700F (8 cœurs, 31 Gio), machine partagée et très chargée par d’autres travaux. Moteur `parakeet-tdt-0.6b-v3-int8`, 4 fils, son 16 kHz mono int16 en blocs de 20 ms. Source : 30 lectures FLEURS en français (partie `holdout`), injectées au rythme réel, puis du silence numérique comme un micro qui reste ouvert ; aucun vrai micro. La fin de la voix est annotée d’avance : dernier bloc à moins de 30 dB du bloc le plus fort. La mesure s’arrête au brouillon final dans le processus principal : aucune parole en attente, micro encore ouvert. Le dessin dans le widget (un message IPC et une image) n’est pas compté. 100 essais après 5 de mise en route. Les seuils (3 s, 6 s) sont fixés avant toute mesure ; une vérification sur la partie `tuning` (30 essais, p95 485 ms) précède la partie d’évaluation. Les JSON restent hors du dépôt.
+
+| Mesure | Résultat | Charge (1 min) |
+| --- | --- | --- |
+| fin de la voix → brouillon final, moteur chaud | 100 essais sur 100 complets ; p50 438 ms, p95 2 944 ms, max 7 019 ms | médiane 8,1, max 19,4 |
+| même mesure, charge sous 8 (47 essais) | p50 374 ms, p95 987 ms | sous 8 |
+| même mesure, **Dicter** dès l’ouverture du mode (moteur froid) | 100 sur 100 ; p50 469 ms, p95 1 283 ms ; chargement du moteur p50 3,0 s, p95 4,1 s | médiane 11,1 |
+| fermeture seule du micro, après la fin de la voix | p50 3 000 ms, p95 3 100 ms ; 97 par silence après des mots, 3 sans mot (voir ci-dessous) | médiane 8,1 |
+| **Terminer** (`mute`) → `closed` de l’auxiliaire | p50 10 ms, p95 19 ms, max 22 ms ; 100 confirmations sur 100, aucun bloc après `closed` | médiane 4,9, max 6,5 |
+
+- Aucun essai ne ferme le micro avant la fin de la lecture. Avec l’ancienne règle (600 ms de silence), 28 essais sur 100 s’arrêtaient avant.
+- La latence suit la charge de la machine. Les essais lents (65 à 82) tombent quand d’autres travaux montent la charge à 15–19 : le moteur répond alors en plusieurs secondes. Les mêmes lectures prennent de 73 à 509 ms à d’autres moments.
+- Une lecture (`10043298898524273336`) est trop basse pour le détecteur : pic vers −52 dB, sous le seuil de voix de −55 dB presque partout. Le moteur n’entend aucun mot dans ses fragments ; le micro se ferme 6 s après la dernière voix, après la fin de la lecture, avec « Aucune parole entendue ». L’ancienne règle n’en tirait aucun mot non plus.
+- À froid, une phrase plus courte que le chargement du moteur attend la fin du chargement.
+- **Terminer** est mesuré avec la vraie source de test de l’auxiliaire, au rythme de ses blocs de 20 ms, de nouveau après l’ajout de la limite de 500 ms. Avec le vrai micro, le délai dépend de l’arrêt du pipeline GStreamer, et n’est pas mesuré ; au-delà de 500 ms, l’auxiliaire est tué.
+- Texte complet, contre une seule demande sur l’extrait entier, même moteur : sur les 23 lectures que l’ancienne règle laissait complètes (499 mots), 10 mots en plus, 10 en moins, 68 différents. Sur les 7 lectures qu’elle coupait (202 mots), il manque 27 mots au lieu de 167 ; 19 viennent de la lecture trop basse. Aucun mot n’est perdu par une fermeture du micro, ni doublé à une coupure. La seule répétition, « Yeah. Yeah. », vient de deux bruits, comme avec l’ancienne règle. Les mots en plus sont surtout « Yeah. » et des mots anglais inventés par le moteur sur un segment court ou un bruit : un segment court perd le contexte de la phrase.
+
+**Limites.**
+
+- Vérifié sur du son injecté (sons synthétiques et lectures publiques FLEURS en français de France). Pas vérifié avec un vrai micro, ni en français québécois, ni sous GNOME Wayland réel.
+- Une pause de réflexion de plus de 3 s après des mots ferme le micro. Le texte reste ; **Dicter** ajoute la suite.
+- Le micro reste ouvert 3 s après la dernière phrase si la personne ne touche ni **Terminer** ni **Envoyer**. Un bruit fort et variable (musique, autre voix) le garde ouvert jusqu’à la minute.
+- Transcrire phrase par phrase coûte en justesse : un segment court perd le contexte de la phrase, et le moteur peut y écrire « Yeah. » ou des mots anglais. La personne relit avant **Envoyer**.
+- Le détecteur d’énergie ne distingue pas la voix d’un bruit fort et variable (musique, autre personne, voix du Bot sur les haut-parleurs). Ce texte arrive dans le brouillon ; il ne part pas sans **Envoyer**.
+- Un brouillon rendu au chat vit en mémoire jusqu’à la confirmation de la page. Si l’application quitte avant, il est perdu.
+- Cas étroit : un envoi accepté, puis la fin du mode avant que le widget l’apprenne, puis un rechargement hors du chat et la fin du travail du Bot avant le retour dans le chat. Le carnet d’envoi a alors oublié cet envoi, et le texte déjà envoyé revient dans le champ de message. Il ne repart pas seul ; le fil montre le message envoyé.
+- La limite de 500 ms pour confirmer la fermeture est mesurée avec la source de test. Si le vrai pipeline PipeWire met plus de temps, chaque **Terminer** tue l’auxiliaire et la dictée suivante le relance à froid.
+- La dictée existe dans le widget seulement. Dire « arrête » n’est pas un arrêt (#393).
+
+## Arrêt et reprise de la main
+
+La personne garde le dernier mot sur tout ce que le Bot fait au PC. Quatre arrêts existent. Chacun dit ce qu’il ferme ; aucun n’attend un modèle.
+
+| Arrêt | Micro | Tour du Bot | Pilotes | Autorisation | Mode bureau | Geste dans le widget |
+| --- | --- | --- | --- | --- | --- | --- |
+| `mute` couper le micro | fermé | continue | continuent | gardée | ouvert | **Terminer** pendant la [dictée](#dictée-locale-dans-le-widget) |
+| `interrupt` interrompre | — | arrêté | révoqués | gardée | ouvert | **Interrompre la réponse** |
+| `takeover` reprendre la main | — | arrêté | révoqués, bloqués | terminée | ouvert | **Reprendre la main**, puis **Rendre la main au Bot** |
+| `quit` quitter | fermé | arrêté | révoqués | terminée | fermé | carré rouge, Échap, menu, fermeture du widget ; toute autre fin du mode bureau |
+
+Un arrêt ne ferme pas la session web de la personne : les sessions Chromium de « Navigateur des Bots » restent ouvertes, seul le droit d’y agir est retiré.
+
+**Fin du mode bureau.** Toute fin du mode bureau vaut `quit` pour l’autorité, une seule fois : verrouillage, veille, sortie depuis le chat, page rechargée ou fenêtre cachée, fin décidée par le serveur (`expired`, `replaced`, `conversation`, `engine`), perte ou redémarrage du serveur. Des gestes courants finissent donc le mode et arrêtent le tour en cours de sa conversation : changer de fil, ouvrir les Préférences, fermer la fenêtre vers la barre système. Les pilotes sont révoqués tout de suite, l’autorisation de la tâche se termine (`epoch` monte) et la main revient au Bot : le widget suivant montre **Reprendre la main**. Le pilote Chromium peut de nouveau agir. Une session « Agir sur mon bureau » est fermée : la personne en ouvre une nouvelle depuis le menu, et GNOME redemande son accord. Un `quit` déjà demandé par le widget couvre la fin de son mode : aucun second arrêt. Quand l’application ferme elle-même le mode, l’arrêt part vers le serveur avant la sortie, pour que le serveur arrête encore le tour du mode. `mode-stops.ts` relie le mode, le widget et l’autorité sans Electron.
+
+**Contrat des pilotes.** Un pilote est ce qui envoie une entrée réelle : le pilote Chromium du serveur (`browser`) et le pilote du bureau GNOME (`desktop`, #392). Tous suivent `driver-lease.ts`, un seul fichier copié à l’identique dans `server/src` et `desktop/src` (un test vérifie l’égalité).
+
+- L’autorité est le point d’arrêt de la personne, dans le processus principal de l’application. Elle tient `{ generation, epoch, granted }`. `generation` monte à chaque arrêt qui touche les pilotes et à chaque restitution. `epoch` monte quand l’autorisation de la tâche se termine (`takeover`, `quit`) : une tâche (#312) qui a vu une autre époque doit redemander l’accord de la personne. `granted` vaut `false` tant que la personne a la main.
+- Chaque pilote a son propre bail, d’au plus 500 ms (`LEASE_MS`). Il le renouvelle par un défi à usage unique (`nonce`). Le bail court depuis l’émission locale du défi, en temps monotone, jamais depuis l’arrivée de la réponse. Une réponse en retard, une réponse d’une génération plus ancienne ou un défi inconnu ne renouvelle rien. Au plus 8 défis sont en vol.
+- Juste avant chaque entrée, le pilote vérifie son bail de façon synchrone (`depart`). Aucune entrée ne part après une révocation reçue, ni après l’échéance locale, même si la boucle du pilote a été bloquée ou si le canal est coupé. Si le bail tient, `depart` laisse partir l’entrée dans le même tour et ne note son départ que si elle part vraiment : un refus plus loin dans la garde, ou une commande que l’auxiliaire du bureau n’a pas reçue, ne compte pas. Pour Chromium, une commande CDP qui échoue après la garde compte encore comme partie : l’heure notée est plus tardive, jamais plus tôt.
+- Une révocation, ou une réponse de la même génération qui dit que la personne a la main, prévient tout de suite les écouteurs du bail (`onRevoked`).
+- Une révocation s’applique tout de suite. Le pilote répond par une confirmation avec l’heure de sa dernière entrée partie (`lastDepartureAt`).
+- `createInputGate` entoure les entrées réelles : un clic ou une touche simple part en un seul tour de boucle (`tap`). Une pression maintenue (`press`) n’est permise que si le pilote sait la relâcher sans effet (`neutralize`). Une révocation, la fin du bail ou la fermeture relâche tout ce qui est tenu ; un chien de garde vérifie le bail toutes les 100 ms tant qu’une touche est tenue.
+- Rien ne survit à un redémarrage : un nouveau bail commence sans droit, en génération 0, jusqu’à la première réponse de l’autorité. Aucun arrêt n’est rejoué.
+
+**« Arrêt demandé ».** Le widget l’affiche dès le clic, avant toute réponse du processus principal. Le processus principal ferme le droit local dans le même tour, envoie la révocation aux pilotes, puis garde « Arrêt demandé » jusqu’à ce que chaque pilote ait confirmé, ou que son dernier renouvellement accordé ait expiré (au plus 500 ms). Un pilote qui ne répond pas ne bloque donc pas l’arrêt plus de 500 ms. Un nouvel arrêt couvre les précédents.
+
+**Pilote Chromium.** Le serveur ne renouvelle le bail que pendant qu’un geste mutant de « Navigateur des Bots » le tient, toutes les 150 ms. Un serveur au repos n’envoie rien. Un geste attend au plus 1 s le premier renouvellement. Sans réponse, il est refusé sans rien lire de la page ; si la personne a la main, il est refusé avec « la personne a repris la main sur le PC ». La garde finale du geste lié (`tool-desk.ts`) vérifie le bail en premier, de façon synchrone, juste avant la commande CDP. Un arrêt `interrupt`, `takeover` ou `quit` annule aussi les travaux en cours de la conversation du mode bureau, « Fil principal » compris.
+
+**Pilote du bureau GNOME.** Le pilote d’« Agir sur mon bureau » (`desktop-pilot.ts`) vit dans le processus principal, à côté de l’autorité. Il n’a donc aucun message sur le canal privé : son bail se renouvelle dans le même tour, par `stops.authority.answer('desktop', lease.challenge())`.
+
+- Au démarrage, le pilote renouvelle son bail et lie la session à sa génération. Si la personne a la main, rien ne s’ouvre : ni fenêtre, ni auxiliaire, ni question de GNOME. Un message le dit : « Vous avez repris la main sur le PC. Choisissez « Rendre la main au Bot » dans le widget pour qu’il agisse de nouveau. »
+- Avant chaque commande à l’auxiliaire (geste ou image), le pilote renouvelle son bail, puis le vérifie de façon synchrone (`depart`) juste avant l’envoi. Refus sans rien envoyer : `held` si la personne a la main (« la personne a repris la main sur le PC »), `expired` si la réponse de l’autorité arrive après l’échéance de 500 ms, `stopped` si la génération a changé.
+- `interrupt`, `takeover` et `quit` révoquent le bail, puis arrêtent la session GNOME dans le même tour, qu’elle attende l’accord ou qu’elle agisse. L’auxiliaire coupe le geste en cours (`cut`) et relâche ce qui est appuyé. Le pilote confirme ensuite à l’autorité avec l’heure de sa dernière commande partie. Toute révocation ferme la session GNOME : pour continuer, la personne en ouvre une nouvelle depuis le menu, et GNOME redemande son accord.
+- `mute` ne touche pas le pilote.
+- Le pilote n’utilise pas `createInputGate` : il envoie une commande par geste, et l’auxiliaire presse puis relâche lui-même chaque touche. À l’arrêt, c’est l’auxiliaire qui relâche ce qui est tenu (voir [Agir sur mon bureau](#agir-sur-mon-bureau)).
+- Côté serveur, une fois la session fermée, un geste est refusé avant tout envoi (« aucune session de contrôle n’est ouverte dans GNOME »). Un geste déjà en route reçoit la raison du pilote.
+
+**Messages sur le canal privé.**
+
+```
+serveur → app  desktop:lease:challenge { driver: 'browser', nonce, generation }
+app → serveur  desktop:lease:answer    { driver: 'browser', nonce, generation, epoch, granted }
+app → serveur  desktop:stop            { kind, generation, epoch, granted, ref? }
+serveur → app  desktop:stop:done       { driver: 'browser', generation, at, lastDepartureAt }
+```
+
+Le serveur valide chaque message avec un schéma strict. L’application n’accepte qu’un `nonce` UUID. Le journal note `stop-requested`, `stop-settled` (délais au dixième de ms : révocation, confirmation ou expiration de chaque pilote, dernier départ) et `stop-restored`, jamais la référence du mode.
+
+`desktop/test/desktop-pilot.test.ts` vérifie le pilote branché à une vraie autorité ; `desktop/test/driver-lease.test.ts` et `server/test/driver-lease.test.ts` montrent le contrat sur un faux pilote. L’arrêt dit à la voix (« arrête ») passera par le même `stops.stop(...)` (#286, #393).
+
+**Limites.**
+
+- Le bail ne contrôle que les gestes mutants. Une lecture ou une navigation que la personne a déjà approuvée n’est pas bloquée par le bail.
+- Hors de l’application de bureau (serveur seul, mobile), aucun bail n’existe : les gestes suivent les règles de « Navigateur des Bots » sans arrêt du PC.
+- Le Bot reçoit le texte du refus ; il ne relance pas le geste de lui-même.
+- `quit` ne coupe pas le partage de fenêtre : **Arrêter le partage de fenêtre** reste un geste à part.
+- `mute` ferme le micro de la dictée seulement. Il n’arrête ni le tour du Bot ni les pilotes, et n’affiche pas « Arrêt demandé ».
+- Dans un geste déjà remis à l’auxiliaire du bureau GNOME, les entrées continuent jusqu’à ce que l’auxiliaire voie l’arrêt, entre deux pas du geste : environ 30 ms au p95, mesuré dans #392. Le pilote confirme la révocation dès qu’aucune nouvelle commande ne peut partir, sans attendre cette coupure.
+- Les arrêts propres au pilote du bureau (main sur la souris, Ctrl+Alt+B, indicateur de GNOME, bouton **Arrêter**) arrêtent la session GNOME seulement. Ils ne passent pas par l’autorité : ils n’arrêtent pas le tour du Bot et ne retirent pas la main. En faire des arrêts de l’autorité reste un choix pour #393. Le verrouillage et la veille ferment aussi le mode bureau ouvert : cette fin vaut `quit` (voir **Fin du mode bureau**).
+- Quand le serveur a déjà fermé le mode (`expired`, `replaced`, `conversation`, `engine`, redémarrage), le `quit` qui suit révoque les pilotes et rend la main, mais n’annule pas le tour : le serveur ne reconnaît plus ce mode.
 
 ## Architecture
 
@@ -226,6 +450,8 @@ desktop/src/backend.ts   lance server/dist/src/main.js, lit ses événements JSO
 desktop/src/tray.ts      icône et menu de la zone de notification
 desktop/src/logger.ts    journal NDJSON rotatif, sans Electron
 desktop/src/desktop-mode.ts      session du mode bureau côté processus principal, sans Electron
+desktop/src/desktop-stop.ts      autorité des arrêts : bail du pilote Chromium sur le canal privé, « Arrêt demandé », sans Electron ; le pilote du bureau s'y attache
+desktop/src/driver-lease.ts      contrat des pilotes, copie exacte de server/src/driver-lease.ts
 desktop/src/desktop-settings.ts  réglages du bureau et entrée autostart XDG, sans Electron
 desktop/src/restart-policy.ts    délais de reprise après un arrêt inattendu, sans Electron
 desktop/src/notifications.ts     choix et anti-répétition des avis système, puis leur affichage
@@ -244,10 +470,27 @@ desktop/src/share-preview.ts   fenêtre d'aperçu isolée
 desktop/src/share-preview-preload.ts  dessine l'image, envoie Arrêter sur un vrai clic
 desktop/src/desktop-share.ts   menu Partage, veille, verrouillage et messages de fin
 desktop/src/mode-widget.ts     état, commandes et position du widget du mode bureau, sans Electron
-desktop/src/desktop-widget.ts  mode bureau, widget et barre de menus (Partage, Mode bureau)
+desktop/src/mode-stops.ts      mode bureau, widget et autorité des arrêts reliés sans Electron ; toute fin du mode vaut quit
+desktop/src/desktop-widget.ts  fenêtre du widget et barre de menus (Partage, Mode bureau avec le pilote)
 desktop/src/widget-window.ts   fenêtre isolée du widget
-desktop/src/widget-preload.ts  dessine le widget, envoie une commande sur une vraie entrée
+desktop/src/widget-preload.ts  dessine le widget et le brouillon, envoie une commande sur une vraie entrée
+desktop/src/widget-dictation.ts  commandes et dessin de la dictée dans le widget, sans Electron
+desktop/src/dictation.ts       seul propriétaire de la dictée : accord, moteur chaud, micro, brouillon, envoi, sans Electron
+desktop/src/dictation-segmenter.ts  découpage de la voix en blocs de 20 ms, sans Electron
+desktop/src/dictation-text.ts  « euh » retirés, mots en double retirés aux coupures forcées
+desktop/src/dictation-engine.ts  lance le moteur Parakeet de Baruch et parle son protocole
+desktop/src/dictation-capture.ts  lance l'auxiliaire de capture et lit ses blocs, sans Electron
+desktop/src/desktop-dictation.ts  dictée avec Electron : envoi à la page, brouillon rendu au fil
+desktop/helper/dictation-capture.py  auxiliaire GStreamer : micro PipeWire en 16 kHz mono, ouvert seulement sur « Dicter »
+src/chat/widget-drafts.ts      page du chat : envoie le brouillon du widget par le carnet d'envoi, reprend un brouillon rendu
 desktop/helper/window-share.py auxiliaire Gio et GStreamer : portail ScreenCast et flux PipeWire
+desktop/src/desktop-pilot.ts   seul propriétaire d'Agir sur mon bureau (repos, accord, action, arrêt), pilote `desktop` des arrêts, sans Electron
+desktop/src/pilot-helper.ts    lance l'auxiliaire du pilote et lit ses messages, sans Electron
+desktop/src/pilot-link.ts      gestes et images demandés par le serveur sur le canal IPC privé
+desktop/src/pilot-indicator.ts fenêtre isolée « Le Bot agit » et son bouton Arrêter
+desktop/src/desktop-pilot-app.ts  choix du pilote dans les menus, veille, verrouillage et messages de fin
+desktop/helper/desktop-pilot.py   auxiliaire Gio et libpipewire : portails RemoteDesktop, ScreenCast et GlobalShortcuts, image et gestes
+server/src/desktop-pilot.ts    droit desktop.act, reçus des gestes et demandes d'image côté serveur
 ```
 
 Démarrage : `backend.ts` lance le serveur dans son propre groupe de processus. Il attend l'événement `ready` sur la sortie standard et vérifie l'adresse annoncée. La fenêtre charge ensuite cette adresse.
@@ -265,10 +508,11 @@ L'environnement du serveur est une liste fermée : `HOME`, langue, dossiers XDG,
 ## Frontière de sécurité
 
 - `contextIsolation`, `sandbox` et `webSecurity` actifs. `nodeIntegration` et `webviewTag` désactivés. `allowRunningInsecureContent` refusé.
-- Le rendu n'a ni `require`, ni `process`, ni IPC. Le préchargement expose un seul objet gelé : la version, la plateforme et les quatre appels gelés du [mode bureau](#mode-bureau) (`enter`, `leave`, `report`, `onEnded`). Aucun autre appel ne passe.
+- Le rendu n'a ni `require`, ni `process`, ni IPC. Le préchargement expose un seul objet gelé : la version, la plateforme et les sept appels gelés du [mode bureau](#mode-bureau) (`enter`, `leave`, `report`, `onEnded`, et pour la [dictée](#dictée-locale-dans-le-widget) `onDictated`, `dictatedResult`, `onDraftReturned`). Aucun autre appel ne passe. La page reçoit le texte relu, jamais le son.
 - Le bouton de mise à jour vit dans le monde isolé du préchargement, dans une racine fantôme fermée de `#ez-desktop-update`. La page ne peut ni le lire ni le presser : seul un vrai clic ou une vraie touche (`isTrusted`) envoie `install`, `cancel` ou `restart` sur `desktop:update:action`. Le processus principal n'accepte ces messages que du cadre principal de la fenêtre, à l'origine du serveur.
 - L'aperçu du partage a sa propre session en mémoire (`ezrabot-share-preview`), sans permission ni requête réseau, sans navigation ni nouvelle fenêtre. Sa page n'a pas de script. Son préchargement n'expose rien. Il envoie `share:ready` une fois **Arrêter** branché, `share:painted` après chaque image dessinée, et `share:stop` seulement sur un vrai clic. Le processus principal vérifie l'émetteur de chaque message : la page de l'aperçu, cadre principal, adresse `data:`. La page principale ne gagne aucune permission de capture.
-- Le [widget du mode bureau](#widget-du-mode-bureau) a sa propre session en mémoire (`ezrabot-widget`), sans permission ni requête réseau. Sa page n'a pas de script. Son préchargement n'expose rien et n'envoie une commande que sur une vraie entrée. Le processus principal vérifie l'émetteur de chaque message.
+- Le [widget du mode bureau](#widget-du-mode-bureau) a sa propre session en mémoire (`ezrabot-widget`), sans permission ni requête réseau, micro compris. Sa page n'a pas de script. Son préchargement n'expose rien et n'envoie une commande que sur une vraie entrée. Le son de la dictée passe seulement de l'auxiliaire de capture au processus principal, puis au moteur : aucun rendu ne le reçoit. Le processus principal vérifie l'émetteur de chaque message.
+- La fenêtre **Le Bot agit** suit les mêmes règles que l'aperçu, avec sa propre session en mémoire (`ezrabot-pilot-indicator`). Son préchargement envoie `pilot:ready` une fois **Arrêter** branché et `pilot:stop` seulement sur un vrai clic. Le processus principal vérifie l'émetteur. La page ne peut ni lancer une session ni envoyer un geste.
 - `will-navigate` et `will-redirect` refusent toute origine autre que `http://127.0.0.1:<port>` exact.
 - `setWindowOpenHandler` refuse toute nouvelle fenêtre Electron. Un lien `https:` ou `http:` sans identifiants s'ouvre dans le navigateur du système. `file:`, `javascript:`, `data:` et les autres schémas sont refusés.
 - Toute demande de permission de la page (caméra, micro, notifications…) est refusée. Les avis système viennent du processus principal.
@@ -301,6 +545,8 @@ npm run verify:deb --prefix desktop  # dpkg-deb -I/-c, puis la vraie fenêtre de
 ```
 
 Les tests du partage utilisent `scripts/private-desktop.mjs` : un bus de session privé sans activation de service, le faux portail `scripts/fake-portal.py` (avec GNOME Shell, ScreenCast et IdleMonitor factices), un PipeWire privé avec WirePlumber en profil `policy` (aucun périphérique audio, vidéo ou Bluetooth) et trois fenêtres synthétiques : la fenêtre de démonstration, une fenêtre « PRIVÉ » et une fenêtre presque immobile (une image toutes les 2 s). `test/share-preview.test.ts` ouvre le vrai aperçu sous Electron sans affichage. `smoke-share.mjs` passe par de vrais clics sur la barre de menus et sur **Arrêter**, et par de vraies touches. Il mesure le délai jusqu'à la première image dessinée, pas jusqu'à la réponse de GNOME. Sans gestionnaire de fenêtres sous Xvfb, le processus principal donne le focus à la fenêtre avant les clics, comme le ferait GNOME. Sous Xvfb, environ une entrée XTest sur cent n'atteint jamais Chromium. Le contrôle le prouve pour **Arrêter** avec l'événement `input-event` de la page. Il refait alors l'entrée et compte les reprises dans `ezrabot-partage-latences.json`. Un clic reçu par la page sans arrêt en 1 s fait échouer le contrôle. Rien n'atteint la session de la personne. Sans `dbus-daemon`, `pipewire`, `wireplumber`, `gst-launch-1.0`, `python3-gi` ou `python3-pil`, ces tests sont sautés. `smoke-share.mjs --executable <paquet extrait>/opt/ezrabot/ezrabot` fait le même parcours avec l'auxiliaire du paquet. Un vrai portail GNOME demande une session réelle : ce contrôle reste manuel.
+
+Les tests du pilote du bureau (`test/pilot-portal.test.ts`) lancent le vrai `helper/desktop-pilot.py` contre `scripts/fake-pilot-portal.py` : de faux portails RemoteDesktop, ScreenCast et GlobalShortcuts, un faux GNOME Shell et un faux écran PipeWire de 800 × 450 qui envoie, comme Mutter, une image à chaque changement et un tampon sans image à chaque mouvement du pointeur. Le faux portail note chaque appel `Notify*` et les touches encore pressées. Le test joue aussi la personne : `human X Y` bouge le pointeur, `shortcut`, `gnome-stop`, `lock`, `portal-crash`. Le scénario `slow` répond à chaque geste en 10 ms, pour qu'un arrêt tombe au milieu d'une frappe. `test/desktop-pilot.test.ts` couvre la machine à états avec des doubles, et `server/test/desktop-pilot.test.ts` les reçus sur une vraie base. Aucun de ces tests n'ouvre un vrai portail : la recette sur la vraie session GNOME reste manuelle, avec la personne.
 
 Les contrôles visuels utilisent `--no-sandbox` : extrait sans `dpkg -i`, `chrome-sandbox` n'appartient pas à root. Le paquet installé n'en a pas besoin.
 

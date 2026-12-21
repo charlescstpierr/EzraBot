@@ -1,5 +1,6 @@
 import { ipcRenderer, webFrame } from 'electron';
 import type { WidgetCommand, WidgetDrawing, WidgetView } from './mode-widget';
+import type { DraftDrawing } from './widget-dictation';
 
 // The widget page has no script and this preload exposes nothing to it. This isolated world draws what main
 // sends and, on a real click or key press (isTrusted), sends one command. The sandbox loads no other local file,
@@ -8,12 +9,15 @@ const STATE_CHANNEL = 'widget:state';
 const READY_CHANNEL = 'widget:ready';
 const COMMAND_CHANNEL = 'widget:command';
 const SIZE_CHANNEL = 'widget:size';
+const DRAFT_CHANNEL = 'widget:draft';
 /** The margin around the card, in CSS pixels, that holds its shadow. */
 const MARGIN = 4;
 const ZOOM = { min: 1, max: 2, step: 0.25 };
 
 const NEXT_VIEW: Record<WidgetView, WidgetView> = { icon: 'bar', bar: 'panel', panel: 'bar' };
 const VIEW_OF: Partial<Record<WidgetCommand, WidgetView>> = { 'view:icon': 'icon', 'view:bar': 'bar', 'view:panel': 'panel' };
+/** The commands that stop something: the page shows « Arrêt demandé » at once, before main answers. */
+const STOPS: readonly WidgetCommand[] = ['stop', 'interrupt', 'takeover'];
 /** Ctrl with these keys zooms the widget, as in a browser. */
 const ZOOM_KEYS: Record<string, (zoom: number) => number> = {
   '+': zoom => zoom + ZOOM.step, '=': zoom => zoom + ZOOM.step, '-': zoom => zoom - ZOOM.step, '0': () => 1,
@@ -30,7 +34,7 @@ function drawTexts(next: WidgetDrawing, slots: Record<'name' | 'thread' | 'activ
   // Two elements: a long thread title is cut, never what the Bot does.
   slots.thread.textContent = next.threadTitle;
   slots.activity.textContent = ` · ${next.status}`;
-  slots.reply.textContent = next.reply || 'Écrivez dans le fil. La réponse du Bot s’affiche ici.';
+  slots.reply.textContent = next.reply || 'La réponse du Bot s’affiche ici.';
   slots.reply.classList.toggle('empty', !next.reply);
   slots.details.replaceChildren(...next.details.flatMap(({ label, value }) => {
     const term = document.createElement('dt');
@@ -41,14 +45,56 @@ function drawTexts(next: WidgetDrawing, slots: Record<'name' | 'thread' | 'activ
   }));
 }
 
+/** Each button, and the command it sends from the view it is pressed in. */
+const CLICKS: readonly (readonly [string, (view: WidgetView) => WidgetCommand])[] = [
+  ['face', view => `view:${NEXT_VIEW[view]}`],
+  ['more', view => (view === 'panel' ? 'view:bar' : 'view:panel')],
+  ['stop', () => 'stop'], ['interrupt', () => 'interrupt'], ['takeover', () => 'takeover'], ['restore', () => 'restore'],
+  ['share-stop', () => 'share-stop'], ['share-start', () => 'share-start'], ['open-thread', () => 'open-thread'], ['to-icon', () => 'view:icon'],
+  ['dictate', () => 'dictate'], ['mute', () => 'mute'], ['send-draft', () => 'send-draft'], ['clear-draft', () => 'clear-draft'],
+];
+/** The buttons each drawing shows or hides. */
+const TOGGLED = ['share-start', 'share-stop', 'interrupt', 'takeover', 'restore', 'dictate', 'mute'] as const;
+const SHOWN: Record<(typeof TOGGLED)[number], (next: WidgetDrawing) => boolean> = {
+  'share-start': next => next.shareStart, 'share-stop': next => next.shareStop,
+  interrupt: next => next.interrupt, takeover: next => next.takeover, restore: next => next.restore,
+  dictate: next => next.draft.dictate, mute: next => next.draft.mute,
+};
+
+/**
+ * The draft as main holds it. While the person types in the field, main's echo of their own keys does not move the caret:
+ * the field takes main's text only when the person is not typing in it, or when it was read-only (dictation, « Envoyer »).
+ */
+function drawDraft(next: DraftDrawing, botName: string, slots: { field: HTMLTextAreaElement; notice: HTMLElement; send: HTMLButtonElement;
+  clear: HTMLButtonElement; }): void {
+  const { field } = slots;
+  const typing = document.activeElement === field && !field.readOnly && next.editable;
+  if (!typing && field.value !== next.text) field.value = next.text;
+  field.readOnly = !next.editable;
+  field.setAttribute('aria-label', `Brouillon pour ${botName}`);
+  slots.notice.textContent = next.notice;
+  slots.send.disabled = !next.send;
+  slots.clear.disabled = !next.clear;
+}
+
+/** The draft field is the keyboard: its text reaches main, Échap leaves the field and never the mode, Ctrl+Entrée is « Envoyer ». */
+function wireDraft(field: HTMLTextAreaElement, leave: () => void, sendDraft: (event: Event) => void): void {
+  field.addEventListener('input', event => { if (event.isTrusted) ipcRenderer.send(DRAFT_CHANNEL, field.value); });
+  field.addEventListener('keydown', event => {
+    if (!event.isTrusted || !(event.key === 'Escape' || (event.key === 'Enter' && event.ctrlKey))) return;
+    event.preventDefault();
+    if (event.key === 'Escape') leave();
+    else sendDraft(event);
+  });
+}
+
 document.addEventListener('DOMContentLoaded', () => {
   const byId = (id: string) => document.getElementById(id);
   const root = byId('widget');
-  const buttons = Object.fromEntries(['face', 'stop', 'more', 'share-stop', 'share-start', 'open-thread', 'to-icon']
-    .map(id => [id, byId(id)])) as Record<string, HTMLElement | null>;
-  const [name, thread, activity, reply, details, live] = ['name', 'thread', 'activity', 'reply', 'details', 'live'].map(byId);
+  const buttons = Object.fromEntries(CLICKS.map(([id]) => [id, byId(id)])) as Record<string, HTMLElement | null>;
+  const [name, thread, activity, reply, details, live, field, notice] = ['name', 'thread', 'activity', 'reply', 'details', 'live', 'draft', 'notice'].map(byId);
   const allButtons = Object.values(buttons).every(button => button instanceof HTMLButtonElement);
-  if (!root || !name || !thread || !activity || !reply || !details || !live || !allButtons) return;
+  if (!root || !name || !thread || !activity || !reply || !details || !live || !allButtons || !(field instanceof HTMLTextAreaElement) || !notice) return;
   const button = (id: string) => buttons[id] as HTMLButtonElement;
 
   let drawn: WidgetDrawing | null = null;
@@ -67,21 +113,21 @@ document.addEventListener('DOMContentLoaded', () => {
     const focused = document.activeElement;
     if (focused instanceof HTMLElement && focused !== document.body && focused.offsetParent === null) button('face').focus();
   };
-  const send = (command: WidgetCommand) => {
+  /** The stop shows on this frame: the right is already closed in main, which confirms with the next state. */
+  const showStopping = () => {
+    if (!drawn) return;
+    root.dataset.stopping = 'true';
+    activity.textContent = ` · ${drawn.stoppingLabel}`;
+    for (const id of ['interrupt', 'takeover', 'restore']) button(id).hidden = true;
+  };
+  /** The press in wall-clock milliseconds. « Envoyer » carries the draft the person sees: main sends it only if it is still its own. */
+  const send = (command: WidgetCommand, event: Event) => {
     const local = VIEW_OF[command];
     if (local) setView(local);
-    ipcRenderer.send(COMMAND_CHANNEL, command);
+    if (STOPS.includes(command)) showStopping();
+    ipcRenderer.send(COMMAND_CHANNEL, command, performance.timeOrigin + event.timeStamp, ...(command === 'send-draft' ? [field.value] : []));
   };
-  const on = (id: string, command: () => WidgetCommand) =>
-    button(id).addEventListener('click', event => { if (event.isTrusted) send(command()); });
-
-  on('face', () => `view:${NEXT_VIEW[view()]}`);
-  on('more', () => (view() === 'panel' ? 'view:bar' : 'view:panel'));
-  on('stop', () => 'stop');
-  on('share-stop', () => 'share-stop');
-  on('share-start', () => 'share-start');
-  on('open-thread', () => 'open-thread');
-  on('to-icon', () => 'view:icon');
+  for (const [id, command] of CLICKS) button(id).addEventListener('click', event => { if (event.isTrusted) send(command(view()), event); });
 
   const reportSize = () => {
     const zoom = webFrame.getZoomFactor();
@@ -89,12 +135,13 @@ document.addEventListener('DOMContentLoaded', () => {
   };
   new ResizeObserver(reportSize).observe(root);
 
+  wireDraft(field, () => button('face').focus(), event => { if (!button('send-draft').disabled) send('send-draft', event); });
   document.addEventListener('keydown', event => {
-    if (!event.isTrusted) return;
+    if (!event.isTrusted || event.defaultPrevented) return;
     if (event.key === 'Escape') {
       event.preventDefault();
       // Échap folds an open panel first; from the bar or the icon it stops the mode.
-      send(view() === 'panel' ? 'view:bar' : 'stop');
+      send(view() === 'panel' ? 'view:bar' : 'stop', event);
       return;
     }
     const zoomed = event.ctrlKey && !event.altKey && !event.metaKey ? ZOOM_KEYS[event.key] : undefined;
@@ -108,8 +155,9 @@ document.addEventListener('DOMContentLoaded', () => {
     drawn = next;
     root.dataset.activity = next.activity;
     drawTexts(next, { name, thread, activity, reply, details });
-    button('share-start').hidden = !next.shareStart;
-    button('share-stop').hidden = !next.shareStop;
+    for (const id of TOGGLED) button(id).hidden = !SHOWN[id](next);
+    drawDraft(next.draft, next.botName, { field, notice, send: button('send-draft'), clear: button('clear-draft') });
+    root.dataset.stopping = String(next.stopping);
     setView(next.view);
     // A screen reader hears each new activity once, not every word of the reply.
     const said = `${next.botName} : ${next.status}`;

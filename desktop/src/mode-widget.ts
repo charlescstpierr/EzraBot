@@ -4,14 +4,17 @@
  * tests call it directly. The widget mirrors one desktop-mode session: it opens with the session and closes with it.
  */
 import type { MenuItemConstructorOptions } from 'electron';
+import type { Dictation, DictationView } from './dictation';
+import type { StopKind } from './driver-lease';
+import { DICTATION_COMMANDS, dictationAllowed, draftDrawing, isDictationCommand, micDetail, type DraftDrawing } from './widget-dictation';
 import type { ShareKind } from './window-share';
 
 export const WIDGET_VIEWS = ['icon', 'bar', 'panel'] as const;
 export type WidgetView = (typeof WIDGET_VIEWS)[number];
 
 /**
- * Every activity the widget can name. Listening waits for dictation (#286) and acting for the gestures (#317):
- * no driver reports them yet, and a report that claims them is refused.
+ * Every activity the widget can name. Listening comes from main only, while the dictation's microphone is really open;
+ * acting waits for the gestures (#317). A report of the page that claims either one is refused.
  */
 export const ACTIVITY_LABELS = {
   idle: 'Prêt',
@@ -35,20 +38,37 @@ export type WidgetState = WidgetFace & {
   /** False when window sharing cannot start on this desktop: its button stays hidden. */
   shareAvailable: boolean;
   view: WidgetView;
+  /** A stop the drivers have not all confirmed yet, or that has not surely expired: « Arrêt demandé ». */
+  stopping: boolean;
+  /** The person took the hand back: the Bot acts again only after « Rendre la main au Bot ». */
+  held: boolean;
+  dictation: DictationView;
 };
 
-export const WIDGET_COMMANDS = ['stop', 'open-thread', 'view:icon', 'view:bar', 'view:panel', 'share-start', 'share-stop'] as const;
+export const WIDGET_COMMANDS = [
+  'stop', 'interrupt', 'takeover', 'restore', 'open-thread', 'view:icon', 'view:bar', 'view:panel', 'share-start', 'share-stop',
+  ...DICTATION_COMMANDS,
+] as const;
 export type WidgetCommand = (typeof WIDGET_COMMANDS)[number];
 
 const VIEW_OF = { 'view:icon': 'icon', 'view:bar': 'bar', 'view:panel': 'panel' } as const satisfies Record<string, WidgetView>;
 
 export const isWidgetCommand = (value: unknown): value is WidgetCommand => WIDGET_COMMANDS.some(command => command === value);
 
+/** When the page says the person pressed, in wall-clock milliseconds: kept only if it is a plausible recent time. */
+export function pressedAt(raw: unknown, now: number): number | undefined {
+  return typeof raw === 'number' && Number.isFinite(raw) && raw <= now + 1_000 && raw >= now - 10_000 ? raw : undefined;
+}
+
 /** A command the widget shows now. A hidden button cannot act, even if a message names it. */
 export function commandAllowed(state: WidgetState, command: WidgetCommand): boolean {
+  if (isDictationCommand(command)) return dictationAllowed(state.dictation, command);
   switch (command) {
     case 'share-start': return state.shareAvailable && state.share === 'idle';
     case 'share-stop': return state.share === 'selecting' || state.share === 'previewing';
+    case 'interrupt': return !state.stopping && (state.activity === 'thinking' || state.activity === 'replying');
+    case 'takeover': return !state.stopping && !state.held;
+    case 'restore': return !state.stopping && state.held;
     default: return true;
   }
 }
@@ -84,14 +104,14 @@ export function widgetFace(session: { botName: unknown; botShape: unknown; botCo
 }
 
 /** The panel's lines: what each right, the screen, the microphone and the data do now. */
-export function widgetDetails(state: Pick<WidgetState, 'botName' | 'share'>): { label: string; value: string }[] {
+export function widgetDetails(state: Pick<WidgetState, 'botName' | 'share' | 'held' | 'dictation'>): { label: string; value: string }[] {
   return [
     { label: 'Observer', value: 'Fermé' },
     { label: 'Guider', value: 'Fermé' },
-    { label: 'Agir', value: 'Fermé' },
+    { label: 'Agir', value: state.held ? 'Fermé : vous avez la main' : 'Fermé' },
     { label: 'Fenêtre', value: SHARE_LABELS[state.share] },
-    { label: 'Micro', value: 'Coupé' },
-    { label: 'Envois', value: `Vos messages écrits vont à ${state.botName}. Aucune image ni aucun son ne part.` },
+    { label: 'Micro', value: micDetail(state.dictation) },
+    { label: 'Envois', value: `Vos messages vont à ${state.botName} quand vous les envoyez. Aucune image ni aucun son ne part.` },
   ];
 }
 
@@ -160,10 +180,16 @@ export type WidgetEnd = 'widget-closed' | 'widget-failed';
 export type WidgetWindowEvents = {
   /** The page is loaded and its stop button listens. Only then does the window appear. */
   ready(): void;
-  command(command: WidgetCommand): void;
+  /**
+   * `at`: when the person pressed, in wall-clock milliseconds, as the page saw it. `shown`: with « Envoyer », the draft
+   * the page showed.
+   */
+  command(command: WidgetCommand, at?: number, shown?: string): void;
   failed(): void;
   /** The person closed the window by other means than the stop button, such as Alt+F4. */
   closed(): void;
+  /** The person edited the dictation's draft with the keyboard. */
+  draft(text: string): void;
 };
 
 export type WidgetWindow = {
@@ -179,11 +205,20 @@ export type WidgetWindow = {
 
 export type ModeWidgetDeps = {
   open(face: WidgetFace, events: WidgetWindowEvents): WidgetWindow;
+  /**
+   * Revokes every driver now (desktop-stop.ts) and resolves once each one confirmed or surely expired.
+   * `requestedAt`: the person's input, in wall-clock milliseconds.
+   */
+  stop(kind: StopKind, requestedAt?: number): Promise<unknown>;
+  /** The person gives the hand back. */
+  restore(): void;
   share: { kind(): ShareKind; start(): void; stop(reason: 'user'): void };
   shareAvailable(): boolean;
   /** Ends the desktop mode of this generation. Its end then closes the widget. */
   leave(generation: number): void;
   openThread(): void;
+  /** The dictation of the open mode. `mute` reaches it through `stop`. */
+  dictation: Pick<Dictation, 'view' | 'dictate' | 'edit' | 'clear' | 'send'>;
   log(event: Record<string, unknown>): void;
   readyMs?: number;
   /** Runs the window's creation later, so the answer to the page goes first. Default: `setImmediate`. */
@@ -195,23 +230,47 @@ export type ModeWidget = {
   ended(generation: number): void;
   report(raw: unknown): void;
   shareChanged(): void;
+  dictationChanged(): void;
   /** Shows the open widget again at the corner. False when no mode is open. */
   reveal(): boolean;
+  /** Stops the mode as the red button does, from the menu. False when no widget is open. */
+  quit(): boolean;
   state(): WidgetState | null;
 };
 
 export const WIDGET_READY_MS = 5_000;
 
 function firstState(face: WidgetFace, generation: number, deps: ModeWidgetDeps): WidgetState {
-  return { ...face, generation, activity: 'idle', reply: '', share: deps.share.kind(), shareAvailable: deps.shareAvailable(), view: 'bar' };
+  return {
+    ...face, generation, activity: 'idle', reply: '', share: deps.share.kind(), shareAvailable: deps.shareAvailable(), view: 'bar',
+    stopping: false, held: false, dictation: deps.dictation.view(),
+  };
 }
 
+/** What a stop of the widget asks the drivers, and the hand it leaves to the person. */
+const STOPS = { stop: 'quit', interrupt: 'interrupt', takeover: 'takeover', mute: 'mute' } as const satisfies Partial<Record<WidgetCommand, StopKind>>;
+
 /** Runs one command. Returns the view it asks for, or null when it acts elsewhere. */
-function act(state: WidgetState, command: WidgetCommand, deps: ModeWidgetDeps): WidgetView | null {
+function act(command: WidgetCommand, deps: ModeWidgetDeps, stopped: (kind: StopKind) => void, shown: string | null): WidgetView | null {
   switch (command) {
     case 'stop':
-      deps.log({ event: 'widget-ended', generation: state.generation, reason: 'stop' });
-      deps.leave(state.generation);
+    case 'interrupt':
+    case 'takeover':
+    case 'mute':
+      stopped(STOPS[command]);
+      return null;
+    case 'dictate':
+      deps.dictation.dictate();
+      // The draft and the microphone's state show in the panel.
+      return 'panel';
+    case 'send-draft':
+      deps.dictation.send(shown);
+      return null;
+    case 'clear-draft':
+      deps.dictation.clear();
+      return null;
+    case 'restore':
+      deps.restore();
       return null;
     case 'open-thread':
       deps.openThread();
@@ -241,10 +300,72 @@ function openWindow(deps: ModeWidgetDeps, face: WidgetFace, events: WidgetWindow
 }
 
 /** The one owner of the widget: one window per desktop-mode session, closed with it. */
+type OpenWidget = { state: WidgetState; window: WidgetWindow | null; ready: boolean; timer: ReturnType<typeof setTimeout> };
+/** What the window events and the stops reach of the widget that is open. */
+type WidgetControl = {
+  current(): OpenWidget | null;
+  update(patch: Partial<WidgetState>): void;
+  end(generation: number, reason: WidgetEnd): void;
+};
+
+/**
+ * The right closes now, « Arrêt demandé » shows now, and stays until every driver confirmed or surely expired.
+ * A quit then ends the mode; a takeover leaves the hand to the person. Only the latest stop ends « Arrêt demandé ».
+ */
+function stopper(deps: ModeWidgetDeps, control: WidgetControl): (kind: StopKind, at?: number) => void {
+  let stops = 0;
+  return (kind, at) => {
+    const open = control.current();
+    if (!open) return;
+    // A mute closes the microphone and reaches no driver: nothing to wait for, no « Arrêt demandé ».
+    if (kind === 'mute') {
+      void deps.stop(kind, at);
+      return;
+    }
+    const { generation } = open.state;
+    const mine = ++stops;
+    if (kind === 'quit') deps.log({ event: 'widget-ended', generation, reason: 'stop' });
+    control.update({ stopping: true, ...(kind === 'takeover' ? { held: true } : {}) });
+    void deps.stop(kind, at).then(() => {
+      if (control.current()?.state.generation !== generation) return;
+      if (kind === 'quit') deps.leave(generation);
+      else if (mine === stops) control.update({ stopping: false });
+    });
+  };
+}
+
+function windowEvents(deps: ModeWidgetDeps, control: WidgetControl, stopNow: (kind: StopKind, at?: number) => void,
+  generation: number): WidgetWindowEvents {
+  const mine = () => {
+    const open = control.current();
+    return open?.state.generation === generation ? open : null;
+  };
+  return {
+    ready: () => {
+      const open = mine();
+      if (!open || open.ready) return;
+      open.ready = true;
+      clearTimeout(open.timer);
+      deps.log({ event: 'widget-shown', generation });
+      control.update({});
+    },
+    command: (command, at, shown) => {
+      const open = mine();
+      if (!open?.ready || !commandAllowed(open.state, command)) return;
+      const view = act(command, deps, kind => stopNow(kind, at), shown ?? null);
+      if (command === 'restore') control.update({ held: false });
+      if (view) control.update({ view });
+    },
+    failed: () => control.end(generation, 'widget-failed'),
+    closed: () => control.end(generation, 'widget-closed'),
+    draft: text => { if (mine()?.ready) deps.dictation.edit(text); },
+  };
+}
+
 export function createModeWidget(deps: ModeWidgetDeps): ModeWidget {
   const readyMs = deps.readyMs ?? WIDGET_READY_MS;
   const defer = deps.defer ?? (run => { setImmediate(run); });
-  let current: { state: WidgetState; window: WidgetWindow | null; ready: boolean; timer: ReturnType<typeof setTimeout> } | null = null;
+  let current: OpenWidget | null = null;
 
   const update = (patch: Partial<WidgetState>) => {
     if (!current) return;
@@ -254,35 +375,18 @@ export function createModeWidget(deps: ModeWidgetDeps): ModeWidget {
   const end = (generation: number, reason: WidgetEnd) => {
     if (current?.state.generation !== generation) return;
     deps.log({ event: 'widget-ended', generation, reason });
+    // No widget, no feedback to wait for: the drivers are revoked and the mode ends at once.
+    void deps.stop('quit');
     deps.leave(generation);
   };
+  const control: WidgetControl = { current: () => current, update, end };
+  const stopNow = stopper(deps, control);
   const close = () => {
     const open = current;
     if (!open) return;
     current = null;
     clearTimeout(open.timer);
     open.window?.close();
-  };
-  const eventsFor = (generation: number): WidgetWindowEvents => {
-    const mine = () => (current?.state.generation === generation ? current : null);
-    return {
-      ready: () => {
-        const open = mine();
-        if (!open || open.ready) return;
-        open.ready = true;
-        clearTimeout(open.timer);
-        deps.log({ event: 'widget-shown', generation });
-        update({});
-      },
-      command: command => {
-        const open = mine();
-        if (!open?.ready || !commandAllowed(open.state, command)) return;
-        const view = act(open.state, command, deps);
-        if (view) update({ view });
-      },
-      failed: () => end(generation, 'widget-failed'),
-      closed: () => end(generation, 'widget-closed'),
-    };
   };
 
   return {
@@ -297,9 +401,9 @@ export function createModeWidget(deps: ModeWidgetDeps): ModeWidget {
       }
       const timer = setTimeout(() => end(generation, 'widget-failed'), readyMs);
       timer.unref?.();
-      const open = { state: firstState(face, generation, deps), window: null as WidgetWindow | null, ready: false, timer };
+      const open: OpenWidget = { state: firstState(face, generation, deps), window: null, ready: false, timer };
       current = open;
-      defer(() => { if (current === open) open.window = openWindow(deps, face, eventsFor(generation)); });
+      defer(() => { if (current === open) open.window = openWindow(deps, face, windowEvents(deps, control, stopNow, generation)); });
     },
     ended(generation) {
       if (current?.state.generation === generation) close();
@@ -310,10 +414,16 @@ export function createModeWidget(deps: ModeWidgetDeps): ModeWidget {
       if (report.activity !== current.state.activity || report.reply !== current.state.reply) update({ activity: report.activity, reply: report.reply });
     },
     shareChanged: () => update({ share: deps.share.kind() }),
+    dictationChanged: () => update({ dictation: deps.dictation.view() }),
     reveal() {
       if (!current) return false;
       if (current.state.view === 'icon') update({ view: 'bar' });
       current.window?.reveal();
+      return true;
+    },
+    quit() {
+      if (!current) return false;
+      stopNow('quit');
       return true;
     },
     state: () => current?.state ?? null,
@@ -331,19 +441,44 @@ export type WidgetDrawing = {
   details: { label: string; value: string }[];
   shareStart: boolean;
   shareStop: boolean;
+  interrupt: boolean;
+  takeover: boolean;
+  restore: boolean;
+  stopping: boolean;
+  /** Shown by the page itself on a stop, before main answers: the person sees the stop at once. */
+  stoppingLabel: string;
+  draft: DraftDrawing;
 };
+
+/** What the widget says before the activity: a stop in progress, then the hand the person holds. */
+export const STOP_LABELS = { stopping: 'Arrêt demandé', held: 'Vous avez la main' } as const;
+
+function statusOf(state: WidgetState): string {
+  if (state.stopping) return STOP_LABELS.stopping;
+  if (state.held) return STOP_LABELS.held;
+  return ACTIVITY_LABELS[activityOf(state)];
+}
+
+/** « Écoute… » only while the microphone is open, whatever the thread does. */
+const activityOf = (state: WidgetState): Activity => (state.dictation.listening ? 'listening' : state.activity);
 
 export function widgetDrawing(state: WidgetState): WidgetDrawing {
   return {
     view: state.view,
     botName: state.botName,
     threadTitle: state.threadTitle,
-    activity: state.activity,
-    status: ACTIVITY_LABELS[state.activity],
+    activity: activityOf(state),
+    status: statusOf(state),
     reply: state.reply,
     details: widgetDetails(state),
     shareStart: commandAllowed(state, 'share-start'),
     shareStop: commandAllowed(state, 'share-stop'),
+    interrupt: commandAllowed(state, 'interrupt'),
+    takeover: commandAllowed(state, 'takeover'),
+    restore: commandAllowed(state, 'restore'),
+    stopping: state.stopping,
+    stoppingLabel: STOP_LABELS.stopping,
+    draft: draftDrawing(state.dictation),
   };
 }
 
