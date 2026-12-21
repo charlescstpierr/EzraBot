@@ -10,7 +10,7 @@ import {
 } from './agent-protocol.js';
 import { clip, type AgentEventInput, type AgentRunOutcome, type AgentSandbox } from './agent-engine.js';
 import { judge, LEAD_OUTPUT_SCHEMA, leadPrompt, leadRules, parseDecision, type DossierChild, type LeadDecision, type Tree } from './coordination.js';
-import { checkProjectPath, parseCheckCommand } from './project-guard.js';
+import { checkProjectPath, OBSERVATION_CUT, parseCheckCommand } from './project-guard.js';
 import type { Admission, Departure, Evidence } from './admission.js';
 
 /** Allowed attempt transitions. Everything else is refused, which keeps late or duplicate writes harmless. */
@@ -250,14 +250,15 @@ export function openMissions(options: {
   }
 
   function attemptView(row: Row): AttemptView {
+    const state = pick(row, 'state', ATTEMPT_STATES);
     return {
       id: s(row, 'id'), n: n(row, 'n'), kind: pick(row, 'kind', ATTEMPT_KINDS), goalRev: n(row, 'goal_rev'),
-      state: pick(row, 'state', ATTEMPT_STATES), sandbox: pick(row, 'sandbox', ['workspace-write', 'read-only'] as const),
+      state, sandbox: pick(row, 'sandbox', ['workspace-write', 'read-only'] as const),
       threadId: sn(row, 'thread_id'), turnId: sn(row, 'turn_id'), model: sn(row, 'model'), effort: sn(row, 'effort'), note: sn(row, 'note'),
       createdAt: s(row, 'created_at'), startedAt: sn(row, 'started_at'), endedAt: sn(row, 'ended_at'),
       errorCode: sn(row, 'error_code'), errorMessage: sn(row, 'error_message'), finalText: sn(row, 'final_text'),
       usage: json(row, 'usage', usageSchema), checkCommand: json(row, 'check_command', argvSchema),
-      check: json(row, 'check_result', checkSchema), observed: json(row, 'observed', observedSchema),
+      check: ACTIVE.has(state) ? null : json(row, 'check_result', checkSchema), observed: json(row, 'observed', observedSchema),
       input: sn(row, 'input'), trigger: sn(row, 'trigger'),
     };
   }
@@ -841,7 +842,8 @@ export function openMissions(options: {
     const goal = goalText(s(mission, 'id'), goalRev);
     const kind = pick(attempt, 'kind', ATTEMPT_KINDS);
     const previous = all('SELECT * FROM attempts WHERE mission_id=? AND n<? ORDER BY n', s(mission, 'id'), n(attempt, 'n')).map(attemptView);
-    const lastWork = standingAttempt(previous.filter(a => a.kind !== 'review'));
+    const work = previous.filter(a => a.kind !== 'review');
+    const lastWork = standingAttempt(work);
     const standing = standingAttempt(previous);
     const lastReview = standing?.kind === 'review' ? standing : undefined;
     const retryReview = kind === 'review' && lastReview?.state === 'interrupted';
@@ -856,12 +858,19 @@ export function openMissions(options: {
     }
     const changed = lastWork && lastWork.goalRev !== goalRev ? `\nL’objectif a changé depuis ta tentative précédente (version ${lastWork.goalRev}). Seule la version ${goalRev} compte maintenant.` : '';
     if (kind === 'resume') {
+      const acted = work.findLast(mayHaveActed);
+      const latest = work.at(-1);
+      const outcome = !acted ? 'Aucune tentative précédente n’est partie : aucun tour n’a été envoyé.'
+        : [acted.state === 'interrupted'
+          ? `La tentative précédente (n° ${acted.n}) s’est terminée sans confirmation de résultat (interrupted). Des commandes ou des modifications ont pu être appliquées.`
+          : `La tentative n° ${acted.n} est partie, puis s’est terminée (${acted.state}). Des commandes ou des modifications ont pu être appliquées.`,
+        ...(latest && latest.n > acted.n ? ['Aucune tentative suivante n’a envoyé de tour.'] : [])].join(' ');
       return [head + changed, '',
-        `La tentative précédente (n° ${lastWork?.n ?? '?'}) s’est terminée sans confirmation de résultat (${lastWork?.state ?? 'inconnu'}). Des commandes ou des modifications ont pu être appliquées.`,
+        outcome,
         reconcile
           ? 'La personne a changé l’objectif de la mission coordonnée depuis cette étape. Cette reprise est en lecture seule : inspecte l’état réel du dossier (par exemple git status et git diff), rapporte ce qui a été fait de cette étape et ce qui diverge de l’objectif actuel. Ne modifie rien et ne refais rien.'
           : 'Avant toute action, inspecte l’état réel du dossier (par exemple git status et git diff). Ne refais pas une étape déjà faite.',
-        'État observé par Mino après cette tentative :', observedLines(lastWork?.observed ?? null)].join('\n');
+        'État observé par Mino après cette tentative :', observedLines((acted ?? latest)?.observed ?? null)].join('\n');
     }
     const note = sn(attempt, 'note');
     const fromLead = sn(attempt, 'trigger')?.startsWith('decision:') ?? false;
@@ -1220,6 +1229,10 @@ export function openMissions(options: {
       changed();
       return result;
     },
+    /** The project check's result as soon as it ends: a close during the observation after it keeps what is already known. */
+    recordCheck(claim: AttemptClaim, check: CheckView | null): void {
+      if (check && this.owns(claim)) run('UPDATE attempts SET check_result=? WHERE id=?', JSON.stringify(check), claim.attemptId);
+    },
     /** Mino's observation after an attempt that ended without a result to verify. */
     setObserved(attemptId: string, observed: ObservedView): void {
       run('UPDATE attempts SET observed=? WHERE id=?', JSON.stringify(observed), attemptId);
@@ -1231,8 +1244,9 @@ export function openMissions(options: {
     },
     unobserved(): string[] {
       const stoppedAfterWork = "state IN ('stopped','failed') AND (turn_id IS NOT NULL OR check_result IS NOT NULL)";
-      return all(`SELECT id FROM attempts WHERE observed IS NULL
-        AND (state='interrupted' OR (${stoppedAfterWork}))`).map(row => s(row, 'id'));
+      const cut = "CASE WHEN json_valid(observed) THEN json_extract(observed, '$.error') = ? AND json_extract(observed, '$.status') = '[]' END";
+      return all(`SELECT id FROM attempts WHERE (observed IS NULL OR ${cut})
+        AND (state='interrupted' OR (${stoppedAfterWork}))`, OBSERVATION_CUT).map(row => s(row, 'id'));
     },
     /** A previous server run that stopped mid-attempt leaves an unknown result, never a silent retry. */
     recoverInterrupted(): number {

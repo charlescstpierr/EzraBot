@@ -45,6 +45,8 @@ export function createAgentWorker(options: {
   let active: { claim: AttemptClaim; controller: AbortController } | null = null;
   let runner: Promise<'podman' | 'codex-fallback'> | null = null;
   const linkedWorktrees = new Set<string>();
+  /** Attempts whose observation after their end this worker already ran or tried: one still unknown waits for the next start. */
+  const observedAfterEnd = new Set<string>();
   /** Removes the containers a crashed run of this installation left, before any command can start one. */
   const swept = sandbox?.sweep().catch(() => 'unknown' as const).then(sweep => log({ event: 'agents.sandbox_swept', sweep }));
 
@@ -128,6 +130,7 @@ export function createAgentWorker(options: {
     if (closed) return;
     const checked = await projectCheck(claim, signal);
     const { check } = checked;
+    guarded(() => missions.recordCheck(claim, check));
     let { end, message } = checked;
     if (closed) {
       if (end !== 'done') guarded(() => missions.verified(claim, { check, observed: null, end, ...(message ? { message } : {}) }));
@@ -163,6 +166,7 @@ export function createAgentWorker(options: {
   async function runClaim(claim: AttemptClaim): Promise<void> {
     const controller = new AbortController();
     active = { claim, controller };
+    observedAfterEnd.add(claim.attemptId);
     try {
       log({ event: 'agents.claimed', missionId: claim.missionId, attempt: claim.n, kind: claim.kind });
       const before = await observe(claim.cwd, null, controller.signal);
@@ -213,7 +217,8 @@ export function createAgentWorker(options: {
 
   async function drain(): Promise<void> {
     const noBaselineAfterRestart = null;
-    for (const attemptId of missions.unobserved()) {
+    for (const attemptId of missions.unobserved().filter(id => !observedAfterEnd.has(id))) {
+      observedAfterEnd.add(attemptId);
       const path = missions.attemptPath(attemptId);
       if (path && !closed) {
         const observation = await observe(path, noBaselineAfterRestart, closing.signal);
