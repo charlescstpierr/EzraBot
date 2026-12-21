@@ -3378,8 +3378,8 @@ export function openStore(options: StoreOptions): Store {
     },
     desktopWork,
     liveWorks(botId, threadId) {
-      return all(`SELECT w.id FROM works w JOIN messages m ON m.id = w.request_message_id JOIN threads t ON t.id = m.chat_thread_id
-        WHERE t.id = ? AND t.bot_id = ? AND w.state IN ('pending','running') ORDER BY w.created_at`, threadId, botId).map(row => str(row, 'id'));
+      return all(`SELECT w.id FROM works w JOIN messages m ON m.id = w.request_message_id
+        WHERE ${THREAD_OF('m')} = ? AND m.bot_id = ? AND w.state IN ('pending','running') ORDER BY w.created_at`, threadId, botId).map(row => str(row, 'id'));
     },
     botChoice(botId) {
       const bot = get('SELECT model, effort, speed FROM bots WHERE id = ? AND deleted_at IS NULL', botId);
