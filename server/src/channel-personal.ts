@@ -57,6 +57,6 @@ export function channelEntry(message: ChannelInboundMessage, ledger: Pick<Channe
 export async function sendWhileAuthorized(reply: ChannelReply, text: string, canSendNextPart: () => boolean) {
   if (!canSendNextPart()) throw new Error(WITHHELD_REPLY);
   const sent = await reply(text, canSendNextPart);
-  if (!sent.ok && !canSendNextPart()) throw new Error(CUT_REPLY);
+  if (!sent.ok && !canSendNextPart()) throw new Error(sent.outcome === 'failed' ? WITHHELD_REPLY : CUT_REPLY);
   return sent;
 }

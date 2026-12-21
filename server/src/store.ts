@@ -109,6 +109,7 @@ import type { DesktopModeTicket, LiveConversation } from './desktop-mode.js';
 import { GESTURE_RECEIPTS_MIGRATION, createGestureReceipts, type GestureReceipts } from './gesture-receipts.js';
 
 export type Claim = {
+  channelDesignationId?: string;
   lane: Lane;
   workId: string;
   attemptId: string;
@@ -2326,10 +2327,15 @@ export function openStore(options: StoreOptions): Store {
   const pcWork = (workId: string): boolean =>
     get(`SELECT 1 AS x FROM works w JOIN origins o ON o.message_id = w.request_message_id WHERE w.id = ? AND ${PC_WORK}`, workId) !== undefined;
 
-  const outsidePersonalContext = (messageId: string): boolean =>
-    get(`SELECT 1 AS x FROM origins o WHERE o.message_id = ? AND o.channel_kind IS NOT NULL AND NOT (o.channel_conversation IS 'direct'
-      AND EXISTS(SELECT 1 FROM channel_designations d WHERE d.designation_id = o.channel_designation))`,
-    messageId) !== undefined;
+  function channelAccess(messageId: string) {
+    const row = get(`SELECT d.designation_id FROM origins o LEFT JOIN channel_designations d
+      ON o.channel_conversation IS 'direct' AND d.designation_id = o.channel_designation
+      WHERE o.message_id = ? AND o.channel_kind IS NOT NULL`, messageId);
+    if (!row) return { kind: 'local' } as const;
+    const id = strOrNull(row, 'designation_id');
+    return id === null ? { kind: 'isolated' } as const : { kind: 'personal', id } as const;
+  }
+  const outsidePersonalContext = (messageId: string) => channelAccess(messageId).kind === 'isolated';
   const inRoomThread = (messageId: string): boolean =>
     get('SELECT 1 AS x FROM messages m JOIN threads t ON t.id = m.chat_thread_id WHERE m.id = ? AND t.channel_room IS NOT NULL', messageId) !== undefined;
 
@@ -2405,7 +2411,8 @@ export function openStore(options: StoreOptions): Store {
   function startAttempt(lane: Lane, given: Prepared, frozen: {
     step: TaskStep; taskRevision: number; baseVersionId: string | null; eventsThrough: number; handoffId: string | null; continued: boolean;
   } | null, purpose: Claim['purpose'] = { kind: 'request' }): Claim {
-    const fromRoom = outsidePersonalContext(given.requestMessageId);
+    const access = channelAccess(given.requestMessageId);
+    const fromRoom = access.kind === 'isolated';
     const prepared = fromRoom ? roomTurn(given) : given;
     const trigger = prepared.source.request.trigger;
     // An event never gets a right, an MCP read, a connection or a skill; a check-in gets nothing beyond its fact list.
@@ -2470,6 +2477,7 @@ export function openStore(options: StoreOptions): Store {
       replyAttemptIds: [...composed.used.replyAttemptIds, ...(prepared.builtOn ?? [])],
     });
     return {
+      ...(access.kind === 'personal' ? { channelDesignationId: access.id } : {}),
       lane, workId: prepared.workId, attemptId, n, botId: prepared.botId, threadBotId: prepared.threadBotId,
       chatThreadId: threadKeyOf(prepared.requestMessageId), choice, engine, turn: composed.turn, toolGrants, readTools, purpose,
     };
@@ -2727,10 +2735,18 @@ export function openStore(options: StoreOptions): Store {
     return claim;
   }
 
+  function departureRefusal(claim: Claim): Departure | null {
+    if (claim.channelDesignationId && !channels.hasDesignation(claim.channelDesignationId)) {
+      return { ok: false, reason: 'La désignation pour le contexte personnel a été retirée. Cet appel n’est pas parti.' };
+    }
+    const moved = holdOf(claim.attemptId);
+    return moved ? { ok: false, reason: ENGINE_ERRORS[moved] } : null;
+  }
+
   function depart(claim: Claim): Departure {
     return transaction((): Departure => {
-      const moved = holdOf(claim.attemptId);
-      if (moved) return { ok: false, reason: ENGINE_ERRORS[moved] };
+      const refused = departureRefusal(claim);
+      if (refused) return refused;
       const row = get(`SELECT a.state, w.state AS work_state, t.revision FROM attempts a JOIN works w ON w.id = a.work_id
         LEFT JOIN tasks t ON t.id = w.task_id WHERE a.id = ?`, claim.attemptId);
       if (!row || str(row, 'state') !== 'running' || str(row, 'work_state') !== 'running') {
@@ -2745,8 +2761,8 @@ export function openStore(options: StoreOptions): Store {
   function departContinuation(claim: Claim, round: number): Departure {
     return transaction((): Departure => {
       if (claim.lane !== 'chat') return { ok: false, reason: 'Seul un appel de chat continue son tour après un outil.' };
-      const moved = holdOf(claim.attemptId);
-      if (moved) return { ok: false, reason: ENGINE_ERRORS[moved] };
+      const refused = departureRefusal(claim);
+      if (refused) return refused;
       const row = get(`SELECT a.state, w.state AS work_state, w.request_message_id, o.kind AS origin_kind FROM attempts a JOIN works w ON w.id = a.work_id
         JOIN origins o ON o.message_id = w.request_message_id WHERE a.id = ?`, claim.attemptId);
       if (!row || str(row, 'state') !== 'running' || str(row, 'work_state') !== 'running') {

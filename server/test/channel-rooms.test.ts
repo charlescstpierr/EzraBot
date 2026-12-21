@@ -509,14 +509,14 @@ for (const open of [telegramKit, slackKit]) {
     const threads = () => space.store.view().bots.find(bot => bot.id === BOT)?.threads ?? [];
     const active = () => threads().filter(thread => thread.archivedAt === null);
     const handler = createThreadReplyHandler({ store: space.store, worker: space.worker, botFor: () => BOT });
-    let settled = 0;
+    const settled = new Set<string>();
     const runtime = createChannelRuntime({
       config: kit.config, ledger: space.store.channels, ...FAST,
       onMessage: async (message, reply, signal) => {
         try {
           await handler(message, reply, signal);
         } finally {
-          settled += 1;
+          settled.add(message.text);
         }
       },
     });
@@ -526,12 +526,11 @@ for (const open of [telegramKit, slackKit]) {
       const roomA = roomThreadOf(space.store, MARK.roomA)!;
       command(space.store, { type: 'thread.archive', requestId: randomUUID(), threadId: roomA, archived: true });
       while (active().length < THREAD_LIMITS.activePerBot) command(space.store, { type: 'thread.create', requestId: randomUUID(), botId: BOT });
-      const before = { messages: space.store.view().messages.length, deliveries: kit.deliveries().length, settled };
+      const before = { messages: space.store.view().messages.length, deliveries: kit.deliveries().length };
 
       for (const [room, text, step] of [[kit.roomB, MARK.roomB, 'un nouveau salon'], [kit.roomA, MARK.followB, 'un salon archivé']] as const) {
-        const handled = settled;
         kit.fire(room, text);
-        await until(() => settled > handled, step, 8_000);
+        await until(() => settled.has(text), step, 8_000);
         await space.worker.idle();
         const refusal = statusOf(runtime, kit)?.lastError ?? '';
         assert.match(refusal, /fils ouverts/, `${step} : the room sees why it gets no reply`);

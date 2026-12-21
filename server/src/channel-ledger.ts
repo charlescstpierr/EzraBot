@@ -93,6 +93,7 @@ export type ChannelLedger = {
   designations(kind: ChannelKind, accountId: string): string[];
   replaceDesignations(kind: ChannelKind, accountId: string, senderIds: readonly string[]): void;
   currentDesignationId(principal: ChannelPrincipal): string | null;
+  hasDesignation(id: string): boolean;
 };
 
 /** The outbox key of the reply to one inbound message, under `CHANNEL_LIMITS.maxIdempotencyKeyChars`. */
@@ -210,6 +211,7 @@ export function createChannelLedger(kit: Pick<LedgerKit, 'get' | 'all' | 'run' |
         }
       });
     },
+    hasDesignation: id => get('SELECT 1 FROM channel_designations WHERE designation_id = ?', id) !== undefined,
     currentDesignationId({ adapter, accountId, senderId }) {
       const row = get('SELECT designation_id FROM channel_designations WHERE adapter = ? AND account_id = ? AND sender_id = ?', adapter, accountId, senderId);
       return row ? str(row, 'designation_id') : null;

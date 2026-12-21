@@ -415,7 +415,7 @@ const STALE_RECEIPT = 'Message refusé : ce numéro a déjà été reçu il y a 
 
 const REFUSALS: Partial<Record<string, string>> = {
   request_conflict: 'Rejeu refusé : cette demande a déjà été reçue avec une autre origine ou un autre contenu, ou avant la séparation des salons.',
-  limit_reached: `Message refusé : ce Bot a déjà ${THREAD_LIMITS.activePerBot} fils ouverts. Archivez-en un sur le PC pour que ce salon reçoive une réponse.`,
+  limit_reached: `Message refusé : ce Bot a déjà ${THREAD_LIMITS.activePerBot} fils ouverts. Archivez-en un sur le PC pour recevoir une réponse ici.`,
 };
 const refusalOf = (code: string) => `${REFUSALS[code] ?? 'Message refusé : le Bot ne peut pas prendre cette demande.'} Aucune réponse ni nouveau tour.`;
 
