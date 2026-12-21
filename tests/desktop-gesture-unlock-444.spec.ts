@@ -121,8 +121,11 @@ test("dans l’application de bureau, une personne qui lit plus haut n’est pas
   await expect(page.locator('[data-message-id="m_bureau"]')).toBeInViewport();
   await expect.poll(() => asked.length).toBeGreaterThan(0);
   const thread = page.locator(".ez-chat-scroll");
-  await thread.evaluate((node) => (node.scrollTop -= 600));
-  await expect(page.getByRole("button", { name: /Derniers messages/ })).toBeVisible();
+  // The chat may skip one scroll event after its own move to the bottom, so scroll up until it knows the person reads higher up.
+  await expect(async () => {
+    await thread.evaluate((node) => (node.scrollTop -= 300));
+    await expect(page.getByRole("button", { name: /Derniers messages/ })).toBeVisible({ timeout: 500 });
+  }).toPass();
   const reading = await thread.evaluate((node) => node.scrollTop);
   open();
   await expect(card(page)).toHaveCount(1);
