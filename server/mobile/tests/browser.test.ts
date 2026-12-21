@@ -1247,3 +1247,46 @@ test('two failed local reads across sign-out do not turn cleanup into a network 
   assert.deepEqual(calls, ['/m/browser/session']);
   assert.equal(c.values.size, 0);
 });
+
+test('finishing a stored erase after a failed first read does not consume a session check', async () => {
+  const c = pairedDisk();
+  c.values.set(identityKey, JSON.stringify({ erase: { spaceId: session.spaceId, deviceId: session.deviceId } }));
+  c.values.set(scope(otherSession), JSON.stringify({ snapshot: cachedView }));
+  c.values.set(draftsScope(otherSession), JSON.stringify({ mino: { text: 'Ancien', mentions: [] } }));
+  const { read } = c;
+  let fail = true;
+  c.read = async key => {
+    if (fail && key === identityKey) throw Error('EIO');
+    return read(key);
+  };
+  const calls: string[] = [];
+  const { phone, access } = phoneOn(c, path => {
+    calls.push(path);
+    return switched();
+  });
+  await assert.rejects(phone.boot(), { message: storageMessage });
+  fail = false;
+  await requestAccess(phone, access);
+  assert.deepEqual(calls, ['/m/browser/session', '/m/browser/session']);
+  assert.equal(phone.connection.kind, 'pairing');
+  assert.equal(JSON.parse(c.values.get(identityKey)!).session.spaceId, otherSession.spaceId);
+  assert.deepEqual(oldKeys(c), []);
+  assert.equal(c.values.has(draftsScope(otherSession)), false);
+  assert.deepEqual(phone.local.drafts, {});
+});
+
+test('an identity from a different PC is discarded before checking the current PC for an existing session', async () => {
+  const c = pairedDisk();
+  c.values.set(identityKey, JSON.stringify({ session: { ...session, url: 'https://autre.example' }, claim: null }));
+  const calls: string[] = [];
+  const { phone, access } = phoneOn(c, path => {
+    calls.push(path);
+    return path === '/m/browser/claim' ? new Response('{}', { status: 429 }) : switched();
+  });
+  await phone.boot();
+  await requestAccess(phone, access);
+  assert.deepEqual(calls, ['/m/browser/session']);
+  assert.equal(JSON.parse(c.values.get(identityKey)!).session.spaceId, otherSession.spaceId);
+  assert.deepEqual(oldKeys(c), []);
+  assert.deepEqual(phone.local.drafts, {});
+});
