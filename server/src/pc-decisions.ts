@@ -92,7 +92,7 @@ export const OPEN_ROUTES: readonly RegExp[] = [
   /^\/api\/skills(?:\/(?!approve$|revoke$|drafts)[^/]+)?$/,
   /^\/api\/agents\/(?:catalog|view|missions\/[^/]+)$/,
   /^\/api\/tools\/(?:audit|available|callback|catalog)$/, /^\/api\/providers\/oauth\/xai\/status$/,
-  /^\/api\/(?:messages|publications|versions)\/[^/]+\/(?:download|preview|visuals\/\d+)$/,
+  /^\/api\/messages\/[^/]+\/(?:download|preview|visuals\/\d+)$/, /^\/api\/(?:publications|versions)\/[^/]+\/(?:download|preview)$/,
 ];
 
 /** A request whose route alone makes it a decision. Reads never are. */

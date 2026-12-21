@@ -278,7 +278,7 @@
     "browser-session-protocol.ts": {
       "types": {
         "BrowserSessionApproval": "export type BrowserSessionApproval = { id: string; action: \"click\" | \"type\" | \"scroll\"; detail: string; requestedAt: number; target: BrowserSessionTarget; };",
-        "BrowserSessionErrorCode": "export type BrowserSessionErrorCode = \"not_found\" | \"exists\" | \"closed\" | \"observe_only\" | \"busy\" | \"limit\" | \"bad_url\" | \"other_host\" | \"bad_input\" | \"failed\" | \"timeout\" | \"takeover_pending\" | \"human_control\" | \"conflict\" | \"pause_timeout\" | \"pause_failed\" | \"stale_lease\" | \"stale_session\" | \"clipboard_disabled\" | \"forbidden\" | \"unsupported\" | \"method\" | \"viewers\" | \"denied\" | \"bad_target\" | \"stale_target\";",
+        "BrowserSessionErrorCode": "export type BrowserSessionErrorCode = \"not_found\" | \"exists\" | \"closed\" | \"observe_only\" | \"busy\" | \"limit\" | \"bad_url\" | \"other_host\" | \"bad_input\" | \"failed\" | \"timeout\" | \"takeover_pending\" | \"human_control\" | \"conflict\" | \"pause_timeout\" | \"pause_failed\" | \"stale_lease\" | \"stale_session\" | \"clipboard_disabled\" | \"forbidden\" | \"unsupported\" | \"method\" | \"viewers\" | \"denied\" | \"bad_target\" | \"stale_target\" | \"pilot_busy\";",
         "BrowserSessionFrameEvent": "export type BrowserSessionFrameEvent = { frameSeq: number; width: number; height: number; capturedAt: number; png: string; };",
         "BrowserSessionLease": "export type BrowserSessionLease = { leaseId: string; generation: number; acquiredAt: string; };",
         "BrowserSessionMode": "export type BrowserSessionMode = \"observing\" | \"pausing_agent\" | \"control\" | \"paused\" | \"closed\";",
