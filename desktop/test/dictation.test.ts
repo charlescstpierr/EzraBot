@@ -287,6 +287,16 @@ test('the microphone unplugged mid-dictation keeps the words already said and of
   assert.deepEqual([h.dictation.view().draft, h.dictation.view().notice, h.dictation.view().editable], ['bonjour Maëlle', NOTICES.lost, true]);
 });
 
+test('a capture helper that dies while the microphone is open says the microphone went away, and keeps the words', async t => {
+  const h = harness(t);
+  h.dictation.modeOpened(PLACE);
+  h.dictation.dictate();
+  h.fake.feed(sound([{ silence: 200 }, { word: 'bonjour' }, { word: 'Maëlle' }]).blocks);
+  h.fake.mic.onExit();
+  await h.settled();
+  assert.deepEqual([h.dictation.view().listening, h.dictation.view().notice, h.dictation.view().draft], [false, NOTICES.lost, 'bonjour Maëlle']);
+});
+
 test('words of one dictation are neither doubled nor dropped at a cut, even in speech without pauses', async t => {
   const h = harness(t);
   h.dictation.modeOpened(PLACE);

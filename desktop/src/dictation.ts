@@ -326,7 +326,11 @@ class DictationController implements Dictation {
       onExit: () => {
         if (this.capture !== own.capture) return;
         this.capture = null;
-        if (this.mic !== 'closed') this.micClosed('lost');
+        if (this.mic === 'closed') return;
+        // Gone while it was asked to close: the microphone is closed. Gone otherwise: it went away.
+        const lost = this.mic !== 'closing';
+        this.micClosed('lost');
+        if (lost) this.say(NOTICES.lost);
       },
     });
     this.capture = own.capture;

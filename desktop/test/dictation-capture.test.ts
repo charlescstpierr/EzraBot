@@ -1,6 +1,7 @@
 // The real helper/dictation-capture.py with its test source: a file of synthetic sound read at the pace of real time.
 // It never opens a microphone and never touches the PipeWire of the session.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -111,4 +112,30 @@ test('the reader refuses a block of another size, a block before the microphone 
   assert.equal(createCaptureReader(() => {})(Buffer.concat([event({ event: 'opened' }), frame('P', Buffer.alloc(320))])), false, 'a half block');
   assert.equal(createCaptureReader(() => {})(event({ event: 'opened', extra: 1 })), false);
   assert.equal(createCaptureReader(() => {})(event({ event: 'recording' })), false);
+});
+
+test('a block the source gives while it opens never comes before « opened »', () => {
+  // pipewiresrc may hand a buffer to its streaming thread while set_state(PLAYING) still returns: the helper's own Capture,
+  // with a source that does so inside open().
+  const script = [
+    'import importlib.util',
+    `spec = importlib.util.spec_from_file_location('capture', ${JSON.stringify(join(desktopDir, 'helper/dictation-capture.py'))})`,
+    'helper = importlib.util.module_from_spec(spec)',
+    'spec.loader.exec_module(helper)',
+    'class Early:',
+    '    def __init__(self, blocks, lost): self.blocks = blocks',
+    '    def open(self):',
+    '        self.blocks.feed(bytes(helper.BLOCK_BYTES))',
+    '        return True',
+    '    def close(self): pass',
+    'capture = helper.Capture(Early)',
+    'capture.open()',
+    'capture.blocks.feed(bytes(helper.BLOCK_BYTES))',
+    'capture.close()',
+  ].join('\n');
+  const output = execFileSync('/usr/bin/python3', ['-I', '-B', '-c', script]);
+  const got: CaptureMessage[] = [];
+  assert.equal(createCaptureReader(message => got.push(message))(output), true, 'the output keeps the protocol');
+  assert.deepEqual(got.map(message => message.event), ['opened', 'block', 'closed']);
+  assert.deepEqual(got.at(-1), { event: 'closed', blocks: 1 }, 'the block given before « opened » is dropped');
 });

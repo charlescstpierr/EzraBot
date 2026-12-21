@@ -197,13 +197,14 @@ class Capture:
         with self.lock:
             if self.state != 'idle':
                 return
-            self.blocks.start()
             if not self.source.open():
-                self.blocks.stop()
                 event('refused')
                 return
+            # pipewiresrc may give a buffer while set_state(PLAYING) returns: blocks flow only after "opened" is written,
+            # and a sample given before that is dropped.
             self.state = 'open'
             event('opened')
+            self.blocks.start()
 
     def close(self):
         with self.lock:
