@@ -236,7 +236,7 @@ export function mayHaveActed(attempt: Pick<AttemptView, 'state' | 'turnId' | 'st
 export function currentThreadRefusal(m: Pick<MissionDetail, 'status' | 'goalRev' | 'attempts' | 'children'>): string | null {
   const attempt = m.attempts.at(-1);
   if (attempt?.state !== 'failed' || attempt.errorCode !== 'thread_refused' || !attempt.errorMessage) return null;
-  if (attempt.goalRev !== m.goalRev) return null;
+  if (attempt.goalRev !== m.goalRev || attempt.kind === 'final') return null;
   const reviewAfterAcceptance = m.status === 'accepted' && attempt.kind === 'review';
   if (!reviewAfterAcceptance && !['interrupted', 'waiting', 'failed'].includes(m.status)) return null;
   if (attempt.kind === 'lead') {
