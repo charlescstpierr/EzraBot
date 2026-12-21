@@ -340,3 +340,51 @@ test('a departure of an earlier version, without the link to its coordinated mis
   assert.equal(reservations(box), billed);
   rmSync(box.base, { recursive: true, force: true });
 });
+
+for (const accepted of [false, true]) {
+  test(`a missing step takes priority over an earlier ${accepted ? 'acceptance' : 'unknown step'} on both restarts`, () => {
+    const box = sandbox();
+    try {
+      const open = registries(box);
+      const m = open.missions;
+      const rootId = coordinated(m, project(m, box));
+      turn(m, decision({ title: 'Étape initiale', goal: 'Faire la page.' }));
+      const first = turn(m);
+      if (accepted) {
+        const evidence = [{ childId: first.missionId, attemptId: first.attemptId }];
+        turn(m, decision({ kind: 'finish', summary: 'Page livrée.', limits: 'Aucune.', evidence }));
+        const final = claimed(m);
+        assert.equal(final.kind, 'final');
+        assert.equal(m.finish(final, { kind: 'completed', finalText: '', threadId: '', turnId: '' }), 'verifying');
+        assert.equal(m.verified(final, { check: null, observed: OBSERVED, end: 'done' }), 'completed');
+        done(m, { type: 'mission.accept', missionId: rootId, attemptId: detailOf(m, rootId).can.accept });
+      } else {
+        turn(m, decision({ kind: 'ask', question: 'Continuer ?' }));
+      }
+      open.close();
+      const restore = backupOf(box);
+      const later = registries(box);
+      if (accepted) {
+        done(later.missions, { type: 'mission.revise', missionId: rootId, goal: 'Livre la suite.', start: true });
+      } else {
+        done(later.missions, { type: 'mission.continue', missionId: first.missionId, note: 'Complète la page.' });
+        turn(later.missions);
+      }
+      turn(later.missions, decision({ title: 'Étape perdue', goal: 'Faire la suite.' }));
+      const second = claimed(later.missions);
+      departed(later.missions, second);
+      later.close();
+      restore();
+      for (let restart = 0; restart < 2; restart++) reopened(box, missions => {
+        const root = detailOf(missions, rootId);
+        assert.match(root.waiting ?? '', /consigne.*disparu.*créez une nouvelle mission/i);
+        assert.equal(root.acceptedAttemptId, null);
+        assert.equal(root.can.accept, null);
+        assert.equal(root.can.resume, false);
+        assert.equal(detailOf(missions, second.missionId).status, 'interrupted');
+        assert.equal(detailOf(missions, first.missionId).can.inspect, null);
+        assert.equal(missions.claimNext(), null);
+      });
+    } finally { rmSync(box.base, { recursive: true, force: true }); }
+  });
+}
