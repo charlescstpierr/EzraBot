@@ -45,6 +45,7 @@ function harness(options: { shareAvailable?: boolean; readyMs?: number; defer?: 
       view: () => dictation,
       dictate: () => calls.push('dictate'), send: shown => calls.push(`send:${shown}`), clear: () => calls.push('clear'), edit: text => calls.push(`edit:${text}`),
     },
+    pilot: { kind: () => 'idle', stop: reason => calls.push(`pilot-stop:${reason}`) },
     log: event => logged.push(event),
     readyMs: options.readyMs ?? 1000,
     defer: options.defer ?? (run => run()),
@@ -56,7 +57,7 @@ function harness(options: { shareAvailable?: boolean; readyMs?: number; defer?: 
       await sleep(0);
     },
     last: () => windows.at(-1)!,
-    setShare: (kind: ShareKind) => { shareKind = kind; widget.shareChanged(); },
+    setShare: (kind: ShareKind) => { shareKind = kind; widget.toolsChanged(); },
     setDictation: (patch: Partial<DictationView>) => { dictation = { ...CLOSED, ...patch }; widget.dictationChanged(); },
   };
 }
@@ -71,6 +72,7 @@ test('the widget opens with the session’s Bot and thread, shows once its page 
   assert.deepEqual(h.shown[0], {
     botName: 'Mino', botShape: 'sprout', botColor: '#8de343', threadTitle: 'Escapade à Québec',
     generation: 3, activity: 'idle', reply: '', share: 'idle', shareAvailable: true, view: 'bar', stopping: false, held: false, dictation: CLOSED,
+    pilot: 'idle',
   });
   h.widget.ended(2);
   assert.equal(h.last().closed, false, 'the end of another generation leaves it open');
@@ -226,6 +228,7 @@ test('a widget window that cannot open fails the widget and ends the mode, with 
     leave: generation => left.push(generation),
     openThread: () => undefined,
     dictation: { view: () => CLOSED, dictate: () => undefined, send: () => undefined, clear: () => undefined, edit: () => undefined },
+    pilot: { kind: () => 'idle', stop: () => undefined },
     log: event => logged.push(event),
     readyMs: 60_000,
     defer: run => run(),

@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { AgentCommandSchema, type AgentsView, type MissionResponse } from './agent-protocol.js';
+import { AgentCommandSchema, type AgentCommand, type AgentsView, type MissionResponse } from './agent-protocol.js';
 import type { AgentEngine } from './agent-engine.js';
 import type { AgentWorker } from './agent-worker.js';
 import type { CoordinationDeps, Missions } from './missions.js';
@@ -74,9 +74,12 @@ export function createAgentRoutes(options: { missions: Missions; worker: AgentWo
 
   /**
    * Returns false when the path is not an agent route, so the caller keeps its own 404.
-   * `recheck` runs again after a long-poll wait, so a device revoked meanwhile gets the caller's refusal instead of data.
+   * `recheck` runs again after a long-poll wait, so a device revoked meanwhile gets the caller's refusal instead of data. Before a
+   * command, it gets the command's type: the PC refuses a decision there while the desktop pilot may click (pc-decisions.ts).
    */
-  async function handle(req: IncomingMessage, res: ServerResponse, url: URL, scope: AgentScope, recheck: () => void = () => {}): Promise<boolean> {
+  async function handle(
+    req: IncomingMessage, res: ServerResponse, url: URL, scope: AgentScope, recheck: (command?: AgentCommand['type']) => void = () => {},
+  ): Promise<boolean> {
     const prefix = PREFIX[scope];
     if (!url.pathname.startsWith(prefix)) return false;
     const route = url.pathname.slice(prefix.length);
@@ -121,7 +124,7 @@ export function createAgentRoutes(options: { missions: Missions; worker: AgentWo
         send(res, 403, { ok: false, code: 'pc_only', message: 'Un dossier se confie à Mino depuis l’ordinateur.' });
         return true;
       }
-      recheck();
+      recheck(parsed.data.type);
       const outcome = missions.dispatch(parsed.data, options.coordination ?? null);
       if (outcome.ok) worker.sync();
       send(res, outcome.ok ? 200 : outcome.code === 'not_found' ? 404 : 409, { ...outcome, view: view(scope) });

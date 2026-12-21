@@ -35,7 +35,7 @@ type Answers = Record<string, Record<Method, Record<string, string>>>;
  * The routes of `createHttpServer`, with the routes it hands to the agents, tools, channels and browser sessions modules.
  * `:name` is a sample. `:id80` probes the length limit of a route pattern on a record that does not exist.
  */
-const PC_ROUTES = [
+export const PC_ROUTES = [
   '/api/agents/catalog',
   '/api/agents/commands',
   '/api/agents/missions/:mission',
@@ -60,6 +60,7 @@ const PC_ROUTES = [
   '/api/browser-sessions/:session/stream?controllerId=!',
   '/api/browser-sessions/:session/suspend',
   '/api/browser-sessions/:session/takeover',
+  '/api/browser-sessions/:session/unlock',
   // Not a route: a path that only starts like one belongs to no module.
   '/api/browser-sessionsx',
   '/api/catalog',

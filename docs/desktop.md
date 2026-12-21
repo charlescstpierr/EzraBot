@@ -123,9 +123,9 @@ Un seul geste à la fois : un second geste pendant le premier est refusé, pas m
 
 - la personne bouge la souris. Dès la première demande du Bot, le pointeur ne peut être qu'à la dernière position envoyée (à 2 pixels près) ou à la cible du mouvement en cours. Une autre position est une main : arrêt. Un pointeur qui quitte l'écran partagé pour un autre écran est aussi une main : le Bot ne l'envoie jamais hors de l'image ;
 - **Ctrl+Alt+B**, dans toutes les applications si GNOME a accepté le raccourci. Sinon, ce raccourci marche seulement quand une fenêtre d'EzraBot a le focus : c'est l'élément **Arrêter le Bot** du menu **Mode bureau** ;
-- **Arrêter** dans la fenêtre **Le Bot agit**, sa fermeture, ou **Arrêter le Bot** dans les menus ;
+- **Arrêter** dans la fenêtre **Le Bot agit**, sa fermeture, ou **Arrêter le Bot** dans les menus ou dans le [widget du mode bureau](#widget-du-mode-bureau) ;
 - l'indicateur de GNOME, en haut de l'écran, même si EzraBot ne répond plus ;
-- **Interrompre la réponse**, **Reprendre la main** ou la fin du mode bureau dans le widget : voir [Arrêt et reprise de la main](#arrêt-et-reprise-de-la-main) ;
+- **Interrompre la réponse**, **Reprendre la main**, le carré rouge ou toute autre fin du mode bureau : voir [Arrêt et reprise de la main](#arrêt-et-reprise-de-la-main) ;
 - le verrouillage de l'écran, la mise en veille ;
 - la perte du serveur d'EzraBot, du portail, de GNOME Shell ou du service ScreenCast de Mutter, la fin du flux, la fermeture d'EzraBot ou de l'entrée de l'auxiliaire, la fermeture de sa sortie (vue à la prochaine écriture), une panne de l'auxiliaire ou de la fenêtre **Le Bot agit** ;
 - un geste ou une image sans réponse en 15 s.
@@ -142,6 +142,34 @@ Un seul geste à la fois : un second geste pendant le premier est refusé, pas m
 | auxiliaire mort, canal perdu, aucune réponse en 20 s | `unknown` | `helper_exit`, `link`, `timeout` |
 
 Un reçu `unknown` bloque les gestes de ce travail sur le bureau jusqu'à ce que la personne vérifie l'écran et débloque sur le PC. Le reçu garde seulement le type du geste (`move`, `click`, `double_click`, `right_click`, `scroll`, `keys`, `type`), jamais le texte, les touches, la position ni l'image. Un geste nomme la session GNOME pour laquelle il a été décidé : après un nouvel accord, l'ancien est refusé. Lire l'image ne bouge rien et ne laisse pas de reçu. Elle reste en mémoire, jamais dans un fichier, le journal ou le fil.
+
+**Les clics du Bot ne valent pas l'accord de la personne (#443).** Les gestes du pilote sont de vraies entrées du système. Ils atteignent toute la session GNOME : la fenêtre d'EzraBot, et aussi un navigateur ouvert sur EzraBot. `isTrusted` ne les distingue pas des gestes de la personne. Le serveur refuse donc, tant que le pilote n'est pas au repos, les décisions venues du PC. Le refus dit : « Le Bot agit sur le bureau. Arrêtez-le, puis décidez. » La page du PC l'affiche à l'endroit de la décision. Le panneau « Navigateur des Bots » reçoit en plus le code `pilot_busy`. Rien n'est gardé : après l'arrêt, la personne refait sa décision.
+
+Les listes sont dans `server/src/pc-decisions.ts`. Chaque type de commande et chaque route du PC est dans une seule liste : décision ou ouverte. Un test échoue si un nouveau type de commande n'est dans aucune liste, ou dans les deux. Un autre test vérifie de la même façon chaque route de la liste des routes publiques. Une écriture vers une route qui n'est dans aucune liste est refusée pendant une session. La règle choisie est la sûreté d'abord : est ouvert seulement ce qui ne donne au Bot rien de plus que le texte tapé par la personne. Tout le reste est une décision :
+
+- répondre à une proposition, oui ou non : action d'un service (`tools.approve`, `tools.refuse`, `tools.report.retry`), publication, document proposé, geste de « Navigateur des Bots » en attente du PC ; demander une publication ; accepter le travail d'un Bot ;
+- débloquer un geste à l'effet inconnu, ou les messages inconnus d'un canal ;
+- changer un droit dans un sens ou dans l'autre : accès d'un Bot à un service, règle d'approbation, compétence, session de navigateur donnée à un fil, droit de lecture d'un abonnement, dossier retiré à un Bot ;
+- prendre la main dans « Navigateur des Bots », et chaque clic ou touche envoyé sous cette main : ces entrées vont au navigateur des Bots sans approbation. La personne peut encore mettre la session en veille ou la fermer ;
+- changer de Bot actif : un canal qui ne nomme aucun Bot donne ses messages au Bot actif. Pendant une session, un clic sur un autre Bot ouvre son fil, mais le serveur garde l'ancien Bot actif. Le refus s'affiche dans le message d'erreur général de la page ;
+- tout changement de Gouvernance : budgets, clés, fournisseurs, modèle de décision, intégrations, canaux (sauf leur arrêt), téléphones et clés d'accès, réglages du bureau ;
+- la configuration d'un Bot : le créer, changer son nom, ses consignes, son moteur ou son modèle (le modèle choisit le budget dépensé), ses souvenirs et sa mémoire Honcho ;
+- ce qui lance ou élargit le travail d'un Bot sans message : créer, modifier, activer ou reprendre une routine ; activer ou reprendre les bilans ou un abonnement ; créer, relancer, accepter ou financer une mission ; ajouter un dossier ou changer sa commande de contrôle ; faire continuer un document (`task.continue`). Modifier une routine active change son texte, ses dates et son plafond, et la routine reste active ;
+- activer ou reprendre la mémoire Honcho d'un Bot ;
+- une suppression : Bot, données, mémoire, souvenir, routine ;
+- le profil et les préférences de la personne : son nom, sa photo, les visuels dans les réponses.
+
+Restent possibles : écrire et envoyer un message, modifier le texte d'un document, joindre un fichier, lire, créer, renommer ou archiver un fil, relancer la même demande après un échec (`work.retry` relance seulement un travail dont la suite est une relance), et tout arrêt, pause ou annulation. Rendre la main au Bot dans « Navigateur des Bots » reste aussi possible : fermer le panneau ou changer de session la rend déjà, et chaque geste du Bot y attend encore l'accord du PC, qui est une décision.
+
+Le menu de la zone de notification suit la même règle. Ses cases « Rester en arrière-plan à la fermeture », « Notifications système » et « Démarrer à la connexion » changent les réglages du bureau : tant que le pilote n'est pas au repos, un clic ne change rien et la case reprend la valeur enregistrée.
+
+L'application dit au serveur l'état du pilote sur le canal privé, à chaque changement et à chaque nouveau canal : `desktop:pilot:state { kind, instance }`. Le pilote compte comme actif dans les états `consenting` (accord de GNOME en attente), `acting` et `stopping`. `idle` arrive seulement après la sortie de l'auxiliaire : plus aucune entrée ne peut partir. Règle de sûreté :
+
+- avant le premier état de l'application, le pilote compte comme actif ;
+- si le canal se perd alors que le pilote n'était pas au repos, le serveur garde l'état actif jusqu'à sa fin. Ce processus ne reçoit plus jamais rien de l'application : le canal IPC de Node ne se rouvre pas. Le canal se perd quand l'application meurt ; le tube de vie (descripteur 3) arrête alors aussi le serveur en 15 s au plus. Un nouveau serveur apprend l'état réel au branchement de son canal ;
+- si le canal se perd au repos, les décisions restent possibles : sans canal, ce serveur ne peut envoyer aucun geste.
+
+Le téléphone et les canaux de discussion ne sont pas touchés. Ils passent par leurs propres serveurs, depuis un autre appareil : le pilote ne voit et ne touche que l'écran de ce PC. Un téléphone appairé qui serait en fait un navigateur de ce PC échappe à cette règle.
 
 **Journal.** `pilot-state` (`idle`, `consenting`, `acting`, `stopping`), `pilot-step` (`helper`, `dialog`, `acting`, avec la taille de l'écran), `pilot-ended` avec la raison, `pilot-gesture` avec le type, l'issue et la raison. Jamais le texte tapé, les touches, une position, un chemin ou l'image.
 
@@ -243,7 +271,7 @@ Le mode se ferme quand la personne le quitte, après 30 minutes sans message, qu
 
 ## Widget du mode bureau
 
-Quand le mode bureau s’ouvre, un widget apparaît. EzraBot le place en bas à droite de l’écran principal quand le bureau le permet (voir les limites pour Wayland). Il montre la mascotte du Bot, son nom, le titre du fil et ce que fait le Bot : « Prêt », « Réfléchit… » ou « Répond… ». Un titre de fil trop long est coupé, jamais l’activité. La personne peut rester dans une autre application et voir quel Bot écoute et ce qui est partagé.
+Quand le mode bureau s’ouvre, un widget apparaît. EzraBot le place en bas à droite de l’écran principal quand le bureau le permet (voir les limites pour Wayland). Il montre la mascotte du Bot, son nom, le titre du fil et ce que fait le Bot : « Prêt », « Réfléchit… », « Répond… », ou « Agit… » pendant que le pilote d’[Agir sur mon bureau](#agir-sur-mon-bureau) agit. Un titre de fil trop long est coupé, jamais l’activité. La personne peut rester dans une autre application et voir quel Bot écoute et ce qui est partagé.
 
 **Ouvrir.** Le bouton du mode bureau dans le chat ouvre le mode et le widget. **Mode bureau → Afficher le widget** dans la barre de menus (Ctrl+Alt+W quand la fenêtre EzraBot a le focus) ou dans le menu de l’icône de notification affiche le widget et lui donne le focus quand le bureau le permet, pour que le clavier serve tout de suite. Sous Wayland, GNOME peut refuser le focus demandé depuis l’icône de notification ; la barre de menus d’EzraBot le donne. EzraBot demande aussi le coin de l’écran principal. Avant que la page du widget soit prête, ce choix n’affiche rien. Sans mode ouvert, ce choix montre la fenêtre et ouvre le mode sur le fil affiché. Sans fil affiché, rien ne s’ouvre.
 
@@ -251,15 +279,18 @@ Quand le mode bureau s’ouvre, un widget apparaît. EzraBot le place en bas à 
 
 - Icône : la mascotte et le bouton d’arrêt.
 - Barre : la mascotte, le nom du Bot, le fil, l’activité, **Interrompre la réponse** pendant que le Bot réfléchit ou répond, **Dicter** (ou **Terminer** pendant l’écoute), le bouton du panneau et l’arrêt.
+- Dans les trois vues, **Arrêter le Bot** (un pointeur barré, en rouge) pendant qu’une session « Agir sur mon bureau » attend l’accord de GNOME ou agit. Il se cache pendant « Arrêt demandé » : le carré rouge, **Interrompre la réponse** et **Reprendre la main** ferment déjà cette session.
 - Panneau : la barre, la dernière réponse du Bot, le brouillon de la [dictée](#dictée-locale-dans-le-widget) avec **Envoyer** et **Effacer**, les détails, **Reprendre la main** (ou **Rendre la main au Bot**), **Revenir au fil** et **Réduire en icône**.
 
-Un clic sur la mascotte passe de l’icône à la barre, puis de la barre au panneau. Les détails indiquent séparément Observer, Guider et Agir (tous fermés), la fenêtre partagée, le micro (« Coupé », « Ouverture du micro… » tant que l’auxiliaire n’a pas confirmé l’ouverture, « Ouvert : la dictée écoute », ou « Fermeture du micro… » tant que l’auxiliaire n’a pas confirmé la fermeture) et la destination des envois. Pendant un partage de fenêtre, **Arrêter le partage de fenêtre** reste visible dans les trois vues, comme **Terminer** pendant l’écoute. **Partager une fenêtre** apparaît dans le panneau seulement si le partage est possible (GNOME sous Wayland).
+Un clic sur la mascotte passe de l’icône à la barre, puis de la barre au panneau. Les détails indiquent séparément Observer et Guider (fermés), Agir, la fenêtre partagée, le micro (« Coupé », « Ouverture du micro… » tant que l’auxiliaire n’a pas confirmé l’ouverture, « Ouvert : la dictée écoute », ou « Fermeture du micro… » tant que l’auxiliaire n’a pas confirmé la fermeture) et la destination des envois. La ligne Agir suit le pilote du bureau : « Fermé » (ou « Fermé : vous avez la main »), « Accord GNOME demandé… » pendant la fenêtre de GNOME, « Le Bot agit sur le bureau », puis « Arrêt… » jusqu’à la fin de la session. Pendant un partage de fenêtre, **Arrêter le partage de fenêtre** reste visible dans les trois vues, comme **Terminer** pendant l’écoute. **Partager une fenêtre** apparaît dans le panneau seulement si le partage est possible (GNOME sous Wayland).
 
 **Déplacer.** Faites glisser la barre par le nom du Bot. Un widget hors de tout écran (écran débranché, changement de résolution) revient dans le coin de l’écran principal.
 
 **Clavier.** Tab passe d’un bouton à l’autre. Entrée ou Espace active le bouton. Échap ferme le panneau ouvert ; depuis la barre ou l’icône, Échap arrête le mode. Dans le brouillon, Échap quitte le champ sans arrêter le mode, et Ctrl+Entrée vaut **Envoyer**. Les raccourcis de la barre de menus (Ctrl+Alt+P, Ctrl+Alt+W…) n’agissent pas depuis le widget ; seuls passent Ctrl avec une touche de zoom ou d’édition (Ctrl+A, C, V, X, Z, Y, flèches, Début, Fin, Retour arrière, Suppr, Entrée). Ctrl+= et Ctrl+- agrandissent ou réduisent le widget, de 100 % à 200 %. Ctrl+0 revient à 100 %. La fenêtre suit la taille du widget.
 
-**Arrêter.** Chacun de ces gestes ferme le mode et le widget : le carré rouge, Échap depuis la barre ou l’icône, la fermeture de la fenêtre du widget, **Mode bureau → Arrêter le mode bureau**, et toute cause de fin du [mode bureau](#mode-bureau). Le mode s’arrête aussi si la page du widget ne se charge pas en 5 s, plante ou ne répond plus : aucun widget sans son bouton d’arrêt. Le carré rouge, Échap et le menu retirent d’abord le droit d’agir : le widget affiche « Arrêt demandé » sur l’image même du clic, puis se ferme quand chaque pilote a confirmé ou que son dernier bail a expiré (voir [Arrêt et reprise de la main](#arrêt-et-reprise-de-la-main)).
+**Arrêter.** Chacun de ces gestes ferme le mode et le widget : le carré rouge, Échap depuis la barre ou l’icône, la fermeture de la fenêtre du widget, **Mode bureau → Arrêter le mode bureau**, et toute cause de fin du [mode bureau](#mode-bureau). Le mode s’arrête aussi si la page du widget ne se charge pas en 5 s, plante ou ne répond plus : aucun widget sans son bouton d’arrêt. Le carré rouge, Échap et le menu retirent d’abord le droit d’agir : le widget affiche « Arrêt demandé » sur l’image même du clic, puis se ferme quand chaque pilote a confirmé ou que son dernier bail a expiré (voir [Arrêt et reprise de la main](#arrêt-et-reprise-de-la-main)). Une session « Agir sur mon bureau » s’arrête dans le même tour : la ligne Agir affiche « Arrêt… ».
+
+**Arrêter le Bot.** Ce bouton ferme la session « Agir sur mon bureau » seulement : l’auxiliaire coupe le geste en cours et aucune commande ne part plus. Le mode reste ouvert, le tour du Bot continue et le micro ne change pas. C’est le même arrêt que **Arrêter le Bot** dans les menus et Ctrl+Alt+B. Le bouton disparaît dès le clic ; la ligne Agir affiche « Arrêt… », puis « Fermé ». Aucun bouton du widget n’ouvre une session : seul le menu **Mode bureau → Agir sur mon bureau…** le fait, avec l’accord de GNOME.
 
 **Interrompre et reprendre la main.** **Interrompre la réponse** arrête le tour du Bot et ses gestes, sans fermer le mode. **Reprendre la main** fait de même et ferme Agir : le détail affiche « Fermé : vous avez la main », jusqu’à **Rendre la main au Bot**. Chacun affiche « Arrêt demandé » jusqu’à la confirmation des pilotes.
 
@@ -269,7 +300,7 @@ Un clic sur la mascotte passe de l’icône à la barre, puis de la barre au pan
 
 - Sous Wayland, GNOME décide de la position et de l’empilement des fenêtres. EzraBot ne peut pas placer le widget dans le coin ni le ramener dans le coin ; il ne promet pas non plus un widget toujours au-dessus. À l’ouverture du mode, le widget s’affiche sans prendre le focus.
 - Sous X11, le widget n’apparaît pas dans Alt+Tab. Pour le clavier, utilisez **Mode bureau → Afficher le widget** dans la barre de menus, qui lui donne le focus.
-- « Écoute… » vient du processus principal seulement, pendant que le micro de la dictée est vraiment ouvert. La page du chat ne peut pas l’annoncer : le processus principal refuse ce rapport. Les gestes (#317) ne sont pas livrés : le widget n’affiche jamais « Agit… ».
+- « Écoute… » et « Agit… » viennent du processus principal seulement : « Écoute… » pendant que le micro de la dictée est vraiment ouvert, « Agit… » pendant que le pilote du bureau agit. La page du chat ne peut annoncer ni l’un ni l’autre : le processus principal refuse ce rapport. Si le micro écoute pendant que le Bot agit, l’activité dit « Écoute… » ; la ligne Agir et **Arrêter le Bot** montrent encore le pilote.
 - Le titre du fil et la mascotte sont lus à l’ouverture du mode. Un changement pendant le mode apparaît à l’ouverture suivante.
 - Sous Xvfb, sans compositeur, les coins transparents du widget sont noirs.
 
@@ -277,7 +308,7 @@ Un clic sur la mascotte passe de l’icône à la barre, puis de la barre au pan
 
 - Le serveur ajoute à la session du mode le titre du fil, la forme et la couleur du Bot, lus dans le magasin.
 - Le processus principal ouvre une fenêtre sans cadre par session. Elle a sa propre session en mémoire (`ezrabot-widget`), sans permission ni requête réseau, sans navigation ni nouvelle fenêtre. Sa page n’a pas de script. La mascotte vient de `server/assets/symbols.svg`, lu par le processus principal. La forme doit être un nom en lettres minuscules et la couleur une couleur `#rrggbb`.
-- Le préchargement du widget dessine l’état reçu sur `widget:state`, en texte seulement. Il envoie `widget:ready` une fois ses boutons branchés, `widget:size` quand la taille du widget change, `widget:draft` quand la personne tape dans le brouillon, et `widget:command` seulement sur un vrai clic ou une vraie touche (`isTrusted`). Le processus principal vérifie l’émetteur de chaque message : la page du widget, cadre principal, adresse `data:`. Il refuse une commande dont le bouton est caché.
+- Le préchargement du widget dessine l’état reçu sur `widget:state`, en texte seulement. Il envoie `widget:ready` une fois ses boutons branchés, `widget:size` quand la taille du widget change, `widget:draft` quand la personne tape dans le brouillon, et `widget:command` seulement sur un vrai clic ou une vraie touche (`isTrusted`). Le processus principal vérifie l’émetteur de chaque message : la page du widget, cadre principal, adresse `data:`. Il refuse une commande dont le bouton est caché : `stop-pilot` sans session qui attend l’accord ou agit, ou pendant « Arrêt demandé », ne fait rien. L’état du pilote vient de `desktop-pilot.ts`, jamais de la page.
 - La page du chat envoie l’activité du fil et la dernière réponse, coupée à 600 caractères, par `window.ezrabotDesktop.mode.report` (`desktop:mode:report`). Le processus principal accepte seulement le cadre principal de la fenêtre, à l’origine du serveur, pour la session ouverte.
 - **Afficher le widget** sans mode ouvert envoie `desktop:mode:summon` à la page. Le préchargement le traite comme un clic sur le bouton du mode, une seule fois.
 - Le journal note `widget-shown` et `widget-ended` avec la raison (`stop`, `widget-closed`, `widget-failed`), jamais le texte du fil.
@@ -390,6 +421,9 @@ La personne garde le dernier mot sur tout ce que le Bot fait au PC. Quatre arrê
 | `interrupt` interrompre | — | arrêté | révoqués | gardée | ouvert | **Interrompre la réponse** |
 | `takeover` reprendre la main | — | arrêté | révoqués, bloqués | terminée | ouvert | **Reprendre la main**, puis **Rendre la main au Bot** |
 | `quit` quitter | fermé | arrêté | révoqués | terminée | fermé | carré rouge, Échap, menu, fermeture du widget ; toute autre fin du mode bureau |
+| hors contrat : arrêter le pilote du bureau | — | continue | session GNOME fermée, les autres continuent | gardée | ouvert | **Arrêter le Bot**, pendant l’accord de GNOME ou l’action |
+
+La dernière ligne n’est pas un cinquième arrêt. **Arrêter le Bot**, dans le widget comme dans les menus et par Ctrl+Alt+B, est l’arrêt propre du pilote du bureau, comme **Arrêter** dans la fenêtre **Le Bot agit** : il ferme la session « Agir sur mon bureau » seulement. Le micro, le tour du Bot, les autres pilotes, l’autorisation et le mode bureau ne changent pas. Aucun des quatre ne convient : `interrupt`, `takeover` et `quit` arrêtent aussi le tour et révoquent tous les pilotes, `mute` ne touche pas le pilote. Un cinquième arrêt changerait le contrat copié dans le serveur (`driver-lease.ts`) pour un effet que le pilote a déjà : sa session fermée, aucune commande ne part (voir **Limites** ci-dessous).
 
 Un arrêt ne ferme pas la session web de la personne : les sessions Chromium de « Navigateur des Bots » restent ouvertes, seul le droit d’y agir est retiré.
 
@@ -439,7 +473,7 @@ Le serveur valide chaque message avec un schéma strict. L’application n’acc
 - `quit` ne coupe pas le partage de fenêtre : **Arrêter le partage de fenêtre** reste un geste à part.
 - `mute` ferme le micro de la dictée seulement. Il n’arrête ni le tour du Bot ni les pilotes, et n’affiche pas « Arrêt demandé ».
 - Dans un geste déjà remis à l’auxiliaire du bureau GNOME, les entrées continuent jusqu’à ce que l’auxiliaire voie l’arrêt, entre deux pas du geste : environ 30 ms au p95, mesuré dans #392. Le pilote confirme la révocation dès qu’aucune nouvelle commande ne peut partir, sans attendre cette coupure.
-- Les arrêts propres au pilote du bureau (main sur la souris, Ctrl+Alt+B, indicateur de GNOME, bouton **Arrêter**) arrêtent la session GNOME seulement. Ils ne passent pas par l’autorité : ils n’arrêtent pas le tour du Bot et ne retirent pas la main. En faire des arrêts de l’autorité reste un choix pour #393. Le verrouillage et la veille ferment aussi le mode bureau ouvert : cette fin vaut `quit` (voir **Fin du mode bureau**).
+- Les arrêts propres au pilote du bureau (main sur la souris, Ctrl+Alt+B, indicateur de GNOME, bouton **Arrêter**, **Arrêter le Bot** dans les menus ou le widget) arrêtent la session GNOME seulement. Ils ne passent pas par l’autorité : ils n’arrêtent pas le tour du Bot et ne retirent pas la main. En faire des arrêts de l’autorité reste un choix pour #393. Le verrouillage et la veille ferment aussi le mode bureau ouvert : cette fin vaut `quit` (voir **Fin du mode bureau**).
 - Quand le serveur a déjà fermé le mode (`expired`, `replaced`, `conversation`, `engine`, redémarrage), le `quit` qui suit révoque les pilotes et rend la main, mais n’annule pas le tour : le serveur ne reconnaît plus ce mode.
 
 ## Architecture
@@ -490,7 +524,8 @@ desktop/src/pilot-link.ts      gestes et images demandés par le serveur sur le 
 desktop/src/pilot-indicator.ts fenêtre isolée « Le Bot agit » et son bouton Arrêter
 desktop/src/desktop-pilot-app.ts  choix du pilote dans les menus, veille, verrouillage et messages de fin
 desktop/helper/desktop-pilot.py   auxiliaire Gio et libpipewire : portails RemoteDesktop, ScreenCast et GlobalShortcuts, image et gestes
-server/src/desktop-pilot.ts    droit desktop.act, reçus des gestes et demandes d'image côté serveur
+server/src/desktop-pilot.ts    droit desktop.act, reçus des gestes et demandes d'image côté serveur, état du pilote
+server/src/pc-decisions.ts     décisions du PC refusées tant que le pilote du bureau peut cliquer
 ```
 
 Démarrage : `backend.ts` lance le serveur dans son propre groupe de processus. Il attend l'événement `ready` sur la sortie standard et vérifie l'adresse annoncée. La fenêtre charge ensuite cette adresse.
@@ -513,6 +548,7 @@ L'environnement du serveur est une liste fermée : `HOME`, langue, dossiers XDG,
 - L'aperçu du partage a sa propre session en mémoire (`ezrabot-share-preview`), sans permission ni requête réseau, sans navigation ni nouvelle fenêtre. Sa page n'a pas de script. Son préchargement n'expose rien. Il envoie `share:ready` une fois **Arrêter** branché, `share:painted` après chaque image dessinée, et `share:stop` seulement sur un vrai clic. Le processus principal vérifie l'émetteur de chaque message : la page de l'aperçu, cadre principal, adresse `data:`. La page principale ne gagne aucune permission de capture.
 - Le [widget du mode bureau](#widget-du-mode-bureau) a sa propre session en mémoire (`ezrabot-widget`), sans permission ni requête réseau, micro compris. Sa page n'a pas de script. Son préchargement n'expose rien et n'envoie une commande que sur une vraie entrée. Le son de la dictée passe seulement de l'auxiliaire de capture au processus principal, puis au moteur : aucun rendu ne le reçoit. Le processus principal vérifie l'émetteur de chaque message.
 - La fenêtre **Le Bot agit** suit les mêmes règles que l'aperçu, avec sa propre session en mémoire (`ezrabot-pilot-indicator`). Son préchargement envoie `pilot:ready` une fois **Arrêter** branché et `pilot:stop` seulement sur un vrai clic. Le processus principal vérifie l'émetteur. La page ne peut ni lancer une session ni envoyer un geste.
+- Un vrai clic n'est pas forcément celui de la personne : pendant « Agir sur mon bureau », le pilote envoie de vraies entrées. Le serveur refuse alors les décisions venues du PC : accords, refus, déblocages, droits, budgets et Gouvernance. Voir [Agir sur mon bureau](#agir-sur-mon-bureau). Le bouton de mise à jour et le widget restent hors de cette règle : le premier installe une version signée, le second ne rend la main au Bot que si la personne l'avait reprise, et alors le pilote ne peut pas agir.
 - `will-navigate` et `will-redirect` refusent toute origine autre que `http://127.0.0.1:<port>` exact.
 - `setWindowOpenHandler` refuse toute nouvelle fenêtre Electron. Un lien `https:` ou `http:` sans identifiants s'ouvre dans le navigateur du système. `file:`, `javascript:`, `data:` et les autres schémas sont refusés.
 - Toute demande de permission de la page (caméra, micro, notifications…) est refusée. Les avis système viennent du processus principal.
