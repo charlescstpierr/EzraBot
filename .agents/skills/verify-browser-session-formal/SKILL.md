@@ -11,7 +11,7 @@ Chaque changement dans la machine à états (prise de main humaine, approbation 
 
 ## Couverture et commit de synchronisation
 
-- **Commit de synchronisation (`sync commit`)** : `0bfafa3081dae6ed18ce3a7926012212a0f078fb`
+- **Commit de synchronisation (`sync commit`)** : `2c56988c8f055ea91e088603a5936cb031ce73f0`
 - **Outil** : TLC `tla2tools` `1.7.4` (SHA-256 `936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`) sur Java `temurin-25` (via `mise`, ou variables `TLA2TOOLS` et `JAVA`).
 - **Modèle** : `.agents/skills/verify-browser-session-formal/spec/BrowserSession.tla`
 - **Configurations** :
@@ -32,19 +32,19 @@ Chaque changement dans la machine à états (prise de main humaine, approbation 
 | Prise de main humaine | `agentPaused` (729-740), `requestTakeover` (746-783) | `TakeoverStart`, `TakeoverWakeStart`, `TakeoverResume*`, `TakeoverAfterWake`, `TakeoverBarrierPass`, `TakeoverConfirm*` |
 | Relâche / révocation | `releaseTakeover` (786-799) | `ReleaseTakeover`, `ReleaseReadSerialBegin`, `ReleaseReadFinish` |
 | Saisie humaine | `dispatchInput` (805-818) | `HumanInputStart`, `HumanInputSerialBegin`, `HumanInputFinish` |
-| Spectateurs | `addViewer` (943-952), `removeViewer` (953-959) | `AddViewer`, `ViewerResume*`, `RemoveViewer` |
-| Abonnés `onChange` / SSE | `server/src/browser-session-http.ts` (lecture de `registry.info()` lors de `changed()`) | Impulsion `lastPublished` dans `TransitionPublishing` pour la publication synchrone. Les tests serveur et interface vérifient le regroupement des signaux PC vides et la relecture de la liste par le chat. |
-| Pont outils chat et bureau | `server/src/browser-session-tools.ts` : `propose` (195-), `approve` (206-), `pick` (229-) et `confirmAgentPause` (423-) ; `server/src/tool-desk.ts` : `inspection` (657-), `gesture` et sa garde finale (700-), `callSession` (747-), qui passe à `prepare` les outils du tour (`held`). Un refus de `browser_session_click_target` qui n’a atteint ni la page ni le PC (`untouched`) laisse le tour naviguer ; un refus de la mise en vue après un défilement effectif la bloque | `deskValid` (garde du bureau) et `DeskInvalidates` ; le permis d'inspection et l'audit restent hors modèle |
-| Reçu du geste (#272) | `server/src/gesture-receipts.ts` : `depart` (133-, une transaction SQLite : verrou, permis `browser.act` à usage unique, reçu `sent`), `end` (154-), `recover` (166-) ; `clear` via `POST /api/browser-sessions/:id/unlock`. La garde finale de `gesture()` dans `tool-desk.ts` appelle `depart` dans le même tour JS que l'envoi de la commande (`go` de `perform`, 527-) | `Locked` dans `PerformGo`, `GoWithReceipt`, `FinishWithReceipt`, `FinishLost`, `RestartRecovers`, `PcClears` |
+| Spectateurs | `addViewer` (966-975), `removeViewer` (976-982) | `AddViewer`, `ViewerResume*`, `RemoveViewer` |
+| Abonnés `onChange` / SSE | `server/src/browser-session-http.ts` (lecture de `registry.info()` lors de `changed()`) ; `touch` (945-948) republie l’état courant sans le changer, après une écriture de reçu ou un déblocage | Impulsion `lastPublished` dans `TransitionPublishing` pour la publication synchrone. `touch` reste hors modèle : il ne publie qu’un état que les invariants ont déjà vérifié. Les tests serveur et interface vérifient le regroupement des signaux PC vides et la relecture de la liste par le chat. |
+| Pont outils chat et bureau | `server/src/browser-session-tools.ts` : `propose` (195-), `approve` (206-), `pick` (229-) et `confirmAgentPause` (423-) ; `server/src/tool-desk.ts` : `inspection` (658-), `gesture` et sa garde finale (710-), `callSession` (757-), qui passe à `prepare` les outils du tour (`held`). Un refus de `browser_session_click_target` qui n’a atteint ni la page ni le PC (`untouched`) laisse le tour naviguer ; un refus de la mise en vue après un défilement effectif la bloque | `deskValid` (garde du bureau) et `DeskInvalidates` ; le permis d'inspection et l'audit restent hors modèle |
+| Reçu du geste (#272) | `server/src/gesture-receipts.ts` : `depart` (150-, une transaction SQLite : verrou, permis `browser.act` à usage unique, reçu `sent`), `end` (170-), `recover` (182-) ; `clear` via `POST /api/browser-sessions/:id/unlock`. La garde finale de `gesture()` dans `tool-desk.ts` appelle `depart` dans le même tour JS que l'envoi de la commande (`go` de `perform`, 527-) | `Locked` dans `PerformGo`, `GoWithReceipt`, `FinishWithReceipt`, `FinishLost`, `RestartRecovers`, `PcClears` |
 
-Les numéros de ligne datent de la seconde correction de #348. Relisez-les avec `grep -n` après tout changement de ces fichiers.
+Les numéros de ligne des fichiers du reçu (#272), des spectateurs et de `touch` datent du commit de synchronisation ; les autres, de la seconde correction de #348. Relisez-les avec `grep -n` après tout changement de ces fichiers.
 
 ## Quand lancer cette vérification
 
 Avant d'accepter un changement, vérifiez s'il touche les fichiers couverts depuis le commit de sync :
 
 ```bash
-git diff --stat 0bfafa3081dae6ed18ce3a7926012212a0f078fb -- server/src/browser-session.ts server/src/browser-session-tools.ts
+git diff --stat 2c56988c8f055ea91e088603a5936cb031ce73f0 -- server/src/browser-session.ts server/src/browser-session-tools.ts
 ```
 
 Si ce diff n'est pas vide (ou si le working tree modifie l'un de ces fichiers), mettez à jour le modèle si la logique a changé, puis relancez le contrôle.
