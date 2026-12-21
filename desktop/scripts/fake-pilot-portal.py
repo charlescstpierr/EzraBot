@@ -9,13 +9,14 @@ the pointer metadata when the pointer moves, at most 30 times per second. The po
 and each click or key changes the colour of the screen, so the next image shows that a gesture arrived. Every portal call
 is one JSON line in the log, with `t` from the monotonic clock. Keys and buttons still pressed are logged on each change.
 
-Its standard input takes test actions, one per line: `human X Y` (a person moves the pointer), `shortcut` (the stop
-shortcut), `gnome-stop` (GNOME's own stop), `lock`, `portal-crash` (the portal leaves the bus), `respond` (answers a held
-Start). It prints "ready" once every name is owned. Like the real portal, it closes the sessions of a client that leaves the bus.
+Its standard input takes test actions, one per line: `human X Y` (a person moves the pointer), `leave` (a person moves
+the pointer to another monitor: the metadata says id 0 until the next move), `shortcut` (the stop shortcut), `gnome-stop`
+(GNOME's own stop), `lock`, `portal-crash` (the portal leaves the bus), `respond` (answers a held Start). It prints "ready" once every name is owned. Like the real portal, it closes the sessions of a client that leaves the bus.
 
 Scenarios: accept, slow (each input call answers after 10 ms, so a stop lands in the middle of a gesture), scaled (logical
 size half the image), refuse, cancel, hold, no-control, window-source, two-monitors, no-shortcuts, shortcut-refused,
-no-metadata, no-shell.
+no-metadata, no-shell, press-fails (the first key or button press reaches the screen, then its call answers an error, as
+a call that timed out).
 """
 import ctypes
 import importlib.util
@@ -81,7 +82,7 @@ REMOTE, SCREENCAST, SHORTCUTS, REGISTRY, REQUEST, SESSION, SHELL, MUTTER_SCREENC
 
 bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
 loop = GLib.MainLoop()
-state = {'sender': None, 'session': None, 'shortcuts': None, 'held': None, 'closed': set()}
+state = {'sender': None, 'session': None, 'shortcuts': None, 'held': None, 'closed': set(), 'failed': False}
 pressed = set()
 
 
@@ -120,8 +121,12 @@ class Screen(pilot.VideoStream):
         ]) for kind in meta_types]
 
     def move(self, x, y):
+        self.place((int(round(x)), int(round(y))))
+
+    def place(self, cursor):
+        """None: the pointer is on another monitor."""
         with self.lock:
-            self.cursor = (int(round(x)), int(round(y)))
+            self.cursor = cursor
             self.cursor_dirty = True
 
     def changed(self):
@@ -156,7 +161,9 @@ class Screen(pilot.VideoStream):
         meta = pilot.find_meta(spa, pilot.META_CURSOR, ctypes.sizeof(pilot.Cursor))
         if meta:
             target = pilot.Cursor.from_address(meta)
-            target.id, target.flags, target.x, target.y, target.hotspot_x, target.hotspot_y, target.bitmap_offset = 1, 0, *cursor, 0, 0, 0
+            # Like Mutter, id 0 when the pointer is not on this monitor.
+            target.id, target.flags, target.x, target.y, target.hotspot_x, target.hotspot_y, target.bitmap_offset = (
+                (0, 0, 0, 0, 0, 0, 0) if cursor is None else (1, 0, *cursor, 0, 0, 0))
         pilot.PW.pw_stream_queue_buffer(self.stream, buffer)
 
     def node(self):
@@ -229,6 +236,10 @@ def on_call(_conn, sender, _path, iface, method, params, invocation):
             else:
                 pressed.discard(held)
             log(call='pressed', held=sorted(f'{kind}:{code}' for kind, code in pressed))
+            if SCENARIO == 'press-fails' and values[1] and not state['failed']:
+                state['failed'] = True
+                invocation.return_dbus_error('org.freedesktop.DBus.Error.NoReply', 'no reply')
+                return
         if SCENARIO == 'slow':
             GLib.timeout_add(10, lambda: invocation.return_value(None) or False)
         else:
@@ -301,6 +312,8 @@ def action(_fd, _condition):
     log(action=words)
     if words[:1] == ['human'] and len(words) == 3:
         screen.move(int(words[1]), int(words[2]))
+    elif words == ['leave']:
+        screen.place(None)
     elif words == ['shortcut'] and state['shortcuts']:
         bus.emit_signal(state['sender'], PATH, 'org.freedesktop.portal.GlobalShortcuts', 'Activated',
                         GLib.Variant('(osta{sv})', (state['shortcuts'], 'stop', 0, {})))

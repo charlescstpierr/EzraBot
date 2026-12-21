@@ -20,7 +20,8 @@ pointer as metadata (persist_mode=0: no restore token is ever asked for or kept)
 through libpipewire, because GStreamer drops the buffers that only carry a pointer move. Every coordinate is in pixels
 of the shared image, the space Mutter uses for a monitor stream. Once the helper has moved the pointer, a pointer
 position that is neither where it was sent nor where it was before is a person's hand: the helper stops at once,
-releases what it pressed, and sends nothing more. It also stops on the stop shortcut (GlobalShortcuts portal, when
+releases what it pressed, and sends nothing more. A pointer that leaves the shared screen for another monitor is a hand
+too: the Bot never sends it there. It also stops on the stop shortcut (GlobalShortcuts portal, when
 GNOME accepts it), when GNOME closes the session, when GNOME Shell or the portal leaves, when the screen locks, and on
 any doubt. Nothing is written to disk; text, screen content and window titles are never printed.
 """
@@ -72,9 +73,22 @@ KEYSYMS = {
 }
 
 
+# Set by main: ends the session once EzraBot no longer reads.
+on_output_lost = None
+
+
 def send(kind, payload):
-    OUT.write(struct.pack('>IB', len(payload), kind) + payload)
-    OUT.flush()
+    """Writes one message. A write that fails means EzraBot is gone: the session ends, and what follows goes nowhere."""
+    try:
+        OUT.write(struct.pack('>IB', len(payload), kind) + payload)
+        OUT.flush()
+    except OSError:
+        # Later writes, and the flush at exit, land in /dev/null.
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, OUT.fileno())
+        os.close(devnull)
+        if on_output_lost:
+            on_output_lost()
 
 
 def event(name, **fields):
@@ -365,9 +379,8 @@ class Capture(VideoStream):
             cursor = find_meta(spa, META_CURSOR, ctypes.sizeof(Cursor))
             if cursor:
                 meta = Cursor.from_address(cursor)
-                # id 0: the pointer is not on this screen, or not known. That says nothing of a hand.
-                if meta.id != 0:
-                    self.on_cursor(meta.x, meta.y)
+                # id 0: Mutter does not show the pointer on this screen. It is on another monitor.
+                self.on_cursor(OFF if meta.id == 0 else (meta.x, meta.y))
             data = spa.datas[0] if spa.n_datas else None
             full = data is not None and data.data and data.chunk.contents.size > 0 and self.format is not None
             with self.lock:
@@ -403,8 +416,14 @@ def jpeg(snapshot):
 
 # ---- The session: portals, the pointer watch, and the gestures ----
 
+# The pointer position when it is on another monitor than the shared one.
+OFF = 'off'
+
+
 def near(a, b):
-    return a is not None and abs(a[0] - b[0]) <= NEAR_PX and abs(a[1] - b[1]) <= NEAR_PX
+    if a is None or OFF in (a, b):
+        return a == b
+    return abs(a[0] - b[0]) <= NEAR_PX and abs(a[1] - b[1]) <= NEAR_PX
 
 
 class Pilot:
@@ -638,9 +657,9 @@ class Pilot:
 
     # -- the pointer watch (PipeWire thread)
 
-    def seen(self, x, y):
+    def seen(self, position):
         with self.watch:
-            self.pointer = (x, y)
+            self.pointer = position
             if self.allowed is None or self.hand:
                 return
             if not self.allowed:
@@ -680,7 +699,11 @@ class Pilot:
         self.pending += chunk
         while b'\n' in self.pending and not self.ended:
             line, self.pending = self.pending.split(b'\n', 1)
-            self.command(line)
+            # An exception here would make GLib drop this watch: the end of input would never be seen.
+            try:
+                self.command(line)
+            except Exception:
+                self.end('protocol')
         if len(self.pending) > MAX_LINE:
             self.end('protocol')
         return not self.ended
@@ -710,7 +733,7 @@ class Pilot:
             event('done', id=ident, outcome='refused', reason='no_frame')
             return
         with self.watch:
-            pointer = list(self.pointer) if self.pointer else None
+            pointer = list(self.pointer) if isinstance(self.pointer, tuple) else None
         image = jpeg(snapshot)
         event('frame', id=ident, width=snapshot[1], height=snapshot[2], pointer=pointer, ageMs=round(snapshot[5] * 1000))
         send(FRAME, image)
@@ -786,13 +809,11 @@ class Pilot:
                 self.sending_pointer(args)
                 self.notify('NotifyPointerMotionAbsolute', '(oa{sv}udd)', (self.node, float(args[0]), float(args[1])))
             elif kind == 'button':
-                self.notify('NotifyPointerButton', '(oa{sv}iu)', args)
-                self.track(('button', args[0]), args[1])
+                self.press(('button', args[0]), args[1], 'NotifyPointerButton')
             elif kind == 'axis':
                 self.notify('NotifyPointerAxisDiscrete', '(oa{sv}ui)', args)
             else:
-                self.notify('NotifyKeyboardKeysym', '(oa{sv}iu)', args)
-                self.track(('key', args[0]), args[1])
+                self.press(('key', args[0]), args[1], 'NotifyKeyboardKeysym')
         except GLib.Error:
             current['next'] += 1
             self.end('portal-error')
@@ -804,10 +825,12 @@ class Pilot:
             return False
         return True
 
-    def track(self, held, state):
+    def press(self, held, state, method):
+        """A press counts as held before its call: a call that fails may still have reached GNOME. A release counts once sent."""
         if state:
             self.pressed.append(held)
-        elif held in self.pressed:
+        self.notify(method, '(oa{sv}iu)', (held[1], state))
+        if not state and held in self.pressed:
             self.pressed.remove(held)
 
     def release_all(self):
@@ -826,24 +849,24 @@ class Pilot:
         if self.ended:
             return False
         self.ended = True
-        self.release_all()
-        current, self.current = self.current, None
-        if current is not None:
-            event('done', id=current['id'], outcome='cut' if current['next'] else 'refused', reason='human' if reason == 'human' else 'stopped')
-        if self.capture is not None:
-            self.capture.close()
-        for path, interface in [*((path, REQUEST) for path in self.requests), (self.session, SESSION), (self.shortcut_session, SESSION)]:
-            if path is None:
-                continue
-            try:
-                self.bus.call_sync(DESKTOP, path, interface, 'Close', None, None, Gio.DBusCallFlags.NONE, 1000, None)
-            except GLib.Error:
-                pass
+        # Whatever fails on the way, the portal sessions close and the helper exits.
         try:
+            self.release_all()
+            current, self.current = self.current, None
+            if current is not None:
+                event('done', id=current['id'], outcome='cut' if current['next'] else 'refused', reason='human' if reason == 'human' else 'stopped')
+            if self.capture is not None:
+                self.capture.close()
+        finally:
+            for path, interface in [*((path, REQUEST) for path in self.requests), (self.session, SESSION), (self.shortcut_session, SESSION)]:
+                if path is None:
+                    continue
+                try:
+                    self.bus.call_sync(DESKTOP, path, interface, 'Close', None, None, Gio.DBusCallFlags.NONE, 1000, None)
+                except GLib.Error:
+                    pass
             event('ended', reason=reason)
-        except OSError:
-            pass
-        self.loop.quit()
+            self.loop.quit()
         return False
 
 
@@ -855,6 +878,7 @@ def unavailable():
 
 
 def main():
+    global on_output_lost
     if PW is None:
         event('ended', reason='missing-dependency')
         return
@@ -875,6 +899,7 @@ def main():
     if reason:
         event('ended', reason=reason)
         return
+    on_output_lost = lambda: GLib.idle_add(pilot.end, 'stopped')
     for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         GLib.unix_signal_add(GLib.PRIORITY_HIGH, signum, lambda: pilot.end('stopped'))
     os.set_blocking(sys.stdin.fileno(), False)
