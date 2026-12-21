@@ -2,7 +2,7 @@
 import { BrowserWindow, ipcMain, screen, session, type IpcMainEvent } from 'electron';
 import { join } from 'node:path';
 import {
-  cornerOf, fitOnScreen, isWidgetCommand, resized, widgetDrawing, type Rect, type WidgetFace, type WidgetWindow, type WidgetWindowEvents,
+  cornerOf, fitOnScreen, isWidgetCommand, pressedAt, resized, widgetDrawing, type Rect, type WidgetFace, type WidgetWindow, type WidgetWindowEvents,
 } from './mode-widget';
 import { lockSession } from './window';
 
@@ -31,6 +31,10 @@ const CHEVRON = ICON('<path d="m6 14 6-6 6 6"/>');
 const WINDOW_ICON = ICON('<rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="M3 9h18"/>', 1.75);
 const THREAD_ICON = ICON('<path d="M4 5h16v11H9l-5 4z"/>', 1.75);
 const SHARE_STOP_ICON = ICON('<rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="m9 10 6 6m0-6-6 6"/>', 1.9);
+const INTERRUPT_ICON = ICON('<path d="M9 6v12M15 6v12"/>', 2.25);
+const HAND_ICON = ICON('<path d="M8 13V6.5a1.5 1.5 0 0 1 3 0V12m0-6.5v-1a1.5 1.5 0 0 1 3 0V12m0-6a1.5 1.5 0 0 1 3 0v8'
+  + 'a6 6 0 0 1-6 6h-.5a6 6 0 0 1-5-2.7L3.8 14a1.5 1.5 0 0 1 2.4-1.8L8 14"/>', 1.75);
+const GIVE_BACK_ICON = ICON('<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>', 1.75);
 
 const STYLE = `
 :root {
@@ -86,7 +90,7 @@ button:focus-visible { outline: 3px solid var(--ring); outline-offset: 2px; }
 .stop { background: var(--danger-surface); color: var(--danger); }
 .stop:hover { background: var(--danger-surface); color: var(--danger-text); }
 #share-stop { color: var(--danger); }
-#widget[data-view="icon"] .copy, #widget[data-view="icon"] #more { display: none; }
+#widget[data-view="icon"] .copy, #widget[data-view="icon"] #more, #widget[data-view="icon"] #interrupt { display: none; }
 #widget:not([data-view="panel"]) section { display: none; }
 section { border-top: 1px solid var(--line); margin: 0 12px; padding: 10px 2px 12px; }
 .reply { margin: 2px 0 10px; font-size: 15px; max-height: 7.2em; overflow: auto; user-select: text; white-space: pre-wrap; }
@@ -116,6 +120,7 @@ ${STYLE}</style></head><body>
 <div class="copy"><strong id="name"></strong><span id="status" class="status"><span id="thread"></span><span id="activity"></span></span></div>
 <button id="share-stop" class="control" type="button" aria-label="Arrêter le partage de fenêtre" title="Arrêter le partage de fenêtre"
 hidden>${SHARE_STOP_ICON}</button>
+<button id="interrupt" class="control" type="button" aria-label="Interrompre la réponse" title="Interrompre la réponse" hidden>${INTERRUPT_ICON}</button>
 <button id="more" class="control" type="button" aria-controls="panel">${CHEVRON}</button>
 <button id="stop" class="control stop" type="button" aria-label="Arrêter le mode bureau" title="Arrêter le mode bureau">${STOP_ICON}</button>
 </div>
@@ -124,6 +129,8 @@ hidden>${SHARE_STOP_ICON}</button>
 <dl id="details"></dl>
 <div class="actions">
 <button id="share-start" type="button" hidden>${WINDOW_ICON}Partager une fenêtre</button>
+<button id="takeover" type="button" hidden>${HAND_ICON}Reprendre la main</button>
+<button id="restore" type="button" hidden>${GIVE_BACK_ICON}Rendre la main au Bot</button>
 <button id="open-thread" type="button">${THREAD_ICON}Revenir au fil</button>
 <button id="to-icon" type="button">Réduire en icône</button>
 </div>
@@ -193,7 +200,9 @@ export function openWidgetWindow(options: {
   const keepOnScreen = () => { if (live()) window.setBounds(fitOnScreen(window.getBounds(), workAreas())); };
   const listeners: [string, (event: IpcMainEvent, ...args: unknown[]) => void][] = [
     [READY_CHANNEL, event => { if (fromWidget(event)) events.ready(); }],
-    [COMMAND_CHANNEL, (event, command) => { if (fromWidget(event) && isWidgetCommand(command)) events.command(command); }],
+    [COMMAND_CHANNEL, (event, command, at) => {
+      if (fromWidget(event) && isWidgetCommand(command)) events.command(command, pressedAt(at, performance.timeOrigin + performance.now()));
+    }],
     [SIZE_CHANNEL, (event, width, height) => {
       if (!fromWidget(event) || typeof width !== 'number' || typeof height !== 'number') return;
       const size = { width: Math.ceil(width), height: Math.ceil(height) };

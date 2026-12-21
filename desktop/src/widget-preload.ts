@@ -14,6 +14,8 @@ const ZOOM = { min: 1, max: 2, step: 0.25 };
 
 const NEXT_VIEW: Record<WidgetView, WidgetView> = { icon: 'bar', bar: 'panel', panel: 'bar' };
 const VIEW_OF: Partial<Record<WidgetCommand, WidgetView>> = { 'view:icon': 'icon', 'view:bar': 'bar', 'view:panel': 'panel' };
+/** The commands that stop something: the page shows « Arrêt demandé » at once, before main answers. */
+const STOPS: readonly WidgetCommand[] = ['stop', 'interrupt', 'takeover'];
 /** Ctrl with these keys zooms the widget, as in a browser. */
 const ZOOM_KEYS: Record<string, (zoom: number) => number> = {
   '+': zoom => zoom + ZOOM.step, '=': zoom => zoom + ZOOM.step, '-': zoom => zoom - ZOOM.step, '0': () => 1,
@@ -41,11 +43,24 @@ function drawTexts(next: WidgetDrawing, slots: Record<'name' | 'thread' | 'activ
   }));
 }
 
+/** Each button, and the command it sends from the view it is pressed in. */
+const CLICKS: readonly (readonly [string, (view: WidgetView) => WidgetCommand])[] = [
+  ['face', view => `view:${NEXT_VIEW[view]}`],
+  ['more', view => (view === 'panel' ? 'view:bar' : 'view:panel')],
+  ['stop', () => 'stop'], ['interrupt', () => 'interrupt'], ['takeover', () => 'takeover'], ['restore', () => 'restore'],
+  ['share-stop', () => 'share-stop'], ['share-start', () => 'share-start'], ['open-thread', () => 'open-thread'], ['to-icon', () => 'view:icon'],
+];
+/** The buttons each drawing shows or hides. */
+const TOGGLED = ['share-start', 'share-stop', 'interrupt', 'takeover', 'restore'] as const;
+const SHOWN: Record<(typeof TOGGLED)[number], (next: WidgetDrawing) => boolean> = {
+  'share-start': next => next.shareStart, 'share-stop': next => next.shareStop,
+  interrupt: next => next.interrupt, takeover: next => next.takeover, restore: next => next.restore,
+};
+
 document.addEventListener('DOMContentLoaded', () => {
   const byId = (id: string) => document.getElementById(id);
   const root = byId('widget');
-  const buttons = Object.fromEntries(['face', 'stop', 'more', 'share-stop', 'share-start', 'open-thread', 'to-icon']
-    .map(id => [id, byId(id)])) as Record<string, HTMLElement | null>;
+  const buttons = Object.fromEntries(CLICKS.map(([id]) => [id, byId(id)])) as Record<string, HTMLElement | null>;
   const [name, thread, activity, reply, details, live] = ['name', 'thread', 'activity', 'reply', 'details', 'live'].map(byId);
   const allButtons = Object.values(buttons).every(button => button instanceof HTMLButtonElement);
   if (!root || !name || !thread || !activity || !reply || !details || !live || !allButtons) return;
@@ -67,21 +82,21 @@ document.addEventListener('DOMContentLoaded', () => {
     const focused = document.activeElement;
     if (focused instanceof HTMLElement && focused !== document.body && focused.offsetParent === null) button('face').focus();
   };
-  const send = (command: WidgetCommand) => {
+  /** The stop shows on this frame: the right is already closed in main, which confirms with the next state. */
+  const showStopping = () => {
+    if (!drawn) return;
+    root.dataset.stopping = 'true';
+    activity.textContent = ` · ${drawn.stoppingLabel}`;
+    for (const id of ['interrupt', 'takeover', 'restore']) button(id).hidden = true;
+  };
+  /** `event.timeStamp` counts from the page's time origin: the sum is the press in wall-clock milliseconds. */
+  const send = (command: WidgetCommand, event: Event) => {
     const local = VIEW_OF[command];
     if (local) setView(local);
-    ipcRenderer.send(COMMAND_CHANNEL, command);
+    if (STOPS.includes(command)) showStopping();
+    ipcRenderer.send(COMMAND_CHANNEL, command, performance.timeOrigin + event.timeStamp);
   };
-  const on = (id: string, command: () => WidgetCommand) =>
-    button(id).addEventListener('click', event => { if (event.isTrusted) send(command()); });
-
-  on('face', () => `view:${NEXT_VIEW[view()]}`);
-  on('more', () => (view() === 'panel' ? 'view:bar' : 'view:panel'));
-  on('stop', () => 'stop');
-  on('share-stop', () => 'share-stop');
-  on('share-start', () => 'share-start');
-  on('open-thread', () => 'open-thread');
-  on('to-icon', () => 'view:icon');
+  for (const [id, command] of CLICKS) button(id).addEventListener('click', event => { if (event.isTrusted) send(command(view()), event); });
 
   const reportSize = () => {
     const zoom = webFrame.getZoomFactor();
@@ -94,7 +109,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (event.key === 'Escape') {
       event.preventDefault();
       // Échap folds an open panel first; from the bar or the icon it stops the mode.
-      send(view() === 'panel' ? 'view:bar' : 'stop');
+      send(view() === 'panel' ? 'view:bar' : 'stop', event);
       return;
     }
     const zoomed = event.ctrlKey && !event.altKey && !event.metaKey ? ZOOM_KEYS[event.key] : undefined;
@@ -108,8 +123,8 @@ document.addEventListener('DOMContentLoaded', () => {
     drawn = next;
     root.dataset.activity = next.activity;
     drawTexts(next, { name, thread, activity, reply, details });
-    button('share-start').hidden = !next.shareStart;
-    button('share-stop').hidden = !next.shareStop;
+    for (const id of TOGGLED) button(id).hidden = !SHOWN[id](next);
+    root.dataset.stopping = String(next.stopping);
     setView(next.view);
     // A screen reader hears each new activity once, not every word of the reply.
     const said = `${next.botName} : ${next.status}`;

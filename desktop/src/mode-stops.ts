@@ -1,0 +1,59 @@
+// docs/desktop.md#arrêt-et-reprise-de-la-main
+import { createDesktopMode, type DesktopMode, type ModeEnd, type ModeLink, type ModeSession } from './desktop-mode';
+import { createDesktopStops, type DesktopStops, type StopLink } from './desktop-stop';
+import type { StopKind } from './driver-lease';
+import { createModeWidget, type ModeWidget, type ModeWidgetDeps } from './mode-widget';
+
+export type ModeStops = {
+  mode: Omit<DesktopMode, 'attach'> & { attach(link: (ModeLink & StopLink) | null): void };
+  widget: ModeWidget;
+  stops: DesktopStops;
+};
+
+/**
+ * The desktop mode, its widget and the person's stop point, wired without Electron: the widget opens with each session
+ * and closes with it, and its stops revoke every driver before anything else. Each end of the mode is one `quit`, whatever
+ * ends it: the widget, a lock, sleep, the chat, the server or the loss of its channel. The drivers are revoked, the turn
+ * stops, the task's authorization ends and the hand goes back to the Bot, as the next widget shows it. A quit already
+ * asked for the mode, by the widget, covers its end: never a second stop.
+ */
+export function createModeStops(options: {
+  widget: Omit<ModeWidgetDeps, 'stop' | 'restore' | 'leave' | 'log'>;
+  onEntered(session: ModeSession): void;
+  onEnded(generation: number, reason: ModeEnd): void;
+  log: (event: Record<string, unknown>) => void;
+}): ModeStops {
+  const { log } = options;
+  const stops = createDesktopStops({ log });
+  /** The open mode, whose turn a stop ends: the server checks its ref again before cancelling anything. */
+  let open: { generation: number; ref: string; quit: boolean } | null = null;
+  const stop = (kind: StopKind, requestedAt?: number) => {
+    if (kind === 'quit' && open) open.quit = true;
+    return stops.stop(kind, { ref: open?.ref ?? null, ...(requestedAt === undefined ? {} : { requestedAt }) });
+  };
+  const mode = createDesktopMode({
+    log,
+    onEntered: session => {
+      open = { generation: session.generation, ref: session.ref, quit: false };
+      widget.entered(session);
+      options.onEntered(session);
+    },
+    onEnded: (generation, reason) => {
+      if (open?.generation === generation) {
+        if (!open.quit) void stop('quit');
+        open = null;
+      }
+      log({ event: 'desktop-mode-ended', generation, reason });
+      widget.ended(generation);
+      options.onEnded(generation, reason);
+    },
+  });
+  const widget = createModeWidget({
+    ...options.widget,
+    stop,
+    restore: () => { stops.restore(); },
+    leave: generation => mode.leave({ generation }),
+    log,
+  });
+  return { stops, widget, mode: { ...mode, attach: link => { stops.attach(link); mode.attach(link); } } };
+}

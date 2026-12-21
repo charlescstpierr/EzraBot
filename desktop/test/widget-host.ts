@@ -11,10 +11,11 @@ const scenario = process.argv.at(-1);
 const symbols = readFileSync(resolve(__dirname, '../../../server/assets/symbols.svg'), 'utf8');
 const face = { botName: 'Mino', botShape: 'sprout', botColor: '#8de343', threadTitle: 'Escapade à Québec' };
 const state = (patch: Partial<WidgetState> = {}): WidgetState => ({
-  ...face, generation: 1, activity: 'thinking', reply: 'Vérifie d’abord l’heure du dernier retour.', share: 'idle', shareAvailable: true, view: 'bar', ...patch,
+  ...face, generation: 1, activity: 'thinking', reply: 'Vérifie d’abord l’heure du dernier retour.', share: 'idle', shareAvailable: true, view: 'bar',
+  stopping: false, held: false, ...patch,
 });
 
-const seen = { ready: 0, failed: 0, closed: 0, commands: [] as WidgetCommand[], windows: 0, page: null as unknown, strangerHeard: -1 };
+const seen = { ready: 0, failed: 0, closed: 0, commands: [] as WidgetCommand[], pressed: [] as (number | undefined)[], windows: 0, page: null as unknown, strangerHeard: -1 };
 
 async function until(test: () => boolean, ms = 10_000): Promise<void> {
   const deadline = Date.now() + ms;
@@ -50,6 +51,13 @@ async function key(contents: WebContents, keyCode: string, modifiers: ('control'
   await sleep(150);
 }
 
+/** A real left click in the middle of a button, as the mouse sends it. */
+async function click(contents: WebContents, id: string): Promise<void> {
+  const [x, y] = await read(contents, `(() => { const r = document.getElementById('${id}').getBoundingClientRect(); return [Math.round(r.x + r.width / 2), Math.round(r.y + r.height / 2)]; })()`) as [number, number];
+  contents.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
+  contents.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
+}
+
 async function emulate(contents: WebContents, features: { name: string; value: string }[]): Promise<void> {
   if (!contents.debugger.isAttached()) contents.debugger.attach('1.3');
   await contents.debugger.sendCommand('Emulation.setEmulatedMedia', { features });
@@ -65,7 +73,7 @@ async function run(): Promise<void> {
     icon: join(__dirname, '../assets/ezrabot.png'), symbols, face,
     events: {
       ready: () => { seen.ready++; },
-      command: command => { seen.commands.push(command); },
+      command: (command, at) => { seen.commands.push(command); seen.pressed.push(at); },
       failed: () => { seen.failed++; },
       closed: () => { seen.closed++; },
     },
@@ -87,12 +95,22 @@ async function run(): Promise<void> {
   }
   await until(() => seen.ready > 0);
   const shown: Partial<WidgetState> = scenario === 'icon-sharing' ? { view: 'icon', share: 'previewing' }
-    : scenario === 'long-title' ? { threadTitle: 'Préparer la réunion de lundi avec toute l’équipe' } : {};
+    : scenario === 'long-title' ? { threadTitle: 'Préparer la réunion de lundi avec toute l’équipe' }
+    : scenario === 'stopping' ? { activity: 'replying' }
+    : scenario === 'held' ? { view: 'panel', held: true, activity: 'idle' } : {};
   widget.show(state(shown));
   await sleep(200);
 
-  if (scenario === 'draw' || scenario === 'icon-sharing') {
+  if (scenario === 'draw' || scenario === 'icon-sharing' || scenario === 'held') {
     seen.page = await read(contents, PAGE);
+  } else if (scenario === 'stopping') {
+    // Main does not answer here: what the person sees right after the click is the page's own doing.
+    const before = await read(contents, PAGE);
+    const sent = Date.now();
+    await click(contents, 'stop');
+    await until(() => seen.commands.length > 0, 2000);
+    const after = await read(contents, `(() => ({ ...${PAGE}, stopping: document.getElementById('widget').dataset.stopping }))()`);
+    seen.page = { before, after, sent };
   } else if (scenario === 'long-title') {
     seen.page = await read(contents, `(() => {
       const activity = document.getElementById('activity');

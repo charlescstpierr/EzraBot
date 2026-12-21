@@ -258,7 +258,8 @@ const live = createLiveHub({ rev: store.rev });
 store.onChange(() => live.publishRev(store.rev));
 // A setting changed from the tray: the next revision tells an open page to read the desktop settings again.
 desktopBridge.onSettingsChanged(() => store.touch());
-const desktopApp = ipcChannel && desktopBridge.available ? serveDesktopApp(store, log) : undefined;
+// The desktop mode, the pilot and the person's stops live only beside the desktop app, and end with its private channel.
+const desktopApp = ipcChannel && desktopBridge.available ? serveDesktopApp(store, log, () => worker) : undefined;
 const providerDesk = createProviderDesk({
   dataDir, keyStore, fromEnv: apiProviders, decisionFromEnv, xaiOAuth: xaiOAuthConfig, log,
   ...providerSwitch({ routers: [engine, docEngine], admission: store.admission }),
@@ -288,6 +289,7 @@ const composioProvider = (apiKey: string) => providerOnFirstCall(async () => {
 });
 const desk = createActionDesk({
   store, port, log, mcp, onReceipt: sessionId => (browserSessions ?? integrationParts?.browserSessions())?.touch(sessionId),
+  ...(desktopApp ? { stops: desktopApp.stops } : {}),
   reads: builtinReads({ webSearch: webSearch ? createWebSearch(webSearch) : null, browser }),
   ...(sessionTools ? { sessionTools: sessionTools.tools } : {}),
   provider: providerKey ? composioProvider(providerKey) : null,

@@ -1,0 +1,170 @@
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { test } from 'node:test';
+import type { BrowserWindow, IpcMainInvokeEvent } from 'electron';
+import { serveModeWindow } from '../src/desktop-mode';
+import { BROWSER_DRIVER, type StopMessage } from '../src/desktop-stop';
+import { createDriverLease } from '../src/driver-lease';
+import { createModeStops } from '../src/mode-stops';
+import { widgetDrawing, type WidgetState, type WidgetWindowEvents } from '../src/mode-widget';
+
+const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+async function until(check: () => boolean, ms = 2_000) {
+  for (const end = Date.now() + ms; Date.now() < end; await sleep(1)) if (check()) return;
+  assert.fail('the condition never held');
+}
+const REF = (n: number) => String(n).padStart(43, 'r');
+
+type Sent = { type: string; kind?: string; ref?: string };
+
+/**
+ * The server's end of the private channel: it opens one mode per request, ends one when the test says so, and holds the
+ * Chromium driver's lease as server/src/desktop-stop.ts does. Each message goes back on a later turn, like IPC.
+ */
+function fakeServer() {
+  const toApp = new EventEmitter();
+  const sent: Sent[] = [];
+  const lease = createDriverLease(BROWSER_DRIVER);
+  let generation = 0;
+  const link = {
+    connected: () => true,
+    send(message: { type: string } & Record<string, unknown>) {
+      sent.push(message);
+      if (message.type === 'desktop:mode:open') {
+        const session = {
+          ref: REF(++generation), generation, spaceId: 'espace', botId: message.botId, threadId: message.threadId, botName: 'Nova', botShape: 'sprout',
+          botColor: '#8de343', threadTitle: 'Fil principal', expiresAt: '2026-12-21T12:00:00.000Z', rights: { observe: 'off', guide: 'off', act: 'off' },
+        };
+        queueMicrotask(() => toApp.emit('message', { type: 'desktop:mode:reply', request: message.request, ok: true, session }));
+      }
+      const stop = message as unknown as StopMessage;
+      if (stop.type === 'desktop:lease:answer') setImmediate(() => lease.answer(stop));
+      if (stop.type === 'desktop:stop') setImmediate(() => toApp.emit('message', { type: 'desktop:stop:done', ...lease.revoke(stop), driver: BROWSER_DRIVER }));
+      return true;
+    },
+    on: (_event: 'message', listener: (raw: unknown) => void) => { toApp.on('message', listener); },
+    off: (_event: 'message', listener: (raw: unknown) => void) => { toApp.off('message', listener); },
+  };
+  return {
+    link, sent, lease,
+    /** The server ends the mode on its own: expiry, another mode, a closed thread. */
+    end: (reason: string) => toApp.emit('message', { type: 'desktop:mode:ended', generation, reason }),
+    /** One renewal of the Chromium lease, as a gesture asks for it, after the server applied what it already received. */
+    async renew() {
+      await new Promise(resolve => setImmediate(resolve));
+      const answers = sent.filter(message => message.type === 'desktop:lease:answer').length;
+      toApp.emit('message', { type: 'desktop:lease:challenge', driver: BROWSER_DRIVER, ...lease.challenge() });
+      await until(() => sent.filter(message => message.type === 'desktop:lease:answer').length > answers);
+      await new Promise(resolve => setImmediate(resolve));
+      return lease.refusal(lease.generation());
+    },
+    quits: () => sent.filter(message => message.type === 'desktop:stop' && message.kind === 'quit'),
+  };
+}
+
+/** The app's desktop mode as main.ts wires it, with a fake widget window and the window's lock and sleep. */
+function app() {
+  const server = fakeServer();
+  const windows: { events: WidgetWindowEvents; closed: boolean; shown: WidgetState[] }[] = [];
+  const { mode, widget, stops } = createModeStops({
+    log: () => {},
+    widget: {
+      open: (_face, events) => {
+        const window = { events, closed: false, shown: [] as WidgetState[] };
+        windows.push(window);
+        return { show: state => window.shown.push(state), reveal: () => {}, close: () => { window.closed = true; } };
+      },
+      share: { kind: () => 'idle', start: () => {}, stop: () => {} },
+      shareAvailable: () => true,
+      openThread: () => {},
+      defer: run => run(),
+    },
+    onEntered: () => {},
+    onEnded: () => {},
+  });
+  mode.attach(server.link);
+  const power = new EventEmitter();
+  const contents = new EventEmitter();
+  const handlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
+  serveModeWindow(mode, {
+    ipcMain: {
+      handle: (channel: string, handler: never) => { handlers.set(channel, handler); },
+      on: (channel: string, handler: never) => { handlers.set(channel, handler); },
+    } as never,
+    powerMonitor: power as never, window: Object.assign(new EventEmitter(), { webContents: contents }) as unknown as BrowserWindow, trusted: () => true,
+  });
+  const drawing = () => widgetDrawing(windows.at(-1)!.shown.at(-1)!);
+  return {
+    server, mode, widget, stops, power, windows, drawing,
+    /** The chat opens the mode; the widget's page says it listens. */
+    async enter() {
+      assert.equal((await mode.enter('nova', 'nova')).ok, true);
+      windows.at(-1)!.events.ready();
+    },
+    /** « Reprendre la main » in the widget, until every driver confirmed. */
+    async takeover() {
+      windows.at(-1)!.events.command('takeover');
+      await until(() => !drawing().stopping);
+      assert.equal(drawing().status, 'Vous avez la main');
+    },
+    leaveFromChat: () => handlers.get('desktop:mode:leave')!({} as IpcMainInvokeEvent, { botId: 'nova', threadId: 'nova' }),
+  };
+}
+
+test('after « Reprendre la main », every end of the desktop mode gives the hand back as a quit, once, and the next mode can act', async () => {
+  const ends: [string, (a: ReturnType<typeof app>) => void][] = [
+    ['lock-screen', a => a.power.emit('lock-screen')],
+    ['suspend', a => a.power.emit('suspend')],
+    ['chat', a => a.leaveFromChat()],
+    ['expired', a => a.server.end('expired')],
+    ['replaced', a => a.server.end('replaced')],
+    ['link', a => { a.mode.attach(null); a.mode.attach(a.server.link); }],
+  ];
+  for (const [name, end] of ends) {
+    const a = app();
+    await a.enter();
+    await a.takeover();
+    const held = a.stops.authority.grant();
+    assert.equal(held.granted, false, name);
+    assert.equal(await a.server.renew(), 'held', `${name}: the Chromium driver is held while the person has the hand`);
+    const ref = REF(1);
+
+    end(a);
+    assert.equal(a.windows.at(-1)!.closed, true, `${name}: the widget closed with its mode`);
+    await until(() => a.stops.authority.pending().length === 0);
+    const after = a.stops.authority.grant();
+    assert.deepEqual([after.granted, after.epoch > held.epoch], [true, true], `${name}: the hand is back, under a new task authorization`);
+    if (name !== 'link') {
+      assert.deepEqual(a.server.quits().map(stop => stop.ref), [ref], `${name}: one quit, naming the mode whose turn it ends`);
+    }
+    const order = a.server.sent.map(message => message.type);
+    if (order.includes('desktop:mode:leave')) {
+      assert.ok(order.lastIndexOf('desktop:stop') < order.indexOf('desktop:mode:leave'), `${name}: the quit reaches the server while its mode still lives`);
+    }
+
+    await a.enter();
+    assert.deepEqual([a.drawing().takeover, a.drawing().restore], [true, false], `${name}: the new widget shows « Reprendre la main »`);
+    assert.equal(await a.server.renew(), null, `${name}: the Chromium driver may act again`);
+  }
+});
+
+test('a lock while a driver holds a lease revokes it at once; a widget quit stays one quit', async () => {
+  const a = app();
+  await a.enter();
+  const desktop = createDriverLease('desktop');
+  a.stops.authority.attach('desktop', revocation => a.stops.authority.confirm(desktop.revoke(revocation)));
+  assert.equal(desktop.answer(a.stops.authority.answer('desktop', desktop.challenge())), 'renewed');
+  const bound = desktop.generation();
+  assert.equal(await a.server.renew(), null);
+  const chromium = a.server.lease.generation();
+
+  a.power.emit('lock-screen');
+  assert.equal(desktop.refusal(bound), 'stopped', 'the GNOME driver stops in the same turn');
+  await until(() => a.server.lease.refusal(chromium) === 'stopped');
+  assert.equal(a.server.quits().length, 1);
+
+  await a.enter();
+  a.windows.at(-1)!.events.command('stop');
+  await until(() => a.windows.at(-1)!.closed);
+  assert.equal(a.server.quits().length, 2, 'the red stop is one quit, and the end of its mode adds none');
+});

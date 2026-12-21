@@ -271,11 +271,12 @@ export function createDesktopMode(options: {
     if (state.settling?.generation === generation && !state.settling.settled) state.settling.fail(reason);
   };
 
+  /** The end is heard first: the stop it brings reaches the server while its mode still lives, then the leave. */
   const leaveActive = () => {
     const session = state.active;
     if (!session) return;
-    if (state.link) leaveOn(state.link, session.ref);
     ended(session.generation, 'left');
+    if (state.link) leaveOn(state.link, session.ref);
   };
 
   const onMessage = (raw: unknown) => {
@@ -321,10 +322,13 @@ export function createDesktopMode(options: {
   };
 }
 
-export function childModeLink(child: ChildProcess): ModeLink {
+/** The server's private channel. The desktop mode and the stops (desktop-stop.ts) share it, so it sends any message. */
+export type ChildLink = ModeLink & { send(message: object, onError?: (error: Error | null) => void): boolean };
+
+export function childModeLink(child: ChildProcess): ChildLink {
   return {
     connected: () => child.connected,
-    send(message, onError) {
+    send(message: object, onError?: (error: Error | null) => void) {
       if (!child.connected) return false;
       try {
         child.send(message, error => { if (error) onError?.(error); });
@@ -344,7 +348,7 @@ export const MODE_CHANNELS = {
 } as const;
 const REFUSED: ModeOutcome = { ok: false, message: 'Le mode bureau s’ouvre seulement depuis le chat de cette fenêtre.' };
 
-export function serveModeWindow(mode: DesktopMode, electron: {
+export function serveModeWindow(mode: Pick<DesktopMode, 'enter' | 'leave'>, electron: {
   ipcMain: Pick<IpcMain, 'handle' | 'on'>;
   powerMonitor: Pick<PowerMonitor, 'on'>;
   window: BrowserWindow;

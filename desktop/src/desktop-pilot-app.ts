@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { createDesktopPilot, pilotEndedMessage, pilotUnsupported, type DesktopPilot, type PilotKind } from './desktop-pilot';
 import { createDesktopShare } from './desktop-share';
+import type { StopAuthority } from './driver-lease';
 import { spawnPilotHelper } from './pilot-helper';
 import { openPilotIndicator } from './pilot-indicator';
 import { pilotState, servePilotLink, type PilotLink } from './pilot-link';
@@ -19,6 +20,8 @@ export type DesktopToolsOptions = {
   log: (event: Record<string, unknown>) => void;
   /** The server's private channel, when it already runs. */
   link: PilotLink | null;
+  /** The person's stop point: the pilot is its `desktop` driver. */
+  authority: StopAuthority;
   /** The share or the pilot changed: the tray and the window's menu bar show it. */
   onChange: () => void;
 };
@@ -42,6 +45,7 @@ export function pilotMenuItems(kind: PilotKind, pilot: Pick<DesktopPilot, 'start
 
 function createDesktopPilotApp(options: DesktopToolsOptions, onChange: () => void, link: () => PilotLink | null): DesktopPilot {
   const pilot = createDesktopPilot({
+    authority: options.authority,
     unsupported: () => {
       if (options.headless) return 'no-indicator';
       return pilotUnsupported(process.platform, options.env) ?? (existsSync(PYTHON) && existsSync(SCRIPT) ? null : 'missing-dependency');

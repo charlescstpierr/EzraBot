@@ -2,9 +2,10 @@
 import { app, Menu, type MenuItemConstructorOptions, type WebContents } from 'electron';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { createDesktopMode, MODE_CHANNELS, type DesktopMode } from './desktop-mode';
+import { MODE_CHANNELS } from './desktop-mode';
 import { shareMenuItems, shareUnavailable } from './desktop-share';
-import { createModeWidget, widgetMenuItems, type ModeWidget } from './mode-widget';
+import { createModeStops, type ModeStops } from './mode-stops';
+import { widgetMenuItems, type ModeWidget } from './mode-widget';
 import { openWidgetWindow } from './widget-window';
 import type { WindowShare } from './window-share';
 
@@ -25,7 +26,7 @@ export type DesktopWidget = ModeWidget & {
   setMenu(share: WindowShare, pilot: MenuItemConstructorOptions[]): void;
 };
 
-/** The desktop mode of the main window and its widget: the widget opens with each session and closes with it. */
+/** The desktop mode of the main window (mode-stops.ts), with Electron: the widget's window, the menus and the page. */
 export function createModeAndWidget(options: {
   icon: string;
   env: NodeJS.ProcessEnv;
@@ -37,28 +38,20 @@ export function createModeAndWidget(options: {
   /** The mode opened or closed: the menus follow. */
   onChange(): void;
   log: (event: Record<string, unknown>) => void;
-}): { mode: DesktopMode; widget: DesktopWidget } {
-  const { log } = options;
-  const mode = createDesktopMode({
-    log,
-    onEntered: session => {
-      widget.entered(session);
-      options.onChange();
+}): Omit<ModeStops, 'widget'> & { widget: DesktopWidget } {
+  const { mode, widget, stops } = createModeStops({
+    log: options.log,
+    widget: {
+      open: (face, events) => openWidgetWindow({ icon: options.icon, symbols: symbols(), face, events }),
+      share: { kind: () => options.share()?.kind() ?? 'idle', start: () => options.share()?.start(), stop: reason => options.share()?.stop(reason) },
+      shareAvailable: () => shareUnavailable(options.headless, options.env) === null,
+      openThread: () => options.showWindow('widget'),
     },
+    onEntered: () => options.onChange(),
     onEnded: (generation, reason) => {
-      log({ event: 'desktop-mode-ended', generation, reason });
-      widget.ended(generation);
       options.onChange();
       options.page()?.send(MODE_CHANNELS.ended, { generation, reason });
     },
-  });
-  const widget = createModeWidget({
-    open: (face, events) => openWidgetWindow({ icon: options.icon, symbols: symbols(), face, events }),
-    share: { kind: () => options.share()?.kind() ?? 'idle', start: () => options.share()?.start(), stop: reason => options.share()?.stop(reason) },
-    shareAvailable: () => shareUnavailable(options.headless, options.env) === null,
-    leave: generation => mode.leave({ generation }),
-    openThread: () => options.showWindow('widget'),
-    log,
   });
   /** The open widget comes back to the corner; with no mode, the thread shown in the window opens one. */
   const menu = {
@@ -70,9 +63,9 @@ export function createModeAndWidget(options: {
       options.showWindow('widget-menu');
       options.page()?.send(MODE_CHANNELS.summon);
     },
-    stop: () => mode.leave(),
+    stop: () => { if (!widget.quit()) mode.leave(); },
   };
-  return { mode, widget: {
+  return { stops, mode, widget: {
     ...widget,
     menu,
     setMenu(share, pilot) {

@@ -109,6 +109,8 @@ const NO_RIGHT = 'ce serveur n’accorde pas le droit d’agir sur le bureau (de
 const NO_SESSION = 'aucune session de contrôle n’est ouverte dans GNOME.';
 const REFUSED_TEXT: Record<string, string> = {
   human: 'la personne a repris la souris. Le Bot s’arrête.',
+  held: 'la personne a repris la main sur le PC.',
+  expired: 'le droit d’agir sur le PC a expiré.',
   stopped: 'le contrôle du bureau s’est arrêté.',
   busy: 'un autre geste est en cours.',
   no_session: NO_SESSION,
