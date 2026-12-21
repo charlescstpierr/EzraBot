@@ -33,13 +33,22 @@ export type BrowserSessionOrigin = { workId: string };
  */
 export type BrowserSessionThread = { botId: string; threadId: string };
 /**
+ * The last gesture a Bot sent in the session, as its SQLite receipt keeps it: no page text, address or selector.
+ * `unverified` is « à vérifier » and `observed` proves nothing outside the page. `locked`: the gesture has no reliable end, so no new
+ * gesture of its work leaves there until the person checks the page and answers `POST /:id/unlock`.
+ */
+export type BrowserSessionReceipt = {
+  id: string; action: 'click' | 'type' | 'scroll'; state: 'sent' | 'refused' | 'unverified' | 'observed' | 'unknown'; sentAt: string; endedAt: string | null;
+  locked: boolean;
+};
+/**
  * What the page sees of a session. No container name, DevTools pipe, host path or lease id. `instance` is opaque and new for
  * each opening: `POST /:id/attach` names it, so a page that saw an earlier session under the same id attaches nothing.
  */
 export type BrowserSessionView = {
   id: string; mode: BrowserSessionMode; generation: number; url: string; viewerCount: number; lastActivityAt: number; hasFrame: boolean; frameSeq: number;
   approval: BrowserSessionApproval | null; origin: BrowserSessionOrigin | null; thread: BrowserSessionThread | null;
-  instance: string;
+  instance: string; receipt: BrowserSessionReceipt | null;
 };
 /** The `session` SSE event: a full view, or the mode and the reason when the stream ends early. */
 export type BrowserSessionStreamState = Pick<BrowserSessionView, 'id' | 'mode'> & Partial<BrowserSessionView> & { error?: string; code?: BrowserSessionErrorCode };
