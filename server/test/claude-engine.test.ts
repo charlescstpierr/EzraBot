@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
+import { setTimeout as wait } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { CLAUDE_FLAGS, createClaudeEngine } from '../src/claude-engine.js';
 import { composeContext } from '../src/context.js';
@@ -139,43 +140,89 @@ test('aborting a stubborn call ends the CLI and every process it started', async
   const helper = join(dir, 'stubborn.pid');
   const controller = new AbortController();
   let pid = 0;
-  const { outcome } = await withProbe('MINO_TEST_CLAUDE_HELPER', helper, () => runOnce('stubborn', {
-    signal: controller.signal,
-    input: { onTurn: () => { void helperPid(helper).then(found => { pid = found; controller.abort(); }); } },
-  }));
+  const { outcome } = await withProbe('MINO_TEST_CLAUDE_HELPER', helper, async () => {
+    const running = runOnce('stubborn', { signal: controller.signal });
+    try {
+      pid = await helperPid(helper);
+    } finally {
+      controller.abort();
+      await running;
+    }
+    return running;
+  });
   assert.equal(outcome.kind, 'cancelled');
   assert.ok(await waitGone(pid), 'no orphan left behind');
 });
 
 async function helperPid(file: string): Promise<number> {
-  for (let i = 0; i < 200; i += 1, await new Promise(resolve => setTimeout(resolve, 10))) {
+  for (let i = 0; i < 200; i += 1, await wait(10)) {
     const pid = existsSync(file) ? Number(readFileSync(file, 'utf8')) : 0;
-    if (pid > 0) return pid;
+    if (Number.isSafeInteger(pid) && pid > 1) return pid;
   }
   throw new Error('the fake CLI started no helper');
 }
 
-function killLeftover(pid: number): void {
-  try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ }
+function killIfAlive(pid: number, signal: NodeJS.Signals): void {
+  if (!gone(pid)) process.kill(pid, signal);
 }
 
+function killLeftover(pid: number, kill: (pid: number, signal: NodeJS.Signals) => unknown = killIfAlive): void {
+  if (!Number.isSafeInteger(pid) || pid <= 1) return;
+  try { kill(pid, 'SIGKILL'); } catch { /* already gone */ }
+}
+
+test('cleanup signals only a helper the test identified, never a process group', () => {
+  const sent: number[] = [];
+  const record = (pid: number) => sent.push(pid);
+  for (const pid of [0, 1, -1, -42, 1.5, Number.NaN]) killLeftover(pid, record);
+  assert.deepEqual(sent, [], 'kill(2) reads 0 as the caller\'s own process group and -1 as every process it may signal');
+  killLeftover(4242, record);
+  assert.deepEqual(sent, [4242]);
+});
+
+function holdNextDeadline(t: TestContext, limit: number): () => void {
+  const arm = globalThis.setTimeout;
+  let timer: NodeJS.Timeout | undefined;
+  let released = false;
+  t.mock.method(globalThis, 'setTimeout', (callback: () => void, ms: number) => {
+    assert.equal(ms, limit);
+    timer = arm(() => { if (released) callback(); }, ms);
+    return timer;
+  }, { times: 1 });
+  return () => {
+    assert.ok(timer, 'the engine armed no deadline');
+    released = true;
+    // Restarts a pending timer, and re-arms one that fired while held.
+    timer.refresh();
+  };
+}
+
+const TURN_LIMIT_MS = 300;
+const SIGN_IN_LIMIT_MS = 200;
+const LATE_HELPER_MS = String(TURN_LIMIT_MS + SIGN_IN_LIMIT_MS);
+
 for (const how of ['cancel', 'timeout', 'close'] as const) {
-  test(`a helper that ignores SIGTERM is dead once a ${how} returns, even though the CLI exited on SIGTERM`, async () => {
+  test(`a helper that ignores SIGTERM is dead once a ${how} returns, even though the CLI exited on SIGTERM`, async t => {
     const file = join(dir, `orphan-${how}.pid`);
-    const engine = engineFor('orphan', { turnTimeoutMs: how === 'timeout' ? 300 : 5000 });
+    const limit = how === 'timeout' ? TURN_LIMIT_MS : 5000;
+    const engine = engineFor('orphan', { turnTimeoutMs: limit });
     const controller = new AbortController();
     let pid = 0;
     try {
-      const outcome = await withProbe('MINO_TEST_CLAUDE_HELPER', file, async () => {
+      await engine.catalog();
+      const late = how === 'timeout' ? LATE_HELPER_MS : '0';
+      const outcome = await withProbe('MINO_TEST_CLAUDE_HELPER_DELAY_MS', late, () => withProbe('MINO_TEST_CLAUDE_HELPER', file, async () => {
+        const release = holdNextDeadline(t, limit);
         const running = engine.run({ turn, choice: { model: null, effort: null, speed: 'standard' }, signal: controller.signal, depart: () => ({ ok: true }), onStage: () => {}, onThread: () => {}, onTurn: () => {} });
         pid = await helperPid(file);
+        release();
         if (how === 'cancel') controller.abort();
         if (how === 'close') {
           await engine.close();
           assert.ok(gone(pid), 'the helper is dead when close() returns');
         }
         return running;
-      });
+      }));
       assert.ok(gone(pid), 'the helper is dead when run() returns');
       assert.deepEqual(outcome.kind === 'failed' ? outcome.code : outcome.kind, how === 'timeout' ? 'timeout' : 'cancelled');
     } finally {
@@ -185,17 +232,22 @@ for (const how of ['cancel', 'timeout', 'close'] as const) {
   });
 }
 
-test('a sign-in check whose helper holds the output open settles within its time limit and grace, and the helper dies', { timeout: 5000 }, async () => {
+test('a sign-in check whose helper holds the output open settles within its time limit and grace, and the helper dies', { timeout: 5000 }, async t => {
   const file = join(dir, 'auth-held.pid');
-  const engine = engineFor('auth-held', { statusTimeoutMs: 200 });
+  const engine = engineFor('auth-held', { statusTimeoutMs: SIGN_IN_LIMIT_MS });
   let pid = 0;
   try {
-    const started = Date.now();
-    const status = await withProbe('MINO_TEST_CLAUDE_HELPER', file, () => engine.catalog());
-    const took = Date.now() - started;
-    pid = await helperPid(file);
+    const { status, took } = await withProbe('MINO_TEST_CLAUDE_HELPER_DELAY_MS', LATE_HELPER_MS, () => withProbe('MINO_TEST_CLAUDE_HELPER', file, async () => {
+      const release = holdNextDeadline(t, SIGN_IN_LIMIT_MS);
+      const checking = engine.catalog();
+      pid = await helperPid(file);
+      const started = Date.now();
+      release();
+      const status = await checking;
+      return { status, took: Date.now() - started };
+    }));
     assert.equal(status.state, 'unavailable');
-    assert.ok(took < 200 + 300 + 500, `the check took ${took} ms`);
+    assert.ok(took < SIGN_IN_LIMIT_MS + 300 + 500, `the check took ${took} ms from the start of its time limit`);
     assert.ok(gone(pid), 'the helper is dead when the check settles');
   } finally {
     killLeftover(pid);

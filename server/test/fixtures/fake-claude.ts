@@ -33,7 +33,8 @@ async function readStdin(): Promise<string> {
 function hold(): void {
   if (scenario === 'stubborn') process.on('SIGTERM', () => {});
   const deaf = scenario === 'orphan' || scenario === 'auth-held' ? 'process.on("SIGTERM", () => {});' : '';
-  const ready = 'if (process.env.MINO_TEST_CLAUDE_HELPER) require("node:fs").writeFileSync(process.env.MINO_TEST_CLAUDE_HELPER, String(process.pid));';
+  const announce = 'require("node:fs").writeFileSync(process.env.MINO_TEST_CLAUDE_HELPER, String(process.pid))';
+  const ready = `if (process.env.MINO_TEST_CLAUDE_HELPER) setTimeout(() => ${announce}, Number(process.env.MINO_TEST_CLAUDE_HELPER_DELAY_MS ?? 0));`;
   spawn(process.execPath, ['-e', `${deaf} ${ready} setInterval(() => {}, 1000)`], {
     stdio: ['ignore', scenario === 'auth-held' ? 'inherit' : 'ignore', 'ignore'],
   });
