@@ -6,6 +6,13 @@ export type ToolImageType = 'image/jpeg' | 'image/png';
 export const MAX_TOOL_IMAGE_SIDE = 8000;
 
 /**
+ * True when `id` is one of `models`, also under the dated name a provider announces (`gpt-5.1-2026-11-13`) or its `-latest` alias.
+ * Any other name is a model we do not know: it counts as blind.
+ */
+export const sighted = (models: Iterable<string>, id: string): boolean =>
+  new Set(models).has(id.replace(/-(?:\d{4}-\d{2}-\d{2}|\d{8}|latest)$/, ''));
+
+/**
  * An image a tool shows to the model of its turn. `read` is the only way to make one: a whole JPEG or PNG, under the 4 MiB of
  * an attached image. A 4K JPEG at quality 70 covered with small text measured 3.7 MiB. In base64 that cap stays under the
  * limits of the engines: 10 MB per image for the Anthropic API, 16 MiB per MCP answer for Claude Code.

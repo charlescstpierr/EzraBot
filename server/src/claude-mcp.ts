@@ -70,8 +70,8 @@ function end(res: ServerResponse, status: number, body?: unknown): void {
 export type TurnGate = {
   /** True once `system:init` confirmed the CLI's tools and servers. A call before that reaches no tool. */
   verified: () => boolean;
-  /** The model of the turn sees an image returned by a tool. */
-  seesImages: boolean;
+  /** The model that answers now sees an image returned by a tool. */
+  seesImages: () => boolean;
   /** Runs when the CLI calls a tool this turn did not offer. That call reaches no tool. */
   onUnoffered: () => void;
 };
@@ -105,7 +105,7 @@ export async function openTurnServer(tools: TurnTools, gate: TurnGate): Promise<
         gate.onUnoffered();
         return invalidParams(`outil non offert : ${call.data.name}`);
       }
-      const { seesImages } = gate;
+      const seesImages = gate.seesImages();
       const asked: ToolCall = { callId: randomUUID(), tool: call.data.name, arguments: call.data.arguments ?? {}, ...(seesImages ? { seesImages } : {}) };
       const reply = stopped.signal.aborted || !gate.verified() ? UNAVAILABLE : await tools.call(asked, stopped.signal).catch(() => UNAVAILABLE);
       return { result: toolResult(shownReply(reply, seesImages)) };

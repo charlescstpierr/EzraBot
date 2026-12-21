@@ -15,6 +15,7 @@ import {
   type UsageObservation,
 } from './domain.js';
 import type { Engine, RunInput } from './engine.js';
+import { sighted } from './tool-image.js';
 
 /**
  * Chat turns on the official `claude` CLI, one process per turn. No built-in tool, no settings file, no slash command
@@ -83,7 +84,7 @@ function safeInit(init: Init, server: TurnServer | null): boolean {
 }
 const StreamEventSchema = z.object({
   event: z.discriminatedUnion('type', [
-    z.object({ type: z.literal('message_start'), message: z.object({ id: z.string() }) }),
+    z.object({ type: z.literal('message_start'), message: z.object({ id: z.string(), model: z.string().optional() }) }),
     z.object({ type: z.literal('content_block_start'), index: z.number(), content_block: z.object({ type: z.string(), name: z.string().optional() }) }),
     z.object({ type: z.literal('content_block_delta'), index: z.number(), delta: z.object({ type: z.string(), partial_json: z.string().optional() }) }),
   ]),
@@ -202,7 +203,7 @@ export function createClaudeEngine(options: ClaudeEngineOptions): Engine {
   let closed = false;
   let stopProbe: (() => void) | null = null;
   let running: Promise<EngineOutcome> | null = null;
-  let current: { stop: (outcome: EngineOutcome) => void; done: Promise<EngineOutcome>; verified: () => boolean } | null = null;
+  let current: { stop: (outcome: EngineOutcome) => void; done: Promise<EngineOutcome>; verified: () => boolean; seesImages: () => boolean } | null = null;
   const usageListeners = new Set<(observation: UsageObservation) => void>();
 
   /** Asks the CLI whether it is signed in. Mino reads only `loggedIn` and never opens a credential file. */
@@ -268,7 +269,7 @@ export function createClaudeEngine(options: ClaudeEngineOptions): Engine {
       try {
         server = await openTurnServer(tools, {
           verified: () => current?.verified() ?? false,
-          seesImages: SIGHTED_MODELS.has(resolution.choice.model),
+          seesImages: () => current?.seesImages() ?? false,
           onUnoffered: () => current?.stop(failure('tool_blocked')),
         });
       } catch {
@@ -320,6 +321,8 @@ export function createClaudeEngine(options: ClaudeEngineOptions): Engine {
     /** No delta streams and no result counts before `system:init` confirms the model and that nothing else is on. */
     let initVerified = false;
     let messageId = '';
+    /** The model of the last message: Claude Code may announce another one than `init` did. */
+    let served = used.model;
     let toolInput: unknown;
     let assistantError: string | undefined;
     let result: Result | null = null;
@@ -391,8 +394,10 @@ export function createClaudeEngine(options: ClaudeEngineOptions): Engine {
         const parsed = StreamEventSchema.safeParse(raw);
         if (!parsed.success) return;
         const event = parsed.data.event;
-        if (event.type === 'message_start') messageId = event.message.id;
-        else if (event.type === 'content_block_start') openBlock(event.index, event.content_block.type, event.content_block.name);
+        if (event.type === 'message_start') {
+          messageId = event.message.id;
+          served = event.message.model ?? served;
+        } else if (event.type === 'content_block_start') openBlock(event.index, event.content_block.type, event.content_block.name);
         else extendReply(event.index, event.delta);
       } else if (type === 'assistant') {
         const parsed = AssistantSchema.safeParse(raw);
@@ -441,7 +446,7 @@ export function createClaudeEngine(options: ClaudeEngineOptions): Engine {
     });
     signal.addEventListener('abort', onAbort);
     if (signal.aborted) onAbort();
-    return { stop, done, verified: () => initVerified };
+    return { stop, done, verified: () => initVerified, seesImages: () => sighted(SIGHTED_MODELS, served) };
   }
 
   return {

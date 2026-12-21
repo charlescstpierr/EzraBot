@@ -147,7 +147,8 @@ async function mcpTurn(model: string): Promise<void> {
   });
   if (scenario === 'mcp-extra-tool' || scenario === 'mcp-missing-tool' || scenario in MCP_SERVERS) return hold();
   if (early) return answerWith({ reply: early.result?.content?.[0]?.text ?? '', deliverable: null }, model);
-  emit({ type: 'stream_event', event: { type: 'message_start', message: { id: 'msg_1' } } });
+  // With MINO_TEST_SERVED, the CLI announces that another model answers than the one `init` named.
+  emit({ type: 'stream_event', event: { type: 'message_start', message: { id: 'msg_1', ...(process.env.MINO_TEST_SERVED ? { model: process.env.MINO_TEST_SERVED } : {}) } } });
   const tool = scenario === 'mcp-stream-unoffered' ? 'mcp__ezrabot__not_offered' : names[0];
   block('tool_use', 1, { id: 'toolu_0', name: tool, input: {} });
   if (scenario === 'mcp-stream-unoffered') return hold();

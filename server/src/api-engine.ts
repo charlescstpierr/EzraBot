@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { engineFailure, parseEngineReply, resolveChoice, type EngineOutcome, type UsageObservation } from './domain.js';
 import { shownReply, type Engine, type RunInput, type ToolCall, type ToolReply, type ToolSpec } from './engine.js';
 import type { TurnImage } from './context.js';
+import { sighted } from './tool-image.js';
 import { MODEL_ID, type ApiEngineKind, type CatalogModel, type EngineStatus, type ResolvedChoice, type TokenCounts } from './protocol.js';
 import { MAX_READ_TOOL_CALLS_PER_TURN } from './tools-protocol.js';
 import { RATES, type PricedEngineKind } from './usage-ledger.js';
@@ -62,17 +63,21 @@ export function apiModels(provider: PricedEngineKind): CatalogModel[] {
 /**
  * The models that see an image returned by a tool, read on their provider's model pages on 2026-12-21. A model missing here is blind:
  * a local server or a gateway does not say what its models see, and Gemini takes an image in a function response from version 3 only.
+ * Since 2026-12-01 Google answers `gemini-2.5-pro` with 3.8 Flash and `gemini-2.5-flash` with 3.5 Flash-Lite. 2.5 Flash-Lite stays itself.
  */
 const SIGHTED_MODELS: Partial<Record<ApiEngineKind, readonly string[]>> = {
   openai: ['gpt-5.1', 'gpt-5', 'gpt-5-mini', 'gpt-5-nano'],
   anthropic: ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-haiku-5-5', 'claude-fable-5-2'],
-  gemini: ['gemini-3.8-flash'],
+  gemini: ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-2.5-pro', 'gemini-2.5-flash'],
   xai: ['grok-4.7'],
 };
 
-/** Images of tools kept in the exchange of a turn: what a tool showed before a step and after it. Each request sends them all again. */
+/**
+ * Images of tools kept in the exchange of a turn: what a tool showed before a step and after it. Each request sends them all again.
+ * A round that shows more keeps them all until the model got them once.
+ */
 const MAX_TOOL_IMAGES = 2;
-const LEFT = `[Image retirée de l’échange : seules les ${MAX_TOOL_IMAGES} plus récentes y restent. Rappelle l’outil si tu as besoin de la revoir.]`;
+const LEFT = '[Image retirée de l’échange. Rappelle l’outil si tu as besoin de la revoir.]';
 
 export const MAX_SSE_LINE_BYTES = 1 << 20;
 export const MAX_SSE_BODY_BYTES = 16 << 20;
@@ -186,10 +191,13 @@ type Provider = {
   results(replies: readonly Answered[]): unknown[];
 };
 
-/** Replaces the oldest images by a short text, so the size and the cost of a long turn stay bounded. */
-function dropOldImages(exchanges: readonly { replies: Answered[] }[]): void {
+/** Replaces the oldest images by a short text, so the size and the cost of a long turn stay bounded. A model that sees none keeps none. */
+function dropOldImages(exchanges: readonly { replies: Answered[] }[], seesImages: boolean): void {
   const shown = exchanges.flatMap(exchange => exchange.replies).filter(({ reply }) => reply.image);
-  for (const answered of shown.slice(0, -MAX_TOOL_IMAGES)) answered.reply = { success: true, text: `${answered.reply.text}\n\n${LEFT}` };
+  const unseen = exchanges.at(-1)?.replies.filter(({ reply }) => reply.image).length ?? 0;
+  const kept = seesImages ? Math.max(MAX_TOOL_IMAGES, unseen) : 0;
+  const old = shown.slice(0, Math.max(0, shown.length - kept));
+  for (const answered of old) answered.reply = { success: true, text: `${answered.reply.text}\n\n${LEFT}` };
 }
 
 const emptyUsage = (): Usage => ({ input: null, output: null, cachedInput: 0, cacheWriteInput: 0, reasoningOutput: 0 });
@@ -870,7 +878,7 @@ export function createApiEngine(options: ApiEngineOptions, now: () => number = D
     onThread(threadId);
     const turnId = randomUUID();
 
-    const seesImages = SIGHTED_MODELS[options.provider]?.includes(used.model) ?? false;
+    let seesImages = true;
     const exchanges: { replay: unknown; replies: Answered[] }[] = [];
     const total: TokenCounts = { input: 0, cachedInput: 0, cacheWriteInput: 0, output: 0, reasoningOutput: 0, total: 0 };
     let usageKnown = true;
@@ -951,6 +959,8 @@ export function createApiEngine(options: ApiEngineOptions, now: () => number = D
           return engineFailure('tool_blocked', `${label.name} a demandé un outil que ce tour n’offre pas. Mino l’a bloqué et a arrêté l’appel.`);
         }
         onStage('thinking');
+        // The model that answered may not be the one asked for. After an unknown one, no image leaves for the rest of the turn.
+        seesImages &&= sighted(SIGHTED_MODELS[options.provider] ?? [], round.served ?? used.model);
         const replies: Answered[] = [];
         for (const call of round.calls) {
           const asked: ToolCall = { callId: call.id, tool: call.name, arguments: call.arguments, ...(seesImages ? { seesImages } : {}) };
@@ -959,7 +969,7 @@ export function createApiEngine(options: ApiEngineOptions, now: () => number = D
           replies.push({ call, reply: shownReply(reply, seesImages) });
         }
         exchanges.push({ replay: round.replay, replies });
-        dropOldImages(exchanges);
+        dropOldImages(exchanges, seesImages);
         continue;
       }
       const reply = parseEngineReply(round.text);

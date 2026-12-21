@@ -275,14 +275,16 @@ Un outil du serveur peut rendre une image avec son texte. Aucun outil n’en ren
 | Codex | ceux dont `model/list` annonce l’entrée `image` | `inputImage` dans la réponse de l’appel |
 | Claude Code | Sonnet 5.5, Opus 5.5, Haiku 5.5 | contenu MCP `image` dans la réponse de l’appel |
 | OpenAI | `gpt-5.1`, `gpt-5`, `gpt-5-mini`, `gpt-5-nano` | message `user` après les réponses des outils, avec l’identifiant de l’appel |
-| xAI | `grok-4.7` | comme OpenAI |
+| xAI | `grok-4.7` et son alias `grok-4.7-latest` | comme OpenAI |
 | Anthropic | Sonnet 5.5, Opus 5.5, Haiku 5.5, Fable 5.2 | bloc `image` dans le `tool_result` |
-| Gemini | `gemini-3.8-flash` | `inlineData` dans la `functionResponse` |
+| Gemini | `gemini-3.8-flash`, `gemini-3.5-flash-lite`, `gemini-2.5-pro`, `gemini-2.5-flash` | `inlineData` dans la `functionResponse` |
 | Modèle local, passerelle | aucun | refus |
 
-Un modèle absent de ce tableau ne voit pas les images. Gemini 2.5 en fait partie : son API n’accepte pas d’image dans une réponse de fonction.
+Un modèle absent de ce tableau ne voit pas les images. Son nom daté (par exemple `gpt-5.1-2026-11-13`) compte comme lui. Depuis le 1er décembre 2026, Google répond à `gemini-2.5-pro` avec 3.8 Flash et à `gemini-2.5-flash` avec 3.5 Flash-Lite, qui voient l’image. `gemini-2.5-flash-lite` reste lui-même et ne la voit pas.
 
-**Tour long.** Avec les API, Mino renvoie tout l’échange à chaque requête. Il garde les 2 images les plus récentes et remplace les autres par un court texte. Codex et Claude Code gèrent eux-mêmes leur échange : Mino ne peut pas en retirer une image. La limite de 5 lectures par tour borne leur nombre.
+**Modèle qui répond.** Avec les API et Claude Code, Mino lit le nom du modèle qui répond avant chaque appel. Si ce modèle est inconnu, l’outil reçoit la réponse « ne voit pas ». Avec les API, aucune image ne part plus jusqu’à la fin du tour, même une ancienne. Codex annonce un changement de modèle, et Mino arrête alors le tour.
+
+**Tour long.** Avec les API, Mino renvoie tout l’échange à chaque requête. Il garde les 2 images les plus récentes et remplace les autres par un court texte. Si une étape en montre plus de 2, le modèle les reçoit toutes une fois. Codex et Claude Code gèrent eux-mêmes leur échange : Mino ne peut pas en retirer une image. La limite de 5 lectures par tour borne leur nombre.
 
 **Confidentialité.** L’image va au fournisseur du modèle. Mino ne l’écrit ni dans sa base, ni dans ses journaux, ni dans l’audit, ni dans la conversation. Le chat utilise un fil Codex éphémère et `--no-session-persistence` pour Claude Code, qui ne gardent pas l’image dans un fichier. Une mission garde son fil Codex dans un fichier, images comprises : elle ne reçoit donc jamais d’image d’un outil.
 

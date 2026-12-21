@@ -24,9 +24,9 @@ const { turn } = composeContext({
 });
 const fake = (name: string) => fileURLToPath(new URL(`./fixtures/${name}.js`, import.meta.url));
 const NOT_SHOWN = 'Image non transmise : dans ce tour, le Bot ne voit pas les images rendues par un outil. Ne décris pas son contenu.';
-const LEFT = '[Image retirée de l’échange : seules les 2 plus récentes y restent. Rappelle l’outil si tu as besoin de la revoir.]';
+const LEFT = '[Image retirée de l’échange. Rappelle l’outil si tu as besoin de la revoir.]';
 
-const ENV = ['MINO_TEST_MODALITIES', 'MINO_TEST_TOOL_ANSWERS', 'MINO_TEST_READ_CALLS'];
+const ENV = ['MINO_TEST_MODALITIES', 'MINO_TEST_TOOL_ANSWERS', 'MINO_TEST_READ_CALLS', 'MINO_TEST_SERVED'];
 afterEach(() => { for (const name of ENV) delete process.env[name]; });
 /** The file where a fake CLI writes the tool answers it received, outside every folder of the server. */
 function answersFile(): string {
@@ -70,6 +70,12 @@ const codex = () => createCodexEngine({ ...cli, args: [fake('fake-app-server'), 
 const claude = () => createClaudeEngine({ ...cli, args: [fake('fake-claude'), 'mcp'] });
 
 type Dialect = 'openai' | 'anthropic' | 'gemini';
+/** The first event of a stream in which the provider names the model that answers. */
+const naming: Record<Dialect, (model: string) => string> = {
+  openai: model => sse({ model, choices: [{ index: 0, delta: {} }] }),
+  anthropic: model => sse({ type: 'message_start', message: { model, usage: { input_tokens: 1, output_tokens: 1 } } }),
+  gemini: model => sse({ modelVersion: model, candidates: [] }),
+};
 /** One round in which the model calls « look » once per id. */
 const asking: Record<Dialect, (ids: string[]) => Scripted> = {
   openai: ids => ({ events: [
@@ -96,11 +102,14 @@ const answering: Record<Dialect, Scripted> = {
 const dialectOf = (provider: ApiEngineKind): Dialect => (provider === 'anthropic' || provider === 'gemini' ? provider : 'openai');
 
 /** Runs one turn on a fake provider and returns the exchange of its last request, without the first user message. */
-async function lastExchange(provider: ApiEngineKind, model: string, rounds: string[][], tools: TurnTools): Promise<unknown[]> {
+async function lastExchange(provider: ApiEngineKind, model: string, rounds: string[][], tools: TurnTools, served: string[] = []): Promise<unknown[]> {
   const dialect = dialectOf(provider);
   const server = await startFakeProvider([
     ...(provider === 'local' ? [{ status: 201, body: JSON.stringify({ data: [{ id: model }] }) }] : []),
-    ...rounds.map(asking[dialect]), answering[dialect],
+    ...rounds.map((ids, n) => {
+      const { events } = asking[dialect](ids) as { events: string[] };
+      return { events: served[n] ? [naming[dialect](served[n]), ...events] : events };
+    }), answering[dialect],
   ]);
   try {
     await run(createApiEngine({ provider, apiKey: 'cle-factice', baseUrl: server.baseUrl, model }), tools, model);
@@ -176,7 +185,7 @@ test('a model that does not see tool images, or that its engine does not know, i
   const blind: [string, (tools: TurnTools) => Promise<unknown>, string | undefined][] = [
     ['Codex, a text-only model', tools => run(codex(), tools), '["text"]'],
     ['Codex, a model that does not say', tools => run(codex(), tools), undefined],
-    ['Gemini 2.5', tools => lastExchange('gemini', 'gemini-2.5-pro', [['a']], tools), undefined],
+    ['Gemini 2.5 Flash-Lite', tools => lastExchange('gemini', 'gemini-2.5-flash-lite', [['a']], tools), undefined],
     ['a local server', tools => lastExchange('local', 'llava', [['a']], tools), undefined],
     ['a gateway', tools => lastExchange('compatible', 'openai/gpt-5.1', [['a']], tools), undefined],
     ['an xAI model without a known card', tools => lastExchange('xai', 'grok-inconnu', [['a']], tools), undefined],
@@ -199,7 +208,7 @@ test('a tool that forgot to ask never loses its image in silence: a blind model 
   const file = answersFile();
   await run(codex(), showing().tools);
   assert.deepEqual(written(file), [{ callId: 'call-1', result: { contentItems: [{ type: 'inputText', text: `Écran 1.\n\n${NOT_SHOWN}` }], success: false } }]);
-  const [, result] = await lastExchange('gemini', 'gemini-2.5-pro', [['a']], showing().tools);
+  const [, result] = await lastExchange('gemini', 'gemini-2.5-flash-lite', [['a']], showing().tools);
   assert.deepEqual(result, { role: 'user', parts: [{ functionResponse: { id: 'a', name: 'look', response: { success: false, result: `Écran 1.\n\n${NOT_SHOWN}` } } }] });
 });
 
@@ -230,6 +239,63 @@ test('in a long turn the exchange with an API keeps its two latest images, and s
     assert.deepEqual(kept, [false, false, true, true], provider);
     assert.deepEqual([1, 2, 3, 4].map(n => exchange.includes(`Écran ${n}.\\n\\n${LEFT}`)), [true, true, false, false], provider);
   }
+});
+
+test('every image of one round reaches the model once, even past the two that a long turn keeps', async () => {
+  for (const [provider, model] of SIGHTED) {
+    const first = JSON.stringify(await lastExchange(provider, model, [['a', 'b', 'c']], showing(true).tools));
+    assert.deepEqual([1, 2, 3].map(n => first.includes(screen(`e${n}`).toString('base64'))), [true, true, true], provider);
+    const next = JSON.stringify(await lastExchange(provider, model, [['a', 'b', 'c'], ['d']], showing(true).tools));
+    assert.deepEqual([1, 2, 3, 4].map(n => next.includes(screen(`e${n}`).toString('base64'))), [false, false, true, true], provider);
+  }
+});
+
+test('the model that answers decides, under its dated name or its alias: an unknown one gets no image, not even an earlier one', async () => {
+  const dated: [ApiEngineKind, string, string][] = [
+    ['openai', 'gpt-5.1', 'gpt-5.1-2026-11-13'], ['anthropic', 'claude-sonnet-5-5', 'claude-sonnet-5-5-20260929'], ['xai', 'grok-4.7', 'grok-4.7-latest'],
+    ['gemini', 'gemini-2.5-pro', 'gemini-3.8-flash'], ['gemini', 'gemini-2.5-flash', 'gemini-3.5-flash-lite'],
+  ];
+  for (const [provider, model, name] of dated) {
+    const { tools, done } = showing(true);
+    await lastExchange(provider, model, [['a']], tools, [name]);
+    assert.equal(done.length, 1, name);
+  }
+  for (const [provider, model] of SIGHTED) {
+    const { tools, calls, done } = showing(true);
+    const exchange = JSON.stringify(await lastExchange(provider, model, [['a'], ['b'], ['c']], tools, [model, 'modele-inconnu', model]));
+    assert.deepEqual([calls.map(call => call.seesImages), done.length], [[true, undefined, undefined], 1], provider);
+    assert.ok(!exchange.includes(screen('e1').toString('base64')), `${provider}: the first image left the exchange`);
+    assert.ok(exchange.includes(`Écran 1.\\n\\n${LEFT}`), provider);
+  }
+  process.env.MINO_TEST_SERVED = 'claude-inconnu';
+  answersFile();
+  const { tools, done } = showing(true);
+  await run(claude(), tools);
+  assert.equal(done.length, 0, 'Claude Code');
+});
+
+test('a tool that ends after its turn stopped sends nothing to Codex', async () => {
+  process.env.MINO_TEST_MODALITIES = '["text","image"]';
+  const file = answersFile();
+  const stop = new AbortController();
+  const engine = codex();
+  const { tools } = look(() => ({ success: true, text: 'Écran 1.', image: shot('e1') }));
+  const slow: TurnTools = { specs: tools.specs, call: async (call, signal) => {
+    stop.abort();
+    await new Promise(done => setTimeout(done, 60));
+    return tools.call(call, signal);
+  } };
+  try {
+    const outcome = await engine.run({
+      turn, tools: slow, choice: { model: null, effort: null, speed: 'standard' }, signal: stop.signal,
+      depart: () => ({ ok: true }), continueTurn: () => ({ ok: true }), onStage: () => {}, onThread: () => {}, onTurn: () => {},
+    });
+    assert.equal(outcome.kind, 'cancelled');
+    await new Promise(done => setTimeout(done, 200));
+  } finally {
+    await engine.close();
+  }
+  assert.ok(!existsSync(file) || !readFileSync(file, 'utf8').includes('Écran 1.'));
 });
 
 test('a reply in text alone leaves exactly as before for every engine, whatever its model sees', async () => {

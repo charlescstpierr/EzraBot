@@ -665,6 +665,8 @@ export function createCodexEngine(options: EngineOptions): Engine {
         const asked: ToolCall = { callId: call.callId, tool: call.tool, arguments: call.arguments, ...(seesImages ? { seesImages } : {}) };
         const reply = await offer.call(asked, toolCalls.signal)
           .catch((): ToolReply => ({ success: false, text: 'Action refusée : le service est indisponible. Rien n’a été enregistré.' }));
+        // The turn may have stopped while the tool ran: its answer, and its image, go nowhere.
+        if (settled || aborting) return refuse(request);
         request.respond(toolAnswer(shownReply(reply, seesImages)));
       };
 
