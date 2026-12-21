@@ -2494,6 +2494,8 @@ const THREAD_CASES: { name: string; rounds: 1 | 2; withTurn?: false; missingPerm
   { name: 'the mission names another thread', rounds: 1, stored: { mission: 'thread-wrong' }, expect: 'refused' },
   { name: 'the mission pointer is empty', rounds: 1, stored: { mission: '' }, expect: 'refused' },
   { name: 'the mission pointer is blank', rounds: 1, stored: { mission: '  ' }, expect: 'refused' },
+  { name: 'the only pointer is blank', rounds: 1, stored: { mission: null, attempts: { 1: '  ' } }, expect: 'refused' },
+  { name: 'both pointers are empty', rounds: 1, stored: { mission: '', attempts: { 1: '' } }, expect: 'refused' },
   { name: 'the attempt names another thread', rounds: 1, stored: { attempts: { 1: 'thread-wrong' } }, expect: 'refused' },
   { name: 'the attempt pointer is blank', rounds: 1, stored: { attempts: { 1: '  ' } }, expect: 'refused' },
   { name: 'two attempts name different threads', rounds: 2, stored: { attempts: { 1: 'thread-wrong' } }, expect: 'refused' },
