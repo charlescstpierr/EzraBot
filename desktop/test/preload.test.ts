@@ -8,6 +8,9 @@ type ModeApi = {
   leave: (target?: unknown) => Promise<unknown>;
   report: (state: unknown) => void;
   onEnded: (listener: (ended: unknown) => void) => () => void;
+  onDictated: (listener: (send: unknown) => void) => () => void;
+  dictatedResult: (raw: unknown) => void;
+  onDraftReturned: (listener: (draft: unknown) => void) => () => void;
 };
 
 type FakeListener = (event: unknown) => void;
@@ -108,8 +111,9 @@ test('the preload exposes one frozen object and binds desktop mode opening stric
     assert.ok(Object.isFrozen(api));
     const mode = api.mode as ModeApi;
     assert.ok(Object.isFrozen(mode));
-    assert.deepEqual(Object.keys(mode), ['enter', 'leave', 'report', 'onEnded'], 'only the four desktop mode calls cross the bridge');
-    assert.deepEqual(listened, ['desktop:mode:summon', 'desktop:update:view']);
+    assert.deepEqual(Object.keys(mode), ['enter', 'leave', 'report', 'onEnded', 'onDictated', 'dictatedResult', 'onDraftReturned'],
+      'only the seven desktop mode calls cross the bridge');
+    assert.deepEqual(listened, ['desktop:mode:draft', 'desktop:mode:summon', 'desktop:update:view']);
     assert.deepEqual(loaded, [{ type: 'DOMContentLoaded', once: true }], 'the buttons wait for the page');
 
     // Clear startup update view invoke.
@@ -191,6 +195,29 @@ test('the preload exposes one frozen object and binds desktop mode opening stric
     stop();
     assert.equal(relays.has('desktop:mode:ended'), false, 'the listener stops');
     assert.deepEqual(ended, [{ generation: 2, reason: 'left' }], 'the page never sees the IPC event');
+
+    // « Envoyer » in the widget: main hands the read draft over; the page answers with checked fields only.
+    const dictated: unknown[] = [];
+    const unlisten = mode.onDictated(value => dictated.push(value));
+    relays.get('desktop:mode:dictated')?.({ sender: 'main' }, { generation: 2, requestId: 'r1', text: 'Bonjour Pixel' });
+    unlisten();
+    assert.equal(relays.has('desktop:mode:dictated'), false);
+    assert.deepEqual(dictated, [{ generation: 2, requestId: 'r1', text: 'Bonjour Pixel' }]);
+    sent.length = 0;
+    mode.dictatedResult({ generation: 2, requestId: 'r1', outcome: 'accepted', message: 'm'.repeat(400), extra: 'x' });
+    mode.dictatedResult({ generation: '2', requestId: 'r1', outcome: 'accepted', message: '' });
+    assert.deepEqual(sent, [['desktop:mode:dictated:result', { generation: 2, requestId: 'r1', outcome: 'accepted', message: 'm'.repeat(300) }]]);
+
+    // The draft of a mode that ended waits for the page, reaches the composer once, and main hears it was taken.
+    sent.length = 0;
+    const draft = { id: 'd1', botId: 'pixel', threadId: 'th_2', text: 'Bonjour Zoé' };
+    relays.get('desktop:mode:draft')?.({}, draft);
+    relays.get('desktop:mode:draft')?.({}, draft);
+    const kept: unknown[] = [];
+    mode.onDraftReturned(value => kept.push(value));
+    relays.get('desktop:mode:draft')?.({}, draft);
+    assert.deepEqual(kept, [{ botId: 'pixel', threadId: 'th_2', text: 'Bonjour Zoé' }], 'main sends it again until it hears; the page keeps it once');
+    assert.deepEqual(sent, [['desktop:mode:draft:taken', 'd1']]);
   } finally {
     for (const [k, v] of Object.entries(saved)) {
       if (v === undefined) delete globals[k];

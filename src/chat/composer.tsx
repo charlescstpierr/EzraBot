@@ -107,6 +107,33 @@ export function draftIdOf(spaceId: string, botId: string, threadId: string) {
   const key = `mimobot:${spaceId}:${botId}`;
   return `${key}|${threadId === botId ? botId : `${botId}::${threadId}`}`;
 }
+/**
+ * Adds `text` after the draft of a thread, in its composer shown now or in storage. Nothing is sent.
+ * docs/desktop.md#dictée-locale-dans-le-widget
+ */
+export function appendDraft(
+  drafts: DraftBook,
+  spaceId: string,
+  place: { botId: string; threadId: string },
+  text: string,
+) {
+  const edit: DraftEdit = (draft) => {
+    const before = draft.text;
+    const joined =
+      before && !/\s$/.test(before) ? `${before} ${text}` : before + text;
+    return withText(draft, joined.slice(0, LIMITS.messageChars));
+  };
+  const live = composers.get(draftIdOf(spaceId, place.botId, place.threadId));
+  if (live) return live.apply(edit, true);
+  const scope = {
+    kind: "prompt",
+    botId:
+      place.threadId === place.botId
+        ? place.botId
+        : `${place.botId}::${place.threadId}`,
+  } as const;
+  drafts.write(scope, edit(drafts.read(scope) ?? empty()));
+}
 /** The draft with new text: its mentions follow the characters they named. */
 export function withText(draft: PromptContent, value: string): PromptContent {
   return {
