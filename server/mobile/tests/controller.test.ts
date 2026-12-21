@@ -1642,12 +1642,12 @@ test("a late view that releases held drafts keeps out a draft another tab remove
   }
 });
 
-test("a sign-out whose credential erase fails leaves an erase mark, and the next start only finishes the erase", async () => {
+test("a sign-out whose credential erase fails leaves an erase instruction, and the next start only finishes the erase", async () => {
   const p = await cachedPhone();
   const phone = p.phone();
   await phone.boot();
   failSecretWipeOnce(p.f.storage);
-  await assert.rejects(phone.forget(), /EIO/);
+  await assert.rejects(phone.forget(), /données locales/);
   assert.equal(phone.connection.kind, "revoked");
   assert.ok(p.f.getSecret());
 
@@ -1731,7 +1731,7 @@ test("an interrupted credential erase finishes without having to read a draft", 
   const phone = p.phone();
   await phone.boot();
   failSecretWipeOnce(p.f.storage);
-  await assert.rejects(phone.forget(), /EIO/);
+  await assert.rejects(phone.forget(), /données locales/);
   const read = p.f.storage.read;
   p.f.storage.read = async (key) => {
     if (key.endsWith(":drafts")) throw Error("EIO");
@@ -1742,4 +1742,142 @@ test("an interrupted credential erase finishes without having to read a draft", 
   assert.equal(after.connection.kind, "revoked");
   assert.equal(p.f.getSecret(), null);
   assert.equal(p.f.data.size, 0);
+});
+
+/** Copies the disk each time a write or a removal finishes, as a crash right after it would leave it. */
+function recordDisk(storage: Storage, data: Map<string, string>, secret: () => string | null) {
+  const states: { secret: string | null; data: Map<string, string> }[] = [];
+  const keep = () => states.push({ secret: secret(), data: new Map(data) });
+  const { writeSecret, write, remove } = storage;
+  storage.writeSecret = async (value) => { await writeSecret(value); keep(); };
+  storage.write = async (key, value) => { await write(key, value); keep(); };
+  storage.remove = async (key) => { await remove(key); keep(); };
+  return states;
+}
+async function restartFrom(state: { secret: string | null; data: Map<string, string> }, view: unknown) {
+  const f = fixture();
+  await f.storage.writeSecret(state.secret);
+  for (const [key, value] of state.data) f.data.set(key, value);
+  const sent: string[] = [];
+  const paths: string[] = [];
+  const phone = new Controller(f.storage, async (_session, path, body) => {
+    paths.push(path);
+    if (body) sent.push(body);
+    return view;
+  });
+  await phone.boot();
+  await phone.refresh();
+  return { f, phone, sent, paths };
+}
+
+test("a sign-out or a revocation stopped after any finished write never brings back the pairing, its drafts or its queue, and the next start ends the erase", async () => {
+  for (const trigger of ["forget", "revoked"] as const) {
+    const p = await cachedPhone();
+    const phone = new Controller(p.f.storage, async () => {
+      throw new RemoteError(401, "revoked", "Révoqué");
+    });
+    await phone.boot();
+    const states = recordDisk(p.f.storage, p.f.data, p.f.getSecret);
+    if (trigger === "forget") await phone.forget();
+    else await phone.refresh();
+    assert.ok(states.length >= 2, trigger);
+    for (const [i, state] of states.entries()) {
+      const label = `${trigger} ${i}`;
+      assert.equal(state.secret?.includes("a".repeat(64)) ?? false, false, label);
+      const next = await restartFrom(state, p.view);
+      assert.notEqual(next.phone.connection.kind, "online", label);
+      assert.notEqual(next.phone.connection.kind, "pairing", label);
+      assert.deepEqual(draftTexts(next.phone.local), {}, label);
+      assert.deepEqual(next.phone.local.queue, [], label);
+      assert.deepEqual(next.paths, [], label);
+      assert.deepEqual([...next.f.data.keys()], [], label);
+      assert.equal(next.f.getSecret(), null, label);
+    }
+  }
+});
+
+test("an erase stopped by one failed step is ended by the next start, and nothing of the old pairing returns", async () => {
+  const steps = ["instruction", "drafts", "cache", "identity"] as const;
+  for (const step of steps) {
+    const p = await cachedPhone();
+    const phone = p.phone();
+    await phone.boot();
+    if (step === "drafts" || step === "cache") failOnce(p.f.storage, "remove", step === "cache" ? cacheKey : draftsKey);
+    else {
+      const writeSecret = p.f.storage.writeSecret;
+      p.f.storage.writeSecret = async (value) => {
+        if ((value === null) === (step === "identity")) {
+          p.f.storage.writeSecret = writeSecret;
+          throw Error("EIO");
+        }
+        return writeSecret(value);
+      };
+    }
+    const forgot = await phone.forget().then(() => "ok", (error: Error) => error.message);
+    assert.equal(forgot, step === "instruction" ? "ok" : "Accès aux données locales impossible. Relancez l’application.", step);
+    assert.equal(phone.connection.kind, "revoked", step);
+    assert.equal(p.f.getSecret()?.includes("a".repeat(64)) ?? false, false, step);
+    const next = await restartFrom({ secret: p.f.getSecret(), data: new Map(p.f.data) }, p.view);
+    assert.deepEqual(draftTexts(next.phone.local), {}, step);
+    assert.deepEqual(next.paths, [], step);
+    assert.deepEqual([...next.f.data.keys()], [], step);
+    assert.equal(next.f.getSecret(), null, step);
+  }
+});
+
+test("when neither the erase instruction nor the identity erase can be written, the main cache mark of an older version still ends the erase", async () => {
+  for (const source of ["fallback", "older version"] as const) {
+    const p = await cachedPhone();
+    const phone = p.phone();
+    await phone.boot();
+    if (source === "older version") p.f.data.set(cacheKey, "mino:effacement-a-terminer");
+    else {
+      const writeSecret = p.f.storage.writeSecret;
+      let failures = 0;
+      p.f.storage.writeSecret = async (value) => {
+        if (failures++ < 2) throw Error("EIO");
+        p.f.storage.writeSecret = writeSecret;
+        return writeSecret(value);
+      };
+      await assert.rejects(phone.forget(), /données locales/);
+      assert.equal(p.f.data.get(cacheKey), "mino:effacement-a-terminer");
+    }
+    const next = await restartFrom({ secret: p.f.getSecret(), data: new Map(p.f.data) }, p.view);
+    assert.equal(next.phone.connection.kind, "revoked", source);
+    assert.deepEqual(draftTexts(next.phone.local), {}, source);
+    assert.deepEqual(next.paths, [], source);
+    assert.deepEqual([...next.f.data.keys()], [], source);
+    assert.equal(next.f.getSecret(), null, source);
+  }
+});
+
+test("an erase instruction names only a space and a device: it erases their two keys and nothing else, and any other shape is refused", async () => {
+  const other = `mino:autre:${deviceId}`;
+  const valid = { erase: { spaceId: "space", deviceId } };
+  for (const stored of [
+    valid,
+    { erase: { ...valid.erase, url: session.url } },
+    { erase: { ...valid.erase, token: "a".repeat(64) } },
+    { erase: { spaceId: "space", deviceId: "../mino-browser-identity-v1" } },
+    { erase: other },
+    { erase: [cacheKey] },
+  ]) {
+    const f = fixture();
+    for (const key of [cacheKey, draftsKey, other, `${other}:drafts`, "mino-browser-identity-v1"]) f.data.set(key, "{}");
+    await f.storage.writeSecret(JSON.stringify(stored));
+    const phone = new Controller(f.storage, async () => {
+      throw Error("Aucune requête attendue");
+    });
+    await phone.boot();
+    const label = JSON.stringify(stored);
+    assert.equal(phone.connection.kind, "revoked", label);
+    assert.equal(f.getSecret(), null, label);
+    assert.deepEqual(
+      [...f.data.keys()],
+      stored === valid
+        ? [other, `${other}:drafts`, "mino-browser-identity-v1"]
+        : [cacheKey, draftsKey, other, `${other}:drafts`, "mino-browser-identity-v1"],
+      label,
+    );
+  }
 });
