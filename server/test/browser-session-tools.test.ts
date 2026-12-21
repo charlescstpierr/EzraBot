@@ -1958,6 +1958,27 @@ test('a click approved on the PC lands once on a stable button, and a typing app
   });
 });
 
+test('on a real page, a button that changes nothing stays « à vérifier », and a button or a disclosure link that changes the page is « effet constaté »', { skip }, async () => {
+  let path = '';
+  await onTarget(page(`<div><button id="neutre" style="width:200px;height:60px">Neutre</button></div>
+<div><button id="change" style="width:200px;height:60px" onclick="out('change')">Changer</button></div>
+<div><a id="lien" href="#" aria-expanded="false" style="display:inline-block;width:200px;height:40px"
+  onclick="this.setAttribute('aria-expanded', 'true'); return false">Voir la suite</a></div>`), async ({ registry, d, id }) => {
+    path = d.path;
+    for (const [selector, words] of [['#neutre', UNVERIFIED], ['#change', OBSERVED], ['#lien', OBSERVED]] as const) {
+      const { reply } = await approveShown(registry, id, d.call('browser_session_click', { sessionId: id, intent: 'tester le geste', selector }));
+      assert.equal(reply.success, true, reply.text);
+      assert.ok(reply.text.includes(words), `${selector}: ${reply.text.slice(0, 240)}`);
+    }
+    assert.match(await pageText(registry, id), /effet=change\b/, 'the changing button was clicked once');
+  });
+  assert.deepEqual(receipts(path).map(row => [row.action, row.state, row.actState]), [
+    ['click', 'unverified', 'settled'], ['click', 'observed', 'settled'], ['click', 'observed', 'settled'],
+  ]);
+  const raw = rawReceipts(path);
+  for (const secret of ['#neutre', '#lien', 'data:', 'tester le geste']) assert.ok(!raw.includes(secret), `the receipt never keeps ${secret}`);
+});
+
 test('a freeze attempted between the approval and the click refuses the click without waking the container', { skip }, async () => {
   await onTarget(STABLE, async ({ registry, d, id }) => {
     let suspending: ReturnType<BrowserSessionRegistry['suspend']> | undefined;
