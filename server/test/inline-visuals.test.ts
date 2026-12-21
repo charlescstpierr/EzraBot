@@ -612,7 +612,7 @@ const repoRoot = join(root, '..');
 test('the kit is versioned, offline, and wraps words whole', () => {
   assert.equal(VISUAL_KIT_VERSION, 1);
   assert.equal(VISUAL_KIT_STYLE, `<style data-ez-kit="1">${VISUAL_KIT_CSS}</style>`);
-  for (const name of ['stack', 'row', 'grid', 'layer', 'layer--accent', 'card', 'card--accent', 'node', 'arrow', 'arrow--both', 'arrow--down', 'arrow--up', 'arrow--right', 'stat', 'chip', 'callout', 'table', 'kv', 'control', 'icon-box', 'tone-blue', 'tone-green', 'tone-amber', 'tone-purple', 'i']) {
+  for (const name of ['stack', 'row', 'grid', 'layer', 'layer--accent', 'card', 'card--accent', 'node', 'arrow', 'arrow--both', 'arrow--down', 'arrow--up', 'arrow--right', 'stat', 'chip', 'callout', 'table', 'kv', 'control', 'scene', 'icon-box', 'tone-blue', 'tone-green', 'tone-amber', 'tone-purple', 'i']) {
     assert.ok(new RegExp(`\\.ez-${name}[{,\\s>:).\\]]`).test(VISUAL_KIT_CSS), `.ez-${name}`);
   }
   assert.ok(VISUAL_KIT_CSS.includes(':where(.ez-grid){display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,9rem),1fr))'));
@@ -743,7 +743,7 @@ test('Chart.js takes the theme: text, grid and tooltip colors, and a palette for
 test('a chat turn learns when to use each format, the kit, its icons and tokens, from one short layered example', () => {
   const { baseInstructions } = composeContext(contextSource()).turn;
   assert.match(baseInstructions, /Choix du format : `visual` avec le kit pour une architecture en couches[^\n]*`mermaid` pour un organigramme[^\n]*texte simple quand un visuel n’aide pas/);
-  for (const name of ['ez-stack', 'ez-row', 'ez-grid', 'ez-layer', 'ez-card', 'ez-node', 'ez-arrow', 'ez-arrow--both', 'ez-icon-box', 'ez-tone-blue', 'ez-tone-green', 'ez-tone-amber', 'ez-tone-purple', 'ez-stat', 'ez-chip', 'ez-callout', 'ez-table', 'ez-kv', 'ez-control']) assert.ok(baseInstructions.includes(name), name);
+  for (const name of ['ez-stack', 'ez-row', 'ez-grid', 'ez-layer', 'ez-card', 'ez-node', 'ez-arrow', 'ez-arrow--both', 'ez-icon-box', 'ez-tone-blue', 'ez-tone-green', 'ez-tone-amber', 'ez-tone-purple', 'ez-stat', 'ez-chip', 'ez-callout', 'ez-table', 'ez-kv', 'ez-control', 'ez-scene']) assert.ok(baseInstructions.includes(name), name);
   assert.ok(baseInstructions.includes(VISUAL_ICON_IDS.join(', ')), 'every icon id');
   for (const token of ['ink', 'ink-soft', 'surface', 'surface-hover', 'border', 'accent', 'accent-surface']) assert.ok(baseInstructions.includes(`var(--ez-${token})`), token);
   const example = /Exemple de couches : (<div class="ez-stack">.*<\/div>)$/m.exec(baseInstructions)?.[1] ?? '';

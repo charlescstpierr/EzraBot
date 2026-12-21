@@ -107,6 +107,26 @@ const PLAIN_HTML = `<h2>Titre libre</h2><h3>Sous-titre</h3><p>Premier paragraphe
 
 const KV_NARROW = `<dl class="ez-kv"><dt>Authentification utilisateur</dt><dd>Renouvellement automatique obligatoire</dd></dl>`;
 
+// A model's real mistake (#387): a layer wider than tall turns, so its side emojis swing far above and below the stage.
+// `stage` opens the box that holds it: an ez-scene must keep the emojis in it, the model's own box lets them out.
+const dolphins = (stage: string) => `<div class="ez-stack">
+<div class="ez-layer ez-tone-green"><div class="ez-title">Ils encerclent leurs proies</div>
+${stage}
+<div style="font-size:1.5em;text-align:center">🐟🐟🐟<br>🐟🐟🐟</div>
+<div style="position:absolute;inset:5%;animation:tour 9s linear infinite">
+<span style="position:absolute;top:0;left:40%;font-size:2.3em">🐬</span>
+<span style="position:absolute;bottom:0;left:40%;font-size:2.3em">🐬</span>
+<span style="position:absolute;left:12%;top:40%;font-size:2.3em">🐬</span>
+<span style="position:absolute;right:12%;top:40%;font-size:2.3em">🐬</span>
+</div></div>
+Certains dauphins travaillent ensemble pour regrouper les poissons.</div>
+<div class="ez-arrow ez-arrow--down"></div>
+<div class="ez-layer ez-tone-blue"><div class="ez-title">Ils attrapent leur repas</div></div>
+</div>
+<style>@keyframes tour{to{transform:rotate(360deg)}}</style>`;
+const SCENE = dolphins('<div class="ez-scene" style="height:12em;display:grid;place-items:center">');
+const LOOSE_SCENE = dolphins('<div style="position:relative;height:12em;display:grid;place-items:center">');
+
 const GIT_GRAPH = `gitGraph
   commit id: "init"
   branch feat
@@ -136,6 +156,11 @@ const REPLIES = {
     "Branches.",
     fence("mermaid Historique Git", GIT_GRAPH),
   ].join("\n\n"),
+  scene: [
+    "Regarde comment ils chassent en équipe.",
+    fence("visual La chasse des dauphins", SCENE),
+    fence("visual Sans scène", LOOSE_SCENE),
+  ].join("\n\n"),
 };
 /** Each visual: the reply that holds it and its block index. A reply renders at most three. */
 const VISUALS = {
@@ -149,6 +174,8 @@ const VISUALS = {
   svgWhole: ["compat", 1],
   plainHtml: ["compat", 2],
   gitGraph: ["git", 0],
+  scene: ["scene", 0],
+  looseScene: ["scene", 1],
 } as const;
 
 /** Loopback, or a document the browser made itself. Anything else is a request the kit must never make. */
@@ -233,6 +260,7 @@ async function openKitLab(page: Page) {
     themed: seed(REPLIES.themed),
     compat: seed(REPLIES.compat),
     git: seed(REPLIES.git),
+    scene: seed(REPLIES.scene),
   };
 
   return {
@@ -526,6 +554,85 @@ test("le calculateur de budget suit son curseur à 360 et 760 px, en clair et en
           path: `${EVIDENCE}/budget-${theme}.png`,
           fullPage: true,
         });
+    }
+  }
+});
+
+/**
+ * Every running animation is paused at `steps` points of its cycle. At each, what an animated element or one of its
+ * descendants paints (its box cut by each ancestor that clips it) must stay inside its ez-scene, or its card without one.
+ * A positioned box is clipped only from its containing block up: a positioned or transformed ancestor for `absolute`, a
+ * transformed one for `fixed`. A box that paints nothing, such as a transparent wrapper, is measured too: the measure
+ * errs toward an escape. `measured` counts the boxes checked.
+ * scripts/eval-visual-kit.mjs keeps a copy of this measure: change both.
+ */
+function escapesFromScene(steps: number): { measured: number; escapes: string[] } {
+  const animations = document.getAnimations();
+  const escapes: string[] = [];
+  let measured = 0;
+  const holds = (style: CSSStyleDeclaration, position: string) =>
+    position === "fixed"
+      ? style.transform !== "none"
+      : position !== "absolute" || style.position !== "static" || style.transform !== "none";
+  for (let step = 0; step < steps; step += 1) {
+    for (const animation of animations) {
+      const duration = Number(animation.effect?.getComputedTiming().duration) || 0;
+      animation.pause();
+      animation.currentTime = (duration * step) / steps;
+    }
+    for (const animation of animations) {
+      const target = (animation.effect as KeyframeEffect | null)?.target;
+      const holder = target?.parentElement;
+      const limit = holder?.closest(".ez-scene") ?? holder?.closest(".ez-layer, .ez-card");
+      if (!target || !limit) continue;
+      const bounds = limit.getBoundingClientRect();
+      for (const element of [target, ...target.querySelectorAll("*")]) {
+        let { left, top, right, bottom } = element.getBoundingClientRect();
+        let position = getComputedStyle(element).position;
+        for (let clip = element.parentElement; clip; clip = clip.parentElement) {
+          const style = getComputedStyle(clip);
+          if (holds(style, position)) {
+            if (style.overflow !== "visible") {
+              const box = clip.getBoundingClientRect();
+              left = Math.max(left, box.left);
+              top = Math.max(top, box.top);
+              right = Math.min(right, box.right);
+              bottom = Math.min(bottom, box.bottom);
+            }
+            position = style.position;
+          }
+          if (clip === limit) break;
+        }
+        measured += 1;
+        if (right <= left || bottom <= top) continue;
+        const out = Math.max(bounds.left - left, bounds.top - top, right - bounds.right, bottom - bounds.bottom);
+        if (out > 0.5) escapes.push(`${element.textContent?.trim() || element.tagName} à ${step}/${steps} : ${Math.round(out)} px`);
+      }
+    }
+  }
+  return { measured, escapes };
+}
+
+test("une animation placée dans ez-scene ne peint rien hors de sa scène à 360 et 760 px, en clair et en sombre (#387)", async ({
+  page,
+  lab,
+}) => {
+  mkdirSync(EVIDENCE, { recursive: true });
+  for (const theme of THEMES) {
+    for (const width of WIDTHS) {
+      await page.setViewportSize({ width, height: 1100 });
+      const label = `${theme} ${width}px`;
+      // The same animation in the model's own box escapes: the measure sees an escape when there is one.
+      const loose = await (await lab.frame("looseScene", theme)).evaluate(escapesFromScene, 8);
+      expect(loose.measured, label).toBeGreaterThan(0);
+      expect(loose.escapes.length, label).toBeGreaterThan(0);
+      const frame = await lab.frame("scene", theme);
+      await expect(frame.locator(".ez-scene")).toBeVisible();
+      const scene = await frame.evaluate(escapesFromScene, 8);
+      expect(scene.measured, label).toBe(loose.measured);
+      expect(scene.escapes, label).toEqual([]);
+      if (width === 360)
+        await page.screenshot({ path: `${EVIDENCE}/scene-${theme}.png`, fullPage: true });
     }
   }
 });
