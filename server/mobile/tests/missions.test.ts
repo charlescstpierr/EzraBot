@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { RemoteError, scope, type Transport } from '../src/controller';
 import { createMissionsClient, missionDrafts } from '../src/missions/client';
-import { backTarget, budgetLine, coordinationActions, decisionOutcome, draftKey, group, latestReview, latestWork, leadSays, lines, minoCoordinationSays, minoSays, plain, unknownLeadTurn } from '../src/missions/present';
+import { backTarget, budgetLine, coordinationActions, decisionOutcome, draftKey, group, latestReview, latestWork, leadSays, lines, minoCoordinationSays, minoSays, missingObservation, plain, unknownLeadTurn } from '../src/missions/present';
 import type { AgentEventView, AttemptView, DecisionView, MissionDetail } from '../src/generated/agent-protocol';
 
 const session = { kind: 'cookie' as const, url: 'https://pc.example:4319', spaceId: 'space', deviceId: '9d6ec9ba-f35f-4b3b-b9f1-a0ae9e517004' };
@@ -223,4 +223,25 @@ test('the inline message reports a refused proposal only for the current turn an
     decisions: [refused], waiting: 'Le dernier tour du responsable a un résultat inconnu.',
   });
   assert.equal(minoCoordinationSays(after), after.waiting);
+});
+
+test('a refused proposal stops being the inline message once a step moved after it', () => {
+  const refused: DecisionView = { id: 'd', n: 2, attemptId: 'a', attemptN: 2, goalRev: 1, kind: 'finish', decision: null, raw: '{}', outcome: 'refused', refusal: 'preuve absente', childId: null, createdAt: '2026-12-21T10:00:00.000Z' };
+  const lead = attempt({ id: 'a', n: 2, kind: 'lead' });
+  const step = (status: MissionDetail['status'], updatedAt: string) => ({ ...mission({ id: 'msn_step', status, parentId: 'msn_1' }), updatedAt });
+  const current = coordinated({ attempts: [lead], decisions: [refused], children: [step('review', '2026-12-21T09:00:00.000Z')], waiting: 'Décision du responsable refusée : preuve absente' });
+  assert.match(minoCoordinationSays(current), /résultat proposé/, 'the refusal is current');
+  for (const status of ['interrupted', 'failed', 'stopped', 'review'] as const) {
+    const waiting = status === 'interrupted' ? '« Étape » s’est arrêtée sans résultat confirmé. Vérifiez ce que Mino a constaté dans le dossier, puis reprenez-la.' : 'Une étape a changé après la décision.';
+    const later = coordinated({ attempts: [lead], decisions: [refused], children: [step(status, '2026-12-21T10:05:00.000Z')], waiting });
+    assert.equal(minoCoordinationSays(later), waiting, `a ${status} step after the refusal keeps the PC’s reason`);
+  }
+});
+
+test('an ended attempt without observation says it is unavailable, never that the check is still running', () => {
+  assert.equal(missingObservation(attempt({ state: 'running' })), 'Vérification en cours…');
+  assert.equal(missingObservation(attempt({ state: 'verifying' })), 'Vérification en cours…');
+  for (const state of ['interrupted', 'stopped', 'failed', 'completed'] as const) {
+    assert.equal(missingObservation(attempt({ state })), 'Constat du dossier indisponible.');
+  }
 });

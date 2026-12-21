@@ -186,6 +186,7 @@ input.on('line', line => {
       return reply(opened(id, params));
     }
     case 'turn/start': {
+      if (scenario === 'turn-refused') return send({ id: message.id, error: { code: -32000, message: 'Tour refusé.' } });
       const threadId = String(params.threadId);
       const turnId = `turn-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`;
       const cwd = String(params.cwd ?? threads.get(threadId));
