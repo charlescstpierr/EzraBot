@@ -9,7 +9,7 @@ import { census, reap, type Census, type Liveness, type Proc } from './process-t
 import { childEnv } from './child-env.js';
 import { McpServersEnabled, mcpMaskArgs, requireMasked } from './codex-mcp.js';
 import type { Departure } from './admission.js';
-import { NonBlankCodexIdSchema, DYNAMIC_TOOL_ITEM, SERVICE_TOOL_CONFIG_ARGS, SERVICE_TOOL_NAMESPACE, TOOL_CALL, ToolCallSchema, TurnStartReplySchema, serviceNamespace, type ToolReply, type TurnTools } from './engine.js';
+import { NonBlankCodexIdSchema, DYNAMIC_TOOL_ITEM, SERVICE_TOOL_CONFIG_ARGS, SERVICE_TOOL_NAMESPACE, TOOL_CALL, ToolCallSchema, TurnStartReplySchema, namedTurn, namesOtherTurn, serviceNamespace, type ToolReply, type TurnTools } from './engine.js';
 
 /**
  * Executor sessions on the official `codex app-server`.
@@ -562,7 +562,8 @@ export function createAgentEngine(options: AgentEngineOptions): AgentEngine {
       let liveText = '';
       let spent: Usage = { input: 0, cachedInput: 0, output: 0, reasoningOutput: 0, total: 0 };
       let activity: string | null = 'Démarrage du tour';
-      const early: { method: string; params: unknown }[] = [];
+      /** Notifications of the thread, and requests that name a turn, received before the turn id, in arrival order. */
+      const early: { method: string; params: unknown; request?: true }[] = [];
       /** Tool calls that arrived before the turn id: each is answered once the turn is known, or refused when it never is. */
       const waitingCalls: ((known: boolean) => void)[] = [];
       const toolCalls = new AbortController();
@@ -674,13 +675,13 @@ export function createAgentEngine(options: AgentEngineOptions): AgentEngine {
         }
         if (method === 'error') {
           const event = ErrorSchema.safeParse(params);
-          if (!event.success) return;
+          if (!event.success || namesOtherTurn(params, turnId)) return;
           input.onEvent({ kind: 'error', data: { message: clip(event.data.error.message ?? 'Erreur signalée par Codex', 1000), willRetry: event.data.willRetry } });
           if (!event.data.willRetry) lastError = turnError(event.data.error.codexErrorInfo);
           return;
         }
         if (method === 'model/rerouted') {
-          stop(fail('model_changed', true));
+          if (!namesOtherTurn(params, turnId)) stop(fail('model_changed', true));
           return;
         }
         if (method === 'turn/completed') {
@@ -698,11 +699,23 @@ export function createAgentEngine(options: AgentEngineOptions): AgentEngine {
         }
       };
 
+      /** The connection has already declined the request; the journal keeps it only for the requested turn. */
+      const declined = (method: string, params: unknown) => {
+        if (namesOtherTurn(params, turnId)) return;
+        const command = params !== null && typeof params === 'object' && 'command' in params && typeof params.command === 'string' ? clip(params.command, 500) : null;
+        const reason = params !== null && typeof params === 'object' && 'reason' in params && typeof params.reason === 'string' ? clip(params.reason, 500) : null;
+        input.onEvent({ kind: 'approval_declined', data: { method, command, reason } });
+      };
+
       const knowTurn = (id: string) => {
         if (phase !== 'active') return;
         turnId = id;
         input.onTurn(id);
-        for (const pending of early.splice(0)) handle(pending.method, pending.params);
+        for (const pending of early.splice(0)) {
+          if (phase !== 'active') return;
+          if (pending.request) declined(pending.method, pending.params);
+          else handle(pending.method, pending.params);
+        }
         for (const waiting of waitingCalls.splice(0)) waiting(true);
       };
 
@@ -733,9 +746,8 @@ export function createAgentEngine(options: AgentEngineOptions): AgentEngine {
       } : null;
 
       conn.onServerRequest = (method, params) => {
-        const command = params !== null && typeof params === 'object' && 'command' in params && typeof params.command === 'string' ? clip(params.command, 500) : null;
-        const reason = params !== null && typeof params === 'object' && 'reason' in params && typeof params.reason === 'string' ? clip(params.reason, 500) : null;
-        input.onEvent({ kind: 'approval_declined', data: { method, command, reason } });
+        if (turnId === null && namedTurn(params) !== null) early.push({ method, params, request: true });
+        else declined(method, params);
       };
       conn.onExit = () => {
         state = { state: 'idle' };

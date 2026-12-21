@@ -2665,10 +2665,10 @@ export function openStore(options: StoreOptions): Store {
   function observeUsage({ threadId, turnId, usage }: UsageObservation): void {
     const snapshot = JSON.stringify({ ...usage, receivedAt: now() });
     const updated = run(
-      `UPDATE attempts SET usage = ?, turn_id = COALESCE(turn_id, ?)
-       WHERE thread_id = ? AND (turn_id IS NULL OR turn_id = ?)
+      `UPDATE attempts SET usage = ?
+       WHERE thread_id = ? AND turn_id = ?
          AND (usage IS NULL OR json_extract(usage, '$.total.total') <= ?)`,
-      snapshot, turnId, threadId, turnId, usage.total.total,
+      snapshot, threadId, turnId, usage.total.total,
     );
     if (updated > 0) changed();
   }
