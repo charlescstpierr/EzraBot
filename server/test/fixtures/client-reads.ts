@@ -51,8 +51,8 @@ const all = (schema: z.ZodType): Reader => ({ schema, part: 'all' });
  * `mobile/src`, a CommonJS package for their compiler: `COPIED_SOURCES` keeps the fingerprint of its source.
  */
 const PC_ADDRESS = z.url().refine(raw => {
-  const url = new URL(raw);
-  return url.protocol === 'https:' && url.pathname === '/' && !url.search && !url.hash && !url.username && !url.password;
+  const url = URL.parse(raw);
+  return url?.protocol === 'https:' && url.pathname === '/' && !url.search && !url.hash && !url.username && !url.password;
 }, 'Adresse PC invalide.');
 /** The QR of the app, as `parseGrant` in `mobile/src/controller.ts` reads it: a PC address, and not expired yet. */
 const PAIR_GRANT_READ = PairGrantSchema.extend({ url: PC_ADDRESS })
@@ -83,8 +83,12 @@ export const COPIED_SOURCES = [
     sha256: '1d6df2f5bbe6379ef431f1501aa4c1fb73ee5a5917fd97f6010adc2909bc649b',
   },
   {
+    copy: 'BROWSER_STATUS_READ', file: 'mobile/src/browser.ts', start: '  const sameOrigin = ', end: ';\n',
+    sha256: 'e048b6d2b53c3427365f52540b64e5eb3616e2d4f5188ed5deaa23be42da3297',
+  },
+  {
     copy: 'BROWSER_STATUS_READ', file: 'mobile/src/browser.ts', start: '  function checked(', end: '\n  }\n',
-    sha256: 'c2b927224f2161e644ef51a815f0aec09ec24c9262b2a5fdd6641bfc149f2d01',
+    sha256: 'a52a5dceb111cf8546c3f528c93bf3fad45f98e911de4e29a94c0cc61dccd3ac',
   },
 ] as const;
 const TOOLS = 'catalog|available|link|connections/[^/]+/link|links/[^/]+/check|provider-key|provider-key/remove';
