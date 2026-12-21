@@ -59,11 +59,18 @@ const CachedSnapshotSchema = MobileSnapshotSchema.extend({
 }).transform(({ apiEngine, ...snapshot }) =>
   apiEngine ? { ...snapshot, engine: apiEngine } : snapshot,
 );
+const CachedBot = MobileSnapshotSchema.shape.bots.element;
+const CacheWithUnreadablePin = MobileSnapshotSchema.extend({
+  bots: CachedBot.extend({ engine: CachedBot.shape.engine.catch(undefined) }).array(),
+}).transform((snapshot): MobileSnapshot => ({
+  ...snapshot,
+  engine: { state: "unavailable", message: "Reconnectez-vous au PC pour actualiser les modèles." },
+}));
 const LocalSchema = z.object({
   drafts: z.record(z.string(), DraftSchema),
   selected: z.string(),
   queue: z.array(PendingSchema),
-  snapshot: CachedSnapshotSchema.nullable(),
+  snapshot: CachedSnapshotSchema.or(CacheWithUnreadablePin).nullable(),
   lastSeen: z.number().nullable(),
 });
 type Local = z.infer<typeof LocalSchema>;

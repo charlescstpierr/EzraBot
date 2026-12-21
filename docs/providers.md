@@ -329,6 +329,8 @@ Un ancien PC ne transmet pas le champ `engine` du Bot. Dans ce cas, le télépho
 
 Une vue du PC à la même révision complète les épinglages absents d’un ancien cache sans remplacer la conversation. Mettez les deux applications à jour ensemble, en particulier si la liste des moteurs pris en charge change.
 
+Si un épinglage est illisible dans le cache du téléphone, l’application garde l’association, la conversation, les brouillons et la file d’envoi. Elle masque le catalogue par défaut jusqu’à la prochaine vue valide du PC. Un moteur inconnu dans une réponse du PC laisse le téléphone hors ligne, sans envoi. Les contrôles de l’espace et du contenu des commandes restent obligatoires.
+
 ## Limites connues
 
 - Les prix d’OpenAI et de Gemini viennent des grilles publiques connues à cette date. Ceux de `grok-4.7` et de `gemini-3.8-flash` viennent en partie de sources tierces. Vérifiez-les avant de vous fier aux coûts.
