@@ -836,8 +836,9 @@ test('a browser that remembers a revocation finishes it offline even when the di
 test('an unpaired reply during recovery remains a revocation when deleting the drafts fails', async () => {
   const c = pairedDisk();
   const remove = c.remove;
+  let failOnce = true;
   c.remove = async key => {
-    if (key === draftsScope(session)) { c.remove = remove; throw Error('EIO'); }
+    if (key === draftsScope(session) && failOnce) { failOnce = false; throw Error('EIO'); }
     await remove(key);
   };
   const replies = [unavailable, unpaired];
