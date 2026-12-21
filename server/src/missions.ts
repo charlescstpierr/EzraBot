@@ -32,14 +32,14 @@ const ACTIVE_SQL = [...ACTIVE].map(state => `'${state}'`).join(',');
  */
 const RESUMABLE: ReadonlySet<AttemptState> = new Set(['interrupted', 'stopped', 'failed']);
 
-/**
- * The attempt a mission's result stands on: the last one, unless it never reached Codex (stopped in the queue,
- * refused before its turn). Such an attempt changed nothing, so an earlier unknown result still stands.
- */
+function mayHaveActed(attempt: Pick<AttemptView, 'state' | 'turnId'>): boolean {
+  return attempt.turnId !== null || attempt.state === 'completed' || attempt.state === 'interrupted';
+}
+
 export function standingAttempt<T extends Pick<AttemptView, 'state' | 'turnId'>>(attempts: readonly T[]): T | undefined {
   const last = attempts.at(-1);
   if (!last || ACTIVE.has(last.state)) return last;
-  const acted = attempts.findLast(a => a.turnId !== null || a.state === 'completed' || a.state === 'interrupted');
+  const acted = attempts.findLast(mayHaveActed);
   return acted?.state === 'interrupted' ? acted : last;
 }
 
@@ -550,15 +550,11 @@ export function openMissions(options: {
     const ended = ACTIVE.has(to) ? null : now();
     run('UPDATE attempts SET state=?, ended_at=COALESCE(?, ended_at), error_code=COALESCE(?, error_code), error_message=COALESCE(?, error_message) WHERE id=? AND state=?',
       to, ended, extra.errorCode ?? null, extra.errorMessage ?? null, attemptId, from);
-    if (to === 'interrupted') holdWakes(attemptId);
+    if (to === 'interrupted') stopQueuedLeadWakes(attemptId);
     return true;
   }
 
-  /**
-   * A lead wake queued before the lead's turn or Mino's final check ended with an unknown result would start over it.
-   * It stops now; only a request made after this end wakes the lead.
-   */
-  function holdWakes(attemptId: string): void {
+  function stopQueuedLeadWakes(attemptId: string): void {
     const attempt = get("SELECT mission_id, kind FROM attempts WHERE id=? AND kind IN ('lead','final')", attemptId);
     if (!attempt) return;
     const what = s(attempt, 'kind') === 'final' ? 'le contrôle final de Mino' : 'le tour précédent du responsable';
@@ -1191,7 +1187,7 @@ export function openMissions(options: {
           + 'Le résultat est inconnu : vérifiez les changements observés, puis reprenez explicitement.';
         for (const row of lost) {
           run("UPDATE attempts SET state='interrupted', ended_at=?, error_code='unknown_result', error_message=? WHERE id=?", now(), message, s(row, 'id'));
-          holdWakes(s(row, 'id'));
+          stopQueuedLeadWakes(s(row, 'id'));
         }
         return lost.length;
       });

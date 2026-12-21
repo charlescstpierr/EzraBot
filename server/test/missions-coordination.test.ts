@@ -516,7 +516,6 @@ test('routine mission facts include each new interrupted step behind the same le
   }
 });
 
-/** A step whose turn left and ended without a confirmed result, with what Mino observed after it. */
 function unknownStep(r: ReturnType<typeof registry>, withTurn: boolean) {
   const rootId = r.coordinated();
   r.turn(r.claim(), decision({ title: 'Étape', goal: 'Applique la correction.' }), 'thread-lead');
@@ -616,7 +615,6 @@ for (const oldGoal of [false, true]) {
   });
 }
 
-/** A coordinated mission whose lead finished on one step: Mino’s final check is claimed and its turn recorded. */
 function toFinal(r: ReturnType<typeof registry>) {
   const rootId = r.coordinated();
   r.turn(r.claim(), decision({ title: 'Étape', goal: 'Teste.' }), 'thread-lead');
