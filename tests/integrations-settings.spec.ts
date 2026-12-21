@@ -346,6 +346,43 @@ test("un nouvel enregistrement du jeton relit le canal après un refus de lectur
   await expect(telegram.getByRole("status")).toHaveText("Jeton Telegram retiré.");
 });
 
+test("le refus d’une liste Slack reste visible quand le jeton Telegram change", async ({
+  page,
+}) => {
+  await governance(page, "Canaux");
+  const telegram = page.getByRole("article", { name: "Canal Telegram" });
+  const slack = page.getByRole("article", { name: "Canal Slack" });
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let status: number | undefined;
+  await page.route("**/api/channels/slack/config", async (route) => {
+    const response = await route.fetch();
+    status = response.status();
+    await held;
+    await route.fulfill({ response });
+  });
+  await slack.getByLabel("Nouvelle liste autorisée (remplace toute la liste)").fill("user:");
+  await slack.getByRole("button", { name: "Remplacer la liste" }).click();
+  try {
+    await expect.poll(() => status).toBe(400);
+    await telegram.getByLabel("Jeton du bot").fill(TOKEN);
+    await telegram.getByRole("button", { name: "Enregistrer le jeton" }).click();
+    await expect(telegram.getByRole("status")).toHaveText("Jeton Telegram enregistré.");
+  } finally {
+    release();
+  }
+  await expect(slack.getByRole("button", { name: "Remplacer la liste" })).toBeEnabled();
+  if (errors.length) expect(errors.shift()).toMatch(/^console: .*400 .*\/api\/channels\/slack\/config$/);
+  const alert = page.getByRole("alert");
+  await expect(alert).toContainText("Une entrée de la liste autorisée doit être");
+  await telegram.getByRole("button", { name: "Retirer le jeton" }).click();
+  await telegram.getByRole("button", { name: "Confirmer" }).click();
+  await expect(telegram.getByRole("status")).toHaveText("Jeton Telegram retiré.");
+  await expect(alert).toContainText("Une entrée de la liste autorisée doit être");
+});
+
 for (const refused of [false, true]) {
   test(`un arrêt ${refused ? "refusé" : "confirmé"} trop tard ne masque pas le retrait du jeton`, async ({
     page,
@@ -380,13 +417,18 @@ for (const refused of [false, true]) {
       await telegram.getByRole("button", { name: "Retirer le jeton" }).click();
       await telegram.getByRole("button", { name: "Confirmer" }).click();
       await expect(telegram.getByRole("status")).toHaveText("Jeton Telegram retiré.");
+      await expect(telegram.getByText("Non configuré")).toBeVisible();
     } finally {
       release();
     }
+    const replace = telegram.getByRole("button", { name: "Remplacer la liste" });
+    await expect(replace).toBeEnabled();
     await expect(telegram.getByText("Non configuré")).toBeVisible();
     await expect(telegram.getByRole("button", { name: "Démarrer" })).toHaveCount(0);
     await expect(page.getByRole("alert")).toHaveCount(0);
     if (refused && errors.length)
       expect(errors.shift()).toMatch(/^console: .*403 .*\/api\/channels\/telegram\/stop$/);
+    await replace.click();
+    await expect(telegram.getByText("0 identifiant autorisé")).toBeVisible();
   });
 }
