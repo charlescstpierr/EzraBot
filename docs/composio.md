@@ -77,6 +77,19 @@ Le paquet `@composio/core` est fixé à la version exacte `0.29.0`. `ajv` est fi
 
 Un compte rendu en échec se relance avec un bouton. Ce bouton relance seulement le résumé. Il ne renvoie pas l’action.
 
+### Retrait d’un droit
+
+Retirer un droit, ou choisir une autre sélection d’outils, arrête aussi ce que ce droit n’a pas encore transmis au modèle :
+
+- Le serveur vérifie le droit avant chaque demande au fournisseur : compte, session, catalogue, puis lecture.
+- Si la lecture est déjà partie, son reçu reste sur la carte. Le personnage lit seulement que le droit a été retiré.
+- Avec un moteur HTTP, le serveur vérifie le droit avant chaque requête du tour. Un résultat déjà transmis ne repart pas dans la suivante.
+- Un compte rendu en file, en échec ou pas encore parti est fermé. La carte en donne la raison et ne propose plus de relance.
+
+Donner de nouveau le même droit ne rouvre pas ces envois. Seules les nouvelles demandes l’utilisent.
+
+Limites : une requête déjà partie ne se rappelle pas. Codex et Claude gardent dans leur processus un résultat reçu avant le retrait. Un texte que le modèle a déjà écrit à partir du résultat reste dans le tour et dans le fil.
+
 ### Préparer une action depuis une version de document
 
 1. Ouvrez un document et lisez la version voulue. Une ancienne version convient : choisissez **Lire la version N** dans l’historique.
@@ -240,6 +253,7 @@ Tous ces tests utilisent des doublures. Tous les comptes, actions, adresses et r
 | `server/test/composio.test.ts` | Faux SDK avec les signatures du paquet publié | Session épinglée, contrôle du catalogue de la session qui exécute, un seul appel `execute`, catégories d’erreur. Un test construit le vrai client du SDK avec une clé synthétique et intercepte la requête : elle va à l’adresse fixe avec la clé explicite. |
 | `server/test/engine.test.ts` | Vrai moteur, faux Codex | Aller-retour `item/tool/call`, identifiant texte ou nombre, appel précoce, mauvais tour, mauvais fil, espace de noms, outil inconnu, demande native refusée. |
 | `server/test/tools-flow.test.ts` | Vrai store, vrai worker, vrai HTTP, vrai moteur, faux Codex, faux fournisseur | Toute la chaîne : 0 envoi avant l’approbation, 1 envoi après. Origine et jeton. Schéma périmé. Révocation. Arrêt pendant l’envoi. Compte rendu en échec. |
+| `server/test/grant-withdrawal.test.ts` | Moteurs HTTP, Codex et Claude simulés, vrai adaptateur Composio sur un SDK simulé | Retrait, autre sélection et nouveau droit identique avant, pendant et après une lecture ; comptes rendus en vol, en file, en échec et après réouverture |
 | `server/test/source-flow.test.ts` | Les mêmes pièces, plus le vrai moteur de documents | Version source figée : 0 envoi avant l’approbation, 1 après. Ancienne version choisie exprès. Nouvelle version ou droit retiré après la préparation, puis après l’approbation : 0 envoi. Texte modifié ou source disparue hors d’EzraBot : 0 envoi. Budget épuisé. Arrêt et délai dépassé sans second envoi. Refus du serveur sans rien créer. |
 | `server/test/connection.test.ts` | Vrai store SQLite | Une demande par tour sous la bonne réponse, sans lien, compte ni droit. Nom de service invalide ou interne ignoré. Rien sans clé, ni en compte rendu, ni en document. État suivi sur le lien seulement. Gardes de la base. Suppression. Migration. |
 | `server/test/connection-flow.test.ts` | Vrai store, vrai worker, vrai HTTP, vrai moteur, faux Codex, faux fournisseur | 0 appel au fournisseur avant le clic. Connecté seulement après relecture. Aucun droit après connexion. Deux onglets : un seul lancement. Clic périmé refusé. Panne, service inconnu ou ambigu : demande intacte. Reprise après redémarrage. Adresse absente de la base, de la vue et des journaux. Origine et jeton. |

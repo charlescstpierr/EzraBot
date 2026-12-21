@@ -321,6 +321,12 @@ function ToolCard({
       {(execution?.report === "queued" || execution?.report === "running") && (
         <small>Le Bot prépare son compte rendu…</small>
       )}
+      {execution?.reportBlocked === "grant_withdrawn" && (
+        <small>
+          Le droit de cette action a été retiré. Son résultat n’est plus
+          transmis au Bot, qui n’en fera pas de compte rendu.
+        </small>
+      )}
       {execution?.report === "failed" && (
         <div className="notice">
           <p>

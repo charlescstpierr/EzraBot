@@ -134,6 +134,8 @@ export const ExecutionViewSchema = z.strictObject({
   /** Bounded and redacted provider result. External data, shown as such. */
   summary: z.string().nullable(),
   report: z.enum(REPORT_STATES),
+  /** Why no report will ever come: the right behind this action was withdrawn, so its result no longer goes to the model. */
+  reportBlocked: z.literal('grant_withdrawn').optional(),
   updatedAt: z.string(),
 });
 export type ExecutionView = z.infer<typeof ExecutionViewSchema>;

@@ -20053,6 +20053,10 @@
           ],
           "type": "string"
         },
+        "reportBlocked": {
+          "const": "grant_withdrawn",
+          "type": "string"
+        },
         "state": {
           "enum": [
             "approved",

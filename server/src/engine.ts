@@ -51,7 +51,8 @@ export type EngineOptions = {
 
 export type ToolSpec = { name: string; description: string; inputSchema: Record<string, unknown> };
 export type ToolCall = { callId: string; tool: string; arguments: unknown };
-export type ToolReply = { success: boolean; text: string };
+/** `recheck` gives the reply as it may still be passed on. An engine that sends a reply again asks it right before each request. */
+export type ToolReply = { success: boolean; text: string; recheck?: () => ToolReply };
 
 /**
  * The only tools a turn may call. A call comes back to the server, which answers; nothing runs inside Codex.
