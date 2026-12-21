@@ -919,3 +919,133 @@ test("a ready API account replaces the old cache notice at the same revision wit
   assert.deepEqual(c.local.snapshot?.engine, engine);
   assert.deepEqual((await reload(f.storage)).snapshot, c.local.snapshot);
 });
+
+const opus = { state: "ready", account: "chatgpt", models: [{ id: "opus-test", displayName: "Opus de test", isDefault: true, efforts: ["high"], defaultEffort: "high", speeds: [] }] };
+const pinned = (engine: string | null) => ({ ...bot("mino", "Mino"), engine });
+
+test("an unreadable cached pin preserves the queue and hides the default models until a valid view arrives", async () => {
+  for (const account of ["chatgpt", "api"]) {
+    const f = fixture();
+    const view = { ...f.snapshot, engine: { ...opus, account }, bots: [pinned("local")] };
+    const first = new Controller(f.storage, async () => view);
+    await first.boot();
+    await first.refresh();
+    await first.setDraft("mino", { text: "Brouillon", mentions: [] });
+    await first.enqueue({ ...command, botId: "mino", attachments: [] });
+    const cached = JSON.parse(f.data.get(cacheKey) ?? "null");
+    cached.snapshot.bots[0].engine = "LOCAL";
+    f.data.set(cacheKey, JSON.stringify(cached));
+
+    const sent: string[] = [];
+    let valid = false;
+    const phone = new Controller(f.storage, async (_session, _path, body) => {
+      if (!body) return valid ? view : { ...view, bots: [pinned("LOCAL")] };
+      sent.push(body);
+      return { ok: true, replayed: true, result: { kind: "message", messageId: "m", workId: "w" }, view };
+    });
+    await phone.boot();
+    assert.ok(f.getSecret());
+    assert.equal(phone.local.snapshot?.engine.state, "unavailable");
+    assert.equal(phone.local.snapshot?.bots[0]?.engine, undefined);
+    assert.equal(phone.local.drafts.mino?.text, "Brouillon");
+    await phone.refresh();
+    assert.equal(phone.connection.kind, "offline");
+    assert.deepEqual(sent, []);
+    assert.equal(phone.local.queue[0]?.bytes, first.local.queue[0]?.bytes);
+
+    valid = true;
+    await phone.refresh();
+    assert.deepEqual(sent, [first.local.queue[0]?.bytes]);
+    assert.equal(phone.local.queue.length, 0);
+    assert.equal(phone.local.snapshot?.bots[0]?.engine, "local");
+    assert.deepEqual(phone.local.snapshot?.engine, view.engine);
+    assert.equal(phone.local.drafts.mino?.text, "Brouillon");
+  }
+});
+
+test("an unreadable pin never excuses a different space or a corrupted queued command", async () => {
+  for (const problem of ["space", "command"]) {
+    const f = fixture();
+    const c = new Controller(f.storage, async () => ({ ...f.snapshot, bots: [pinned("local")] }));
+    await c.boot();
+    await c.refresh();
+    await c.enqueue({ ...command, botId: "mino", attachments: [] });
+    const saved = JSON.parse(f.data.get(cacheKey) ?? "null");
+    saved.snapshot.bots[0].engine = "LOCAL";
+    if (problem === "space") saved.snapshot.spaceId = "other";
+    else saved.queue[0].bytes = "{}";
+    f.data.set(cacheKey, JSON.stringify(saved));
+    const restored = await reload(f.storage);
+    assert.equal(f.getSecret(), null);
+    assert.equal(restored.queue.length, 0);
+    assert.equal(restored.snapshot, null);
+  }
+});
+
+test("a pinned Bot reads the catalog of its own engine with this session, this Bot and this engine", async () => {
+  const f = fixture();
+  const view = { ...f.snapshot, bots: [pinned("claude")] };
+  const paths: string[] = [];
+  const c = new Controller(f.storage, async (s, path) => {
+    paths.push(path);
+    assert.deepEqual(s, session);
+    return path === "/m/view" || path.startsWith("/m/view?") ? view : opus;
+  });
+  await c.boot();
+  await c.refresh();
+  assert.equal(c.local.snapshot?.bots[0]?.engine, "claude");
+  assert.deepEqual(await c.pinnedCatalog("mino", "claude"), opus);
+  assert.equal(paths.at(-1), "/m/catalog/pinned?botId=mino&engine=claude");
+  await assert.rejects(c.pinnedCatalog("mino", "codex"), /moteur de ce Bot a changé/, "a pin the view does not show is never read");
+  await assert.rejects(c.pinnedCatalog("absent", "claude"), /moteur de ce Bot a changé/);
+  assert.equal(paths.filter(path => path.startsWith("/m/catalog")).length, 1);
+});
+
+test("a pinned catalog that answers after another pin, a sign-out or a cancel is never returned", async () => {
+  const f = fixture();
+  let view = { ...f.snapshot, rev: 1, bots: [pinned("claude")] };
+  let answer: (value: unknown) => void = () => {};
+  let asked: () => void = () => {};
+  const c = new Controller(f.storage, async (_s, path) => {
+    if (!path.startsWith("/m/catalog")) return view;
+    asked();
+    return new Promise(resolve => { answer = resolve; });
+  });
+  await c.boot();
+  await c.refresh();
+  const late = async (change: () => Promise<unknown> | void) => {
+    const read = new Promise<void>(r => { asked = r; });
+    const reply = c.pinnedCatalog("mino", "claude");
+    await read;
+    await change();
+    answer(opus);
+    return reply;
+  };
+  view = { ...view, rev: 2, bots: [pinned("codex")] };
+  await assert.rejects(late(() => c.refresh()), /moteur de ce Bot a changé/, "another pin");
+  view = { ...view, rev: 3, bots: [pinned("claude")] };
+  await c.refresh();
+  const abort = new AbortController();
+  const read = new Promise<void>(r => { asked = r; });
+  const cancelled = c.pinnedCatalog("mino", "claude", abort.signal);
+  await read;
+  abort.abort();
+  answer(opus);
+  await assert.rejects(cancelled, /annulée/);
+  await assert.rejects(late(() => c.forget()), /association a changé/, "a sign-out");
+});
+
+test("a view at the same revision gives the pins an older cache did not keep, without replacing the conversation", async () => {
+  const f = fixture();
+  const saved = { ...f.snapshot, rev: 2, bots: [bot("mino", "Mino")], messages: [message("m1", "Bonjour", "user")] };
+  const responses = [saved, { ...saved, bots: [pinned("claude")], messages: [] }];
+  const c = new Controller(f.storage, async () => responses.shift());
+  await c.boot();
+  await c.refresh();
+  const messages = c.local.snapshot?.messages;
+  assert.equal(c.local.snapshot?.bots[0]?.engine, undefined);
+  await c.refresh();
+  assert.equal(c.local.snapshot?.bots[0]?.engine, "claude");
+  assert.equal(c.local.snapshot?.messages, messages);
+  assert.deepEqual((await reload(f.storage)).snapshot, c.local.snapshot);
+});

@@ -309,6 +309,28 @@ Pour permettre un retour à une ancienne version, l’application range l’éta
 
 Au démarrage, l’application à jour relit l’état du moteur dans `apiEngine`. Si ce champ est illisible ou si une ancienne version a réécrit le cache, l’avis reste visible jusqu’à la prochaine vue reçue du PC. Cette vue actualise le moteur même quand la conversation a gardé la même révision. Si la file est vide, le serveur peut attendre jusqu’à 25 secondes par défaut avant de répondre.
 
+### Modèle d’un Bot épinglé
+
+Le panneau « Modèle sur le PC » utilise le moteur choisi sur le PC. Dans la vue du téléphone, le champ `engine` de chaque Bot indique son moteur épinglé. La valeur `null` désigne le moteur par défaut. Seul le profil de Mino offre le crayon pour ouvrir ce panneau.
+
+Quand Mino suit le moteur par défaut, le panneau utilise le catalogue de la vue. Pour un moteur épinglé, il demande `GET /m/catalog/pinned?botId=mino&engine=claude` en remplaçant `claude` par le moteur indiqué. Le téléphone écarte une réponse tardive si la personne ferme le panneau, change de moteur ou se déconnecte. Un changement de moteur efface la liste précédente. Une coupure du réseau rend la liste du moteur épinglé indisponible. Si le panneau reste ouvert, le téléphone la redemande à la reconnexion. Si le PC répond que le moteur est indisponible, fermez puis rouvrez le panneau pour réessayer. Le choix du modèle envoie `bot.configure` sans modifier l’épinglage. Le PC vérifie à nouveau le modèle, l’effort et la vitesse.
+
+La lecture exige une association active et renvoie le même type de catalogue que la vue. Le PC contrôle encore l’accès, l’épinglage et le moteur après la lecture.
+
+| Situation | Réponse de la lecture ciblée |
+|---|---|
+| Moteur absent du serveur | `200` avec l’état `unavailable` et le motif |
+| Paramètre manquant ou moteur inconnu | `400 invalid_query` |
+| Accès révoqué en cours de lecture | `401 device_unauthorized` |
+| Bot inconnu | `404 unknown_bot` |
+| Bot sans épinglage, épinglage différent, moteur remplacé ou retiré en cours de lecture | `409 engine_changed` |
+
+Un ancien PC ne transmet pas le champ `engine` du Bot. Dans ce cas, le téléphone garde le catalogue par défaut, avec un risque de refus `422 choice_unavailable` si le modèle ne convient pas au moteur épinglé. Si le cache du téléphone contient encore un épinglage, un ancien PC refuse la nouvelle route avec le statut `404`. La route historique `GET /m/catalog` continue de servir le catalogue par défaut.
+
+Une vue du PC à la même révision complète les épinglages absents d’un ancien cache sans remplacer la conversation. Mettez les deux applications à jour ensemble, en particulier si la liste des moteurs pris en charge change.
+
+Si un épinglage est illisible dans le cache du téléphone, l’application garde l’association, la conversation, les brouillons et la file d’envoi. Elle masque le catalogue par défaut jusqu’à la prochaine vue valide du PC. Un moteur inconnu dans une réponse du PC laisse le téléphone hors ligne, sans envoi. Les contrôles de l’espace et du contenu des commandes restent obligatoires.
+
 ## Limites connues
 
 - Les prix d’OpenAI et de Gemini viennent des grilles publiques connues à cette date. Ceux de `grok-4.7` et de `gemini-3.8-flash` viennent en partie de sources tierces. Vérifiez-les avant de vous fier aux coûts.

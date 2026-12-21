@@ -564,7 +564,7 @@
   },
   "server/src/device-http.ts": {
     "max-len": {
-      "count": 20
+      "count": 19
     },
     "max-lines-per-function": {
       "count": 2

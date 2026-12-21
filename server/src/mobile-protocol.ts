@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { BROWSER_KEYS, BROWSER_VIEWPORT } from './browser-session-protocol.js';
-import { WorkNextSchema, WorkFactSchema, CommandResultSchema, CommandSchema, DeletionCountsSchema, CHECKIN_DELIVERIES, CHECKIN_OUTCOMES, CHECKIN_STATES, ENGINE_ACCOUNTS, EVENT_REFUSALS, RoutineRepeatSchema, MentionSpanSchema, IMAGE_MEDIA_TYPES, RICH_MEDIA_TYPES, ROUTINE_STATES, SUBSCRIPTION_STATES, TASK_STATUSES, WORK_STATES } from './protocol.js';
+import { WorkNextSchema, WorkFactSchema, CommandResultSchema, CommandSchema, DeletionCountsSchema, CHECKIN_DELIVERIES, CHECKIN_OUTCOMES, CHECKIN_STATES, ENGINE_ACCOUNTS, ENGINE_KINDS, EVENT_REFUSALS, RoutineRepeatSchema, MentionSpanSchema, IMAGE_MEDIA_TYPES, RICH_MEDIA_TYPES, ROUTINE_STATES, SUBSCRIPTION_STATES, TASK_STATUSES, WORK_STATES } from './protocol.js';
 
 const id = z.string();
 const choice = z.object({ model: id.nullable(), effort: id.nullable(), speed: id });
@@ -19,12 +19,17 @@ const delivery = z.discriminatedUnion('state', [
  * so older phones keep reading the snapshot.
  */
 const thread = z.object({ id, botId: id, title: id, isDefault: z.boolean(), createdAt: id, updatedAt: id, archivedAt: id.nullable() });
+/**
+ * The engine a character is pinned to, or null when it follows the server default. Its models come from
+ * `GET /m/catalog/pinned?botId=…&engine=…`, never from the default catalog. Optional so newer phones keep reading older PCs.
+ */
+const botEngine = z.enum(ENGINE_KINDS).nullable().optional();
 const file = z.object({ id, name: id, mediaType: z.enum(RICH_MEDIA_TYPES), byteLength: z.number(), sha256: id, pageCount: z.number().nullable(), truncated: z.boolean(), chars: z.number(), note: id.nullable() });
 
 export const MobileSnapshotSchema = z.object({
   schemaVersion: z.literal(1), rev: z.number().int().nonnegative(), spaceId: id,
   erasure: z.enum(['complete', 'incomplete']), purged: z.object({ botIds: z.array(id), workIds: z.array(id) }),
-  bots: z.array(z.object({ id, name: id, title: id, shape: id, color: id, instructions: id, replyStyle: id, contextSize: id, choice,
+  bots: z.array(z.object({ id, name: id, title: id, shape: id, color: id, instructions: id, replyStyle: id, contextSize: id, choice, engine: botEngine,
     memories: z.array(z.object({ id, text: id, updatedAt: id })), memoryChars: z.number(), memoryScope: z.object({ label: id, state: id }).nullable().optional(), deletion: DeletionCountsSchema, threads: z.array(thread).optional() })),
   messages: z.array(z.object({ id, threadBotId: id, threadId: id.optional(), botId: id, role: z.enum(['user', 'assistant']), text: id, workId: id, createdAt: id, mentions: z.array(MentionSpanSchema), attachments: z.array(z.object({ name: id, chars: z.number() })), files: z.array(file).optional(),
     handoff: z.object({ goal: id, coordinated: z.boolean(), why: id }).nullable().optional(),
@@ -72,6 +77,7 @@ export const MobileSnapshotSchema = z.object({
 });
 export type MobileSnapshot = z.infer<typeof MobileSnapshotSchema>;
 export type MobileBot = MobileSnapshot['bots'][number];
+export type MobileEngine = MobileSnapshot['engine'];
 export type MobileWork = MobileSnapshot['works'][number];
 export type MobileTask = MobileSnapshot['tasks'][number];
 export type MobileRoutine = NonNullable<MobileSnapshot['routines']>[number];

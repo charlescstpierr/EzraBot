@@ -11,8 +11,8 @@ import { DeviceError } from './device-error.js';
 import type { Devices } from './devices.js';
 import { resolveChoice } from './domain.js';
 import type { Engine } from './engine.js';
-import { choiceEngine } from './engine-pool.js';
-import { CommandSchema, LIMITS, type AppView, type EngineKind } from './protocol.js';
+import { choiceEngine, isRouter } from './engine-pool.js';
+import { CommandSchema, ENGINE_KINDS, LIMITS, type AppView, type EngineKind } from './protocol.js';
 import { MobileSnapshotSchema, type AccessKeyReply } from './mobile-protocol.js';
 import { PHOTO_HEADERS, storeViewSoon } from './http.js';
 import { MEMORY_COMMAND_TYPES } from './memory-protocol.js';
@@ -132,6 +132,26 @@ export function createDeviceHandler(options: Options) {
       throw error;
     });
     return nextSnapshot;
+  }
+  async function sendPinnedCatalog(query: URLSearchParams, res: ServerResponse, authorize: () => void): Promise<void> {
+    const botId = query.get('botId');
+    const kind = ENGINE_KINDS.find(candidate => candidate === query.get('engine'));
+    if (!botId || !kind) throw new DeviceError(400, 'invalid_query', 'Indiquez un Bot et le moteur épinglé à ce Bot.');
+    const target = () => {
+      const pinned = options.store.botEngine(botId);
+      if (pinned === undefined) throw new DeviceError(404, 'unknown_bot', 'Ce Bot n’existe pas.');
+      if (pinned !== kind) throw new DeviceError(409, 'engine_changed', 'Le moteur de ce Bot a changé. Rouvrez ses réglages.');
+      return isRouter(options.engine) ? options.engine.engineFor(kind) : undefined;
+    };
+    const engine = target();
+    if (!engine) {
+      send(res, 200, { state: 'unavailable', message: `Le moteur « ${kind} » n’est pas configuré sur ce serveur.` });
+      return;
+    }
+    const status = await engine.catalog();
+    authorize();
+    if (target() !== engine) throw new DeviceError(409, 'engine_changed', 'Le moteur de ce Bot a changé. Rouvrez ses réglages.');
+    send(res, 200, status);
   }
   function limitClaim(req: IncomingMessage): void {
     const address = req.socket.remoteAddress ?? 'unknown';
@@ -260,7 +280,14 @@ export function createDeviceHandler(options: Options) {
       res.writeHead(200, { ...PHOTO_HEADERS, 'content-type': photo.mediaType, 'referrer-policy': 'no-referrer' });
       res.end(photo.bytes); return;
     }
-    if (req.method === 'GET' && url.pathname === '/m/catalog') { const status = await options.engine.catalog(); options.devices.authenticate(token, space); send(res, 200, status); return; }
+    if (req.method === 'GET' && url.pathname === '/m/catalog') {
+      const status = await options.engine.catalog();
+      options.devices.authenticate(token, space);
+      send(res, 200, status); return;
+    }
+    if (req.method === 'GET' && url.pathname === '/m/catalog/pinned') {
+      return sendPinnedCatalog(url.searchParams, res, () => options.devices.authenticate(token, space));
+    }
     if (req.method === 'POST' && url.pathname === '/m/commands') {
       const input = await read(req);
       if (input !== null && typeof input === 'object' && 'type' in input && MEMORY_COMMAND_TYPES.some(type => type === input.type)) {
