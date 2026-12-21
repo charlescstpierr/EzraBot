@@ -674,7 +674,7 @@ export function createCodexEngine(options: EngineOptions): Engine {
       };
       const answerToolCall = async (request: ServerRequest, call: z.infer<typeof ToolCallSchema>, offer: TurnTools) => {
         afterTurnStart(() => {
-          if (call.turnId !== turnId) stop(engineFailure('request_refused'));
+          if (call.turnId !== turnId) refuse(request);
         });
         await turnKnownOrSettled;
         if (settled || aborting || call.turnId !== turnId) return request.refuse();
