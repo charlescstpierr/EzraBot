@@ -165,7 +165,7 @@ type Round = {
   text: string; calls: Call[]; usage: Usage; replay: unknown; failure: EngineOutcome | null;
   ended: boolean; stop: string | null; served: string | null;
 };
-type Answered = { call: Call; reply: ToolReply };
+type Answered = { call: Call; reply: ToolReply; replyUnderCurrentRights?: ToolReply['replyUnderCurrentRights'] };
 type RoundInput = {
   model: ResolvedChoice;
   instructions: string;
@@ -881,7 +881,10 @@ export function createApiEngine(options: ApiEngineOptions, now: () => number = D
     let seesImages = true;
     const exchanges: { replay: unknown; replies: Answered[] }[] = [];
     const historyUnderCurrentRights = () => exchanges.flatMap(({ replay, replies }) => {
-      const current = replies.map(({ call, reply }) => ({ call, reply: reply.replyUnderCurrentRights?.() ?? reply }));
+      const current = replies.map(({ call, reply, replyUnderCurrentRights }) => {
+        const checked = replyUnderCurrentRights?.();
+        return { call, reply: checked && !checked.image ? checked : reply };
+      });
       return [replay, ...provider.results(current)];
     });
     const total: TokenCounts = { input: 0, cachedInput: 0, cacheWriteInput: 0, output: 0, reasoningOutput: 0, total: 0 };
@@ -969,7 +972,7 @@ export function createApiEngine(options: ApiEngineOptions, now: () => number = D
           const asked: ToolCall = { callId: call.id, tool: call.name, arguments: call.arguments, ...(seesImages ? { seesImages } : {}) };
           const reply = await tools.call(asked, signal).catch((): ToolReply => ({ success: false, text: 'Action refusée : le service est indisponible. Rien n’a été enregistré.' }));
           if (signal.aborted) return { kind: 'cancelled' };
-          replies.push({ call, reply: shownReply(reply, seesImages) });
+          replies.push({ call, reply: shownReply(reply, seesImages), replyUnderCurrentRights: reply.replyUnderCurrentRights });
         }
         exchanges.push({ replay: round.replay, replies });
         dropOldImages(exchanges, seesImages);
