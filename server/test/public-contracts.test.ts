@@ -110,6 +110,17 @@ test('the client read check refuses a tools answer without ok: true, even when i
   assert.deepEqual(readIssues(reader, { ok: false, result: 'pas un résultat' }), ['ok: la réponse n’a pas ok: true']);
 });
 
+test('the browser session and claim readers report malformed PC addresses without throwing', () => {
+  const session = { kind: 'cookie', url: 'https://pc.example', spaceId: 'space', deviceId: '9d6ec9ba-f35f-4b3b-b9f1-a0ae9e517004' };
+  const body = { state: 'active', session, confirmCode: '271828', expiresAt: '2030-01-01T00:00:00Z' };
+  for (const reader of [readerOf('GET', '/m/browser/session')!, readerOf('POST', '/m/browser/claim')!]) {
+    assert.deepEqual(readIssues(reader, body), []);
+    for (const url of ['xyz', 'http://pc.example', 'https://pc.example/path']) {
+      assert.ok(readIssues(reader, { ...body, session: { ...session, url } }).length > 0, url);
+    }
+  }
+});
+
 test('each client definition that client-reads.ts copies keeps the text it was copied from', () => {
   for (const { copy, file, start, end, sha256 } of COPIED_SOURCES) {
     // A checkout with Windows line ends keeps the same text.
