@@ -358,6 +358,15 @@ for (const [label, stop, reason] of [
   });
 }
 
+test('GNOME’s own stop that lands during an input call still ends as portal-closed, not as an error', async t => {
+  if (skip) return t.skip(skip);
+  const { pilot, typing, stoppedAt } = await cutTyping(() => desktop!.act('gnome-stop-on-call'));
+  const done = await pilot.next('done', m => m.id === typing);
+  assert.deepEqual([done.outcome, done.reason], ['cut', 'stopped']);
+  assert.equal(await ended(pilot), 'portal-closed');
+  assertCut(desktop!.calls(), stoppedAt, pilot.endedAt()!, 0.05, false);
+});
+
 test('EzraBot dies in the middle of a typing: the helper releases, closes both sessions itself and exits', async t => {
   if (skip) return t.skip(skip);
   const { pilot, stoppedAt } = await cutTyping(p => p.die());

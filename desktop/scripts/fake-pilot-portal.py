@@ -11,7 +11,8 @@ is one JSON line in the log, with `t` from the monotonic clock. Keys and buttons
 
 Its standard input takes test actions, one per line: `human X Y` (a person moves the pointer), `leave` (a person moves
 the pointer to another monitor: the metadata says id 0 until the next move), `shortcut` (the stop shortcut), `gnome-stop`
-(GNOME's own stop), `lock`, `portal-crash` (the portal leaves the bus), `respond` (answers a held Start). It prints "ready" once every name is owned. Like the real portal, it closes the sessions of a client that leaves the bus.
+(GNOME's own stop), `gnome-stop-on-call` (GNOME's own stop while the next input call runs: Closed leaves first, then that
+call fails), `lock`, `portal-crash` (the portal leaves the bus), `respond` (answers a held Start). It prints "ready" once every name is owned. Like the real portal, it closes the sessions of a client that leaves the bus.
 
 Scenarios: accept, slow (each input call answers after 10 ms, so a stop lands in the middle of a gesture), scaled (logical
 size half the image), refuse, cancel, hold, no-control, window-source, two-monitors, no-shortcuts, shortcut-refused,
@@ -82,7 +83,7 @@ REMOTE, SCREENCAST, SHORTCUTS, REGISTRY, REQUEST, SESSION, SHELL, MUTTER_SCREENC
 
 bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
 loop = GLib.MainLoop()
-state = {'sender': None, 'session': None, 'shortcuts': None, 'held': None, 'closed': set(), 'failed': False}
+state = {'sender': None, 'session': None, 'shortcuts': None, 'held': None, 'closed': set(), 'failed': False, 'stop_on_call': False}
 pressed = set()
 
 
@@ -222,6 +223,10 @@ def on_call(_conn, sender, _path, iface, method, params, invocation):
     name = f'{iface.rsplit(".", 1)[1]}.{method}'
     if method.startswith('Notify'):
         session, _options, *values = args
+        if state['stop_on_call'] and session == state['session']:
+            state['stop_on_call'] = False
+            state['closed'].add(session)
+            bus.emit_signal(state['sender'], session, 'org.freedesktop.portal.Session', 'Closed', GLib.Variant('(a{sv})', ({},)))
         log(call=name, session=session, args=values, live=session == state['session'] and session not in state['closed'])
         if session != state['session'] or session in state['closed']:
             invocation.return_dbus_error('org.freedesktop.portal.Error.NotAllowed', 'session closed')
@@ -320,6 +325,8 @@ def action(_fd, _condition):
     elif words == ['gnome-stop'] and state['session']:
         state['closed'].add(state['session'])
         bus.emit_signal(state['sender'], state['session'], 'org.freedesktop.portal.Session', 'Closed', GLib.Variant('(a{sv})', ({},)))
+    elif words == ['gnome-stop-on-call']:
+        state['stop_on_call'] = True
     elif words == ['lock']:
         bus.emit_signal(None, '/org/gnome/ScreenSaver', 'org.gnome.ScreenSaver', 'ActiveChanged', GLib.Variant('(b)', (True,)))
     elif words == ['portal-crash']:

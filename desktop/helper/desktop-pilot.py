@@ -816,6 +816,10 @@ class Pilot:
                 self.press(('key', args[0]), args[1], 'NotifyKeyboardKeysym')
         except GLib.Error:
             current['next'] += 1
+            # GNOME's own stop may have closed the session during this call: its Closed signal, already queued, names the cause.
+            context = GLib.MainContext.default()
+            while not self.ended and context.pending():
+                context.iteration(False)
             self.end('portal-error')
             return False
         current['next'] += 1
