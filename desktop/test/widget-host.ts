@@ -16,7 +16,7 @@ const state = (patch: Partial<WidgetState> = {}): WidgetState => ({
   stopping: false, held: false, dictation: dictation(), ...patch,
 });
 const dictation = (patch: Partial<DictationView> = {}): DictationView => ({
-  listening: false, busy: false, pending: false, draft: '', editable: true, sending: false, canDictate: true, canMute: false, canSend: false, canClear: false, notice: '',
+  listening: false, closing: false, busy: false, pending: false, draft: '', editable: true, sending: false, canDictate: true, canMute: false, canSend: false, canClear: false, notice: '',
   ...patch,
 });
 

@@ -120,6 +120,32 @@ test('SIGTERM ends the helper even while its output is full: the signal never wa
   assert.notEqual(ended, null, 'the helper is gone within 2 s of SIGTERM');
 });
 
+test('stop() ends a helper that ignores SIGTERM: SIGKILL follows after a short grace', async t => {
+  // A helper stuck where no Python handler runs, as inside a GStreamer call, is a process that ignores SIGTERM.
+  const script = [
+    'import signal, struct, sys, time',
+    'signal.signal(signal.SIGTERM, signal.SIG_IGN)',
+    'payload = b\'{"event": "idle"}\'',
+    'sys.stdout.buffer.write(struct.pack(">IB", len(payload), 74) + payload)',
+    'sys.stdout.buffer.flush()',
+    'time.sleep(60)',
+  ].join('\n');
+  let exit: { code: number | null; protocol: boolean } | null = null;
+  let idle = false;
+  const capture = spawnCapture({ file: '/usr/bin/python3', args: ['-I', '-c', script] }, {}, {
+    onMessage: message => { idle ||= message.event === 'idle'; },
+    onExit: outcome => { exit = outcome; },
+  });
+  t.after(() => capture.kill());
+  for (let i = 0; i < 250 && !idle; i++) await sleep(20);
+  assert.ok(idle, 'the helper ignores SIGTERM from now on');
+  const askedAt = performance.now();
+  capture.stop();
+  for (let i = 0; i < 150 && !exit; i++) await sleep(20);
+  assert.notEqual(exit, null, 'the helper is gone');
+  assert.ok(performance.now() - askedAt < 2_000, `gone after ${Math.round(performance.now() - askedAt)} ms`);
+});
+
 test('the reader refuses a block of another size, a block before the microphone opened, and an unknown event', () => {
   const frame = (kind: string, payload: Buffer) => {
     const header = Buffer.alloc(5);

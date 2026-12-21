@@ -13,6 +13,11 @@ const KIND_PCM = 0x50;
 const BLOCK_BYTES = BLOCK_SAMPLES * 2;
 const MAX_EVENT = 1024;
 const PYTHON = '/usr/bin/python3';
+/**
+ * After SIGTERM, the time the helper has before SIGKILL. Its handler exits at once; only a call into GStreamer that
+ * never returns, where no Python handler runs, outlives it.
+ */
+const STOP_GRACE_MS = 1_000;
 
 export const CAPTURE_END_REASONS = ['stopped', 'missing-dependency', 'protocol'] as const;
 export type CaptureEndReason = (typeof CAPTURE_END_REASONS)[number];
@@ -28,8 +33,10 @@ export type Capture = {
   open(): void;
   /** Closes the microphone: `closed` confirms it, and no block comes after. */
   close(): void;
-  /** Ends the helper, and the microphone with it. */
+  /** Ends the helper, and the microphone with it: SIGTERM, then SIGKILL if it still runs after a short grace. */
   stop(): void;
+  /** Kills the helper now, for a close it never confirmed. `onExit` follows once the process is gone. */
+  kill(): void;
 };
 
 /**
@@ -100,6 +107,7 @@ export function spawnCapture(command: HelperCommand, env: NodeJS.ProcessEnv, cal
   };
   const alive = () => child.exitCode === null && child.signalCode === null;
   const write = (op: string) => { if (child.stdin.writable) child.stdin.write(`{"op":"${op}"}\n`); };
+  const kill = () => { if (alive()) child.kill('SIGKILL'); };
   child.once('error', () => finish(null));
   child.once('close', code => finish(code));
   return {
@@ -107,7 +115,12 @@ export function spawnCapture(command: HelperCommand, env: NodeJS.ProcessEnv, cal
     close: () => write('close'),
     stop() {
       if (child.stdin.writable) child.stdin.end('{"op":"stop"}\n');
-      if (alive()) child.kill('SIGTERM');
+      if (!alive()) return;
+      child.kill('SIGTERM');
+      const grace = setTimeout(kill, STOP_GRACE_MS);
+      grace.unref();
+      child.once('close', () => clearTimeout(grace));
     },
+    kill,
   };
 }

@@ -77,7 +77,11 @@ export function fakeRuntime(root: string, mode: Record<string, unknown> = {}): s
 
 /** A microphone the test feeds. `open` answers like the helper: opened, or refused, or nothing at all. */
 export function fakeMic(answer: 'opened' | 'refused' | 'silent' = 'opened') {
-  const mic = { opens: 0, closes: 0, stops: 0, answer, listener: null as ((message: CaptureMessage) => void) | null, onExit: () => {} };
+  const mic = {
+    opens: 0, closes: 0, stops: 0, kills: 0, answer, listener: null as ((message: CaptureMessage) => void) | null, onExit: () => {},
+    /** False: the helper never confirms a close, as a GStreamer pipeline stuck on its way to NULL. */
+    confirms: true,
+  };
   const capture: Capture = {
     open() {
       mic.opens++;
@@ -85,9 +89,13 @@ export function fakeMic(answer: 'opened' | 'refused' | 'silent' = 'opened') {
     },
     close() {
       mic.closes++;
-      queueMicrotask(() => mic.listener?.({ event: 'closed', blocks: 0 }));
+      if (mic.confirms) queueMicrotask(() => mic.listener?.({ event: 'closed', blocks: 0 }));
     },
     stop() { mic.stops++; },
+    kill() {
+      mic.kills++;
+      queueMicrotask(() => mic.onExit());
+    },
   };
   return {
     mic,

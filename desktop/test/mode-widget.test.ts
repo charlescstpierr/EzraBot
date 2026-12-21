@@ -10,7 +10,7 @@ import type { ShareKind } from '../src/window-share';
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 const CLOSED: DictationView = {
-  listening: false, busy: false, pending: false, draft: '', editable: true, sending: false, canDictate: true, canMute: false, canSend: false, canClear: false, notice: '',
+  listening: false, closing: false, busy: false, pending: false, draft: '', editable: true, sending: false, canDictate: true, canMute: false, canSend: false, canClear: false, notice: '',
 };
 const session = (generation: number, face: Record<string, unknown> = {}) => ({
   generation, botName: 'Mino', botShape: 'sprout', botColor: '#8de343', threadTitle: 'Escapade à Québec', ...face,
@@ -322,6 +322,9 @@ test('« Écoute… » shows only while main says the microphone is open; the pa
   assert.ok(listening.details.some(line => line.label === 'Micro' && line.value.startsWith('Ouvert')));
   h.widget.report({ generation: 1, activity: 'replying', reply: 'Je note.' });
   assert.equal(widgetDrawing(h.widget.state()!).status, 'Écoute…', 'the open microphone is what the person must see first');
+  h.setDictation({ closing: true, busy: true, editable: false });
+  assert.ok(widgetDrawing(h.widget.state()!).details.some(line => line.label === 'Micro' && line.value === 'Fermeture du micro…'),
+    'a closing the helper has not confirmed is not « Coupé »');
   h.setDictation({});
   assert.equal(widgetDrawing(h.widget.state()!).status, 'Répond…');
   assert.ok(widgetDrawing(h.widget.state()!).details.some(line => line.label === 'Micro' && line.value === 'Coupé'));

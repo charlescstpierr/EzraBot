@@ -32,6 +32,12 @@ export const DICTATION_LIMITS = {
    * « Écoute… » shows, and the draft is final, ready for « Envoyer », without waiting for it. So the top of the range.
    */
   closeMs: 3_000,
+  /**
+   * The helper’s confirmation of a close, at most. Measured with the test source, it comes in 19 ms at the p95 and
+   * under 30 ms at most: 500 ms is far beyond a working helper, and short enough that « Fermeture du micro… » barely shows
+   * before a stuck helper is killed.
+   */
+  closeConfirmMs: 500,
 } as const;
 
 export const NOTICES = {
@@ -54,6 +60,8 @@ export const NOTICES = {
 export type DictationView = {
   /** The microphone is open now: « Écoute… ». */
   listening: boolean;
+  /** The microphone was asked to close and the helper has not confirmed it yet. */
+  closing: boolean;
   /** The microphone is open or closing, or a segment waits for its text: the draft is read-only. */
   busy: boolean;
   /** Speech was heard that is not in the draft yet: an onset without its segment, or a segment waiting for its text. « Envoyer » waits. */
@@ -152,7 +160,7 @@ class DictationController implements Dictation {
     const editable = !busy && draft.sending === null && s !== null;
     const notice = s?.notice ?? '';
     return {
-      listening: this.mic === 'open', busy, pending, draft: draft.text, editable, sending: draft.sending !== null,
+      listening: this.mic === 'open', closing: this.mic === 'closing', busy, pending, draft: draft.text, editable, sending: draft.sending !== null,
       canDictate: s !== null && this.mic === 'closed' && draft.sending === null,
       canMute: this.mic === 'opening' || this.mic === 'open',
       canSend: s !== null && !pending && draft.sending === null && draft.text.trim() !== '',
@@ -353,7 +361,14 @@ class DictationController implements Dictation {
     this.mic = 'closing';
     this.capture?.close();
     this.handle(open.segmenter.flush(), open);
-    if (!this.capture) this.micClosed(reason);
+    const capture = this.capture;
+    if (!capture) return this.micClosed(reason);
+    // A helper that never confirms is killed: the end of its process closes the microphone, and its exit ends the closing.
+    open.timers.push(setTimeout(() => {
+      if (this.listening !== open || this.capture !== capture) return;
+      this.deps.log({ event: 'dictation-close-unconfirmed' });
+      capture.kill();
+    }, DICTATION_LIMITS.closeConfirmMs));
   }
 
   private micClosed(reason: string): void {

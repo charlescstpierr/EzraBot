@@ -7,6 +7,7 @@ import { engineCommand, startEngine, type EngineCommand } from '../src/dictation
 import { createSegmenter, type SegmenterEvent } from '../src/dictation-segmenter';
 import { stitch } from '../src/dictation-text';
 import { createDictation, DICTATION_LIMITS, NOTICES, type DictatedSend, type DictationDeps } from '../src/dictation';
+import { micDetail } from '../src/widget-dictation';
 import { fakeMic, fakeRuntime, sound, type Part } from './dictation-audio';
 import { tempDir } from './support';
 
@@ -295,6 +296,31 @@ test('a capture helper that dies while the microphone is open says the microphon
   h.fake.mic.onExit();
   await h.settled();
   assert.deepEqual([h.dictation.view().listening, h.dictation.view().notice, h.dictation.view().draft], [false, NOTICES.lost, 'bonjour Maëlle']);
+});
+
+test('a close the helper never confirms says « Fermeture du micro… », then the helper is killed and the draft is free again', async t => {
+  const h = harness(t);
+  h.dictation.modeOpened(PLACE);
+  h.dictation.dictate();
+  h.fake.feed(sound([{ silence: 200 }, { word: 'bonjour' }, { word: 'Maëlle' }, { silence: 200 }]).blocks);
+  await h.final();
+  h.fake.mic.confirms = false;
+  const askedAt = performance.now();
+  h.dictation.cut('mute', askedAt);
+  assert.deepEqual([h.dictation.view().listening, h.dictation.view().closing, micDetail(h.dictation.view())], [false, true, 'Fermeture du micro…'],
+    'never « Coupé » before the helper confirms');
+  await h.settled();
+  const waited = performance.now() - askedAt;
+  assert.equal(h.fake.mic.kills, 1, 'the helper is killed');
+  assert.ok(waited >= DICTATION_LIMITS.closeConfirmMs - 5 && waited < DICTATION_LIMITS.closeConfirmMs + 500, `closed after ${Math.round(waited)} ms`);
+  assert.deepEqual([h.dictation.view().closing, micDetail(h.dictation.view()), h.dictation.view().editable], [false, 'Coupé', true]);
+  assert.deepEqual([h.dictation.view().draft, h.dictation.view().notice], ['bonjour Maëlle', ''], 'a closing asked for is no lost microphone');
+  assert.equal(h.logs.find(event => event.event === 'dictation-closed')?.reason, 'mute');
+  assert.ok(h.logs.some(event => event.event === 'dictation-close-unconfirmed'));
+  h.fake.mic.confirms = true;
+  h.dictation.dictate();
+  assert.equal(h.dictation.view().listening, true, 'a new « Dicter » starts a new helper');
+  await h.finish();
 });
 
 test('words of one dictation are neither doubled nor dropped at a cut, even in speech without pauses', async t => {
