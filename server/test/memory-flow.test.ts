@@ -809,3 +809,50 @@ test('an edited deliverable sent without its old exchange keeps exactly its prod
 
   } finally { if (!stopped) await app.stop(); await honcho.close(); }
 });
+
+test('a room turn holds no private memory: a declaration excluded during it stops nothing, and the room never enters the memory', async () => {
+  const honcho = await startFakeHoncho();
+  const app = await startMemory({ honcho, scenario: 'gated' });
+  /** Memory rows bound to the attempts of a work. The store locks its file: read once it is closed. */
+  const frozen = (workId: string) => {
+    const db = new DatabaseSync(app.path, { readOnly: true });
+    try {
+      return Number(db.prepare('SELECT COUNT(*) AS n FROM attempt_memory m JOIN attempts a ON a.id = m.attempt_id WHERE a.work_id = ?').get(workId)?.n);
+    } finally {
+      db.close();
+    }
+  };
+  let roomWork = '';
+  let personalWork = '';
+  try {
+    await app.enable();
+    await app.accepted({ type: 'memory.declare', text: 'Préfère le thé vert.' });
+    await app.synced();
+    const [declared] = app.scopeOf(await app.view()).declarations;
+    const sent = app.store.dispatch({ type: 'message.send', requestId: randomUUID(), botId: BOT, text: '[Telegram · ada] Que boire ce soir ?', attachments: [] }, {
+      activeWorkIds: [], channelKind: 'telegram', channelConversation: { kind: 'room', key: 's'.repeat(64), title: 'Salon Telegram -1••••11' }, entry: 'channel', transport: 'salon',
+    });
+    assert(sent.ok && sent.result.kind === 'message');
+    const { messageId, workId } = sent.result;
+    roomWork = workId;
+    assert.equal(app.scopeOf(await app.view()).authorizedMessageIds.includes(messageId), false, 'before: the room message is no memory source');
+    app.worker.kick();
+    await app.until(v => v.works.find(w => w.id === workId)?.attempt?.turnId != null, 'the room turn runs');
+    assert.doesNotMatch(app.turn().input, /thé vert/);
+    await app.accepted({ type: 'memory.exclude', target: { kind: 'declaration', declarationId: declared?.declarationId } });
+    app.openGate();
+    await app.quiet();
+    const ended = await app.until(v => ['done', 'failed', 'cancelled'].includes(v.works.find(w => w.id === workId)?.state ?? ''), 'the room turn ends');
+    const work = ended.works.find(w => w.id === workId);
+    assert.equal(work?.state, 'done', work?.attempt?.error ?? '');
+    assert.equal(ended.messages.some(m => m.workId === workId && m.role === 'assistant'), true, 'the room gets its reply');
+    assert.equal(app.scopeOf(ended).authorizedMessageIds.includes(messageId), false, 'after: still no memory source');
+    const personal = await app.ask('Et demain ?');
+    assert.equal(personal.work.state, 'done');
+    personalWork = personal.work.id;
+  } finally {
+    await app.stop();
+    await honcho.close();
+  }
+  assert.deepEqual([frozen(roomWork), frozen(personalWork)], [0, 1], 'only the personal turn is bound to the memory');
+});

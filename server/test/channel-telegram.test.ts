@@ -205,6 +205,30 @@ test('only a private chat with its own sender is direct; any other, odd or absen
   }
 });
 
+test('an odd chat type keeps the message as a room, and a private chat is direct only with its own positive sender', async () => {
+  const typed = (updateId: number, chat: Record<string, unknown>, from = Number(USER)) =>
+    ({ ...message(updateId), message: { ...message(updateId).message, from: { ...message(updateId).message.from, id: from }, chat } });
+  const updates = [
+    typed(1, { id: Number(USER), type: null }),
+    typed(2, { id: Number(USER), type: 4 }),
+    typed(3, { id: Number(USER), type: { kind: 'private' } }),
+    typed(4, { id: Number(USER), type: 'private'.repeat(20) }),
+    typed(5, { id: -100123, type: 'private' }, -100123),
+    typed(6, { id: 0, type: 'private' }, 0),
+    typed(7, { id: Number(USER), type: 'private' }),
+  ];
+  const mock = await mockTelegram({ getUpdates: (_call, res) => reply(res, 200, { ok: true, result: updates }) });
+  try {
+    const { items } = await adapter(mock.url, { allowedChatIds: [], allowedUserIds: [USER, '-100123', '0'] }).poll(null, signal());
+    assert.deepEqual(items.map((item) => [item.updateId, item.conversation, item.text]), [
+      ['1', 'room', 'bonjour 1'], ['2', 'room', 'bonjour 2'], ['3', 'room', 'bonjour 3'], ['4', 'room', 'bonjour 4'],
+      ['5', 'room', 'bonjour 5'], ['6', 'room', 'bonjour 6'], ['7', 'direct', 'bonjour 7'],
+    ]);
+  } finally {
+    await mock.close();
+  }
+});
+
 test('an empty allowlist drops every message but still advances the cursor; an empty batch keeps it, and long inbound text is bounded with a marker', async () => {
   let batch: unknown[] = [message(7), message(8)];
   const mock = await mockTelegram({ getUpdates: (_call, res) => reply(res, 200, { ok: true, result: batch }) });

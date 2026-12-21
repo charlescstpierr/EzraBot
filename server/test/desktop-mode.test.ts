@@ -26,6 +26,7 @@ import { createWebSearch } from '../src/web-search.js';
 import { ACCOUNT_A, SEND_EMAIL, createFakeProvider } from './fixtures/fake-composio.js';
 import { UNDO_V30 } from './fixtures/undo-v30.js';
 import { UNDO_V32 } from './fixtures/undo-v32.js';
+import { UNDO_V33 } from './fixtures/undo-v33.js';
 
 const mascots = loadMascots(new URL('../../assets/mascots.json', import.meta.url));
 const rid = () => randomUUID();
@@ -534,6 +535,59 @@ test('a dictated message of the mode makes one work for the Bot and thread of th
   assert.deepEqual(mark, { origin: 'pc', route: 'pc', input: 'dictation' });
   assert.match(String(mode), /^dm_/);
   assert.equal(origin(s.path, typedId)?.input, null, 'a typed message of the mode has no dictation mark');
+});
+
+test('the mode never opens on the thread of a room, which is no live conversation of the server', async () => {
+  const s = space();
+  try {
+    const sent = ok(s.store.dispatch({ type: 'message.send', requestId: rid(), botId: 'pixel', text: '[Telegram · ada] Bonjour', attachments: [] }, {
+      activeWorkIds: [], channelKind: 'telegram', channelConversation: { kind: 'room', key: '2'.repeat(64), title: 'Salon Telegram -1••••11' }, entry: 'channel', transport: 'salon',
+    }));
+    assert(sent.kind === 'message');
+    const room = s.store.view().messages.find(m => m.id === sent.messageId)?.threadId;
+    assert(room);
+    assert.equal(s.store.liveConversation('pixel', room), null);
+    assert.equal(s.registry.open('pixel', room).ok, false);
+    assert.notEqual(s.store.liveConversation('pixel', newThread(s.store, 'pixel')), null, 'an ordinary thread stays a live conversation');
+  } finally {
+    await s.close();
+  }
+});
+
+test('a v32 database keeps the dictated and typed marks of the mode and their history through the room migration', async () => {
+  const s = space();
+  const threadId = newThread(s.store, 'pixel');
+  const ticket = s.registry.ticket(opened(s.registry, 'pixel', threadId).ref);
+  const workIds = ([true, false] as const).map(dictated => {
+    const said = ok(say(s.store, ticket, { botId: 'pixel', threadId, text: dictated ? 'Dicté au jardin' : 'Tapé au clavier', ...(dictated ? { dictated } : {}) }));
+    assert(said.kind === 'message');
+    return said.workId;
+  });
+  const claim = s.store.claimNext('chat');
+  assert(claim);
+  s.store.finishJob(claim, answered('Noté.'));
+  const history = inThread(s.store, threadId);
+  await s.close();
+  const marks = () => workIds.map(workId => origin(s.path, workId));
+  const before = marks();
+  assert.deepEqual(before.map(mark => mark?.input), ['dictation', null]);
+  const old = new DatabaseSync(s.path);
+  old.exec(`${UNDO_V33} PRAGMA user_version = 32;`);
+  old.close();
+  const store = openStore({ path: s.path, mascots });
+  try {
+    assert.deepEqual(inThread(store, threadId), history, 'the history of the thread is kept');
+  } finally {
+    store.close();
+  }
+  assert.deepEqual(marks(), before, 'each mark of the mode is kept');
+  const raw = new DatabaseSync(s.path, { readOnly: true });
+  try {
+    assert.equal(raw.prepare('PRAGMA user_version').get()?.user_version, 33);
+    assert.deepEqual(raw.prepare('SELECT channel_conversation FROM origins').all().map(row => row.channel_conversation), [null, null]);
+  } finally {
+    raw.close();
+  }
 });
 
 test('a dictation mark outside the mode, or without a live mode, sends nothing', async () => {

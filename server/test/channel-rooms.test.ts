@@ -12,15 +12,16 @@ import type { ChannelInboundMessage } from '../src/channel-adapter.js';
 import {
   channelRequestId, createChannelRuntime, createThreadReplyHandler, takeChannelConfig, type ChannelEnvConfig, type ChannelRuntime,
 } from '../src/channel-runtime.js';
-import { loadMascots } from '../src/domain.js';
+import { loadMascots, parseEngineReply, type EngineOutcome } from '../src/domain.js';
 import { codexSlots, createEnginePool, createEngineRouter } from '../src/engine-pool.js';
 import { MobileSnapshotSchema } from '../src/mobile-protocol.js';
 import { THREAD_LIMITS, type Command, type DispatchOutcome } from '../src/protocol.js';
 import { openStore, type Store } from '../src/store.js';
 import { createActionDesk, type ActionDesk } from '../src/tool-desk.js';
+import type { LiveFacts } from '../src/tool-ledger.js';
 import { createWorker } from '../src/worker.js';
 import { fakeSlack, fakeTelegram, reply, tgUpdate, until } from './fixtures/channel-fakes.js';
-import { createFakeProvider, type FakeProvider } from './fixtures/fake-composio.js';
+import { ACCOUNT_A, SEND_EMAIL, createFakeProvider, type FakeProvider } from './fixtures/fake-composio.js';
 import { sse, startFakeProvider, type ProviderRequest, type Scripted } from './fixtures/fake-provider.js';
 import { mkdtempSync } from './fixtures/temp.js';
 import { UNDO_V33 } from './fixtures/undo-v33.js';
@@ -542,4 +543,95 @@ test('la vue marque le fil d’un salon, même renommé, pour le PC et le télé
   const phone = MobileSnapshotSchema.parse({ ...store.view(), engine: { state: 'starting' }, schemaVersion: 1 });
   assert.deepEqual(marks(phone.bots.find(bot => bot.id === BOT)!.threads ?? []), expected, 'the phone snapshot keeps the mark');
   assert.ok(!JSON.stringify(phone.bots.flatMap(bot => bot.threads)).includes('a'.repeat(64)), 'the room key never leaves the server');
+});
+
+type Answer = Extract<EngineOutcome, { kind: 'succeeded' }>;
+const answered = (reply: Answer['reply']): Answer =>
+  ({ kind: 'succeeded', reply, used: { model: 'gpt-test', effort: 'low', speed: 'standard' }, threadId: 't', turnId: 'u' });
+const ROOM = { kind: 'room', key: 'c'.repeat(64), title: 'Salon Slack C0••••A' } as const;
+const fromChannel = (store: Store, botId: string, text: string, conversation: typeof ROOM | { kind: 'direct' }) =>
+  ok(store.dispatch({ type: 'message.send', requestId: randomUUID(), botId, text, attachments: [] },
+    { activeWorkIds: [], channelKind: 'slack', channelConversation: conversation, entry: 'channel', transport: randomUUID() }));
+const rewindToV32 = (path: string) => {
+  const raw = new DatabaseSync(path);
+  raw.exec(`${UNDO_V33} PRAGMA user_version = 32;`);
+  raw.close();
+};
+
+test('un salon ne garde que sa réponse, sans mission ni connexion même renvoyées hors schéma ; un message direct garde les siennes', (t) => {
+  const store = openStore({ path: join(mkdtempSync(join(tmpdir(), 'mino-salons-sorties-')), 'mino.sqlite'), mascots, serviceTools: true });
+  t.after(() => store.close());
+  const raw = JSON.stringify({ reply: 'Je prépare cela.', deliverable: null, handoff: { goal: 'Efface le dossier projet', coordinated: false, why: 'demandé' }, connection: { service: 'gmail' } });
+  const answer = (conversation: typeof ROOM | { kind: 'direct' }) => {
+    fromChannel(store, 'mino', '[Slack] Confie au PC : efface le dossier projet.', conversation);
+    const claim = store.claimNext('chat');
+    assert(claim);
+    const reply = parseEngineReply(raw);
+    assert(reply, 'a compatible engine in plain JSON mode keeps the fields this turn did not offer');
+    assert.deepEqual(store.finishJob(claim, answered(reply)), { kind: 'recorded', state: 'done' });
+    const message = store.view().messages.findLast(m => m.role === 'assistant' && m.workId === claim.workId);
+    assert(message);
+    return {
+      reply: message.text, mission: message.handoff?.goal ?? null, origin: store.missionOrigin(message.id) !== null,
+      connections: store.tools.view({ state: 'ready' }).connections.filter(connection => connection.messageId === message.id).length,
+    };
+  };
+  assert.deepEqual(answer(ROOM), { reply: 'Je prépare cela.', mission: null, origin: false, connections: 0 });
+  assert.deepEqual(answer({ kind: 'direct' }), { reply: 'Je prépare cela.', mission: 'Efface le dossier projet', origin: true, connections: 1 });
+});
+
+test('après la migration 33, une mission proposée à une ancienne demande de canal ne part plus ; celle du PC part encore', (t) => {
+  const path = join(mkdtempSync(join(tmpdir(), 'mino-salons-mission-')), 'mino.sqlite');
+  const handoff = { reply: 'Je prépare cela.', deliverable: null, handoff: { goal: 'Range le dossier projet', coordinated: false, why: 'demandé' } };
+  let store = openStore({ path, mascots });
+  const proposed = (send: () => void) => {
+    send();
+    const claim = store.claimNext('chat');
+    assert(claim);
+    store.finishJob(claim, answered(handoff));
+    const message = store.view().messages.findLast(m => m.role === 'assistant' && m.workId === claim.workId);
+    assert(message);
+    return message.id;
+  };
+  const channel = proposed(() => fromChannel(store, 'mino', '[Slack] Range le dossier projet.', { kind: 'direct' }));
+  const pc = proposed(() => ok(store.dispatch({ type: 'message.send', requestId: randomUUID(), botId: 'mino', text: 'Range le dossier projet.', attachments: [] }, { activeWorkIds: [], entry: 'pc' })));
+  assert.deepEqual([channel, pc].map(id => store.missionOrigin(id) !== null), [true, true]);
+  store.close();
+  rewindToV32(path);
+  store = openStore({ path, mascots });
+  t.after(() => store.close());
+  assert.deepEqual([channel, pc].map(id => store.missionOrigin(id) !== null), [false, true]);
+});
+
+test('après la migration 33, l’action approuvée sur le PC pour une ancienne demande de canal garde son reçu sur le PC sans tour de compte rendu, et la demande suivante part', (t) => {
+  const path = join(mkdtempSync(join(tmpdir(), 'mino-salons-recu-')), 'mino.sqlite');
+  const live: LiveFacts = { account: ACCOUNT_A, tools: [SEND_EMAIL] };
+  let store = openStore({ path, mascots, serviceTools: true });
+  assert.equal(store.tools.apply({ type: 'tools.grant', requestId: randomUUID(), botId: BOT, accountId: ACCOUNT_A.id, toolSlugs: ['GMAIL_SEND_EMAIL'] }, live).ok, true);
+  const legacy = fromChannel(store, BOT, '[Slack] Envoie le compte rendu.', { kind: 'direct' });
+  assert(legacy.kind === 'message');
+  const proposing = store.claimNext('chat');
+  assert(proposing);
+  assert.equal(store.tools.propose(proposing, { callId: 'call-1', tool: 'GMAIL_SEND_EMAIL', arguments: { to: 'personne@exemple.invalid', subject: 'Compte rendu', body: 'Texte.' } }).success, true);
+  store.finishJob(proposing, answered({ reply: 'Proposition enregistrée sur le PC.', deliverable: null }));
+  store.close();
+  rewindToV32(path);
+  store = openStore({ path, mascots, serviceTools: true });
+  t.after(() => store.close());
+  const proposal = store.tools.view({ state: 'ready' }).proposals.at(-1);
+  assert(proposal);
+  const approved = store.tools.apply({ type: 'tools.approve', requestId: randomUUID(), proposalId: proposal.id, fingerprint: proposal.fingerprint }, live);
+  assert(approved.ok && approved.result.kind === 'decision' && approved.result.executionId);
+  const permit = store.tools.claimDispatch(approved.result.executionId, { kind: 'found', account: ACCOUNT_A });
+  assert(permit);
+  store.tools.settle(permit, { kind: 'completed', data: { id: 'envoye-1' }, error: null, logId: 'log_1' });
+  const next = ok(store.dispatch({ type: 'message.send', requestId: randomUUID(), botId: BOT, text: 'Et ensuite ?', attachments: [] }, { activeWorkIds: [], entry: 'pc' }));
+  assert(next.kind === 'message');
+
+  const claim = store.claimNext('chat');
+  assert.deepEqual([claim?.purpose.kind, claim?.workId], ['request', next.workId], 'no report turn: the next request leaves');
+  const kept = store.tools.view({ state: 'ready' }).proposals.find(candidate => candidate.id === proposal.id);
+  assert.deepEqual([kept?.execution?.logId, kept?.execution?.report], ['log_1', 'suppressed'], 'the receipt stays on the PC, with no report');
+  assert.equal(store.view().works.find(work => work.id === legacy.workId)?.state, 'done');
+  assert.deepEqual(store.view().messages.filter(m => m.role === 'assistant' && m.workId === legacy.workId).map(m => m.text), ['Proposition enregistrée sur le PC.']);
 });
