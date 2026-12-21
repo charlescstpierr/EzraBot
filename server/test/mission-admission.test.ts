@@ -2615,6 +2615,23 @@ test('a turn id on a refused resume cannot clear the unknown step or let its lea
   rmSync(box.base, { recursive: true, force: true });
 });
 
+test('a used permit still blocks a fresh thread if an interrupted snapshot denies departure', () => {
+  const box = sandbox();
+  const missionId = unknownTurnsOnThread(box, 1, false);
+  const db = new DatabaseSync(box.missionsDb);
+  try {
+    db.exec('UPDATE missions SET thread_id=NULL; UPDATE attempts SET thread_id=NULL, departure_authorized=0');
+  } finally { db.close(); }
+  const open = registries(box);
+  try {
+    assert.ok(open.missions.dispatch({ type: 'mission.resume', requestId: rid(), missionId }).ok);
+    assert.equal(open.missions.claimNext(), null);
+    assert.equal(lastAttempt(open.missions, missionId).errorCode, 'thread_refused');
+  } finally { open.close(); }
+  assert.deepEqual(reservations(box.chatDb).map(row => row.state), ['unknown']);
+  rmSync(box.base, { recursive: true, force: true });
+});
+
 test('a legacy queued request claimed by this version can still stop before departure', () => {
   const box = sandbox();
   let open = registries(box);
