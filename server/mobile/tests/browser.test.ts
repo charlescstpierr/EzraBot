@@ -1193,3 +1193,57 @@ test('a second refused cache ends recovery without a claim or a third session ch
   assert.equal(phone.connection.kind, 'revoked');
   assert.equal(c.values.size, 0);
 });
+
+test('sign-out cannot turn an unfinished local cleanup into a verified replacement', async () => {
+  const c = pairedDisk();
+  const remove = c.remove;
+  let fail = true;
+  c.remove = async key => {
+    if (fail && key === draftsScope(session)) throw Error('EIO');
+    await remove(key);
+  };
+  const calls: string[] = [];
+  const { phone, access } = phoneOn(c, path => {
+    calls.push(path);
+    return path === '/m/browser/claim' ? response('pending') : unpaired();
+  });
+  await assert.rejects(phone.boot(), { message: storageMessage });
+  c.values.set(identityKey, JSON.stringify({ session: otherSession, claim: null }));
+  c.values.set(draftsScope(otherSession), JSON.stringify({ mino: { text: 'Ancien', mentions: [] } }));
+  await assert.rejects(disconnect(phone, access), { message: storageMessage });
+  fail = false;
+  await requestAccess(phone, access);
+  assert.deepEqual(calls, ['/m/browser/session', '/m/browser/session', '/m/browser/claim']);
+  assert.deepEqual(phone.local.drafts, {});
+  assert.equal(c.values.has(draftsScope(otherSession)), false);
+});
+
+test('two failed local reads across sign-out do not turn cleanup into a network operation', async () => {
+  const c = pairedDisk();
+  const { read, remove } = c;
+  let failRemove = true;
+  let failRead = false;
+  c.remove = async key => {
+    if (failRemove && key === draftsScope(session)) throw Error('EIO');
+    await remove(key);
+  };
+  c.read = async key => {
+    if (failRead && key === identityKey && !c.values.has(key)) throw Error('EIO');
+    return read(key);
+  };
+  const calls: string[] = [];
+  const { phone, access } = phoneOn(c, path => {
+    calls.push(path);
+    return calls.length === 1 ? response() : down();
+  }, async () => { throw new RemoteError(401, 'revoked', 'Révoqué'); });
+  await phone.boot();
+  await phone.refresh();
+  failRemove = false;
+  failRead = true;
+  await assert.rejects(phone.recover(), { message: storageMessage });
+  await assert.rejects(disconnect(phone, access), { message: storageMessage });
+  failRead = false;
+  await phone.recover();
+  assert.deepEqual(calls, ['/m/browser/session']);
+  assert.equal(c.values.size, 0);
+});
