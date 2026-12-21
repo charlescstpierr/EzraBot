@@ -1516,3 +1516,101 @@ test("a queued command for a Bot whose purge is readable stays inert when the ca
   await phone.refresh();
   assert.deepEqual(p.sent, [p.bytes[0]]);
 });
+
+function failSecretWipeOnce(storage: Storage) {
+  const writeSecret = storage.writeSecret;
+  storage.writeSecret = async (value) => {
+    if (value === null) {
+      storage.writeSecret = writeSecret;
+      throw Error("EIO");
+    }
+    return writeSecret(value);
+  };
+}
+const failWipe = (storage: Storage, step: "secret" | "cache" | "drafts") =>
+  step === "secret" ? failSecretWipeOnce(storage) : failOnce(storage, "remove", step === "cache" ? cacheKey : draftsKey);
+const cookie = { kind: "cookie" as const, url: session.url, spaceId: session.spaceId, deviceId };
+
+test("a reset that cannot erase at start refuses the browser, and a new start of the same controller finishes the erase without the old drafts", async () => {
+  for (const step of ["secret", "cache", "drafts"] as const) {
+    const p = await cachedPhone();
+    p.edit((cache) => { cache.snapshot.spaceId = "autre"; });
+    failWipe(p.f.storage, step);
+    const phone = p.phone();
+    await assert.rejects(phone.boot(), step);
+    assert.equal(phone.connection.kind, "revoked", step);
+    await assert.rejects(phone.connectBrowser(cookie), step);
+    await phone.refresh();
+    assert.deepEqual(p.sent, [], step);
+    assert.deepEqual(draftTexts(phone.local), {}, step);
+
+    const restarted = p.phone();
+    await restarted.boot();
+    assert.deepEqual(draftTexts(restarted.local), {}, step);
+
+    await phone.boot();
+    assert.deepEqual(draftTexts(phone.local), {}, step);
+    assert.deepEqual([...p.f.data.keys()], [], step);
+    assert.equal(p.f.getSecret(), null, step);
+  }
+});
+
+test("an interrupted erase is finished on both keys by the next forget or pairing, and the browser stays refused meanwhile", async () => {
+  const grant = { version: 1 as const, url: session.url, spaceId: "autre", pairingId: "d52c7d8e-9641-4fc0-9b49-c90301c7c653", secret: "c".repeat(64), expiresAt: new Date(Date.now() + 60000).toISOString() };
+  const device = { deviceId: "c52c7d8e-9641-4fc0-9b49-c90301c7c653", deviceName: "Téléphone", deviceToken: "b".repeat(64) };
+  for (const start of ["failed", "normal"] as const) {
+    for (const action of ["forget", "pair"] as const) {
+      for (const step of ["secret", "cache", "drafts"] as const) {
+        const label = `${start} ${action} ${step}`;
+        const p = await cachedPhone();
+        if (start === "failed") failOnce(p.f.storage, "read", cacheKey);
+        const phone = p.phone();
+        if (start === "failed") await assert.rejects(phone.boot(), label);
+        else await phone.boot();
+        failWipe(p.f.storage, step);
+        const run = () => (action === "forget" ? phone.forget() : phone.pair(grant, device));
+        await assert.rejects(run(), label);
+        assert.equal(phone.connection.kind, "revoked", label);
+        assert.deepEqual(draftTexts(phone.local), {}, label);
+        await assert.rejects(phone.connectBrowser(cookie), label);
+        await phone.refresh();
+        assert.deepEqual(p.sent, [], label);
+        await run();
+        assert.deepEqual([...p.f.data.keys()], [], label);
+        assert.equal(JSON.parse(p.f.getSecret() ?? "null")?.session.deviceId ?? null, action === "pair" ? device.deviceId : null, label);
+      }
+    }
+  }
+});
+
+test("held drafts take the last successful write of either tab, and an edit this tab has not written yet stays", async () => {
+  const p = await cachedPhone();
+  p.edit((cache) => { delete cache.snapshot.purged; });
+  const phone = p.phone();
+  await phone.boot();
+  const tab = p.phone(() => { throw Error("offline"); });
+  await tab.boot();
+  await phone.setDraft("mino", { text: "Onglet 1", mentions: [] });
+  await tab.setDraft("mino", { text: "Onglet 2", mentions: [] });
+  await phone.refresh();
+  assert.deepEqual(draftTexts(phone.local), { mino: "Onglet 2", nova: "Nova" });
+  assert.equal(JSON.parse(p.f.data.get(draftsKey) ?? "null").mino.text, "Onglet 2");
+
+  const q = await cachedPhone();
+  q.edit((cache) => { delete cache.snapshot.purged; });
+  const held = q.phone();
+  await held.boot();
+  const other = q.phone(() => { throw Error("offline"); });
+  await other.boot();
+  await other.setDraft("mino", { text: "Onglet 2", mentions: [] });
+  const read = q.f.storage.read;
+  let typing: Promise<void> | undefined;
+  q.f.storage.read = async (key) => {
+    if (key === draftsKey && !typing) typing = held.setDraft("mino", { text: "Saisie en cours", mentions: [] });
+    return read(key);
+  };
+  await held.refresh();
+  await typing;
+  assert.deepEqual(draftTexts(held.local), { mino: "Saisie en cours", nova: "Nova" });
+  assert.equal(JSON.parse(q.f.data.get(draftsKey) ?? "null").mino.text, "Saisie en cours");
+});

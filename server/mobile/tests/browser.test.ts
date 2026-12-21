@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createBrowserAccess } from '../src/browser';
-import { draftsScope, scope } from '../src/controller';
+import { Controller, draftsScope, scope } from '../src/controller';
 
 const session = { kind: 'cookie' as const, url: 'https://pc.example:4319', spaceId: 'space', deviceId: '9d6ec9ba-f35f-4b3b-b9f1-a0ae9e517004' };
 function cache() {
@@ -77,4 +77,74 @@ test('a failed browser logout does not silently erase the local identity', async
   const before = await access.readSecret(); offline = true;
   await assert.rejects(() => access.forget(), /offline/);
   assert.ok([...c.values.values()].includes(before ?? ''));
+});
+
+type Access = ReturnType<typeof createBrowserAccess>;
+const offlineTransport = async () => { throw Error('offline'); };
+const recover = (controller: Controller) => (controller as Controller & { recover(): Promise<void> }).recover();
+async function requestAccess(controller: Controller, access: Access) {
+  await recover(controller);
+  if (controller.connection.kind !== 'pairing' && controller.connection.kind !== 'online')
+    await controller.connectBrowser(await access.claim('Téléphone fictif'));
+}
+async function disconnect(controller: Controller, access: Access) {
+  await recover(controller);
+  await access.forget();
+  await controller.forget('Cet appareil est déconnecté.');
+}
+function webPhone(answers: Record<string, (() => Response)[]>) {
+  const c = cache();
+  const calls: string[] = [];
+  const access = createBrowserAccess(c, session.url, async (url) => {
+    calls.push(String(url));
+    const answer = answers[String(url)]?.shift();
+    if (!answer) throw Error('offline');
+    return answer();
+  });
+  const controller = new Controller({ ...c, readSecret: access.readSecret, writeSecret: access.writeSecret }, offlineTransport);
+  return { c, calls, access, controller };
+}
+const unavailable = () => new Response(JSON.stringify({ code: 'indisponible', message: 'Panne transitoire.' }), { status: 503 });
+const unpaired = () => new Response(JSON.stringify({ state: 'unpaired' }));
+const down = (): Response => { throw Error('offline'); };
+
+test('after a failed session read at start, a request for access reads again first and claims once the read succeeds', async () => {
+  const web = webPhone({ '/m/browser/session': [down, unpaired], '/m/browser/claim': [() => response('pending')] });
+  await assert.rejects(web.controller.boot(), /PC injoignable/);
+  await requestAccess(web.controller, web.access);
+  assert.deepEqual(web.calls, ['/m/browser/session', '/m/browser/session', '/m/browser/claim']);
+  assert.equal(web.controller.connection.kind, 'pairing');
+});
+
+test('after a failed session read at start, a request for access that finds the session already read sends no claim', async () => {
+  const web = webPhone({ '/m/browser/session': [unavailable, () => response('pending')] });
+  await assert.rejects(web.controller.boot(), /Panne transitoire/);
+  await requestAccess(web.controller, web.access);
+  assert.deepEqual(web.calls, ['/m/browser/session', '/m/browser/session']);
+  assert.equal(web.controller.connection.kind, 'pairing');
+});
+
+test('while the session stays unreadable, neither a request for access nor a disconnection sends a POST', async () => {
+  for (const failure of ['network', 'server'] as const) {
+    const fail = failure === 'server' ? [unavailable, unavailable, unavailable] : [];
+    const web = webPhone({ '/m/browser/session': fail });
+    const message = failure === 'server' ? /Panne transitoire/ : /PC injoignable/;
+    await assert.rejects(web.controller.boot(), message);
+    await assert.rejects(requestAccess(web.controller, web.access), message);
+    await assert.rejects(disconnect(web.controller, web.access), message);
+    assert.deepEqual(web.calls, ['/m/browser/session', '/m/browser/session', '/m/browser/session'], failure);
+    assert.equal(web.controller.connection.kind, 'unpaired', failure);
+  }
+});
+
+test('after a failed session read at start, a disconnection reads again first, then signs out and erases the local data', async () => {
+  const web = webPhone({ '/m/browser/session': [unavailable, () => response()], '/m/browser/logout': [() => new Response('{}')] });
+  await web.c.write('mino-browser-identity-v1', JSON.stringify({ session, claim: null }));
+  await web.c.write(scope(session), 'ancien historique');
+  await web.c.write(draftsScope(session), JSON.stringify({ bot: { text: 'secret', mentions: [] } }));
+  await assert.rejects(web.controller.boot(), /Panne transitoire/);
+  await disconnect(web.controller, web.access);
+  assert.deepEqual(web.calls, ['/m/browser/session', '/m/browser/session', '/m/browser/logout']);
+  assert.equal(web.controller.connection.kind, 'revoked');
+  assert.equal(web.c.values.size, 0);
 });
