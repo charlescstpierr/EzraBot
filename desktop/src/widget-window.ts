@@ -77,7 +77,7 @@ button:focus-visible { outline: 3px solid var(--ring); outline-offset: 2px; }
 .copy strong { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 15px; font-weight: 600; }
 .copy .status { display: flex; min-width: 0; font-size: 12px; color: var(--muted); white-space: nowrap; }
 #thread { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-#activity { flex: none; }
+#activity { flex: none; white-space: pre; }
 .control { width: 40px; padding: 0; }
 .control svg { width: 18px; height: 18px; }
 #more svg { transition: transform .15s ease-out; }
