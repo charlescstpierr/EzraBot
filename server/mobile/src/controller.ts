@@ -90,8 +90,7 @@ type Stored =
   | { kind: "identity"; secret: Secret }
   | { kind: "erase"; owner: PairingScope }
   | { kind: "invalid"; owner: PairingScope | null };
-/** `marked` is true once the erase instruction is on disk: it is then never written again. */
-export type Erasure = { owner: PairingScope | null; marked: boolean };
+export type Erasure = { owner: PairingScope | null; instructionOnDisk: boolean };
 export type Storage = {
   readSecret(): Promise<string | null>;
   writeSecret(value: string | null): Promise<void>;
@@ -178,10 +177,10 @@ export async function erasePairing(
   const { owner } = erasure;
   if (owner) {
     const old = scope(owner);
-    if (!erasure.marked) {
+    if (!erasure.instructionOnDisk) {
       try {
         await writeIdentity(JSON.stringify({ erase: { spaceId: owner.spaceId, deviceId: owner.deviceId } }));
-        erasure.marked = true;
+        erasure.instructionOnDisk = true;
       } catch {
         try {
           await writeIdentity(null);
@@ -396,7 +395,6 @@ function restoreLocal(spaceId: string, cached: string | null, typed: string | nu
   const purgedOnDisk = purged.botIds.filter((id) => typedDrafts && id in typedDrafts);
   return { kind: "ready", local, dropDrafts, purgedOnDisk };
 }
-/** A request held back because a sign-out started before it left: the PC never received it. */
 class HeldBySignOut extends Error {}
 type RefreshFlight = {
   secret: Secret;
@@ -507,7 +505,7 @@ export class Controller {
     if (this.bootFailure?.kind === "cache") return this.bootFailure.owner;
     return this.wipe?.owner ?? null;
   }
-  private async reset(message: string, old = this.pairingToErase(), marked = false) {
+  private async reset(message: string, old = this.pairingToErase(), instructionOnDisk = false) {
     this.refreshFlight?.controller.abort();
     this.dropPhoto();
     this.secret = null;
@@ -516,7 +514,7 @@ export class Controller {
     this.held = null;
     this.unsavedView = false;
     this.bootFailure = null;
-    this.wipe = { owner: old, marked, message };
+    this.wipe = { owner: old, instructionOnDisk, message };
     this.connection = { kind: "revoked", message };
     this.emit();
     await this.finishWipe();
@@ -704,7 +702,6 @@ export class Controller {
   requestBrowserAccess(claim: () => Promise<BrowserSession>) {
     return this.exclusive("claim", async () => {
       await this.recover();
-      // An erase may have just ended: read the pairing the PC holds now before asking for another one.
       if (this.connection.kind === "revoked") await this.boot();
       if (this.connection.kind !== "pairing" && this.connection.kind !== "online")
         await this.connectBrowser(await claim());
@@ -1073,9 +1070,10 @@ export class Controller {
             await this.serial(async () => {
               if (this.secret !== flight.secret || !this.local.queue.includes(item)) return;
               item.state = previous;
+              try { await this.save(); }
+              catch { this.connection = { kind: "offline", message: UNREADABLE }; }
               this.emit();
-              await this.save();
-            }).catch(() => {}); // The disk then keeps "unknown", the cautious state.
+            });
           throw error;
         }),
       );

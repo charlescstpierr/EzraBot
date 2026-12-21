@@ -34,14 +34,20 @@ export function createBrowserAccess(cache: Cache, origin: string, fetcher: typeo
       return value;
     } finally { clearTimeout(timer); }
   }
-  /** An erase this tab started and could not finish while no erase instruction is on disk. */
-  let unfinished: Erasure | null = null;
+  let pendingErase: Erasure | null = null;
   async function erase(owner: Erasure['owner']) {
-    const erasure = unfinished = { owner, marked: false };
+    const erasure = pendingErase = { owner, instructionOnDisk: false };
     await erasePairing(cache, erasure, writeIdentity);
-    unfinished = null;
+    pendingErase = null;
   }
   const sameOrigin = (url: string) => { try { return safeBase(url) === base; } catch { return false; } };
+  async function currentIdentity(value: z.infer<typeof savedSchema> | null) {
+    if (value && 'session' in value && !sameOrigin(value.session.url)) {
+      await erase(value.session);
+      return null;
+    }
+    return value && JSON.stringify(value);
+  }
   function checked(value: unknown) {
     const status = BrowserSessionStatusSchema.parse(value);
     if (status.state !== 'unpaired' && safeBase(status.session.url) !== base)
@@ -50,29 +56,23 @@ export function createBrowserAccess(cache: Cache, origin: string, fetcher: typeo
   }
   return {
     async readSecret(): Promise<string | null> {
-      if (unfinished) {
-        if (await cache.read(key) === null) await erase(unfinished.owner);
-        unfinished = null;
+      if (pendingErase) {
+        if (await cache.read(key) === null) await erase(pendingErase.owner);
+        pendingErase = null;
       }
       const prior = await saved();
-      if (prior && 'erase' in prior) return JSON.stringify(prior);
-      if (prior && !sameOrigin(prior.session.url)) {
-        await erase(prior.session);
-        return null;
-      }
+      if (prior && ('erase' in prior || !sameOrigin(prior.session.url))) return currentIdentity(prior);
       let value: unknown;
       try { value = await request('/m/browser/session'); }
       catch (error) {
         if (error instanceof RemoteError) throw error;
-        // Another tab may have changed the identity meanwhile, for example to start an erase.
         const now = await saved();
-        if (now || prior) return now && JSON.stringify(now);
+        if (now || prior) return currentIdentity(now);
         throw new RemoteError(0, 'offline', 'PC injoignable. Vérifie le réseau, puis réessaie.');
       }
       const status = checked(value);
-      // An erase or a pairing saved by another tab after this read started wins over this answer.
       const now = await saved();
-      if (JSON.stringify(now) !== JSON.stringify(prior)) return now && JSON.stringify(now);
+      if (JSON.stringify(now) !== JSON.stringify(prior)) return currentIdentity(now);
       if (prior && (status.state === 'unpaired' || scope(prior.session) !== scope(status.session)))
         await erase(prior.session);
       if (status.state === 'unpaired') return null;
