@@ -5,7 +5,8 @@
 //     Offline and deterministic. Grades the reference reply of each request: blocks, limits, no network, kit classes,
 //     known icons. Then, unless --no-browser, renders each block with renderInlineVisualHtml in light and dark, loads
 //     it in Chromium at 360 and 760 px inside a sandboxed frame under the route's CSP, and checks overflow, words cut
-//     across lines, icons drawn, animations that leave their card, script errors and network requests. Sends nothing outside the machine.
+//     across lines, icons drawn, animations that leave their scene or card, script errors and network requests. Only
+//     CSS and Web Animations are paused and measured: motion driven by requestAnimationFrame, timers or SVG <animate> is not. Sends nothing outside the machine.
 //
 //   node scripts/eval-visual-kit.mjs --live --provider <codex|claude|openai|anthropic|gemini|local>[,<…>] [--model <id>] [--json] [--no-browser]
 //     Sends the 6 requests to each named engine with the real chat context (policy, kit guidance, example), then
@@ -195,9 +196,12 @@ function measureFrame() {
   }
   noHyphens.remove();
   const icons = [...document.querySelectorAll('svg.ez-i use')].map(use => use.getBBox().width * use.getBBox().height);
-  // Each running animation, paused at 8 points of its cycle: what it paints, cut by each ancestor that clips, stays in its card.
+  // Each running animation, paused at 8 points of its cycle: what it paints, cut by each ancestor that clips it, stays in
+  // its ez-scene, or its card without one. An absolutely positioned box is clipped only from its containing block up.
+  // tests/chat-inline-visuals-kit.spec.ts keeps a copy of this measure (escapesFromScene): change both.
   const escapes = [];
   const animations = document.getAnimations();
+  const floats = style => style.position === 'absolute' || style.position === 'fixed';
   for (let step = 0; step < 8; step += 1) {
     for (const animation of animations) {
       animation.pause();
@@ -205,21 +209,28 @@ function measureFrame() {
     }
     for (const animation of animations) {
       const target = animation.effect?.target;
-      const card = target?.closest('.ez-layer, .ez-card');
-      if (!target || !card) continue;
-      const limit = card.getBoundingClientRect();
+      const limit = target?.closest('.ez-scene') ?? target?.closest('.ez-layer, .ez-card');
+      if (!target || !limit) continue;
+      const bounds = limit.getBoundingClientRect();
       for (const element of [target, ...target.querySelectorAll('*')]) {
         let { left, top, right, bottom } = element.getBoundingClientRect();
-        for (let clip = element.parentElement; clip && clip !== card; clip = clip.parentElement) {
-          if (getComputedStyle(clip).overflow === 'visible') continue;
-          const box = clip.getBoundingClientRect();
-          left = Math.max(left, box.left);
-          top = Math.max(top, box.top);
-          right = Math.min(right, box.right);
-          bottom = Math.min(bottom, box.bottom);
+        let floating = floats(getComputedStyle(element));
+        for (let clip = element.parentElement; clip; clip = clip.parentElement) {
+          const style = getComputedStyle(clip);
+          if (!(floating && style.position === 'static')) {
+            if (style.overflow !== 'visible') {
+              const box = clip.getBoundingClientRect();
+              left = Math.max(left, box.left);
+              top = Math.max(top, box.top);
+              right = Math.min(right, box.right);
+              bottom = Math.min(bottom, box.bottom);
+            }
+            floating = floats(style);
+          }
+          if (clip === limit) break;
         }
         if (right <= left || bottom <= top) continue;
-        const out = Math.max(limit.left - left, limit.top - top, right - limit.right, bottom - limit.bottom);
+        const out = Math.max(bounds.left - left, bounds.top - top, right - bounds.right, bottom - bounds.bottom);
         if (out > 0.5) escapes.push(Math.round(out));
       }
     }
@@ -335,7 +346,7 @@ async function openBrowser() {
               seen.overflow > 0 && `déborde de ${seen.overflow} px`,
               seen.brokenWords.length && `mots coupés : ${seen.brokenWords.slice(0, 3).join(', ')}`,
               seen.blankIcons && `${seen.blankIcons} icône(s) vide(s)`,
-              seen.escapes.length && `animation hors de sa carte (jusqu’à ${Math.max(...seen.escapes)} px)`,
+              seen.escapes.length && `animation hors de sa scène ou de sa carte (jusqu’à ${Math.max(...seen.escapes)} px)`,
               block.kind === 'mermaid' && (seen.mermaidError || !seen.mermaidDrawn) && 'diagramme non dessiné',
               interactiveFailed && 'curseur inerte (aucun changement de valeur)',
               errors.length && `erreurs : ${errors.slice(0, 2).join(' | ')}`,
