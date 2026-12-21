@@ -226,7 +226,7 @@ test('an aborted signal or a missing folder never starts a container', async () 
   const sandbox = createPodmanSandbox({ image: 'alpine:3', instanceId: 'unit', podman: fake.podman });
   const stopped = new AbortController();
   stopped.abort();
-  assert.deepEqual(await sandbox.exec(input(workspace(), { signal: stopped.signal })), { kind: 'cancelled' });
+  assert.deepEqual(await sandbox.exec(input(workspace(), { signal: stopped.signal })), { kind: 'cancelled', beforeStart: true });
   assert.equal((await sandbox.exec(input(join(workspace(), 'absent')))).kind, 'refused');
   const odd = join(workspace(), 'a:b');
   mkdirSync(odd);
@@ -474,4 +474,20 @@ test('cancelling a command during the Podman readiness check starts no container
   stop.abort();
   assert.equal((await result).kind, 'cancelled');
   assert.equal(fake.calls.some(call => call[0] === 'run'), false);
+});
+
+test('an already cancelled command does not open an executor connection', async () => {
+  const dir = workspace();
+  const probe = join(dir, 'rpc.log');
+  const fixture = fileURLToPath(new URL('./fixtures/fake-agent-server.js', import.meta.url));
+  process.env.MINO_TEST_RPC_PROBE = probe;
+  const engine = createAgentEngine({ command: process.execPath, args: [fixture, 'edit'], tmpDir: join(dir, 'tmp'), clientVersion: 'test' });
+  try {
+    const result = await engine.exec(input(dir, { signal: AbortSignal.abort() }));
+    assert.equal(existsSync(probe), false);
+    assert.deepEqual(result, { kind: 'cancelled', beforeStart: true });
+  } finally {
+    await engine.close();
+    delete process.env.MINO_TEST_RPC_PROBE;
+  }
 });
