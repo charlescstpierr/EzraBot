@@ -281,6 +281,10 @@ export function MissionThread({ client, id, voice, open, back, inline = false, d
       )}
 
       {work && !BUSY.has(work.state) && <Evidence attempt={work} compact={inline} />}
+      {review?.state === 'interrupted' && <>
+        <Text style={[s.label, { marginTop: 12 }]}>Relecture au résultat inconnu</Text>
+        <Evidence attempt={review} compact={inline} />
+      </>}
       {!inline && review?.state === 'completed' && review.finalText && (
         <View style={st.card}>
           <Text style={s.label}>Avis de relecture (lecture seule)</Text>

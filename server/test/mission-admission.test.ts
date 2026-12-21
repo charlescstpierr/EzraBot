@@ -582,8 +582,16 @@ for (const active of ['lead', 'step', 'final'] as const) {
       assert.equal(permits.some(row => row.state === 'released'), false, 'no used permit is released');
     }
     open = registries(box);
-    assert.ok(open.missions.dispatch({ type: 'mission.resume', requestId: rid(), missionId: root.id }, nova).ok);
-    assert.equal(claimed(open.missions).kind, 'lead', 'the person may still wake the lead');
+    const resumed = active === 'step' ? claim.missionId : root.id;
+    assert.ok(open.missions.dispatch({ type: 'mission.resume', requestId: rid(), missionId: resumed }, nova).ok);
+    const next = claimed(open.missions);
+    assert.equal(next.missionId, resumed, 'the person may still resume what has the unknown result');
+    if (active === 'step') {
+      completed(open.missions, next, 'Constat relu.');
+      assert.equal(open.missions.claimNext(), null, 'no wake starts by itself');
+      assert.ok(open.missions.dispatch({ type: 'mission.resume', requestId: rid(), missionId: root.id }, nova).ok);
+      assert.equal(claimed(open.missions).kind, 'lead', 'then the person wakes the lead');
+    }
     open.close();
     rmSync(box.base, { recursive: true, force: true });
   });

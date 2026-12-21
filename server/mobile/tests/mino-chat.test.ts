@@ -21,10 +21,10 @@ test('the chosen project gets its remembered eligible lead or the first eligible
 });
 
 test('Mino narrates coordinated state without impersonating its lead or claiming unseen checks', () => {
-  assert.match(minoCoordinationSays({ status: 'running', waiting: null, acceptBlocked: null, goalRev: 1 }), /Je suis/);
-  assert.equal(minoCoordinationSays({ status: 'waiting', waiting: 'Budget commun atteint', acceptBlocked: null, goalRev: 1 }), 'Budget commun atteint');
-  assert.match(minoCoordinationSays({ status: 'interrupted', waiting: null, acceptBlocked: null, goalRev: 1 }), /inconnu/);
-  assert.match(minoCoordinationSays({ status: 'review', waiting: null, acceptBlocked: 'Les preuves sont périmées.', goalRev: 1 }), /périmées/);
+  assert.match(minoCoordinationSays({ status: 'running', waiting: null, acceptBlocked: null, goalRev: 1, children: [], attempts: [] }), /Je suis/);
+  assert.equal(minoCoordinationSays({ status: 'waiting', waiting: 'Budget commun atteint', acceptBlocked: null, goalRev: 1, children: [], attempts: [] }), 'Budget commun atteint');
+  assert.match(minoCoordinationSays({ status: 'interrupted', waiting: null, acceptBlocked: null, goalRev: 1, children: [], attempts: [] }), /inconnu/);
+  assert.match(minoCoordinationSays({ status: 'review', waiting: null, acceptBlocked: 'Les preuves sont périmées.', goalRev: 1, children: [], attempts: [] }), /périmées/);
 });
 
 

@@ -402,8 +402,10 @@ export function openMissions(options: {
       const unknown = unknownChildOf(parentId);
       if (unknown && s(unknown, 'id') !== s(mission, 'id')) return `« ${s(unknown, 'title')} » a un résultat inconnu : reprenez-la d’abord après vérification.`;
       const lead = unknownLeadOf(parentId);
-      if (lead) return `${lead.kind === 'final' ? 'Le contrôle final de Mino' : 'Le dernier tour du responsable'} a un résultat inconnu : `
-        + 'réveillez le responsable après vérification.';
+      if (lead && !(unknown && action === 'resume')) {
+        return `${lead.kind === 'final' ? 'Le contrôle final de Mino' : 'Le dernier tour du responsable'} a un résultat inconnu : `
+          + 'réveillez le responsable après vérification.';
+      }
     } else if (attempts.length >= n(mission, 'max_attempts')) return `Budget atteint : ${attempts.length} tentatives sur ${n(mission, 'max_attempts')}. Accordez-en deux de plus pour continuer.`;
     if (last?.state === 'interrupted' && action !== 'resume') return 'La dernière tentative a un résultat inconnu : reprenez-la après vérification.';
     if (action === 'resume') return last?.state === 'interrupted' || work && RESUMABLE.has(work.state) ? null : 'La dernière tentative ne demande pas de reprise.';
@@ -938,14 +940,18 @@ export function openMissions(options: {
     });
   }
 
+  /**
+   * Only a registry restored from before a departure has a queued attempt whose permit was already used. Every such attempt
+   * is marked before any queued wake is stopped, so that no stop hides one of them as never started.
+   */
   function interruptAlreadyDepartedAttempts(): number {
-    let found = 0;
-    for (const row of all("SELECT id FROM attempts WHERE state='queued' AND kind<>'final'")) {
-      const permit = gate.settle(CAPABILITY, { kind: 'mission', id: s(row, 'id') }, 'unknown');
-      if (permit !== 'unknown' && permit !== 'settled') continue;
-      if (setState(s(row, 'id'), 'interrupted', { errorCode: 'unknown_result', errorMessage: ALREADY_DEPARTED })) found += 1;
+    const departed = all("SELECT id FROM attempts WHERE state='queued' AND kind<>'final'").map(row => s(row, 'id'))
+      .filter(id => ['unknown', 'settled'].includes(gate.settle(CAPABILITY, { kind: 'mission', id }, 'unknown') ?? ''));
+    for (const id of departed) {
+      run("UPDATE attempts SET state='interrupted', ended_at=?, error_code='unknown_result', error_message=? WHERE id=?", now(), ALREADY_DEPARTED, id);
     }
-    return found;
+    for (const id of departed) stopQueuedLeadWakes(id);
+    return departed.length;
   }
 
   function treeTokens(rows: Row[]): { total: number; unknownAttempts: number } {
@@ -1210,12 +1216,15 @@ export function openMissions(options: {
       const row = get('SELECT p.path FROM attempts a JOIN missions m ON m.id=a.mission_id JOIN projects p ON p.id=m.project_id WHERE a.id=?', attemptId);
       return row ? s(row, 'path') : null;
     },
+    /** Attempts that may have changed the folder and that Mino could not observe after them, such as when it closed. */
     unobserved(): string[] {
-      return all("SELECT id FROM attempts WHERE state='interrupted' AND observed IS NULL").map(row => s(row, 'id'));
+      return all(`SELECT id FROM attempts WHERE observed IS NULL
+        AND (state='interrupted' OR (state='stopped' AND (turn_id IS NOT NULL OR check_result IS NOT NULL)))`).map(row => s(row, 'id'));
     },
     /** A previous server run that stopped mid-attempt leaves an unknown result, never a silent retry. */
     recoverInterrupted(): number {
       const count = tx(() => {
+        const departed = interruptAlreadyDepartedAttempts();
         const lost = all("SELECT id FROM attempts WHERE state IN ('running','verifying','stopping') AND (generation IS NULL OR generation<>?)", generation);
         const message = 'Mino s’est arrêté pendant cette tentative. '
           + 'Le résultat est inconnu : vérifiez les changements observés, puis reprenez explicitement.';
@@ -1223,17 +1232,18 @@ export function openMissions(options: {
           run("UPDATE attempts SET state='interrupted', ended_at=?, error_code='unknown_result', error_message=? WHERE id=?", now(), message, s(row, 'id'));
           stopQueuedLeadWakes(s(row, 'id'));
         }
+        // An earlier version queued `rev:` wakes over an unknown result. A goal change asked while that attempt ran stopped
+        // it in the same transaction, so its stop request dates the wake before the unknown result; without one, it came after.
         const asked = all("SELECT mission_id FROM attempts WHERE kind='lead' AND state='queued' AND trigger LIKE 'rev:%'");
         for (const row of asked) {
           const unknown = unknownLeadOf(s(row, 'mission_id'));
-          if (unknown) stopQueuedLeadWakes(unknown.id);
+          if (unknown && get("SELECT 1 AS x FROM events WHERE attempt_id=? AND kind='stop_requested'", unknown.id)) stopQueuedLeadWakes(unknown.id);
         }
-        return lost.length;
+        return departed + lost.length;
       });
       gate.reconcileMissions(departureOf);
-      const departed = tx(interruptAlreadyDepartedAttempts);
-      if (count || departed) changed();
-      return count + departed;
+      if (count) changed();
+      return count;
     },
     onChange(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     close() {

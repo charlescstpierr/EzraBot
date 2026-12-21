@@ -75,14 +75,21 @@ export function lines(events: AgentEventView[], attemptId: string, ended: boolea
 }
 
 const ACTIVE: ReadonlySet<AttemptView['state']> = new Set(['queued', 'running', 'verifying', 'stopping']);
-export function latestWork(m: MissionDetail): AttemptView | undefined {
-  const work = m.attempts.filter(a => a.kind !== 'review').reverse();
-  const last = work[0];
+/** The attempt whose result stands, as the PC reads it: a later attempt that never reached Codex does not replace an unknown result. */
+function standing(attempts: AttemptView[]): AttemptView | undefined {
+  const newestFirst = [...attempts].reverse();
+  const last = newestFirst[0];
   if (!last || ACTIVE.has(last.state)) return last;
-  const lastPossibleAction = work.find(a => a.turnId !== null || a.state === 'completed' || a.state === 'interrupted');
+  const lastPossibleAction = newestFirst.find(a => a.turnId !== null || a.state === 'completed' || a.state === 'interrupted');
   return lastPossibleAction?.state === 'interrupted' ? lastPossibleAction : last;
 }
-export const latestReview = (m: MissionDetail) => { const last = m.attempts.at(-1); return last?.kind === 'review' ? last : undefined; };
+export const latestWork = (m: MissionDetail) => standing(m.attempts.filter(a => a.kind !== 'review'));
+export const latestReview = (m: MissionDetail) => { const shown = standing(m.attempts); return shown?.kind === 'review' ? shown : undefined; };
+/** What has the unknown result of a stopped coordinated mission: a step, else the lead's turn or Mino's final check. */
+const unknownPart = (m: Pick<MissionDetail, 'children' | 'attempts'>): 'step' | 'lead' | 'final' => {
+  if (m.children.some(c => c.status === 'interrupted')) return 'step';
+  return standing(m.attempts)?.kind === 'final' ? 'final' : 'lead';
+};
 
 export function tokens(a: AttemptView): string {
   return a.usage ? `${a.usage.total.toLocaleString('fr-FR')} jetons` : 'Consommation non fournie';
@@ -141,7 +148,11 @@ export function leadSays(m: MissionDetail): string {
     case 'review': return m.acceptBlocked ?? (m.synthesis?.final?.checkCommand ? 'Synthèse prête. Mino a contrôlé le dossier intégré : regarde les preuves avant de valider.' : 'Synthèse prête. Aucun contrôle n’est configuré pour ce projet : aucun succès de test n’est affirmé.');
     case 'outdated': return `Tu as changé l’objectif. Cette synthèse répond à une version précédente, pas à la version ${m.goalRev}.`;
     case 'waiting': return m.waiting ?? 'J’attends ta décision.';
-    case 'interrupted': return 'Arrêté, avec une étape au résultat inconnu. Vérifie ce que Mino a constaté avant de la reprendre.';
+    case 'interrupted': return {
+      step: 'Arrêté, avec une étape au résultat inconnu. Vérifie ce que Mino a constaté avant de la reprendre.',
+      lead: 'Arrêté, avec mon dernier tour de responsable au résultat inconnu. Vérifie ce que Mino a constaté avant de me réveiller.',
+      final: 'Arrêté, avec le contrôle final de Mino au résultat inconnu. Vérifie ce que Mino a constaté avant de me réveiller.',
+    }[unknownPart(m)];
     case 'stopped': return 'Arrêté. Ce qui a été fait reste dans le dossier ; rien ne repart sans toi.';
     case 'accepted': return 'Tu as validé la synthèse et les étapes citées.';
     case 'failed': return 'Le travail a échoué.';
@@ -164,7 +175,7 @@ export function linkedMission<T extends { originMessageId: string | null; parent
 }
 
 /** The main chat always speaks as Mino, including when a lead is doing the work. */
-export function minoCoordinationSays(m: Pick<MissionDetail, 'status' | 'waiting' | 'acceptBlocked' | 'goalRev'>): string {
+export function minoCoordinationSays(m: Pick<MissionDetail, 'status' | 'waiting' | 'acceptBlocked' | 'goalRev' | 'children' | 'attempts'>): string {
   switch (m.status) {
     case 'queued': return 'J’ai confié la mission. Le responsable commence dès qu’il est libre.';
     case 'running': return 'Je suis le travail du responsable et des exécutants. Je te montre leur résultat après les contrôles.';
@@ -172,7 +183,11 @@ export function minoCoordinationSays(m: Pick<MissionDetail, 'status' | 'waiting'
     case 'review': return m.acceptBlocked ?? 'La synthèse est prête. Regarde les preuves et le contrôle final avant de valider.';
     case 'waiting': return m.waiting ?? 'Le responsable attend une décision. Tu peux me donner une précision ici.';
     case 'outdated': return `Tu as changé l’objectif. La synthèse précédente ne prouve pas la version ${m.goalRev}.`;
-    case 'interrupted': return 'Une étape a un résultat inconnu. Vérifie les constats avant de reprendre.';
+    case 'interrupted': return {
+      step: 'Une étape a un résultat inconnu. Vérifie les constats avant de reprendre.',
+      lead: 'Le dernier tour du responsable a un résultat inconnu. Vérifie les constats avant de le réveiller.',
+      final: 'Mon contrôle final a un résultat inconnu. Vérifie les constats avant de réveiller le responsable.',
+    }[unknownPart(m)];
     case 'stopped': return 'Arrêt confirmé. Les fichiers déjà modifiés restent dans le dossier.';
     case 'accepted': return 'Tu as validé la synthèse et les étapes citées.';
     case 'failed': return 'La mission a échoué. Tu peux consulter les détails enregistrés.';

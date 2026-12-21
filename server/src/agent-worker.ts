@@ -16,6 +16,7 @@ export type AgentWorker = {
 };
 
 const OBSERVE_TIMEOUT_MS = 15_000;
+const NOT_LEFT_ON_CLOSE = 'Mino s’arrête. La tentative n’est pas partie.';
 type Observation = { observed: ObservedView } & ({ kind: 'complete' | 'cancelled' } | { kind: 'unknown'; message: string });
 type CheckEnd = 'done' | 'cancelled' | 'unknown';
 
@@ -124,6 +125,7 @@ export function createAgentWorker(options: {
 
   /** The project check, then the observation after it: the attempt stays active and stoppable until both are over. */
   async function verify(claim: AttemptClaim, signal: AbortSignal): Promise<void> {
+    if (closed) return;
     const checked = await projectCheck(claim, signal);
     const { check } = checked;
     let { end, message } = checked;
@@ -149,6 +151,14 @@ export function createAgentWorker(options: {
     }
   }
 
+  /** An attempt that ends without leaving: its initial observation did not confirm its end, or Mino closed during it. */
+  function notLeft(claim: AttemptClaim, before: Observation): Parameters<Missions['finish']>[1] | null {
+    if (before.kind === 'unknown') {
+      return { kind: 'failed', code: 'tools_alive', message: `Le constat initial n’a pas confirmé sa fin. ${before.message}`, effects: false };
+    }
+    return closed && claim.kind !== 'final' ? { kind: 'failed', code: 'admission_refused', message: NOT_LEFT_ON_CLOSE, effects: false } : null;
+  }
+
   async function runClaim(claim: AttemptClaim): Promise<void> {
     const controller = new AbortController();
     active = { claim, controller };
@@ -158,9 +168,7 @@ export function createAgentWorker(options: {
       guarded(() => missions.setBaseline(claim, before.observed.git && !before.observed.error ? before.observed.status : null));
       if (missions.stopRequested(claim.attemptId)) controller.abort();
       let departed = false;
-      const ran: Parameters<Missions['finish']>[1] = before.kind === 'unknown'
-        ? { kind: 'failed', code: 'tools_alive', message: `Le constat initial n’a pas confirmé sa fin. ${before.message}`, effects: false }
-        : claim.kind === 'final' ? finalCheck(controller.signal)
+      const ran: Parameters<Missions['finish']>[1] = notLeft(claim, before) ?? (claim.kind === 'final' ? finalCheck(controller.signal)
         : await engine.run({
           cwd: claim.cwd,
           sandbox: claim.sandbox,
@@ -173,7 +181,7 @@ export function createAgentWorker(options: {
           ...withTools(claim),
           signal: controller.signal,
           depart: () => {
-            const departure = closed ? { ok: false as const, reason: 'Mino s’arrête. La tentative n’est pas partie.' } : missions.depart(claim);
+            const departure = closed ? { ok: false as const, reason: NOT_LEFT_ON_CLOSE } : missions.depart(claim);
             departed = departure.ok;
             return departure;
           },
@@ -182,7 +190,7 @@ export function createAgentWorker(options: {
           onEvent: event => guarded(() => missions.recordEvent(claim, event)),
           onActivity: (activity, text) => missions.setLive(claim.attemptId, activity, text),
           onUsage: usage => guarded(() => missions.recordUsage(claim, usage)),
-        }).catch((): Parameters<Missions['finish']>[1] => ({ kind: 'interrupted', message: 'L’exécutant a rencontré une erreur interne. Le résultat est inconnu.' }));
+        }).catch((): Parameters<Missions['finish']>[1] => ({ kind: 'interrupted', message: 'L’exécutant a rencontré une erreur interne. Le résultat est inconnu.' })));
       const outcome: typeof ran = ran.kind === 'completed' && claim.kind !== 'final' && !departed
         ? { kind: 'failed', code: 'admission_refused', message: 'L’exécutant a répondu sans prendre son permis de départ.', effects: true } : ran;
       const unconfirmed = outcome.kind === 'interrupted' || (outcome.kind === 'failed' && departed);
