@@ -6,7 +6,7 @@ import {
 } from '../src/desktop-pilot';
 import { createStopAuthority, LEASE_MS, type Clock, type StopAuthority } from '../src/driver-lease';
 import type { PilotCommand, PilotHelperCallbacks, PilotHelperMessage } from '../src/pilot-helper';
-import { PILOT_MESSAGES, servePilotLink } from '../src/pilot-link';
+import { PILOT_MESSAGES, pilotState, servePilotLink } from '../src/pilot-link';
 
 const JPEG = Buffer.from([0xff, 0xd8, 1, 2, 0xff, 0xd9]);
 const STARTED: PilotHelperMessage = { event: 'started', width: 1920, height: 1080, logicalWidth: 1280, logicalHeight: 720, shortcut: true };
@@ -294,7 +294,7 @@ test('the server link runs a gesture on the named session, answers once, and its
   const logs: Record<string, unknown>[] = [];
   const instance = h.acting();
   const detach = servePilotLink(h.pilot, { send: message => sent.push(message), on: l => { listener = l; }, off: () => { listener = null; } }, event => logs.push(event));
-  assert.deepEqual(sent.shift(), { type: PILOT_MESSAGES.state, instance, width: 1920, height: 1080 }, 'the server hears of the open session at once');
+  assert.deepEqual(sent.shift(), { type: PILOT_MESSAGES.state, kind: 'acting', instance, width: 1920, height: 1080 }, 'the server hears of the open session at once');
   listener!({ type: PILOT_MESSAGES.gesture, id: 'g1', instance, gesture: { kind: 'type', text: 'Montréal' } });
   listener!({ type: PILOT_MESSAGES.gesture, id: 'g2', instance, gesture: { kind: 'shell', command: 'rm -rf /' } });
   h.send({ event: 'done', id: 1, outcome: 'done', reason: 'sent' });
@@ -310,6 +310,24 @@ test('the server link runs a gesture on the named session, answers once, and its
   assert.equal(listener, null);
   h.press();
   h.exit();
+});
+
+// #443: while the pilot is not idle, the server refuses the person's decisions on the PC. It must hear every state.
+test('the server hears each state of the pilot, the consent included, and idle only once the helper is gone', async t => {
+  const h = harness(t);
+  h.pilot.start();
+  h.ready();
+  h.send({ event: 'consenting' });
+  const sent: Record<string, unknown>[] = [];
+  servePilotLink(h.pilot, { send: message => sent.push(message), on: () => undefined, off: () => undefined }, () => undefined);
+  assert.deepEqual(sent, [{ type: PILOT_MESSAGES.state, kind: 'consenting', instance: null }], 'a link opened during the consent says so at once');
+  h.send(STARTED);
+  h.press();
+  const told = () => h.seen.kinds.map((kind, n) => pilotState(kind as Parameters<typeof pilotState>[0], h.seen.sessions[n] ?? null));
+  assert.deepEqual(told().map(state => state.kind), ['consenting', 'acting', 'stopping'], 'the helper may still send input: not idle yet');
+  assert.equal(told()[1]?.instance, h.seen.sessions[1]?.instance);
+  h.exit();
+  assert.deepEqual(told().at(-1), { type: PILOT_MESSAGES.state, kind: 'idle', instance: null });
 });
 
 test('the server link reads the newest image of the session with its scale, and nothing of another session', async t => {

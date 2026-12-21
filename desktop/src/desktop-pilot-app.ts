@@ -52,9 +52,9 @@ function createDesktopPilotApp(options: DesktopToolsOptions, onChange: () => voi
     },
     openIndicator: events => openPilotIndicator(options.icon, events),
     spawnHelper: callbacks => spawnPilotHelper({ file: PYTHON, args: ['-I', SCRIPT] }, options.env, callbacks),
-    onChange: (_kind, session) => {
+    onChange: (kind, session) => {
       onChange();
-      link()?.send(pilotState(session));
+      link()?.send(pilotState(kind, session));
     },
     onEnded: reason => {
       const message = pilotEndedMessage(reason);
