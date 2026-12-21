@@ -36,6 +36,8 @@ export interface ChannelInboundMessage {
   senderName: string | null;
   text: string;
   receivedAt: string;
+  /** `direct` only for a chat the platform marks private with its own sender. Any other, odd or absent kind is a `room`. */
+  conversation: 'direct' | 'room';
   untrusted: true;
 }
 

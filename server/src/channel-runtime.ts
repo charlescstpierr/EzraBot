@@ -408,16 +408,19 @@ export const channelRequestId = (message: Pick<ChannelInboundMessage, 'adapter' 
 const channelOrigin = (message: ChannelInboundMessage) =>
   JSON.stringify([message.adapter, message.accountId, message.chatId, message.threadKey, message.senderId, message.messageId]);
 
+/** A room is named by its channel, account and chat: the same chat number on another account is another room. */
+const roomKey = (m: ChannelInboundMessage) => createHash('sha256').update(JSON.stringify([m.adapter, m.accountId, m.chatId])).digest('hex');
+
 const LEGACY_ACCOUNT = 'default';
 
 const STALE_RECEIPT = 'Message refusé : ce numéro a déjà été reçu il y a plus de 24 h. Aucune réponse ni nouveau tour.';
 
 /**
- * The EzraBot side of a channel: the message enters the active character's first conversation as an ordinary chat
- * request, then the finished reply goes back once. A replayed command starts no new turn. Its reply goes through the
- * outbox guard again, which keeps the first result of a sent key and blocks an `unknown` one: only a key the operator
- * released sends the reply already written. A replay whose origin or content differs, or whose first receipt names no
- * account, is refused: it throws, so the channel shows why, and nothing is sent.
+ * The EzraBot side of a channel: a private chat enters the character's first conversation, and any other room its own
+ * conversation, as an ordinary chat request. The finished reply goes back once. A replayed command starts no new turn.
+ * Its reply goes through the outbox guard again, which keeps the first result of a sent key and blocks an `unknown` one:
+ * only a key the operator released sends the reply already written. A replay whose origin or content differs, or whose
+ * first receipt names no account, is refused: it throws, so the channel shows why, and nothing is sent.
  */
 export function createThreadReplyHandler(options: {
   store: ReplyStore;
@@ -442,10 +445,12 @@ export function createThreadReplyHandler(options: {
     if (!botId) return;
     const label = message.adapter === 'telegram' ? 'Telegram' : 'Slack';
     const prefix = `[${label}${message.senderName ? ` · ${message.senderName.slice(0, 60)}` : ''}] `;
+    const conversation = message.conversation === 'direct' ? { kind: 'direct' as const }
+      : { kind: 'room' as const, key: roomKey(message), title: `Salon ${label} ${maskChannelId('chat', message.chatId).slice('chat:'.length)}` };
     const outcome = options.store.dispatch({
       type: 'message.send', requestId, botId,
       text: (prefix + message.text).slice(0, LIMITS.messageChars), attachments: [],
-    }, { activeWorkIds: [], channelKind: message.adapter, entry: 'channel', transport: channelOrigin(message) });
+    }, { activeWorkIds: [], channelKind: message.adapter, channelConversation: conversation, entry: 'channel', transport: channelOrigin(message) });
     if (!outcome.ok && outcome.code === 'request_conflict') {
       throw new Error('Rejeu refusé : cette demande a déjà été reçue avec une autre origine ou un autre contenu. Aucune réponse ni nouveau tour.');
     }

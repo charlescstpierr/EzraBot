@@ -57,16 +57,29 @@ Dans « Nouvelle liste autorisée », indiquez les salons et les expéditeurs do
 
 **La réponse reste visible dans la conversation d’origine.** Avec la liste `chat:-1001234567890 user:123456789`, seul l’utilisateur `123456789` peut solliciter le Bot dans ce groupe Telegram. Les autres membres peuvent lire sa réponse. Sur Slack, la liste `chat:C0123456789 user:U0123456789` applique le même filtre. Le Bot répond dans le fil du message.
 
-Chaque demande acceptée rejoint le fil principal du Bot. Sa réponse peut reprendre des échanges antérieurs du PC ou du téléphone, des souvenirs et des résultats de lecture. Les réponses suivantes dans ce fil peuvent aussi citer le message reçu du salon.
+### Ce que voit chaque conversation
 
-Pour limiter ce que le salon peut voir, choisissez un Bot précis dans « Bot qui répond » et relisez sa mémoire. Vérifiez ses droits dans « Services connectés ». Le choix « Bot actif » suit votre sélection dans l’application. Le canal revient à ce réglage si vous supprimez le Bot choisi.
+| Conversation | Fil | Ce que le Bot reçoit |
+| --- | --- | --- |
+| Groupe ou salon Telegram, salon Slack | Un fil propre à ce salon, pour ce compte et ce Bot. | Le nom et le style du Bot, la demande et les échanges précédents de ce salon : demandes et réponses. |
+| Conversation privée reconnue | Le fil principal du Bot. | Ce que reçoit une demande du PC : échanges du fil principal, profil, consignes, mémoire et services connectés. |
 
-Dans **Gouvernance › Règles**, vérifiez quelles lectures de service sont autorisées d’avance pour le fil principal (« Ce fil ») ou par une règle « Toujours (épinglé) ». Le Bot peut en citer le résultat sans attendre un nouveau clic. Une proposition de service sans règle applicable attend votre décision sur le PC. Personne ne peut l’approuver depuis le salon.
+**Un salon est isolé.** Son tour ne reçoit jamais votre profil, les consignes du Bot, sa mémoire ni ses rappels, vos documents, les fichiers joints du PC, les tâches en cours, les lectures de service passées, les compétences ou les outils. Aucune lecture ni action de service ne part d’un salon. Ce que le salon écrit n’entre pas dans la mémoire du Bot. Un autre salon, le même numéro de salon sur un autre compte et un autre Bot ont chacun leur fil.
+
+**Une conversation privée doit être reconnue.** Telegram : `chat.type` vaut `private` et `chat.id` vaut l’identifiant de l’expéditeur. Slack : `channel_type` vaut `im` et le salon commence par `D`. Une nature absente, inconnue ou incohérente compte comme un salon.
+
+Le fil d’un salon porte le titre « Salon Telegram » ou « Salon Slack » suivi du salon masqué (`-1••••90`). Vous pouvez le lire, le renommer, relancer un travail échoué et l’archiver depuis le PC. Un message du PC ou du téléphone y est refusé : le fil reçoit seulement les messages de son salon. Un salon archivé se rouvre à son message suivant.
+
+Les demandes de salon reçues avant cette version restent dans le fil principal. Elles ne sont pas effacées. Si l’une d’elles part ou repart vers le modèle, elle ne reçoit ni l’historique de ce fil ni aucune donnée personnelle.
+
+Le choix « Bot actif » suit votre sélection dans l’application. Le canal revient à ce réglage si vous supprimez le Bot choisi. Un nouveau Bot qui répond dans un salon commence un nouveau fil, sans l’historique de l’ancien Bot.
+
+Dans une conversation privée, une proposition de service sans règle applicable attend votre décision sur le PC. Personne ne peut l’approuver depuis le canal.
 
 ## Flux d'un message
 
 1. L'adaptateur filtre le message selon la liste autorisée. Le runtime vérifie la liste une seconde fois.
-2. Le message entre dans la première conversation du personnage visé par `channel_settings.bot_id`, ou du personnage actif si ce champ est NULL. Il entre comme une demande de chat ordinaire, avec le préfixe `[Telegram · nom]` ou `[Slack]`. L'identité de commande dérive du reçu `(adapter, accountId, updateId)` : un message rejoué tombe sur la même commande. L’empreinte de la commande signe aussi son origine : compte, salon, fil, auteur et message (`DispatchContext.transport`). Un rejeu garde le personnage de son premier travail.
+2. Le message vise le personnage de `channel_settings.bot_id`, ou le personnage actif si ce champ est NULL. Une conversation privée reconnue entre dans sa première conversation. Un salon entre dans son propre fil : `threads.channel_room` garde l’empreinte SHA-256 du canal, du compte et du salon, et `origins.channel_conversation` garde `direct` ou `room` (migration 32). Il entre comme une demande de chat ordinaire, avec le préfixe `[Telegram · nom]` ou `[Slack]`. L'identité de commande dérive du reçu `(adapter, accountId, updateId)` : un message rejoué tombe sur la même commande. L’empreinte de la commande signe aussi son origine : compte, salon, fil, auteur et message (`DispatchContext.transport`). Un rejeu garde le personnage de son premier travail.
 3. La boucle n'attend pas la réponse. Quand le travail se termine, la réponse repart une fois par `ChannelOutboxGuard`, avec la clé `reply:<updateId>`. Telegram répond au message d'origine. Slack répond dans son fil.
 4. Une commande rejouée ne reçoit jamais de nouvelle réponse. Une clé `unknown` reste bloquée, même après un redémarrage du serveur, jusqu'à la libération par l'opérateur.
 5. Un rejeu dont l’origine ou le contenu diffère est refusé : aucune réponse, aucun nouveau tour. Le refus apparaît dans `lastError` avec « Rejeu refusé ». Une ancienne base n’a signé aucune origine. Le rejeu d’une commande Telegram ou Slack qu’elle a enregistrée est donc refusé de la même façon, comme un numéro qui a déjà servi sous le compte `default`, même après une libération.
@@ -74,7 +87,7 @@ Dans **Gouvernance › Règles**, vérifiez quelles lectures de service sont aut
 
 Les démarrages et arrêts d'un même canal s'exécutent l'un après l'autre, dans l'ordre des appels. Après l'arrêt du serveur, aucun canal ne redémarre.
 
-Un message de canal ne peut lancer que ce qu'une demande de chat lance déjà. Toute approbation reste sur le PC.
+Un message de canal ne peut lancer que ce qu'une demande de chat lance déjà. Un message de salon ne lance aucune lecture ni action de service. Toute approbation reste sur le PC.
 
 ## API locale
 
@@ -96,7 +109,7 @@ L’onglet « Canaux » affiche pour Telegram et Slack l’état, le transport s
 
 | Élément | Rôle |
 | --- | --- |
-| `ChannelInboundMessage` | Message reçu et normalisé : `adapter`, `accountId`, `updateId`, `messageId`, `chatId`, `threadKey`, `senderId`, `senderName`, `text`, `receivedAt`, `untrusted: true`. |
+| `ChannelInboundMessage` | Message reçu et normalisé : `adapter`, `accountId`, `updateId`, `messageId`, `chatId`, `threadKey`, `senderId`, `senderName`, `text`, `receivedAt`, `conversation` (`direct` ou `room`), `untrusted: true`. |
 | `poll(cursor, signal)` | Lecture par curseur (Telegram). Retourne `{ items, nextCursor }`. |
 | `connect(onMessage, signal)` | Flux continu (Slack). Se termine à l'annulation du signal. |
 | `send(target, text, idempotencyKey, signal)` | Envoi découpé. Retourne `{ ok: true, remoteMessageIds }` ou `{ ok: false, outcome, reason }`. |
@@ -152,4 +165,4 @@ Aucune dépendance npm n'est ajoutée. Les modules utilisent `fetch` et `WebSock
 
 `server/test/channel-telegram.test.ts` et `server/test/channel-slack.test.ts` utilisent de vrais serveurs HTTP locaux. Le test Slack contient un petit serveur WebSocket RFC 6455 fondé sur `node:http` et `node:crypto`. Aucun jeton réel n'est requis.
 
-`server/test/channel-runtime.test.ts` lance le runtime contre de faux serveurs Telegram et Slack locaux, avec le vrai store, le vrai worker et le vrai serveur HTTP. Il vérifie le démarrage et l'arrêt, la liste vide fermée, l'aller-retour d'un message, le blocage d'une clé `unknown`, l'absence de secret dans `/api/channels`, les contrôles d'origine, et la route `config` avec un redémarrage complet. Il vérifie aussi `getMe` et `auth.test`, le curseur propre à chaque compte, la rotation du jeton d’un même bot ou d’une même installation, le curseur et le reçu de plus de 24 h, le comptage et la libération par compte, la référence de carte périmée, le changement de jetons en cours et les erreurs tardives de l’ancien compte, les autorisations Slack par espace ou par organisation, et le refus d’un rejeu vers un autre salon, sur Telegram comme sur Slack, y compris depuis une ancienne base. Après un refus, la redélivrance d’origine repart une fois, après réouverture de la base comme sur une boucle ou une socket encore ouverte. `server/test/channel-ledger.test.ts` vérifie le passage `sending` → `unknown` au démarrage, la persistance du curseur, des reçus et des réglages, la migration v23 → v24 avec `server/test/fixtures/undo-v24.ts` et `PRAGMA foreign_key_check`, et la suppression d'un personnage visé. `server/test/child-env.test.ts` lance un vrai processus enfant et vérifie qu'il ne voit aucun jeton de canal. `tests/governance-channels.spec.ts` vérifie l'onglet de la Gouvernance avec Playwright, dont la relecture de la carte pendant l’identification et le refus d’une carte périmée. La doublure Telegram de `tests/fixtures/channels-server.mjs` écoute sur `127.0.0.1:4374` et y sert les commandes de test `/qa/*`.
+`server/test/channel-runtime.test.ts` lance le runtime contre de faux serveurs Telegram et Slack locaux, avec le vrai store, le vrai worker et le vrai serveur HTTP. Il vérifie le démarrage et l'arrêt, la liste vide fermée, l'aller-retour d'un message, le blocage d'une clé `unknown`, l'absence de secret dans `/api/channels`, les contrôles d'origine, et la route `config` avec un redémarrage complet. Il vérifie aussi `getMe` et `auth.test`, le curseur propre à chaque compte, la rotation du jeton d’un même bot ou d’une même installation, le curseur et le reçu de plus de 24 h, le comptage et la libération par compte, la référence de carte périmée, le changement de jetons en cours et les erreurs tardives de l’ancien compte, les autorisations Slack par espace ou par organisation, et le refus d’un rejeu vers un autre salon, sur Telegram comme sur Slack, y compris depuis une ancienne base. `server/test/channel-rooms.test.ts` relie le runtime, le vrai moteur API et Codex à des doublures locales. Il vérifie, sur Telegram et sur Slack, que chaque salon reçoit ses propres échanges et aucune donnée personnelle ni aucun marqueur d’un autre salon, après redémarrage, relance et changement de moteur, que le PC ne peut pas écrire dans le fil d’un salon et qu’une demande d’une ancienne base reste isolée. Après un refus, la redélivrance d’origine repart une fois, après réouverture de la base comme sur une boucle ou une socket encore ouverte. `server/test/channel-ledger.test.ts` vérifie le passage `sending` → `unknown` au démarrage, la persistance du curseur, des reçus et des réglages, la migration v23 → v24 avec `server/test/fixtures/undo-v24.ts` et `PRAGMA foreign_key_check`, et la suppression d'un personnage visé. `server/test/child-env.test.ts` lance un vrai processus enfant et vérifie qu'il ne voit aucun jeton de canal. `tests/governance-channels.spec.ts` vérifie l'onglet de la Gouvernance avec Playwright, dont la relecture de la carte pendant l’identification et le refus d’une carte périmée. La doublure Telegram de `tests/fixtures/channels-server.mjs` écoute sur `127.0.0.1:4374` et y sert les commandes de test `/qa/*`.

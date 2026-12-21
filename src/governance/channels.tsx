@@ -190,6 +190,13 @@ export function Channels({
         canal ne peut jamais approuver une action. Les jetons ne sont jamais
         réaffichés. Une valeur fixée sur le serveur reste prioritaire.
       </p>
+      <p className="ez-gov-lead">
+        Chaque groupe ou salon a son propre fil. Le Bot y voit seulement les
+        échanges de ce salon : jamais votre profil, ses consignes, sa mémoire,
+        vos documents, vos fichiers ni vos services connectés. Tout le salon
+        peut lire ses réponses. Une conversation privée avec le Bot rejoint son
+        fil principal, comme avant.
+      </p>
       {notice && (
         <p className="notice" role="alert">
           {notice}
