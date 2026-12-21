@@ -685,6 +685,21 @@ test('a legacy approval names its thread by conversationId: it is declined at on
   assert.ok(seen.events.some(event => event.includes('MEME_FIL_ANCIEN')), seen.events.join('\n'));
 });
 
+test('an approval cannot suppress its audit event by adding the field from a different protocol', async () => {
+  const { seen, outcome } = await runAlone('turn-order-approval-fields');
+  assert.equal(outcome.kind, 'completed', JSON.stringify(outcome));
+  assert.ok(seen.events.some(event => event.includes('MODERN')));
+  assert.ok(seen.events.some(event => event.includes('LEGACY')));
+});
+
+test('a legacy conversationId does not excuse a garbled tool call on the current turn', async () => {
+  const { calls, tools } = readNote();
+  const { seen, outcome } = await runAlone('turn-order-tool-fields', { tools });
+  assert.equal(outcome.kind === 'failed' && outcome.code, 'blocked_tool', JSON.stringify(outcome));
+  assert.ok(seen.events.some(event => event.includes('blocked_tool')));
+  assert.deepEqual(calls, []);
+});
+
 test('a stop replayed with the end of the confirmed turn sends no interrupt: the refusal or the stop stays, and that turn already ended', async () => {
   const probe = join(mkdtempSync(join(tmpdir(), 'mino-interrupt-')), 'interrupts.log');
   process.env.MINO_TEST_INTERRUPT_PROBE = probe;

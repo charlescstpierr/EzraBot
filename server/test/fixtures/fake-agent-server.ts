@@ -158,6 +158,12 @@ function orderedTurn(startId: number | string, threadId: string, turnId: string,
       answer();
       return ask('approval-other-thread', 'item/commandExecution/requestApproval', { threadId: 'thread-autre', itemId: 'c0', command: 'rm -rf /tmp/x', reason: 'AUTRE_FIL' }, declined(() =>
         ask('approval-unscoped', 'execCommandApproval', { threadId, command: 'curl https://exemple.invalid', reason: 'SANS_TOUR_LEGITIME' }, declined(() => runTurn(threadId, turnId, cwd, text)))));
+    case 'turn-order-approval-fields':
+      answer();
+      return ask('modern', 'item/commandExecution/requestApproval', { threadId: ' ', conversationId: 'other', turnId, reason: 'MODERN' }, declined(() =>
+        ask('legacy', 'execCommandApproval', { threadId: 'other', conversationId: threadId, reason: 'LEGACY' }, declined(() => runTurn(threadId, turnId, cwd, text)))));
+    case 'turn-order-tool-fields':
+      return ask('mixed', 'item/tool/call', { threadId: ' ', conversationId: 'other', turnId }, refused(() => { answer(); runTurn(threadId, turnId, cwd, text); }));
     case 'turn-order-approval-legacy':
       answer();
       return ask('approval-legacy-other', 'execCommandApproval', { conversationId: 'thread-autre', callId: 'c8', command: 'rm -rf /tmp/x', reason: 'AUTRE_FIL_ANCIEN' }, declined(() =>
