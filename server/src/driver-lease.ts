@@ -70,7 +70,7 @@ export type DriverLease = {
   refusal(bound: number): LeaseRefusal | null;
   /** `refusal` and, when it is null, the record of the departure. */
   depart(bound: number): boolean;
-  /** Hears each new generation, before any input of it can leave. */
+  /** Hears each new generation, before any input of it can leave, and each hold of the current one. */
   onRevoked(listener: (grant: Grant) => void): () => void;
 };
 
@@ -97,6 +97,12 @@ export function createDriverLease(driver: string, options: { clock?: Clock; nonc
     inFlight.clear();
     for (const listener of [...listeners]) listener({ generation, epoch, granted: grant.granted });
   };
+  /** The person has the hand in this generation: no renewal, and every held input is released now. */
+  const hold = () => {
+    held = true;
+    deadline = Number.NEGATIVE_INFINITY;
+    for (const listener of [...listeners]) listener({ generation, epoch, granted: false });
+  };
   const refusal = (bound: number): LeaseRefusal | null => {
     if (bound !== generation) return 'stopped';
     if (held) return 'held';
@@ -119,11 +125,8 @@ export function createDriverLease(driver: string, options: { clock?: Clock; nonc
       inFlight.delete(answer.nonce);
       if (answer.generation < generation) return 'stale';
       if (answer.generation > generation) move(answer);
-      if (!answer.granted) {
-        held = true;
-        deadline = Number.NEGATIVE_INFINITY;
-        return 'held';
-      }
+      else if (!answer.granted) hold();
+      if (!answer.granted) return 'held';
       if (clock.now() >= emittedAt + LEASE_MS) return 'late';
       held = false;
       deadline = Math.max(deadline, emittedAt + LEASE_MS);
@@ -131,10 +134,7 @@ export function createDriverLease(driver: string, options: { clock?: Clock; nonc
     },
     revoke(revocation) {
       if (revocation.generation > generation) move(revocation);
-      else if (revocation.generation === generation && !revocation.granted) {
-        held = true;
-        deadline = Number.NEGATIVE_INFINITY;
-      }
+      else if (revocation.generation === generation && !revocation.granted) hold();
       return { driver, generation, at: clock.wall(), lastDepartureAt };
     },
     refusal,
