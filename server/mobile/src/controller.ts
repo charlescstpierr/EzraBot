@@ -406,8 +406,9 @@ class CacheAccessError extends Error {}
 function cacheFailure(cause: unknown): never {
   throw new CacheAccessError(UNREADABLE, { cause });
 }
+type LiveSecret = Secret & { claimReceived?: true };
 type RefreshFlight = {
-  secret: Secret;
+  secret: LiveSecret;
   controller: AbortController;
   poll: AbortController | null;
   promise: Promise<void>;
@@ -418,7 +419,7 @@ export class Controller {
   local = blank();
   private held: HeldUntilSpaceView | null = null;
   private unsavedView = false;
-  private secret: Secret | null = null;
+  private secret: LiveSecret | null = null;
   private bootFailure: { kind: "secret"; transient: boolean } | { kind: "cache"; owner: PairingScope } | null = null;
   private wipe: (Erasure & { message: string }) | null = null;
   private savedDrafts = new WeakSet<Draft>();
@@ -661,6 +662,12 @@ export class Controller {
       : { kind: "offline", message: "Connexion au PC…" };
     this.emit();
   }
+  private async startPairing(secret: Secret) {
+    await this.storage.writeSecret(JSON.stringify(secret)).catch(cacheFailure);
+    this.secret = secret;
+    this.connection = { kind: "pairing", confirmCode: "" };
+    this.emit();
+  }
   async pair(
     grant: PairGrant,
     device: { deviceId: string; deviceName: string; deviceToken: string },
@@ -674,7 +681,7 @@ export class Controller {
         secret: grant.secret,
         ...device,
       });
-      this.secret = {
+      await this.startPairing({
         session: {
           url: grant.url,
           spaceId: grant.spaceId,
@@ -682,10 +689,7 @@ export class Controller {
           token: device.deviceToken,
         },
         claim,
-      };
-      await this.storage.writeSecret(JSON.stringify(this.secret));
-      this.connection = { kind: "pairing", confirmCode: "" };
-      this.emit();
+      });
     });
   }
   async connectBrowser(session: BrowserSession) {
@@ -697,10 +701,7 @@ export class Controller {
       if (this.secret && scope(this.secret.session) !== scope(parsed))
         throw Error('Déconnecte cet appareil avant de changer de connexion.');
       this.refreshFlight?.controller.abort();
-      this.secret = { session: parsed, claim: null };
-      await this.storage.writeSecret(JSON.stringify(this.secret));
-      this.connection = { kind: 'pairing', confirmCode: '' };
-      this.emit();
+      await this.startPairing({ session: parsed, claim: null });
     });
   }
   pause() {
@@ -898,7 +899,7 @@ export class Controller {
         (secret.claim !== null || 'kind' in secret.session || this.connection.kind === "pairing"),
       );
       if (!this.current(flight)) return;
-      if (secret.claim) {
+      if (secret.claim && !secret.claimReceived) {
         const status = PairStatusSchema.parse(
           await this.request(
             flight,
@@ -913,6 +914,7 @@ export class Controller {
             status.spaceId !== secret.session.spaceId
           )
             throw new RemoteError(409, "space_mismatch", "Association différente");
+          secret.claimReceived = true;
           this.connection = { kind: "pairing", confirmCode: status.confirmCode };
           this.emit();
         });
@@ -939,7 +941,7 @@ export class Controller {
             return false;
           }
           if (secret.claim) {
-            await this.storage.writeSecret(JSON.stringify({ ...secret, claim: null })).catch(cacheFailure);
+            await this.storage.writeSecret(JSON.stringify({ session: secret.session, claim: null })).catch(cacheFailure);
             secret.claim = null;
           }
           return true;

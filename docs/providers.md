@@ -379,6 +379,8 @@ Le téléphone tente les deux sauvegardes même si l’une échoue. Si seule la 
 
 Après une panne du cache, vous pouvez effacer une association lisible ou la remplacer par QR. Si l’association elle-même est illisible, rétablissez d’abord l’accès au stockage.
 
+Le téléphone enregistre la nouvelle association avant de l’utiliser. Après un accusé du PC pour un QR, il vérifie le statut sans renvoyer la demande à chaque actualisation. Si l’enregistrement de l’activation échoue, il vérifie de nouveau le statut avant de terminer cet enregistrement. Après un redémarrage ou la perte de l’accusé, il peut renvoyer la même demande. Le PC reconnaît alors le même appareil.
+
 Dans Safari, une demande d’accès après une panne relit l’état local. Si la reprise termine un effacement, le navigateur vérifie l’association auprès du PC avant de créer une demande. Il garde une demande déjà en cours. Deux clics simultanés partagent la même opération. Une demande d’accès et une déconnexion s’excluent.
 
 Pour se déconnecter, Safari termine d’abord tout effacement en attente, même hors ligne. Il relit une association illisible sans charger la conversation. Si la lecture échoue encore, Safari signale la panne de stockage et ne demande pas la déconnexion au PC.
