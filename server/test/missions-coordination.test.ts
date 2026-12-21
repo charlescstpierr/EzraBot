@@ -322,7 +322,7 @@ test('the tree budget is shared: a step cannot get its own, the parent grows by 
   } finally { r.close(); r.b.cleanup(); }
 });
 
-test('a spent tree budget stops the wake after a step and says why', () => {
+for (const end of ['completed', 'stopped', 'interrupted'] as const) test(`a spent tree budget stops the wake and says why (step ${end})`, () => {
   const r = registry();
   try {
     const rootId = r.coordinated();
@@ -334,9 +334,46 @@ test('a spent tree budget stops the wake after a step and says why', () => {
     for (let i = 0; i < 3; i += 1) { assert.ok(r.say({ type: 'mission.resume', missionId: rootId }).ok); r.turn(r.claim(), decision({ kind: 'ask', question: 'Q' }), 'thread-lead'); }
     assert.ok(r.say({ type: 'mission.resume', missionId: rootId }).ok);
     r.turn(r.claim(), decision({ title: 'Étape', goal: 'Fais-la.' }), 'thread-lead');
-    r.turn(r.claim(), 'fait', 'thread-step');
+    const step = r.claim();
+    if (end === 'completed') r.turn(step, 'fait', 'thread-step');
+    else {
+      assert.ok(r.missions.depart(step).ok);
+      if (end === 'stopped') r.missions.finish(step, { kind: 'stopped', threadId: 't', turnId: 's' });
+      else r.missions.finish(step, { kind: 'interrupted', message: 'Confirmation perdue.' });
+    }
     assert.equal(r.missions.claimNext(), null, 'eight attempts used: no wake');
-    assert.match(r.missions.detail(rootId)?.waiting ?? '', /Budget commun atteint : 8 essais sur 8/);
+    const root = r.missions.detail(rootId);
+    assert.equal(root?.can.resume, false);
+    assert.equal(r.missions.detail(step.missionId)?.can.resume, false);
+    assert.match(root?.waiting ?? '', /Budget commun atteint : 8 essais sur 8/);
+    if (end === 'interrupted') assert.match(root?.waiting ?? '', /sans résultat confirmé/);
+  } finally { r.close(); r.b.cleanup(); }
+});
+
+test('inspecting an old step after a final check explains why the lead must check again', () => {
+  const r = registry();
+  try {
+    const missionId = r.coordinated();
+    r.turn(r.claim(), decision({ title: 'Plan', goal: 'Prépare le plan.' }));
+    const plan = r.claim();
+    assert.ok(r.missions.depart(plan).ok);
+    r.missions.finish(plan, { kind: 'stopped', threadId: 'plan', turnId: 'essai' });
+    assert.ok(r.say({ type: 'mission.revise', missionId, goal: 'Prépare la carte.', start: true }).ok);
+    r.turn(r.claim(), decision({ title: 'Carte', goal: 'Trace la carte.' }));
+    const map = r.claim();
+    r.turn(map, 'Carte tracée.');
+    r.turn(r.claim(), decision({ kind: 'finish', summary: 'Carte prête.', evidence: [{ childId: map.missionId, attemptId: map.attemptId }] }));
+    const final = r.claim();
+    r.turn(final, null, '');
+    assert.equal(r.missions.detail(missionId)?.can.accept, final.attemptId);
+    assert.ok(r.say({ type: 'mission.resume', missionId: plan.missionId }).ok);
+    const read = r.claim();
+    assert.equal(read.sandbox, 'read-only');
+    assert.ok(r.missions.depart(read).ok);
+    r.missions.finish(read, { kind: 'stopped', threadId: 'plan', turnId: 'relecture' });
+    const root = r.missions.detail(missionId);
+    assert.equal(root?.can.accept, null);
+    assert.match(root?.waiting ?? '', /après le contrôle final/);
   } finally { r.close(); r.b.cleanup(); }
 });
 
@@ -1017,15 +1054,7 @@ test('closing Mino during its final check records the confirmed stop of the chec
   const r = registry();
   assert.ok(r.say({ type: 'project.update', projectId: r.projectId, checkCommand: 'slow' }).ok);
   const engine = createAgentEngine({ command: process.execPath, args: [fixture, 'edit'], tmpDir: join(r.b.dataDir, 'agent-tmp'), clientVersion: 'test', interruptGraceMs: 300 });
-  let checking: () => void = () => {};
-  const started = new Promise<void>(resolve => { checking = resolve; });
-  const worker = createAgentWorker({ missions: r.missions, sandbox: null, engine: {
-    ...engine,
-    exec: input => {
-      if (input.argv[0] === 'slow') checking();
-      return engine.exec(input);
-    },
-  } });
+  const worker = createAgentWorker({ missions: r.missions, sandbox: null, engine });
   let rootId = '';
   try {
     rootId = r.coordinated();
@@ -1034,7 +1063,9 @@ test('closing Mino during its final check records the confirmed stop of the chec
     r.turn(step, 'Conforme.', 'thread-step');
     r.turn(r.claim(), decision({ kind: 'finish', summary: 'S', limits: 'L', evidence: [{ childId: step.missionId, attemptId: step.attemptId }] }), 'thread-lead');
     worker.kick();
-    await started;
+    const started = join(r.b.dataDir, 'agent-tmp', 'checking.txt');
+    for (let i = 0; i < 500 && !existsSync(started); i += 1) await new Promise(res => setTimeout(res, 10));
+    assert.ok(existsSync(started), 'the executor received the command');
     await worker.close();
     const final = r.missions.detail(rootId)?.attempts.at(-1);
     assert.deepEqual([final?.kind, final?.state], ['final', 'stopped']);

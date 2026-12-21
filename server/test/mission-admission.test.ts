@@ -2254,7 +2254,7 @@ for (const kind of ['start', 'continue'] as const) {
   });
 }
 
-test('stopping a read-only resume of an old step keeps the question about the current goal', () => {
+for (const change of [true, false]) test(`stopping a resume of a ${change ? 'previous' : 'current'} step keeps the question about the current goal`, () => {
   const box = sandbox();
   const open = registries(box);
   const { missions } = open;
@@ -2264,15 +2264,16 @@ test('stopping a read-only resume of an old step keeps the question about the cu
     const step = claimed(missions);
     departed(missions, step);
     missions.finish(step, { kind: 'stopped', threadId: 't', turnId: 'tour' });
-    assert.ok(missions.dispatch({ type: 'mission.revise', requestId: rid(), missionId, goal: 'Prépare la carte.', start: true }, nova).ok);
+    if (change) assert.ok(missions.dispatch({ type: 'mission.revise', requestId: rid(), missionId, goal: 'Prépare la carte.', start: true }, nova).ok);
+    else assert.ok(missions.dispatch({ type: 'mission.resume', requestId: rid(), missionId }, nova).ok);
     completed(missions, claimed(missions), decision({ kind: 'ask', question: 'Quelle couleur ?' }));
     const question = 'Question du responsable : Quelle couleur ?';
     assert.equal(missions.detail(missionId)?.waiting, question);
     assert.ok(missions.dispatch({ type: 'mission.resume', requestId: rid(), missionId: step.missionId }).ok);
-    const retry = claimed(missions);
-    assert.equal(retry.sandbox, 'read-only');
+    const retry = change ? claimed(missions) : null;
+    if (retry) assert.equal(retry.sandbox, 'read-only');
     assert.ok(missions.dispatch({ type: 'mission.stop', requestId: rid(), missionId: step.missionId }).ok);
-    assert.equal(missions.finish(retry, { kind: 'stopped', threadId: null, turnId: null }), 'stopped');
+    if (retry) assert.equal(missions.finish(retry, { kind: 'stopped', threadId: null, turnId: null }), 'stopped');
     assert.equal(missions.detail(missionId)?.waiting, question);
   } finally {
     open.close();
@@ -2280,17 +2281,23 @@ test('stopping a read-only resume of an old step keeps the question about the cu
   }
 });
 
-for (const refused of [true, false]) {
-  test(`a resume after a queued stop attaches no observation to the unstarted attempt${refused ? ' and quotes the refused request' : ''}`, async () => {
+for (const before of ['refused', 'stopped during preparation', 'never claimed']) {
+  test(`a resume after a queued stop attaches no observation to the unstarted attempt (previously ${before})`, async () => {
     const box = sandbox();
     const open = registries(box);
     const { missions } = open;
     const missionId = created(missions, box);
     const resume = () => assert.ok(missions.dispatch({ type: 'mission.resume', requestId: rid(), missionId }).ok);
+    const refused = before === 'refused';
     if (refused) {
       const first = claimed(missions);
       assert.ok(missions.depart(first).ok);
       missions.finish(first, { kind: 'failed', code: 'turn_refused', message: 'Tour refusé.', effects: false });
+      resume();
+    } else if (before === 'stopped during preparation') {
+      const first = claimed(missions);
+      assert.ok(missions.dispatch({ type: 'mission.stop', requestId: rid(), missionId }).ok);
+      missions.finish(first, { kind: 'stopped', threadId: null, turnId: null });
       resume();
     }
     assert.ok(missions.dispatch({ type: 'mission.stop', requestId: rid(), missionId }).ok);
@@ -2310,6 +2317,7 @@ for (const refused of [true, false]) {
       const attempts = missions.detail(missionId)?.attempts;
       assert.equal(attempts?.at(-2)?.startedAt, null);
       assert.equal(attempts?.at(-2)?.observed, null);
+      if (!refused) assert.equal(attempts?.[0]?.observed, null);
       assert.equal(prompt.includes(FOUND), refused);
       if (refused) assert.deepEqual(attempts?.[0]?.observed?.status, [FOUND]);
     } finally {
@@ -2320,21 +2328,28 @@ for (const refused of [true, false]) {
   });
 }
 
-test('closing as a final check is claimed records a stop before its command', async () => {
+for (const stage of ['running', 'verifying']) test(`closing as a final check is claimed (${stage}) records a stop before its command`, async () => {
   const box = sandbox();
   const open = registries(box);
   const missionId = missionWithFinalCheckQueued(open.missions, box);
+  let commands = 0;
   const worker = createAgentWorker({ missions: open.missions, sandbox: null, engine: {
-    exec: async () => assert.fail('Commande après fermeture'),
+    exec: async (input: ExecInput) => {
+      commands++;
+      assert.equal(input.argv[0], 'git');
+      assert.equal(input.signal.aborted, false);
+      return gitAnswers(input);
+    },
     run: async () => assert.fail('Tour après fermeture'),
   } as unknown as AgentEngine });
   open.missions.onChange(() => {
-    if (lastAttempt(open.missions, missionId).state === 'running') void worker.close();
+    if (lastAttempt(open.missions, missionId).state === stage) void worker.close();
   });
   try {
     worker.kick();
     await worker.idle();
     const attempt = lastAttempt(open.missions, missionId);
+    if (stage === 'running') assert.equal(commands, 0);
     assert.equal(attempt.state, 'stopped');
     assert.match(attempt.errorMessage ?? '', /avant le contrôle/);
   } finally {
@@ -2344,13 +2359,13 @@ test('closing as a final check is claimed records a stop before its command', as
   }
 });
 
-test('a final check cancelled while connecting never runs or claims a file', async () => {
+for (const start of ['edit', 'initialize-refused']) test(`a final check cancelled while connecting never runs or claims a file (${start})`, async () => {
   const box = sandbox();
   const open = registries(box);
   const missionId = missionWithFinalCheckQueued(open.missions, box);
   const probe = join(box.dataDir, 'rpc.log');
   process.env.MINO_TEST_RPC_PROBE = probe;
-  const engine = createAgentEngine({ command: process.execPath, args: [fixture, 'edit'], tmpDir: join(box.dataDir, 'agent-tmp'), clientVersion: 'test' });
+  const engine = createAgentEngine({ command: process.execPath, args: [fixture, start], tmpDir: join(box.dataDir, 'agent-tmp'), clientVersion: 'test' });
   let reads = 0;
   const worker = createAgentWorker({ missions: open.missions, sandbox: null, engine: {
     ...engine,
@@ -2370,7 +2385,9 @@ test('a final check cancelled while connecting never runs or claims a file', asy
     await worker.idle();
     const attempt = lastAttempt(open.missions, missionId);
     assert.equal(attempt.state, 'stopped');
-    assert.doesNotMatch(readFileSync(probe, 'utf8'), /command\/exec/);
+    const calls = readFileSync(probe, 'utf8');
+    assert.match(calls, /initialize/);
+    assert.doesNotMatch(calls, /command\/exec/);
     assert.deepEqual(attempt.observed?.status, [FOUND]);
     assert.deepEqual(attempt.observed?.changedDuringAttempt, []);
     assert.match(attempt.errorMessage ?? '', /avant le contrôle/);
