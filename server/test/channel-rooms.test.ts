@@ -14,6 +14,8 @@ import {
 } from '../src/channel-runtime.js';
 import { loadMascots, parseEngineReply, type EngineOutcome } from '../src/domain.js';
 import { codexSlots, createEnginePool, createEngineRouter } from '../src/engine-pool.js';
+import { createComposioProvider, type SdkPort } from '../src/composio.js';
+import type { McpHub } from '../src/mcp-client.js';
 import { MobileSnapshotSchema } from '../src/mobile-protocol.js';
 import { THREAD_LIMITS, type Command, type DispatchOutcome } from '../src/protocol.js';
 import { openStore, type Store } from '../src/store.js';
@@ -21,7 +23,7 @@ import { createActionDesk, type ActionDesk } from '../src/tool-desk.js';
 import type { LiveFacts } from '../src/tool-ledger.js';
 import { createWorker } from '../src/worker.js';
 import { fakeSlack, fakeTelegram, reply, tgUpdate, until } from './fixtures/channel-fakes.js';
-import { ACCOUNT_A, SEND_EMAIL, createFakeProvider, type FakeProvider } from './fixtures/fake-composio.js';
+import { ACCOUNT_A, SEND_EMAIL, FETCH_EMAILS, createFakeProvider, type FakeProvider } from './fixtures/fake-composio.js';
 import { sse, startFakeProvider, type ProviderRequest, type Scripted } from './fixtures/fake-provider.js';
 import { mkdtempSync } from './fixtures/temp.js';
 import { UNDO_V33 } from './fixtures/undo-v33.js';
@@ -109,7 +111,7 @@ type Space = {
   model: Awaited<ReturnType<typeof startFakeProvider>>; codexProbe: string; close(): Promise<void>;
 };
 
-async function openSpace(t: TestContext, path: string, model: Space['model'], provider: FakeProvider): Promise<Space> {
+async function openSpace(t: TestContext, path: string, model: Space['model'], provider: FakeProvider, mcp?: Pick<McpHub, 'tools' | 'call'>): Promise<Space> {
   const dir = mkdtempSync(join(tmpdir(), 'mino-salons-engine-'));
   const codexProbe = join(dir, 'codex-turn.json');
   const previous = process.env.MINO_TEST_BOUNDARY_PROBE;
@@ -127,7 +129,7 @@ async function openSpace(t: TestContext, path: string, model: Space['model'], pr
     serviceTools: () => desk.hasProvider(), readTools: () => desk.readTools(),
     engines: { default: 'codex', configured: () => router.kinds, tools: () => router.kinds },
   });
-  const desk = createActionDesk({ store, provider, port: 4317, wake: () => worker.kick(), closeGraceMs: 50 });
+  const desk = createActionDesk({ store, provider, ...(mcp ? { mcp } : {}), port: 4317, wake: () => worker.kick(), closeGraceMs: 50 });
   const worker = createWorker({ store, engines: { chat: router, doc: router }, tools: desk });
   let closed = false;
   const close = async () => {
@@ -710,7 +712,9 @@ for (const moment of ['départ du moteur', 'accès au service', 'contrôle du co
     assert.equal(store.depart(claim).ok, true);
     if (moment === 'suite du tour') {
       withdraw();
-      assert.equal(store.departContinuation(claim, 2).ok, false);
+      const next = store.departContinuation(claim, 2);
+      assert(!next.ok);
+      assert.match(next.reason, /demande suivante/);
       return;
     }
     const tools = desk.forClaim(claim);
@@ -749,3 +753,77 @@ for (const moment of ['départ du moteur', 'accès au service', 'contrôle du co
     if (moment === 'contrôle du compte') assert.equal(provider.reads, before + 1);
   });
 }
+
+for (const withdrawal of ['session', 'catalogue', 'aucun'] as const) {
+  test('lecture du service sur le compte désigné, retrait pendant ' + withdrawal, async (t) => {
+    const model = await startFakeProvider(echoModel(() => model.requests));
+    t.after(model.close);
+    const path = join(mkdtempSync(join(tmpdir(), 'mino-service-prive-')), 'mino.sqlite');
+    const space = await openSpace(t, path, model, createFakeProvider());
+    await personalSide(space);
+    const { store, desk, provider } = space;
+    const calls: string[] = [];
+    const step = (name: string) => {
+      calls.push(name);
+      if (name === withdrawal) store.channels.replaceDesignations('slack', DIRECT.accountId, []);
+    };
+    const sdk: SdkPort = {
+      authConfigs: { list: async () => ({ items: [], nextCursor: null, totalPages: 1 }) },
+      connectedAccounts: { list: async () => ({ items: [], nextCursor: null, totalPages: 1 }) },
+      sessions: { create: async () => {
+        step('session');
+        return {
+          sessionId: 'lecture',
+          authorize: async () => { throw new Error('non prévu'); },
+          execute: async () => {
+            step('exécution');
+            return { data: { answer: MARK.tool }, error: null, logId: 'synthetique', resultType: 'completed' };
+          },
+        };
+      } },
+      tools: { getRawToolRouterSessionTools: async () => {
+        step('catalogue');
+        return [{
+          slug: GRANTED, name: FETCH_EMAILS.name, version: FETCH_EMAILS.version ?? '', description: FETCH_EMAILS.description,
+          toolkit: { slug: 'gmail', name: 'Gmail' }, inputParameters: FETCH_EMAILS.inputSchema as { type: 'object' },
+        }];
+      } },
+    };
+    provider.send = createComposioProvider({ sdk, ownerId: 'proprietaire-synthetique' }).send;
+    fromChannel(store, BOT, MARK.direct, designated(store));
+    const claim = store.claimNext('chat');
+    assert(claim && store.depart(claim).ok);
+    const reply = await desk.forClaim(claim)!.call({ callId: 'appel', tool: GRANTED, arguments: { query: 'boite' } }, new AbortController().signal);
+    const allowed = ['session', 'catalogue', 'exécution'];
+    assert.deepEqual(calls, withdrawal === 'aucun' ? allowed : allowed.slice(0, allowed.indexOf(withdrawal) + 1));
+    assert.equal(reply.success, withdrawal === 'aucun');
+    assert.equal(reply.text.includes(MARK.tool), withdrawal === 'aucun');
+  });
+}
+
+test('le retrait pendant le contrôle du serveur MCP empêche le départ de la lecture', async (t) => {
+  const model = await startFakeProvider(echoModel(() => model.requests));
+  t.after(model.close);
+  const path = join(mkdtempSync(join(tmpdir(), 'mino-mcp-prive-')), 'mino.sqlite');
+  const name = 'mcp__local__read_note';
+  let sent = 0;
+  const hub: Pick<McpHub, 'tools' | 'call'> = {
+    tools: () => [{ name, toolName: 'read_note', serverId: 'local', description: 'Lire une note', actionClass: 'read', inputSchema: {}, schemaSha256: '3'.repeat(64) }],
+    call: async (_name, _args, _signal, depart) => {
+      store.channels.replaceDesignations('slack', DIRECT.accountId, []);
+      const permit = depart!();
+      if (!permit.ok) return { kind: 'refused', actionClass: 'read', reply: { success: false, text: permit.reason } };
+      sent++;
+      return { kind: 'answered', reply: { success: true, text: MARK.tool } };
+    },
+  };
+  const { store, desk } = await openSpace(t, path, model, createFakeProvider(), hub);
+  command(store, { type: 'bot.configure', requestId: randomUUID(), botId: BOT, model: null, effort: null, speed: 'standard', engine: 'openai' });
+  fromChannel(store, BOT, MARK.direct, designated(store));
+  const claim = store.claimNext('chat');
+  assert(claim && store.depart(claim).ok);
+  const result = await desk.forClaim(claim)!.call({ callId: 'lecture', tool: name, arguments: {} }, new AbortController().signal);
+  assert.equal(sent, 0);
+  assert.equal(result.success, false);
+  assert.equal(result.text.includes(MARK.tool), false);
+});

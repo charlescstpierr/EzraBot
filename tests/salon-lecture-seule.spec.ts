@@ -239,6 +239,11 @@ test("le journal avancé distingue les messages personnels, privés et de salon 
     await expect(hits.filter({ hasText: "Conversation privée" })).toHaveCount(1);
     await expect(hits.filter({ hasText: "Salon" })).toHaveCount(1);
     await expect(hits.filter({ hasText: "vous" })).toHaveCount(0);
+    await page.locator("#search-input").fill("Réponse");
+    for (const author of ["Conversation privée", "Salon"]) {
+      await expect(hits.filter({ hasText: author })).toHaveCount(1);
+      await expect(hits.filter({ hasText: author })).toHaveText(/réponse/);
+    }
   } finally {
     await lab.close();
   }
