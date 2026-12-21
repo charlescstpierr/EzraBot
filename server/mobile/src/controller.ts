@@ -152,24 +152,28 @@ const blank = (): Local => ({
   snapshot: null,
   lastSeen: null,
 });
+const UNREADABLE = "Accès aux données locales impossible. Relancez l’application.";
 export const scope = (s: Session) => `mino:${s.spaceId}:${s.deviceId}`;
-export const draftsScope = (s: Session) => `${scope(s)}:drafts`;
-function targetsPurged(command: Command, snapshot: MobileSnapshot): boolean {
-  if ("botId" in command && snapshot.purged.botIds.includes(command.botId))
+const draftsOf = (key: string) => `${key}:drafts`;
+export const draftsScope = (s: Session) => draftsOf(scope(s));
+function targetsPurgedIds(command: Command, purged: MobileSnapshot["purged"]): boolean {
+  if ("botId" in command && purged.botIds.includes(command.botId))
     return true;
   if (
     "reviewerBotId" in command &&
     command.reviewerBotId &&
-    snapshot.purged.botIds.includes(command.reviewerBotId)
+    purged.botIds.includes(command.reviewerBotId)
   )
     return true;
   if (
     "mentions" in command &&
-    command.mentions?.some((m) => snapshot.purged.botIds.includes(m.botId))
+    command.mentions?.some((m) => purged.botIds.includes(m.botId))
   )
     return true;
-  if ("workId" in command && snapshot.purged.workIds.includes(command.workId))
-    return true;
+  return "workId" in command && purged.workIds.includes(command.workId);
+}
+function targetsPurged(command: Command, snapshot: MobileSnapshot): boolean {
+  if (targetsPurgedIds(command, snapshot.purged)) return true;
   if (
     "taskId" in command &&
     !snapshot.tasks.some((t) => t.id === command.taskId)
@@ -299,6 +303,10 @@ function readJson(raw: string): unknown {
     return undefined;
   }
 }
+function draftsRecord(raw: string | null) {
+  const record = raw === null ? undefined : readJson(raw);
+  return isRecord(record) ? record : undefined;
+}
 function restoreDrafts(mainCacheDrafts: unknown, draftsRecord: Record<string, unknown> | undefined) {
   const fallback = isRecord(mainCacheDrafts) ? mainCacheDrafts : {};
   const ids = Object.keys(draftsRecord ?? fallback);
@@ -315,8 +323,7 @@ type Restored =
   | { kind: "held"; held: HeldUntilSpaceView; dropDrafts: boolean };
 function restoreLocal(spaceId: string, cached: string | null, typed: string | null): Restored {
   const main = cached === null ? blank() : readJson(cached);
-  const record = typed === null ? undefined : readJson(typed);
-  const typedDrafts = isRecord(record) ? record : undefined;
+  const typedDrafts = draftsRecord(typed);
   const dropDrafts = typed !== null && !typedDrafts;
   const unverified = (): Restored => ({
     kind: "held",
@@ -328,7 +335,7 @@ function restoreLocal(spaceId: string, cached: string | null, typed: string | nu
   const view = isRecord(snapshot) ? snapshot : undefined;
   const space = snapshot === null ? spaceId : view?.spaceId;
   if (typeof space === "string" && space !== spaceId) return { kind: "reset" };
-  const queue = LocalSchema.shape.queue.safeParse(main.queue);
+  const queue = LocalSchema.shape.queue.default([]).safeParse(main.queue);
   if (!queue.success) return { kind: "reset" };
   if (space !== spaceId) return unverified();
   const local: Local = {
@@ -338,9 +345,10 @@ function restoreLocal(spaceId: string, cached: string | null, typed: string | nu
     snapshot: LocalSchema.shape.snapshot.catch(null).parse(snapshot),
     lastSeen: LocalSchema.shape.lastSeen.catch(null).parse(main.lastSeen),
   };
-  const purged = view ? MobileSnapshotSchema.shape.purged.safeParse(view.purged).data : { botIds: [] };
+  const purged = view ? MobileSnapshotSchema.shape.purged.safeParse(view.purged).data : { botIds: [], workIds: [] };
   if (!purged) return { kind: "held", held: { drafts: local.drafts, queue: local.queue }, dropDrafts };
   for (const id of purged.botIds) delete local.drafts[id];
+  local.queue = local.queue.filter((p) => !targetsPurgedIds(p.command, purged));
   const purgedOnDisk = purged.botIds.filter((id) => typedDrafts && id in typedDrafts);
   return { kind: "ready", local, dropDrafts, purgedOnDisk };
 }
@@ -357,6 +365,11 @@ export class Controller {
   private held: HeldUntilSpaceView | null = null;
   private unsavedView = false;
   private secret: Secret | null = null;
+  /**
+   * Set when a start could not load the local data: nothing is sent or written until a start succeeds.
+   * `scope` names the stored association when it was readable, so that forget() and pair() still erase its data.
+   */
+  private unloaded: { scope: string | null } | null = null;
   private listeners = new Set<() => void>();
   private writer: Promise<unknown> = Promise.resolve();
   private refreshFlight: RefreshFlight | null = null;
@@ -422,12 +435,11 @@ export class Controller {
   private async saveDrafts(changedBotIds: readonly string[]) {
     if (!this.secret || !changedBotIds.length) return;
     const key = draftsScope(this.secret.session);
-    const raw = await this.storage.read(key);
-    const base = raw === null ? undefined : readJson(raw);
-    const merged: Record<string, unknown> = isRecord(base)
+    const base = draftsRecord(await this.storage.read(key));
+    const merged: Record<string, unknown> = base
       ? { ...base }
       : { ...this.held?.drafts, ...this.local.drafts };
-    let dirty = !isRecord(base);
+    let dirty = !base;
     for (const id of changedBotIds) {
       const next = this.local.drafts[id];
       if (next === undefined) {
@@ -443,7 +455,7 @@ export class Controller {
     if (dirty) await this.storage.write(key, JSON.stringify(merged));
   }
   private async reset(message: string) {
-    const old = this.secret;
+    const old = this.secret ? scope(this.secret.session) : this.unloaded?.scope;
     this.refreshFlight?.controller.abort();
     this.dropPhoto();
     this.secret = null;
@@ -451,13 +463,18 @@ export class Controller {
     this.local = blank();
     this.held = null;
     this.unsavedView = false;
+    this.unloaded = null;
     this.connection = { kind: "revoked", message };
     this.emit();
     await this.storage.writeSecret(null);
     if (old) {
-      await this.storage.remove(scope(old.session));
-      await this.storage.remove(draftsScope(old.session));
+      await this.storage.remove(old);
+      await this.storage.remove(draftsOf(old));
     }
+  }
+  /** After a failed start, an association that could not be read is never replaced or erased blindly. */
+  private refuseUnreadable() {
+    if (this.unloaded && !this.unloaded.scope) throw Error(UNREADABLE);
   }
   private async fail(error: unknown) {
     if (error instanceof RemoteError && this.secret?.claim && error.status >= 400 && error.status < 500 && error.status !== 429) {
@@ -482,7 +499,14 @@ export class Controller {
   }
   async boot() {
     return this.serial(async () => {
-      const raw = await this.storage.readSecret();
+      this.unloaded = null;
+      let raw: string | null;
+      try {
+        raw = await this.storage.readSecret();
+      } catch {
+        this.unloaded = { scope: null };
+        throw Error(UNREADABLE);
+      }
       if (!raw) return;
       const invalid = "Données locales invalides. Associez à nouveau.";
       try {
@@ -493,28 +517,31 @@ export class Controller {
         return;
       }
       const { session } = this.secret;
-      let cached: string | null;
-      let typed: string | null;
+      let restored: Restored;
       try {
-        cached = await this.storage.read(scope(session));
-        typed = await this.storage.read(draftsScope(session));
+        const cached = await this.storage.read(scope(session));
+        restored = restoreLocal(session.spaceId, cached, await this.storage.read(draftsScope(session)));
+        if (restored.kind !== "reset") {
+          this.local = restored.kind === "ready" ? restored.local : blank();
+          this.held = restored.kind === "held" ? restored.held : null;
+          if (restored.dropDrafts) await this.storage.remove(draftsScope(session));
+          if (restored.kind === "ready") await this.saveDrafts(restored.purgedOnDisk);
+        }
       } catch {
+        this.unloaded = { scope: scope(session) };
         this.secret = null;
-        throw Error("Lecture des données locales impossible. Relancez l’application.");
+        this.local = blank();
+        this.held = null;
+        throw Error(UNREADABLE);
       }
-      const restored = restoreLocal(session.spaceId, cached, typed);
       if (restored.kind === "reset") {
         await this.reset(invalid);
         return;
       }
-      this.local = restored.kind === "ready" ? restored.local : blank();
-      this.held = restored.kind === "held" ? restored.held : null;
       this.connection = this.secret.claim || 'kind' in session
         ? { kind: "pairing", confirmCode: "" }
         : { kind: "offline", message: "Connexion au PC…" };
       this.emit();
-      if (restored.dropDrafts) await this.storage.remove(draftsScope(session));
-      if (restored.kind === "ready") await this.saveDrafts(restored.purgedOnDisk);
     });
   }
   async pair(
@@ -522,7 +549,8 @@ export class Controller {
     device: { deviceId: string; deviceName: string; deviceToken: string },
   ) {
     return this.serial(async () => {
-      if (this.secret) await this.reset("Nouvelle association.");
+      this.refuseUnreadable();
+      if (this.secret || this.unloaded) await this.reset("Nouvelle association.");
       const claim = PairClaimSchema.parse({
         pairingId: grant.pairingId,
         secret: grant.secret,
@@ -544,6 +572,7 @@ export class Controller {
   }
   async connectBrowser(session: BrowserSession) {
     return this.serial(async () => {
+      if (this.unloaded) throw Error(UNREADABLE);
       const parsed = BrowserSessionSchema.parse(session);
       safeBase(parsed.url);
       if (this.secret && scope(this.secret.session) !== scope(parsed))
@@ -567,9 +596,10 @@ export class Controller {
     }
   }
   async forget(message = "Appareil déconnecté. Révoquez aussi cet appareil sur le PC.") {
-    return this.serial(() =>
-      this.reset(message),
-    );
+    return this.serial(() => {
+      this.refuseUnreadable();
+      return this.reset(message);
+    });
   }
   setDraft(botId: string, draft: Draft) {
     this.local = {
@@ -586,17 +616,19 @@ export class Controller {
   }
   private async persistView(snapshot: MobileSnapshot) {
     this.unsavedView = true;
-    await this.save();
-    await this.saveDrafts(snapshot.purged.botIds);
+    const writes = await Promise.allSettled([this.save(), this.saveDrafts(snapshot.purged.botIds)]);
+    for (const write of writes) if (write.status === "rejected") throw write.reason;
     this.unsavedView = false;
   }
   private async apply(snapshot: MobileSnapshot) {
-    if (snapshot.spaceId !== this.secret?.session.spaceId)
+    const secret = this.secret;
+    if (!secret || snapshot.spaceId !== secret.session.spaceId)
       throw new RemoteError(409, "space_mismatch", "Base différente");
     if (this.held) {
+      const latest = draftsRecord(await this.storage.read(draftsScope(secret.session)));
       this.local = {
         ...this.local,
-        drafts: { ...this.held.drafts, ...this.local.drafts },
+        drafts: { ...restoreDrafts(this.held.drafts, latest), ...this.local.drafts },
         queue: [...this.held.queue, ...this.local.queue],
       };
       this.held = null;
@@ -746,7 +778,7 @@ export class Controller {
           const controller = new AbortController();
           const abort = () => controller.abort();
           flight.controller.signal.addEventListener("abort", abort, { once: true });
-          const waiting = this.local.queue.length === 0;
+          const waiting = this.local.queue.length === 0 && !this.unsavedView;
           if (waiting) flight.poll = controller;
           return {
             controller,

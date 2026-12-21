@@ -362,14 +362,16 @@ Si un épinglage ou le compte du moteur est illisible dans le cache du télépho
 
 Au démarrage, le téléphone lit son cache champ par champ :
 
-- Il lit d’abord l’espace de la vue et la file. Un autre espace ou une commande altérée efface l’association, comme avant, même si d’autres champs sont illisibles.
+- Il lit d’abord l’espace de la vue et la file. Un autre espace ou une commande altérée efface l’association, comme avant, même si d’autres champs sont illisibles. Un cache sans champ `queue` se lit comme une file vide.
 - Si l’espace est certain mais que les purges sont illisibles, le téléphone garde l’association. Il retient les brouillons et la file hors de la vue. La première vue valide du même espace applique ses purges, puis les rend. En attendant, le cache principal n’est pas réécrit et aucune nouvelle commande n’entre dans la file.
-- Si l’espace est illisible, ou si le cache principal est vide ou n’est pas du JSON, le téléphone garde l’association. Seuls les brouillons de la clé séparée sont retenus, de la même façon. Les commandes de ce cache ne sont jamais envoyées.
-- Une vue mal formée est ignorée seule. Les brouillons et la file vérifiée du même espace restent.
-- Une clé des brouillons valide fait foi : un brouillon qu’elle ne contient plus ne revient pas du cache principal. Un brouillon abîmé dans cette clé reprend sa copie valide du cache principal.
-- Une purge retire aussi le brouillon de la clé sur le disque, même s’il n’était pas affiché. Si cette écriture échoue, le démarrage suivant la termine.
-- Si l’enregistrement d’une vue échoue, la réception suivante l’enregistre, même à la même révision. Une vue inchangée n’écrit rien.
-- Si la lecture du stockage échoue, le démarrage s’arrête avec un message. Le téléphone n’écrit rien et n’envoie rien. Le démarrage suivant retrouve les données.
+- Si l’espace est illisible, ou si le cache principal est vide (texte vide ou objet `{}`) ou n’est pas du JSON, le téléphone garde l’association. Seuls les brouillons de la clé séparée sont retenus, de la même façon. Les commandes de ce cache ne sont jamais envoyées.
+- Un cache principal absent veut dire qu’aucune vue n’a été enregistrée. Les brouillons de la clé séparée restent visibles, comme avant.
+- Une vue mal formée est ignorée seule. Les brouillons et la file vérifiée du même espace restent. Si ses purges sont lisibles, elles retirent encore les brouillons et les commandes des Bots et des travaux purgés.
+- Une clé des brouillons valide fait foi : un brouillon qu’elle ne contient plus ne revient pas du cache principal. Un brouillon abîmé dans cette clé reprend sa copie valide du cache principal. Quand une vue rend des brouillons retenus, le téléphone relit d’abord cette clé. Une modification faite entre-temps dans un autre onglet est donc gardée.
+- Une purge reçue est écrite dans la clé des brouillons même si l’écriture du cache principal échoue, et inversement. Une purge qui reste dans la clé des brouillons est terminée au démarrage suivant.
+- Si l’enregistrement d’une vue échoue, la réception suivante l’enregistre, même à la même révision. L’actualisation suivante redemande la vue tout de suite, sans attendre une révision plus récente. Une vue inchangée n’écrit rien.
+- Si le stockage échoue au démarrage, en lecture ou pendant le nettoyage (écriture ou retrait), le démarrage s’arrête avec un message. Le téléphone n’écrit rien et n’envoie rien jusqu’à un démarrage réussi. Ce démarrage retrouve les données et termine le nettoyage.
+- Après un tel échec, « Déconnecter cet appareil » efface les données de l’association lue. Une nouvelle association par QR les efface aussi avant de la remplacer. La connexion par le navigateur est refusée. Si l’association elle-même est illisible, la déconnexion et toute nouvelle association sont refusées jusqu’à un démarrage réussi.
 
 ## Limites connues
 
