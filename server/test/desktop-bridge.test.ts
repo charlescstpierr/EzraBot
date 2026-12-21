@@ -21,7 +21,7 @@ import {
 } from '../src/integrations-config-protocol.js';
 import { createIpcKeyStore, type IpcChannel, type VaultIpcRequest } from '../src/provider-key.js';
 
-const SETTINGS = { keepInBackground: true, notifications: false, startAtLogin: false };
+const SETTINGS = { keepInBackground: true, notifications: false, startAtLogin: false, localDictation: false };
 
 /** A parent process: answers each request with `answer`, after `delay` ms. Null sends nothing back. */
 function fakeParent(answer: (request: VaultIpcRequest | DesktopIpcRequest) => object | null, delay = (_request: VaultIpcRequest | DesktopIpcRequest) => 0) {

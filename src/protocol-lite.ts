@@ -297,6 +297,7 @@ const MESSAGE_SAY_KEYS = new Set([
   "mentions",
   "reviewerBotId",
   "desktopMode",
+  "dictated",
 ]);
 const MESSAGE_SEND_KEYS = new Set([
   "type",
@@ -426,6 +427,11 @@ export function parseSendableCommand(
     if (Object.hasOwn(v, "desktopMode")) {
       if (v.desktopMode === undefined) out.desktopMode = undefined;
       else if (v.desktopMode === true) out.desktopMode = true;
+      else return fail;
+    }
+    if (Object.hasOwn(v, "dictated")) {
+      if (v.dictated === undefined) out.dictated = undefined;
+      else if (v.dictated === true) out.dictated = true;
       else return fail;
     }
     return ok(out as CommandOf<"message.say">);

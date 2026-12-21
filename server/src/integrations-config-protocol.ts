@@ -18,6 +18,8 @@ export const DesktopSettingsSchema = z.strictObject({
   keepInBackground: z.boolean(),
   notifications: z.boolean(),
   startAtLogin: z.boolean(),
+  /** Consent to the widget's local dictation: the sound stays on this PC and goes through Baruch's Parakeet engine. Off by default. */
+  localDictation: z.boolean(),
 });
 export type DesktopSettings = z.infer<typeof DesktopSettingsSchema>;
 
