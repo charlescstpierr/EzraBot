@@ -15,7 +15,8 @@ export function dictationAllowed(view: DictationView, command: DictationCommand)
   switch (command) {
     case 'dictate': return view.canDictate;
     case 'mute': return view.canMute;
-    case 'send-draft': return view.canSend;
+    // A press that races new speech still reaches main, which refuses it and says why: never a silent drop.
+    case 'send-draft': return view.canSend || (view.pending && !view.sending && view.draft.trim() !== '');
     case 'clear-draft': return view.canClear;
   }
 }
@@ -45,7 +46,9 @@ export function draftDrawing(view: DictationView): DraftDrawing {
  */
 export function micDetail(view: DictationView): string {
   if (view.listening) return 'Ouvert : la dictée écoute';
-  return view.closing ? 'Fermeture du micro…' : 'Coupé';
+  if (view.closing) return 'Fermeture du micro…';
+  // « Terminer » shows while the helper opens the microphone: it may already hold it.
+  return view.canMute ? 'Ouverture du micro…' : 'Coupé';
 }
 
 /** The draft the widget page sends on a key press: text only, cut to the draft's limit. */

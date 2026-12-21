@@ -228,8 +228,8 @@ test('« Envoyer » in the widget sends only the final draft it showed: main ref
   // A new phrase reaches main after the widget drew its view.
   a.mic.feed(sound([{ word: 'note' }, { word: 'ceci' }]).blocks);
   press('send-draft', shown);
-  a.dictation.send(shown);
-  assert.deepEqual(a.dictated, [], 'speech pending at receipt: refused, by the button and by the dictation itself');
+  assert.deepEqual([a.dictated, a.drawing().draft.notice, a.dictation.view().listening], [[], NOTICES.changed, true],
+    'speech pending at receipt: main refuses it and says why, the microphone still listens');
   a.mic.feed(sound([{ silence: 200 }]).blocks);
   await until(() => a.drawing().draft.text === 'bonjour Pixel note ceci' && a.drawing().draft.send);
   press('send-draft', shown);
