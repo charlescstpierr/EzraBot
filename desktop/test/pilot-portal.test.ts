@@ -368,7 +368,9 @@ test('GNOME’s own stop that lands during an input call still ends as portal-cl
   const done = await pilot.next('done', m => m.id === typing);
   assert.deepEqual([done.outcome, done.reason], ['cut', 'stopped']);
   assert.equal(await ended(pilot), 'portal-closed');
-  assertCut(desktop!.calls(), stoppedAt, pilot.endedAt()!, 0.05, false);
+  const calls = desktop!.calls();
+  assert.ok(notifies(calls).some(c => c.t > stoppedAt && !c.live), 'GNOME closed the session during an input call');
+  assertCut(calls, stoppedAt, pilot.endedAt()!, 0.05, false);
 });
 
 test('EzraBot dies in the middle of a typing: the helper releases, closes both sessions itself and exits', async t => {
