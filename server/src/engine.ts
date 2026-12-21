@@ -203,7 +203,7 @@ const TurnCompletedSchema = z.object({
   }),
 });
 const EndedTurnSchema = z.object({ turn: z.object({ id: NonBlankCodexIdSchema }) });
-const endedTurn = (params: unknown): string | null => {
+export const endedTurn = (params: unknown): string | null => {
   const ended = EndedTurnSchema.safeParse(params);
   return ended.success ? ended.data.turn.id : null;
 };
@@ -576,7 +576,11 @@ export function createCodexEngine(options: EngineOptions): Engine {
       let aborting: EngineOutcome | null = null;
       let graceTimer: NodeJS.Timeout | null = null;
       const received = new Map<string, string>();
-      const early: { method: string; params: unknown }[] = [];
+      const early: (() => void)[] = [];
+      const afterTurnStart = (apply: () => void) => {
+        if (turnId === null) early.push(apply);
+        else apply();
+      };
       let resolveTurnKnownOrSettled = () => {};
       const turnKnownOrSettled = new Promise<void>(resolve => { resolveTurnKnownOrSettled = resolve; });
       const toolCalls = new AbortController();
@@ -592,7 +596,7 @@ export function createCodexEngine(options: EngineOptions): Engine {
         resolveTurnKnownOrSettled();
         for (const pending of early.splice(0)) {
           if (settled) return;
-          handle(pending.method, pending.params);
+          pending();
         }
         earlyEventsReplayed = true;
       };
@@ -666,7 +670,7 @@ export function createCodexEngine(options: EngineOptions): Engine {
 
       const refuse = (request: ServerRequest) => {
         request.refuse();
-        stop(engineFailure('request_refused'));
+        afterTurnStart(() => stop(engineFailure('request_refused')));
       };
       const answerToolCall = async (request: ServerRequest, call: z.infer<typeof ToolCallSchema>, offer: TurnTools) => {
         await turnKnownOrSettled;
@@ -717,8 +721,7 @@ export function createCodexEngine(options: EngineOptions): Engine {
         notification: (method, params) => {
           const scoped = ThreadScopedSchema.safeParse(params);
           if (!scoped.success || scoped.data.threadId !== threadId) return;
-          if (turnId === null) early.push({ method, params });
-          else handle(method, params);
+          afterTurnStart(() => handle(method, params));
         },
       };
       signal.addEventListener('abort', onAbort);

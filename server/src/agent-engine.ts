@@ -9,7 +9,7 @@ import { census, reap, type Census, type Liveness, type Proc } from './process-t
 import { childEnv } from './child-env.js';
 import { McpServersEnabled, mcpMaskArgs, requireMasked } from './codex-mcp.js';
 import type { Departure } from './admission.js';
-import { EndedTurnStatusSchema, NonBlankCodexIdSchema, DYNAMIC_TOOL_ITEM, SERVICE_TOOL_CONFIG_ARGS, SERVICE_TOOL_NAMESPACE, TOOL_CALL, ToolCallSchema, TurnStartReplySchema, namesOtherTurn, serviceNamespace, type ToolReply, type TurnTools } from './engine.js';
+import { EndedTurnStatusSchema, NonBlankCodexIdSchema, DYNAMIC_TOOL_ITEM, SERVICE_TOOL_CONFIG_ARGS, SERVICE_TOOL_NAMESPACE, TOOL_CALL, ToolCallSchema, TurnStartReplySchema, endedTurn, namesOtherTurn, serviceNamespace, type ToolReply, type TurnTools } from './engine.js';
 
 /**
  * Executor sessions on the official `codex app-server`.
@@ -174,9 +174,11 @@ const ThreadOpenSchema = z.object({
 });
 const Scoped = z.object({ threadId: z.string() });
 /** A request names its thread by `threadId`, or by `conversationId` in the legacy approvals. A blank one names none. */
-const NamedThreadSchema = z.union([z.object({ threadId: NonBlankCodexIdSchema }), z.object({ conversationId: NonBlankCodexIdSchema })]);
-const namedThread = (params: unknown): string | null => {
-  const named = NamedThreadSchema.safeParse(params);
+const NamedThreadSchema = z.object({ threadId: NonBlankCodexIdSchema });
+const LegacyApprovalSchema = z.object({ conversationId: NonBlankCodexIdSchema });
+const namedThread = (method: string, params: unknown): string | null => {
+  const schema = method === 'execCommandApproval' || method === 'applyPatchApproval' ? LegacyApprovalSchema : NamedThreadSchema;
+  const named = schema.safeParse(params);
   if (!named.success) return null;
   return 'threadId' in named.data ? named.data.threadId : named.data.conversationId;
 };
@@ -696,8 +698,10 @@ export function createAgentEngine(options: AgentEngineOptions): AgentEngine {
           return;
         }
         if (method === 'turn/completed') {
+          const named = endedTurn(params);
+          if (named !== null && named !== turnId) return;
           const event = CompletedSchema.safeParse(params);
-          if (!event.success || event.data.turn.id !== turnId) return;
+          if (!event.success || named === null) return stop(fail('turn_failed', true));
           const status = event.data.turn.status;
           if (status === 'completed' && !stopping) finish({ kind: 'completed', finalText, threadId, turnId: event.data.turn.id });
           else if (status === 'interrupted' || stopping) {
@@ -736,8 +740,8 @@ export function createAgentEngine(options: AgentEngineOptions): AgentEngine {
         earlyEventsReplayed = true;
         for (const waiting of waitingCalls.splice(0)) waiting(true);
       };
-      const namesOtherThread = (params: unknown) => {
-        const named = namedThread(params);
+      const namesOtherThread = (method: string, params: unknown) => {
+        const named = namedThread(method, params);
         return named !== null && named !== threadId;
       };
 
@@ -745,7 +749,7 @@ export function createAgentEngine(options: AgentEngineOptions): AgentEngine {
         const call = ToolCallSchema.safeParse(params);
         if (!call.success || call.data.threadId !== threadId || call.data.namespace !== SERVICE_TOOL_NAMESPACE || !toolNames.has(call.data.tool)) {
           answer(null);
-          if (namesOtherThread(params)) return;
+          if (namesOtherThread(TOOL_CALL, params)) return;
           const type = `${TOOL_CALL}:${call.success ? clip(call.data.tool, 80) : 'illisible'}`;
           if (turnId === null) early.push({ kind: 'refused_tool', params, type });
           else if (!namesOtherTurn(params, turnId)) blockTool(type);
@@ -766,7 +770,7 @@ export function createAgentEngine(options: AgentEngineOptions): AgentEngine {
       } : null;
 
       conn.onServerRequest = (method, params) => {
-        if (namesOtherThread(params)) return;
+        if (namesOtherThread(method, params)) return;
         if (turnId === null) early.push({ kind: 'request', method, params });
         else logDeclinedApproval(method, params);
       };
