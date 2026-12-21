@@ -146,6 +146,10 @@ Les missions vivent dans `missions.sqlite`. Le registre des missions rapproche l
 
 Rien ne repart seul. Une reprise demande une action de la personne et crée une nouvelle tentative, avec une nouvelle réservation.
 
+Quand la mission ou son responsable a déjà un fil Codex, la reprise demande ce même fil. Si son identifiant enregistré est vide ou ne contient que des espaces, Mino refuse la reprise avant de contacter Codex. À l’ouverture, Codex doit fournir un identifiant non vide. À la reprise, il doit renvoyer exactement l’identifiant demandé.
+
+Si cette vérification échoue, la tentative s’arrête avec `thread_refused` avant `turn/start`. Le fil enregistré reste intact et le permis est libéré. La tentative compte dans la limite de la mission. La personne peut redemander une reprise tant que cette limite le permet. Mino n’ouvre pas un autre fil à la place d’une session disparue.
+
 ## Limites connues
 
 - Les lectures Composio (catalogue, compte, outils) ne sont pas comptées. Seul l'envoi d'une action l'est.
