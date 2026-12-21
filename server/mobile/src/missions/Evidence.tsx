@@ -2,7 +2,7 @@ import React from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import type { AttemptView } from '../generated/agent-protocol';
 import { s } from '../ui';
-import { plain } from './present';
+import { missingObservation, plain } from './present';
 import { T } from '../theme';
 
 export function Evidence({ attempt, compact = false }: { attempt: AttemptView; compact?: boolean }) {
@@ -15,7 +15,7 @@ export function Evidence({ attempt, compact = false }: { attempt: AttemptView; c
         <Text style={s.text} selectable>{plain(attempt.finalText)}</Text>
       </> : null}
       <Text style={[s.label, { marginTop: 12 }]}>Constaté par Mino dans le dossier</Text>
-      {!observed ? <Text style={s.muted}>Vérification en cours…</Text>
+      {!observed ? <Text style={s.muted}>{missingObservation(attempt)}</Text>
         : observed.error ? <Text style={s.muted}>{observed.error}</Text>
           : observed.status.length === 0 ? <Text style={s.muted}>Aucun fichier modifié depuis le dernier commit.</Text>
             : <View style={{ gap: 2 }}>

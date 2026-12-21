@@ -97,6 +97,9 @@ const unknownPart = (m: Pick<MissionDetail, 'children' | 'attempts'>): 'step' | 
   return standingAttempt(m.attempts)?.kind === 'final' ? 'final' : 'lead';
 };
 
+/** An attempt that ended without Mino's observation is not still being checked. */
+export const missingObservation = (a: AttemptView) => ACTIVE.has(a.state) ? 'Vérification en cours…' : 'Constat du dossier indisponible.';
+
 export function tokens(a: AttemptView): string {
   return a.usage ? `${a.usage.total.toLocaleString('fr-FR')} jetons` : 'Consommation non fournie';
 }
@@ -189,7 +192,8 @@ export function minoCoordinationSays(m: Pick<MissionDetail, 'status' | 'waiting'
     case 'review': return m.acceptBlocked ?? 'La synthèse est prête. Regarde les preuves et le contrôle final avant de valider.';
     case 'waiting': {
       const decision = m.decisions.at(-1);
-      if (decision?.outcome === 'refused' && decision.attemptId === m.attempts.at(-1)?.id) {
+      const stepSince = decision !== undefined && m.children.some(c => c.updatedAt >= decision.createdAt);
+      if (decision?.outcome === 'refused' && decision.attemptId === m.attempts.at(-1)?.id && !stepSince) {
         return 'Le résultat proposé n’est pas encore complet. Regarde les actions disponibles pour choisir la suite.';
       }
       return m.waiting ?? 'Le responsable attend une décision. Tu peux me donner une précision ici.';

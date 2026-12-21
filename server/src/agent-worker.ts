@@ -208,7 +208,7 @@ export function createAgentWorker(options: {
         if (missions.stopRequested(claim.attemptId)) controller.abort();
         await verify(claim, controller.signal);
       } else if (state !== null && !closed) {
-        const couldHaveActed = departed || state === 'interrupted' || claim.kind === 'final';
+        const couldHaveActed = departed || state === 'interrupted';
         const baseline = couldHaveActed ? missions.baseline(claim.attemptId) : null;
         await observeAfterEnd(claim.attemptId, claim.cwd, baseline);
       }
@@ -219,9 +219,9 @@ export function createAgentWorker(options: {
 
   async function drain(): Promise<void> {
     const noBaselineAfterRestart = null;
-    for (const attemptId of missions.unobserved()) {
+    const due = missions.unobserved().filter(id => !deferredObservations.has(id) || missions.awaitsObservation(id));
+    for (const attemptId of due) {
       if (closed) return;
-      if (deferredObservations.has(attemptId)) continue;
       const path = missions.attemptPath(attemptId);
       if (path) await observeAfterEnd(attemptId, path, noBaselineAfterRestart);
     }
