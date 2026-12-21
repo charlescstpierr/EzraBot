@@ -105,7 +105,7 @@ Dans tous les cas, l’historique, les messages, les pièces jointes et les jour
 - **Plage.** Dans chaque fil où un résultat de ce droit est revenu, la plage va du premier échange qui a pu le contenir jusqu’à la dernière réponse présente au retrait. Elle comprend les reformulations. Le serveur ne cherche pas quelle phrase vient du service : la plage peut donc contenir des réponses sans rapport.
 - **Hors de la plage.** Les échanges précédents, les autres fils et les échanges suivants restent disponibles. Si une réponse de la plage a été transmise à un autre tour, et que le serveur en garde la trace, la plage suit ce tour.
 - **Plusieurs retraits.** Chaque retrait garde sa plage et son choix. Une réponse écartée par un seul retrait reste écartée. Donner de nouveau le même droit ne change rien.
-- **Moteurs HTTP.** Le serveur vérifie la plage avant chaque requête, aussi pour un tour déjà préparé. Dans le tour en cours, il retire aussi les textes écrits après un résultat retenu.
+- **Moteurs HTTP.** Le serveur vérifie la plage avant chaque requête, aussi pour un tour déjà préparé. Si une lecture est retenue, le serveur écarte aussi les appels suivants du même tour et leurs résultats, images comprises. Une recherche peut en effet répéter sa requête. Les résultats indépendants du même lot restent disponibles.
 - **Codex et Claude.** Ces moteurs renvoient eux-mêmes leur contexte. Le serveur arrête un appel avec outils qui porte une réponse retenue.
 - **Ancien client.** Une commande `tools.revoke` ou `tools.grant` sans `priorReplies` retire le droit et laisse la décision en attente. `tools.replies.decide` enregistre ensuite le choix. Un téléphone n’envoie aucune commande `tools.*`.
 

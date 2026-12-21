@@ -2375,7 +2375,7 @@ export function openStore(options: StoreOptions): Store {
         request: { messageId: requestMessageId, text: str(request, 'text'), ...triggerOf(request), attachments: all(`SELECT name, length(text) AS chars FROM attachments WHERE message_id=?1
           UNION ALL SELECT name, length(extracted_text) AS chars FROM (SELECT name, extracted_text FROM uploads WHERE message_id=?1 ORDER BY position)`, requestMessageId).map(f => ({ name: str(f, 'name'), chars: int(f, 'chars') })) },
           replies: responses.map(row => ({ attemptId: str(row, 'attempt_id'), by: str(row, 'name'), text: str(row, 'text') })),
-          deliverable: lastVersion ? { title: str(lastVersion, 'title'), body: str(lastVersion, 'body'), n: int(lastVersion, 'n'), ...(strOrNull(lastVersion, 'attempt_id') ? { attemptId: str(lastVersion, 'attempt_id') } : { builtOn: succeededAttempts(str(lastVersion, 'work_id')) }) } : null,
+          deliverable: lastVersion ? { title: str(lastVersion, 'title'), body: str(lastVersion, 'body'), n: int(lastVersion, 'n'), ...(strOrNull(lastVersion, 'attempt_id') ? { attemptId: str(lastVersion, 'attempt_id') } : { builtOn: replyReuse.authorsOf(str(lastVersion, 'id')) }) } : null,
       }];
     });
   }

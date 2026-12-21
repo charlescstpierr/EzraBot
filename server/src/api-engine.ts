@@ -170,13 +170,14 @@ type AnsweredRound = { replay: unknown; replies: Answered[] };
 
 function withoutWithheldRounds(rounds: AnsweredRound[]): AnsweredRound[] {
   const read = rounds.findIndex(({ replies }) => replies.some(({ reply }) => reply.laterRoundsWithheld));
-  const last = rounds[read]?.replies.at(-1);
-  const later = rounds.slice(read + 1).flatMap(({ replies }) => replies);
-  if (!last || !later.length) return rounds;
-  const told = later.map(({ call, reply }) => `${call.name} : ${reply.text}`);
-  const text = [last.reply.text, 'Autres résultats déjà obtenus pendant ce tour :', ...told].join('\n\n');
-  return rounds.slice(0, read + 1).map(answered => answered === rounds[read]
-    ? { ...answered, replies: [...answered.replies.slice(0, -1), { ...last, reply: { ...last.reply, text } }] } : answered);
+  const blocked = rounds[read];
+  if (!blocked || read === rounds.length - 1) return rounds;
+  const image = rounds.slice(read + 1).some(round => round.replies.some(answer => answer.reply.image));
+  const notice = image ? 'Image non transmise. Les résultats suivants dépendent de la lecture retirée.'
+    : 'Les résultats suivants dépendent de la lecture retirée et ont été écartés.';
+  const replies = blocked.replies.map(answer => answer.reply.laterRoundsWithheld
+    ? { ...answer, reply: { ...answer.reply, text: answer.reply.text + ' ' + notice } } : answer);
+  return [...rounds.slice(0, read), { ...blocked, replies }];
 }
 
 type RoundInput = {
