@@ -70,11 +70,11 @@ export function commandAllowed(state: WidgetState, command: WidgetCommand): bool
 }
 
 /** The panel's lines: what each right, the screen, the microphone and the data do now. */
-export function widgetDetails(state: Pick<WidgetState, 'botName' | 'share' | 'held' | 'dictation' | 'pilot' | 'question'>): { label: string; value: string }[] {
+export function widgetDetails(state: Pick<WidgetState, 'botName' | 'share' | 'held' | 'dictation' | 'pilot'>): { label: string; value: string }[] {
   return [
     { label: 'Observer', value: 'Fermé' },
     { label: 'Guider', value: 'Fermé' },
-    { label: 'Agir', value: actDetail(state.pilot, state.held, state.question !== null) },
+    { label: 'Agir', value: actDetail(state.pilot, state.held) },
     { label: 'Fenêtre', value: SHARE_LABELS[state.share] },
     { label: 'Micro', value: micDetail(state.dictation) },
     { label: 'Envois', value: `Vos messages vont à ${state.botName} quand vous les envoyez. Aucune image ni aucun son ne part.` },
@@ -110,13 +110,13 @@ export type WidgetDrawing = {
   question: QuestionDrawing | null;
 };
 
-/** What the widget says before the activity: a stop in progress, the hand the person holds, then a question that waits for them. */
-export const STOP_LABELS = { stopping: 'Arrêt demandé', held: 'Vous avez la main', asking: 'Attend votre accord' } as const;
+/** What the widget says before the activity: a stop in progress, the hand the person holds, a question, then the pause until their mouse rests. */
+export const STOP_LABELS = { stopping: 'Arrêt demandé', held: 'Vous avez la main', asking: 'Attend votre accord', paused: 'En pause' } as const;
 
 function statusOf(state: WidgetState): string {
   if (state.stopping) return STOP_LABELS.stopping;
   if (state.held) return STOP_LABELS.held;
-  if (state.question) return STOP_LABELS.asking;
+  if (state.question) return state.question.stage.kind === 'closed' ? STOP_LABELS.paused : STOP_LABELS.asking;
   return ACTIVITY_LABELS[activityOf(state)];
 }
 

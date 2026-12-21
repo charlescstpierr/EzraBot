@@ -16,8 +16,7 @@ const PILOT_DETAILS: Readonly<Record<PilotKind, string>> = {
 };
 
 /** The panel's « Agir » line. With no session, it also says when the person holds the hand. */
-export function actDetail(pilot: PilotKind, held: boolean, asking: boolean): string {
-  if (asking) return 'Attend votre réponse, aucun geste ne part';
+export function actDetail(pilot: PilotKind, held: boolean): string {
   return pilot === 'idle' && held ? 'Fermé : vous avez la main' : PILOT_DETAILS[pilot];
 }
 

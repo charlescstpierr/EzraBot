@@ -369,13 +369,13 @@ test('a question of the pilot raises the widget once, shows what the Bot wants, 
     hint: 'Ctrl+Alt+O confirme aussi. Sans réponse, le geste est refusé.', refuse: true, confirm: true, ready: false,
     announce: 'Le Bot demande votre accord : Envoyer. Envoyer le courriel à Léa. Clic gauche. Ctrl+Alt+O confirme aussi. Sans réponse, le geste est refusé.',
   });
-  assert.ok(drawing.details.some(line => line.label === 'Agir' && line.value === 'Attend votre réponse, aucun geste ne part'));
   h.last().events.questionShown('q1');
   h.setQuestion({ ...QUESTION, stage: { kind: 'open' } });
   assert.equal(widgetDrawing(h.shown.at(-1)!).question?.ready, true);
   h.last().events.decide('q1', false);
   assert.deepEqual(h.calls, ['raise', 'shown:q1', 'decide:q1:false'], 'raised once per question');
   h.setQuestion({ ...QUESTION, stage: { kind: 'closed', verdict: 'approved' } });
+  assert.equal(widgetDrawing(h.shown.at(-1)!).status, 'En pause');
   const closed = widgetDrawing(h.shown.at(-1)!).question!;
   assert.deepEqual([closed.refuse, closed.confirm, closed.hint], [false, false, 'Confirmé. Lâchez la souris : le Bot continue quand elle est immobile.']);
 });
