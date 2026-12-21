@@ -102,47 +102,109 @@ function wireDraft(field: HTMLTextAreaElement, leave: () => void, sendDraft: (ev
 type Question = {
   draw(next: QuestionDrawing | null): void;
   /** Échap while the question waits is « Refuser ». False when no question waits. */
-  escape(event: Event): boolean;
+  escape(): boolean;
 };
 
+/** The lines of the summary that must show at once. A longer summary scrolls. */
+const SUMMARY_LINES = 2;
+
+/** Whether the person can read and answer the question now: every part in the window, and the summary not squeezed to nothing. */
+function seenWhole(card: HTMLElement, summary: HTMLElement): boolean {
+  const inside = (part: Element) => {
+    const { top, right, bottom } = part.getBoundingClientRect();
+    return top >= 0 && right <= innerWidth && bottom <= innerHeight;
+  };
+  const lines = parseFloat(getComputedStyle(summary).lineHeight) * SUMMARY_LINES;
+  return document.visibilityState === 'visible' && inside(card) && Array.from(card.querySelectorAll('h2, p, button')).every(inside)
+    && summary.clientHeight >= Math.min(summary.scrollHeight, Math.floor(lines));
+}
+
 /** Tells main once the person can see the whole question: the page is visible and the window has grown to hold it. */
-function reportShown(card: HTMLElement, id: string, current: () => string | undefined): void {
+function reportShown(id: string, whole: () => boolean, current: () => string | undefined): void {
   const look = () => {
     if (current() !== id) return;
-    const { top, right, bottom } = card.getBoundingClientRect();
-    const whole = document.visibilityState === 'visible' && top >= 0 && right <= innerWidth && bottom <= innerHeight;
-    if (whole) ipcRenderer.send(QUESTION_CHANNEL, id);
+    if (whole()) ipcRenderer.send(QUESTION_CHANNEL, id);
     else requestAnimationFrame(look);
   };
   // The first frame draws the question, the second one runs once it is on screen.
   requestAnimationFrame(() => requestAnimationFrame(look));
 }
 
+type Presses = {
+  /** The buttons are open from now on, for a new question. */
+  open(): void;
+  close(): void;
+  /** Whether the press that ends in this click began on this button, while the buttons were open. It counts once. */
+  take(click: Event, button: HTMLElement): boolean;
+};
+
 /**
- * The pilot's question. The buttons open when main says so, and a press that began before does not count, even if it ends
- * after. The focus never goes to « Confirmer » by itself.
+ * Where each press began: one per finger or mouse, one per key. Another key or finger, or a question that opens meanwhile,
+ * lends nothing to a press that began before. A click with no known press, such as one a program asks for, does not count.
  */
+function trackPresses(): Presses {
+  const begun = new Map<string, Element | null>();
+  let openedAt = Infinity;
+  let lastKey = '';
+  const begin = (id: string, event: Event) => {
+    // The page may hear late of a press made before the buttons opened: its own time decides.
+    if (!event.isTrusted || event.timeStamp < openedAt) begun.delete(id);
+    else begun.set(id, event.target instanceof Element ? event.target.closest('button') : null);
+  };
+  const pointer = (event: PointerEvent) => `pointer ${event.pointerId}`;
+  const lose = () => begun.clear();
+  document.addEventListener('pointerdown', event => {
+    if (event.button === 0) begin(pointer(event), event);
+    else begun.delete(pointer(event));
+  }, true);
+  document.addEventListener('pointercancel', event => begun.delete(pointer(event)), true);
+  document.addEventListener('keydown', event => {
+    lastKey = `key ${event.code || event.key}`;
+    if (!event.repeat) begin(lastKey, event);
+  }, true);
+  document.addEventListener('keyup', event => { lastKey = `key ${event.code || event.key}`; }, true);
+  document.addEventListener('visibilitychange', lose);
+  window.addEventListener('blur', lose);
+  return {
+    open() {
+      lose();
+      openedAt = performance.now();
+    },
+    close() {
+      lose();
+      openedAt = Infinity;
+    },
+    take(click, button) {
+      // A click from the keyboard has no pointer: it belongs to the key that just moved.
+      const id = click instanceof PointerEvent && click.pointerId >= 0 ? pointer(click) : lastKey;
+      const mine = begun.get(id) === button;
+      begun.delete(id);
+      return mine;
+    },
+  };
+}
+
+/** The pilot's question. The buttons open when main says so. The focus never goes to « Confirmer » by itself. */
 function wireQuestion(root: HTMLElement): Question | null {
   const ids = ['question', 'question-title', 'question-summary', 'question-gesture', 'question-hint', 'refuse', 'confirm'];
   const [card, title, summary, gesture, hint, refuse, confirm] = ids.map(id => document.getElementById(id));
   if (!card || !title || !summary || !gesture || !hint || !(refuse instanceof HTMLButtonElement) || !(confirm instanceof HTMLButtonElement)) return null;
   let drawn: QuestionDrawing | null = null;
-  let early = false;
-  // A key held down since before stays the same press.
-  for (const down of ['pointerdown', 'keydown']) {
-    document.addEventListener(down, event => { if (!(event instanceof KeyboardEvent && event.repeat)) early = !drawn?.ready; }, true);
-  }
-  for (const up of ['pointerup', 'keyup']) document.addEventListener(up, () => { setTimeout(() => { early = false; }); }, true);
-  const answer = (event: Event, accepted: boolean) => {
-    if (!event.isTrusted || !drawn?.ready || early || refuse.disabled) return;
+  const presses = trackPresses();
+  const whole = () => seenWhole(card, summary);
+  const answer = (accepted: boolean) => {
+    if (!drawn?.ready || refuse.disabled) return;
     refuse.disabled = confirm.disabled = true;
     ipcRenderer.send(DECISION_CHANNEL, drawn.id, accepted);
   };
-  refuse.addEventListener('click', event => answer(event, false));
-  confirm.addEventListener('click', event => answer(event, true));
+  refuse.addEventListener('click', event => { if (event.isTrusted && presses.take(event, refuse)) answer(false); });
+  // The person may have zoomed since the question showed: a yes needs the whole question in view.
+  confirm.addEventListener('click', event => { if (event.isTrusted && presses.take(event, confirm) && whole()) answer(true); });
   return {
     draw(next) {
-      const fresh = next !== null && next.id !== drawn?.id;
+      const fresh = next?.id !== drawn?.id;
+      if (!next?.ready) presses.close();
+      else if (fresh || !drawn?.ready) presses.open();
       drawn = next;
       card.hidden = !next;
       root.toggleAttribute('data-asking', next !== null);
@@ -154,11 +216,11 @@ function wireQuestion(root: HTMLElement): Question | null {
       refuse.hidden = !next.refuse;
       confirm.hidden = !next.confirm;
       refuse.disabled = confirm.disabled = !next.ready;
-      if (fresh) reportShown(card, next.id, () => drawn?.id);
+      if (fresh) reportShown(next.id, whole, () => drawn?.id);
     },
-    escape(event) {
+    escape() {
       if (!drawn?.refuse) return false;
-      answer(event, false);
+      answer(false);
       return true;
     },
   };
@@ -170,7 +232,8 @@ function wireKeys(widget: { question: Question; view(): WidgetView; send(command
     if (!event.isTrusted || event.defaultPrevented) return;
     if (event.key === 'Escape') {
       event.preventDefault();
-      if (widget.question.escape(event)) return;
+      // Held down, Échap acts once: the press that refused a question does not go on to stop the mode.
+      if (event.repeat || widget.question.escape()) return;
       // Échap folds an open panel first; from the bar or the icon it stops the mode.
       widget.send(widget.view() === 'panel' ? 'view:bar' : 'stop', event);
       return;
@@ -226,7 +289,11 @@ document.addEventListener('DOMContentLoaded', () => {
   };
   for (const [id, command] of CLICKS) button(id).addEventListener('click', event => { if (event.isTrusted) send(command(view()), event); });
 
+  let screenHeight = 0;
+  /** The screen's height without the shadow, in CSS pixels. A question taller than that scrolls its summary (widget-window.ts). */
+  const limitHeight = () => root.style.setProperty('--room', `${Math.floor(screenHeight / webFrame.getZoomFactor()) - 2 * MARGIN}px`);
   const reportSize = () => {
+    limitHeight();
     const zoom = webFrame.getZoomFactor();
     ipcRenderer.send(SIZE_CHANNEL, (root.offsetWidth + 2 * MARGIN) * zoom, (root.offsetHeight + 2 * MARGIN) * zoom);
   };
@@ -235,8 +302,10 @@ document.addEventListener('DOMContentLoaded', () => {
   wireDraft(field, () => button('face').focus(), event => { if (!button('send-draft').disabled) send('send-draft', event); });
   wireKeys({ question, view, send, reportSize });
 
-  ipcRenderer.on(STATE_CHANNEL, (_event, next: WidgetDrawing) => {
+  ipcRenderer.on(STATE_CHANNEL, (_event, next: WidgetDrawing, room: number) => {
     drawn = next;
+    screenHeight = room;
+    limitHeight();
     root.dataset.activity = next.activity;
     drawTexts(next, { name, thread, activity, reply, details });
     for (const id of TOGGLED) button(id).hidden = !SHOWN[id](next);

@@ -1,6 +1,6 @@
 // Runs under Electron for widget-window.test.ts: opens the real widget window, acts on it as the scenario says
 // and prints one JSON line with what main received and what the page shows.
-import { app, BrowserWindow, Menu, type WebContents } from 'electron';
+import { app, BrowserWindow, Menu, screen as electronScreen, type WebContents } from 'electron';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { DictationView } from '../src/dictation';
@@ -65,9 +65,19 @@ async function key(contents: WebContents, keyCode: string, modifiers: ('control'
   await sleep(150);
 }
 
+/** The parts of the question the person needs, and whether each is wholly in the window. */
+const WHOLE = `['question-title', 'question-summary', 'question-gesture', 'question-hint', 'refuse', 'confirm', 'takeover'].every(id => {
+  const { width, height, top, right, bottom } = document.getElementById(id).getBoundingClientRect();
+  return width > 0 && height > 0 && top >= 0 && right <= innerWidth && bottom <= innerHeight;
+})`;
+
+const middle = (contents: WebContents, id: string) => read(contents,
+  `(() => { const r = document.getElementById('${id}').getBoundingClientRect(); return [Math.round(r.x + r.width / 2), Math.round(r.y + r.height / 2)]; })()`,
+) as Promise<[number, number]>;
+
 /** A real left click in the middle of a button, as the mouse sends it. */
 async function click(contents: WebContents, id: string): Promise<void> {
-  const [x, y] = await read(contents, `(() => { const r = document.getElementById('${id}').getBoundingClientRect(); return [Math.round(r.x + r.width / 2), Math.round(r.y + r.height / 2)]; })()`) as [number, number];
+  const [x, y] = await middle(contents, id);
   contents.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
   contents.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
 }
@@ -210,6 +220,18 @@ async function run(): Promise<void> {
     seen.page = await answerQuestion(contents, widget);
   } else if (scenario === 'question-keys') {
     seen.page = await questionByKeyboard(contents, widget);
+  } else if (scenario === 'question-presses') {
+    seen.page = await countPresses(contents);
+  } else if (scenario === 'question-takeover') {
+    asking({ kind: 'open' }, { view: 'icon' });
+    await sleep(200);
+    const page = await read(contents, PAGE);
+    const whole = await read(contents, WHOLE);
+    await click(contents, 'takeover');
+    await until(() => seen.commands.length > 0, 2000);
+    seen.page = { page, whole, after: await read(contents, PAGE) };
+  } else if (scenario === 'question-room') {
+    seen.page = await questionInLittleRoom(contents);
   } else if (scenario === 'untrusted') {
     widget.show(state({ pilot: 'acting', question: question({ stage: { kind: 'open' } }) }));
     await sleep(200);
@@ -294,6 +316,131 @@ async function run(): Promise<void> {
     widget.show(state({ view: 'panel', pilot: 'acting' }));
     await sleep(200);
     return { card, pressed, early, focused, closed, contrast, after: await read(contents, PAGE) };
+  }
+
+  /**
+   * Presses that began before the buttons open, on another question, or that the window lost, end while « Confirmer » is
+   * open. Then whole ones: each key and a finger. Gives the answers main heard after each.
+   */
+  async function countPresses(contents: WebContents): Promise<Record<string, [string, boolean][]>> {
+    const heard: Record<string, [string, boolean][]> = {};
+    let count = 0;
+    const ask = async (kind: 'settling' | 'open') => {
+      widget.show(state({ view: 'panel', activity: 'acting', pilot: 'acting', question: question({ id: `q${count}`, stage: { kind } }) }));
+      await sleep(150);
+    };
+    const attempt = async (name: string, act: () => Promise<unknown>) => {
+      const before = seen.decisions.length;
+      count++;
+      await act();
+      await sleep(200);
+      heard[name] = seen.decisions.slice(before);
+    };
+    const mouse = async (type: 'mouseDown' | 'mouseUp', button: 'left' | 'right' = 'left') => {
+      const [x, y] = await middle(contents, 'confirm');
+      contents.sendInputEvent({ type, x, y, button, clickCount: 1 });
+      await sleep(100);
+    };
+    const focusConfirm = () => read(contents, "document.getElementById('confirm').focus()");
+    const enter = (modifiers: ('isautorepeat')[] = []) => {
+      contents.sendInputEvent({ type: 'keyDown', keyCode: 'Return', modifiers });
+      contents.sendInputEvent({ type: 'char', keyCode: '\r', modifiers });
+    };
+    contents.debugger.attach('1.3');
+    const touch = async (type: 'touchStart' | 'touchEnd' | 'touchCancel') => {
+      const [x, y] = await middle(contents, 'confirm');
+      await contents.debugger.sendCommand('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchStart' ? [{ x, y }] : [] });
+      await sleep(100);
+    };
+    contents.focus();
+
+    await attempt('mouse held since before, then a key', async () => {
+      await ask('settling');
+      await mouse('mouseDown');
+      await ask('open');
+      await key(contents, 'A');
+      await mouse('mouseUp');
+    });
+    await attempt('mouse held since the question before', async () => {
+      await ask('open');
+      await mouse('mouseDown');
+      count++;
+      await ask('open');
+      await mouse('mouseUp');
+    });
+    await attempt('Enter held since before, then a key', async () => {
+      await ask('settling');
+      await read(contents, "document.getElementById('draft').blur(); document.activeElement.blur()");
+      enter();
+      await ask('open');
+      await key(contents, 'A');
+      await focusConfirm();
+      enter(['isautorepeat']);
+      contents.sendInputEvent({ type: 'keyUp', keyCode: 'Return' });
+    });
+    await attempt('finger held since before, then a key', async () => {
+      await ask('settling');
+      await touch('touchStart');
+      await ask('open');
+      await key(contents, 'A');
+      await touch('touchEnd');
+    });
+    await attempt('finger the system took away', async () => {
+      await ask('open');
+      await touch('touchStart');
+      await touch('touchCancel');
+    });
+    await attempt('mouse held while the window lost the keyboard', async () => {
+      await ask('open');
+      await mouse('mouseDown');
+      await read(contents, "window.dispatchEvent(new Event('blur')), 0");
+      await mouse('mouseUp');
+    });
+    for (const code of ['Return', 'Space']) {
+      await attempt(code, async () => {
+        await ask('open');
+        await focusConfirm();
+        await key(contents, code);
+      });
+    }
+    await attempt('finger', async () => {
+      await ask('open');
+      await touch('touchStart');
+      await touch('touchEnd');
+    });
+    await attempt('mouse', async () => {
+      await ask('open');
+      await mouse('mouseDown');
+      await mouse('mouseUp');
+    });
+    await attempt('Escape, still held once the question is closed', async () => {
+      await ask('open');
+      contents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
+      await sleep(100);
+      widget.show(state({ view: 'bar', pilot: 'acting', question: question({ id: `q${count}`, stage: { kind: 'closed', verdict: 'refused', away: false } }) }));
+      await sleep(100);
+      contents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape', modifiers: ['isautorepeat'] });
+      contents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
+    });
+    return heard;
+  }
+
+  /** A summary as long as main allows, at each zoom, on the screen the test chose. */
+  async function questionInLittleRoom(contents: WebContents): Promise<unknown> {
+    const tries: unknown[] = [];
+    const screen = electronScreen.getPrimaryDisplay().workArea;
+    for (const zoom of [1, 1.25, 1.5, 2]) {
+      const id = `zoom-${zoom}`;
+      widget.show(state({ view: 'panel', activity: 'acting', pilot: 'acting' }));
+      contents.setZoomFactor(zoom);
+      await sleep(200);
+      asking({ kind: 'open' }, { question: question({ id, stage: { kind: 'open' }, summary: 'Envoyer le bilan '.repeat(10).slice(0, 160) }) });
+      await sleep(600);
+      const { width, height } = window.getBounds();
+      const summary = await read(contents, "(() => { const s = document.getElementById('question-summary'); return { seen: s.clientHeight, all: s.scrollHeight }; })()");
+      tries.push({ zoom, shown: seen.questions.includes(id), inScreen: width <= screen.width && height <= screen.height, whole: await read(contents, WHOLE), summary });
+    }
+    return tries;
   }
 
   /** From the icon: the focus the person had stays theirs, Tab goes to « Refuser » first, and Échap refuses. */

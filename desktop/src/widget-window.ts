@@ -6,7 +6,7 @@ import {
 } from './mode-widget';
 import { DRAFT_MAX } from './dictation';
 import { draftInput } from './widget-dictation';
-import { widgetDrawing, type WidgetFace } from './widget-drawing';
+import { widgetDrawing, type WidgetFace, type WidgetState } from './widget-drawing';
 import { lockSession } from './window';
 
 /** No `persist:` prefix: the widget's session lives in memory only, apart from the application's. */
@@ -107,7 +107,14 @@ button:focus-visible { outline: 3px solid var(--ring); outline-offset: 2px; }
 #share-stop, #stop-pilot { color: var(--danger); }
 #mute { background: var(--primary); color: var(--on-primary); }
 #widget[data-view="icon"] .copy, #widget[data-view="icon"] #more, #widget[data-view="icon"] #interrupt, #widget[data-view="icon"] #dictate { display: none; }
-#widget:not([data-view="panel"]) #panel, #widget[data-asking] #panel { display: none; }
+#widget:not([data-view="panel"]):not([data-asking]) #panel { display: none; }
+/* While a question waits, the panel keeps only « Reprendre la main », and a summary too long for the screen scrolls. */
+#widget[data-asking] #panel > :not(.actions), #widget[data-asking] .actions > :not(#takeover), #widget[data-asking] #panel:has(#takeover[hidden]) {
+  display: none; }
+#widget[data-asking] { display: inline-flex; flex-direction: column; max-height: var(--room); }
+#widget[data-asking] > *, #question > * { flex: none; }
+#widget[data-asking] #question { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; }
+#question > .summary { flex: 0 1 auto; min-height: 0; overflow-y: auto; }
 section { border-top: 1px solid var(--line); margin: 0 12px; padding: 10px 2px 12px; }
 .reply { margin: 2px 0 10px; font-size: 15px; max-height: 7.2em; overflow: auto; user-select: text; white-space: pre-wrap; }
 .reply.empty { color: var(--muted); font-size: 13px; }
@@ -227,6 +234,22 @@ function workAreas(): Rect[] {
   return [primary, ...screen.getAllDisplays().filter(display => display.id !== primary.id)].map(display => display.workArea);
 }
 
+/**
+ * The room every screen offers. A Wayland window does not know where it is, so not on which screen: the smallest one counts.
+ * Its size is reliable.
+ */
+function room(): { width: number; height: number } {
+  const areas = workAreas();
+  return { width: Math.min(SIZE_LIMIT.max, ...areas.map(area => area.width)), height: Math.min(SIZE_LIMIT.max, ...areas.map(area => area.height)) };
+}
+
+/** A question on a window larger than the screen is not shown, whatever the page says: the pilot then refuses the gesture. */
+function fits(window: BrowserWindow): boolean {
+  const { width, height } = window.getBounds();
+  const most = room();
+  return width <= most.width && height <= most.height;
+}
+
 /** Hears the widget's page, and only it, until the returned function stops listening. */
 function servePage(window: BrowserWindow, live: () => boolean, events: WidgetWindowEvents): () => void {
   const fromWidget = (event: IpcMainEvent) => {
@@ -246,7 +269,7 @@ function servePage(window: BrowserWindow, live: () => boolean, events: WidgetWin
       const text = fromWidget(event) ? draftInput(raw, DRAFT_MAX) : null;
       if (text !== null) events.draft(text);
     }],
-    [QUESTION_CHANNEL, (event, id) => { if (fromWidget(event) && typeof id === 'string') events.questionShown(id); }],
+    [QUESTION_CHANNEL, (event, id) => { if (fromWidget(event) && typeof id === 'string' && fits(window)) events.questionShown(id); }],
     [DECISION_CHANNEL, (event, id, confirm) => {
       if (fromWidget(event) && typeof id === 'string' && typeof confirm === 'boolean') events.decide(id, confirm);
     }],
@@ -284,7 +307,13 @@ export function openWidgetWindow(options: {
   let closing = false;
   let shown = false;
   const live = () => !closing && !window.isDestroyed() && !contents.isDestroyed();
-  const keepOnScreen = () => { if (live()) window.setBounds(fitOnScreen(window.getBounds(), workAreas())); };
+  let latest: WidgetState | null = null;
+  const draw = () => { if (latest) contents.send(STATE_CHANNEL, widgetDrawing(latest), room().height); };
+  const keepOnScreen = () => {
+    if (!live()) return;
+    window.setBounds(fitOnScreen(window.getBounds(), workAreas()));
+    draw();
+  };
   const stopServing = servePage(window, live, events);
   const displays = ['display-added', 'display-removed', 'display-metrics-changed'] as const;
   for (const name of displays) screen.on(name as 'display-added', keepOnScreen);
@@ -300,7 +329,8 @@ export function openWidgetWindow(options: {
   return {
     show(state) {
       if (!live()) return;
-      contents.send(STATE_CHANNEL, widgetDrawing(state));
+      latest = state;
+      draw();
       if (shown) return;
       shown = true;
       window.showInactive();
