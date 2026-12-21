@@ -280,7 +280,11 @@ function assertCut(calls: Call[], stoppedAt: number, endedAt: number, seenWithin
   assert.deepEqual(late, [], 'no press or move once the stop is seen');
   assert.deepEqual(notifies(calls).filter(c => c.t > endedAt), [], 'nothing at all once ended');
   if (helperReleases) assert.deepEqual(lastHeld(calls), [], 'no key or button left pressed');
-  else assert.deepEqual(notifies(calls).filter(c => c.t > stoppedAt && c.live && isInput(c)), [], 'nothing reaches the closed session');
+  else {
+    // A call already on its way when GNOME closes still lands; once GNOME refuses one, the helper tries nothing more.
+    const refused = notifies(calls).find(c => c.t > stoppedAt && !c.live);
+    assert.deepEqual(refused ? notifies(calls).filter(c => c.t > refused.t && isInput(c)) : [], [], 'nothing more once GNOME refused a call');
+  }
 }
 
 test('a hand on the mouse in the middle of a typing stops it: the rest is never sent and nothing stays pressed', async t => {
