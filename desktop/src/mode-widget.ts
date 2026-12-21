@@ -169,7 +169,10 @@ export type WidgetWindowEvents = {
 export type WidgetWindow = {
   /** Draws the state. The first call after `ready` shows the window, without taking the focus. */
   show(state: WidgetState): void;
-  /** Brings the widget back to the corner of the primary screen. */
+  /**
+   * The person asked for the widget: it shows, takes the focus and goes back to the corner of the primary screen when
+   * the desktop allows it. Before the first state, it does nothing: the stop would not listen yet.
+   */
   reveal(): void;
   close(): void;
 };
@@ -231,7 +234,7 @@ function openWindow(deps: ModeWidgetDeps, face: WidgetFace, events: WidgetWindow
   try {
     return deps.open(face, events);
   } catch (error) {
-    deps.log({ event: 'widget-open-failed', error: error instanceof Error ? error.name : 'unknown' });
+    deps.log({ event: 'widget-open-failed', error: (error as NodeJS.ErrnoException | null)?.code ?? (error instanceof Error ? error.name : 'unknown') });
     events.failed();
     return null;
   }

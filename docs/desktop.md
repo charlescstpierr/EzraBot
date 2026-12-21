@@ -183,7 +183,7 @@ Le mode se ferme quand la personne le quitte, après 30 minutes sans message, qu
 
 Quand le mode bureau s’ouvre, un widget apparaît. EzraBot le place en bas à droite de l’écran principal quand le bureau le permet (voir les limites pour Wayland). Il montre la mascotte du Bot, son nom, le titre du fil et ce que fait le Bot : « Prêt », « Réfléchit… » ou « Répond… ». Un titre de fil trop long est coupé, jamais l’activité. La personne peut rester dans une autre application et voir quel Bot écoute et ce qui est partagé.
 
-**Ouvrir.** Le bouton du mode bureau dans le chat ouvre le mode et le widget. **Mode bureau → Afficher le widget** dans la barre de menus (Ctrl+Alt+W quand la fenêtre EzraBot a le focus) ou dans le menu de l’icône de notification affiche le widget et lui donne le focus, pour que le clavier serve tout de suite. EzraBot demande aussi le coin de l’écran principal. Avant que la page du widget soit prête, ce choix n’affiche rien. Sans mode ouvert, ce choix montre la fenêtre et ouvre le mode sur le fil affiché. Sans fil affiché, rien ne s’ouvre.
+**Ouvrir.** Le bouton du mode bureau dans le chat ouvre le mode et le widget. **Mode bureau → Afficher le widget** dans la barre de menus (Ctrl+Alt+W quand la fenêtre EzraBot a le focus) ou dans le menu de l’icône de notification affiche le widget et lui donne le focus quand le bureau le permet, pour que le clavier serve tout de suite. Sous Wayland, GNOME peut refuser le focus demandé depuis l’icône de notification ; la barre de menus d’EzraBot le donne. EzraBot demande aussi le coin de l’écran principal. Avant que la page du widget soit prête, ce choix n’affiche rien. Sans mode ouvert, ce choix montre la fenêtre et ouvre le mode sur le fil affiché. Sans fil affiché, rien ne s’ouvre.
 
 **Trois vues.**
 
@@ -204,7 +204,7 @@ Un clic sur la mascotte passe de l’icône à la barre, puis de la barre au pan
 **Limites.**
 
 - Sous Wayland, GNOME décide de la position et de l’empilement des fenêtres. EzraBot ne peut pas placer le widget dans le coin ni le ramener dans le coin ; il ne promet pas non plus un widget toujours au-dessus. À l’ouverture du mode, le widget s’affiche sans prendre le focus.
-- Le widget n’apparaît pas dans Alt+Tab. Pour le clavier, utilisez **Mode bureau → Afficher le widget**, qui lui donne le focus.
+- Sous X11, le widget n’apparaît pas dans Alt+Tab. Pour le clavier, utilisez **Mode bureau → Afficher le widget** dans la barre de menus, qui lui donne le focus.
 - La dictée (#286) et les gestes (#317) ne sont pas livrés. Le widget n’affiche jamais « Écoute… » ni « Agit… ». Le processus principal refuse ces états.
 - Le titre du fil et la mascotte sont lus à l’ouverture du mode. Un changement pendant le mode apparaît à l’ouverture suivante.
 - Sous Xvfb, sans compositeur, les coins transparents du widget sont noirs.

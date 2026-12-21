@@ -160,7 +160,7 @@ function workAreas(): Rect[] {
 /**
  * Opens the widget: its own in-memory session with every permission and request refused, no navigation, no new
  * window, a page without script. Only its preload talks to main, and main checks the sender of each message.
- * It shows without taking the focus, so the person stays in the application they use.
+ * Its first show takes no focus, so the person stays in the application they use; only `reveal`, asked from a menu, takes it.
  */
 export function openWidgetWindow(options: {
   icon: string;
