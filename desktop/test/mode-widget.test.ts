@@ -4,10 +4,14 @@ import {
   createModeWidget, fitOnScreen, parseReport, pressedAt, resized, widgetDrawing, widgetFace, WIDGET_MARGIN,
   type WidgetState, type WidgetWindowEvents,
 } from '../src/mode-widget';
+import type { DictationView } from '../src/dictation';
 import type { StopKind } from '../src/driver-lease';
 import type { ShareKind } from '../src/window-share';
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+const CLOSED: DictationView = {
+  listening: false, closing: false, busy: false, pending: false, draft: '', editable: true, sending: false, canDictate: true, canMute: false, canSend: false, canClear: false, notice: '',
+};
 const session = (generation: number, face: Record<string, unknown> = {}) => ({
   generation, botName: 'Mino', botShape: 'sprout', botColor: '#8de343', threadTitle: 'Escapade à Québec', ...face,
 });
@@ -24,6 +28,7 @@ function harness(options: { shareAvailable?: boolean; readyMs?: number; defer?: 
   const logged: Record<string, unknown>[] = [];
   const windows: { face: unknown; events: WidgetWindowEvents; closed: boolean; revealed: number }[] = [];
   let shareKind: ShareKind = 'idle';
+  let dictation = CLOSED;
   const widget = createModeWidget({
     open: (face, events) => {
       const window = { face, events, closed: false, revealed: 0 };
@@ -36,6 +41,10 @@ function harness(options: { shareAvailable?: boolean; readyMs?: number; defer?: 
     restore: () => calls.push('restore'),
     leave: generation => left.push(generation),
     openThread: () => calls.push('open-thread'),
+    dictation: {
+      view: () => dictation,
+      dictate: () => calls.push('dictate'), send: shown => calls.push(`send:${shown}`), clear: () => calls.push('clear'), edit: text => calls.push(`edit:${text}`),
+    },
     log: event => logged.push(event),
     readyMs: options.readyMs ?? 1000,
     defer: options.defer ?? (run => run()),
@@ -48,6 +57,7 @@ function harness(options: { shareAvailable?: boolean; readyMs?: number; defer?: 
     },
     last: () => windows.at(-1)!,
     setShare: (kind: ShareKind) => { shareKind = kind; widget.shareChanged(); },
+    setDictation: (patch: Partial<DictationView>) => { dictation = { ...CLOSED, ...patch }; widget.dictationChanged(); },
   };
 }
 
@@ -60,7 +70,7 @@ test('the widget opens with the session’s Bot and thread, shows once its page 
   assert.equal(h.shown.length, 1);
   assert.deepEqual(h.shown[0], {
     botName: 'Mino', botShape: 'sprout', botColor: '#8de343', threadTitle: 'Escapade à Québec',
-    generation: 3, activity: 'idle', reply: '', share: 'idle', shareAvailable: true, view: 'bar', stopping: false, held: false,
+    generation: 3, activity: 'idle', reply: '', share: 'idle', shareAvailable: true, view: 'bar', stopping: false, held: false, dictation: CLOSED,
   });
   h.widget.ended(2);
   assert.equal(h.last().closed, false, 'the end of another generation leaves it open');
@@ -215,6 +225,7 @@ test('a widget window that cannot open fails the widget and ends the mode, with 
     restore: () => undefined,
     leave: generation => left.push(generation),
     openThread: () => undefined,
+    dictation: { view: () => CLOSED, dictate: () => undefined, send: () => undefined, clear: () => undefined, edit: () => undefined },
     log: event => logged.push(event),
     readyMs: 60_000,
     defer: run => run(),
@@ -278,4 +289,53 @@ test('a press time from the page counts only when it is recent and finite', () =
   const now = 1_700_000_000_000;
   assert.equal(pressedAt(now - 5, now), now - 5);
   for (const raw of [now - 20_000, now + 5_000, Number.NaN, '1', null]) assert.equal(pressedAt(raw, now), undefined);
+});
+
+test('the dictation’s buttons act only when its state shows them, and « Dicter » opens the panel where the draft shows', () => {
+  const h = harness();
+  h.widget.entered(session(1));
+  h.last().events.ready();
+  h.last().events.draft('avant le premier état');
+  for (const command of ['mute', 'send-draft', 'clear-draft'] as const) h.last().events.command(command);
+  assert.deepEqual([h.calls, h.stops.length], [['edit:avant le premier état'], 0], 'hidden buttons do nothing; the draft field is the keyboard');
+  h.last().events.command('dictate');
+  assert.deepEqual([h.calls.at(-1), h.widget.state()?.view], ['dictate', 'panel']);
+  h.setDictation({ listening: true, busy: true, canDictate: false, canMute: true, editable: false });
+  h.last().events.command('dictate');
+  assert.equal(h.calls.filter(call => call === 'dictate').length, 1, 'no second microphone while one listens');
+  h.setDictation({ draft: 'Bonjour Pixel', canSend: true, canClear: true });
+  h.last().events.command('send-draft', undefined, 'Bonjour Pixel');
+  h.last().events.command('send-draft');
+  h.last().events.command('clear-draft');
+  assert.deepEqual(h.calls.slice(-3), ['send:Bonjour Pixel', 'send:null', 'clear'], '« Envoyer » hands main the draft the page showed, or nothing');
+});
+
+test('« Écoute… » shows only while main says the microphone is open; the page cannot claim it', () => {
+  const h = harness();
+  h.widget.entered(session(1));
+  h.last().events.ready();
+  h.widget.report({ generation: 1, activity: 'listening', reply: '' });
+  assert.equal(widgetDrawing(h.widget.state()!).status, 'Prêt', 'a report of the page that claims listening is refused');
+  h.setDictation({ listening: true, busy: true, canDictate: false, canMute: true, editable: false });
+  const listening = widgetDrawing(h.widget.state()!);
+  assert.deepEqual([listening.status, listening.activity, listening.draft.mute, listening.draft.editable], ['Écoute…', 'listening', true, false]);
+  assert.ok(listening.details.some(line => line.label === 'Micro' && line.value.startsWith('Ouvert')));
+  h.widget.report({ generation: 1, activity: 'replying', reply: 'Je note.' });
+  assert.equal(widgetDrawing(h.widget.state()!).status, 'Écoute…', 'the open microphone is what the person must see first');
+  h.setDictation({ closing: true, busy: true, editable: false });
+  assert.ok(widgetDrawing(h.widget.state()!).details.some(line => line.label === 'Micro' && line.value === 'Fermeture du micro…'),
+    'a closing the helper has not confirmed is not « Coupé »');
+  h.setDictation({});
+  assert.equal(widgetDrawing(h.widget.state()!).status, 'Répond…');
+  assert.ok(widgetDrawing(h.widget.state()!).details.some(line => line.label === 'Micro' && line.value === 'Coupé'));
+});
+
+test('the widget’s mute is a `mute` of the stop contract: it carries the press time and shows no « Arrêt demandé »', () => {
+  const h = harness();
+  h.widget.entered(session(1));
+  h.last().events.ready();
+  h.setDictation({ listening: true, busy: true, canDictate: false, canMute: true, editable: false });
+  h.last().events.command('mute', 1234);
+  assert.deepEqual(h.stops.map(stop => [stop.kind, stop.at]), [['mute', 1234]]);
+  assert.equal(h.widget.state()?.stopping, false);
 });

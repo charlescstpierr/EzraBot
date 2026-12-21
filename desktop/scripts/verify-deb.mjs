@@ -37,6 +37,7 @@ for (const path of [
   './opt/ezrabot/resources/app/dist/src/preload.js', './opt/ezrabot/resources/app/dist/src/server-guard.js',
   './opt/ezrabot/resources/app/dist/src/share-preview-preload.js', './opt/ezrabot/resources/app/helper/window-share.py',
   './opt/ezrabot/resources/app/helper/desktop-pilot.py', './opt/ezrabot/resources/app/dist/src/pilot-indicator-preload.js',
+  './opt/ezrabot/resources/app/helper/dictation-capture.py',
   './opt/ezrabot/resources/app/dist/src/widget-preload.js', './opt/ezrabot/resources/server/assets/symbols.svg',
   './opt/ezrabot/resources/server/dist/src/main.js', './opt/ezrabot/resources/server/dist/web/react-app.js',
   './opt/ezrabot/resources/server/dist/web/react-app.css',
@@ -69,6 +70,12 @@ const pilot = execFileSync('/usr/bin/python3', ['-I', '-B', join(root, 'opt/ezra
   { env: { PATH: '/usr/bin:/bin' }, input: '', maxBuffer: 1024 * 1024 });
 check(pilot.subarray(5).toString() === '{"event": "ended", "reason": "not-gnome-wayland"}' && pilot[4] === 0x4a,
   'pilote du bureau : dépendances chargées, refus hors de GNOME Wayland');
+
+// The packaged dictation helper loads GStreamer and finds pipewiresrc, waits with the microphone closed, and ends with its input.
+const capture = execFileSync('/usr/bin/python3', ['-I', '-B', join(root, 'opt/ezrabot/resources/app/helper/dictation-capture.py')],
+  { env: { PATH: '/usr/bin:/bin', HOME: root }, input: '', maxBuffer: 1024 * 1024 }).toString('latin1');
+check(capture.includes('J{"event": "idle"}') && capture.endsWith('J{"event": "ended", "reason": "stopped"}'),
+  'dictée du widget : GStreamer et PipeWire chargés, micro jamais ouvert sans « Dicter »');
 
 const entry = readFileSync(join(root, 'usr/share/applications/ezrabot.desktop'), 'utf8');
 try {

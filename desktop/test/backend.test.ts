@@ -374,7 +374,7 @@ const ask = message => new Promise(done => {
   setInterval(() => {}, 1000);
 })();
 `);
-  let settings = { keepInBackground: true, notifications: true, startAtLogin: false };
+  let settings = { keepInBackground: true, notifications: true, startAtLogin: false, localDictation: false };
   const opened: boolean[] = [];
   const logs: string[] = [];
   const events: Record<string, unknown>[] = [];
@@ -399,8 +399,8 @@ const ask = message => new Promise(done => {
   t.after(() => backend.stop());
   const logsDir = join(root, 'logs');
   assert.deepEqual(JSON.parse(readFileSync(out, 'utf8')), [
-    { type: 'desktop:settings', ok: true, settings: { keepInBackground: true, notifications: true, startAtLogin: false }, logsDir },
-    { type: 'desktop:settings', ok: true, settings: { keepInBackground: true, notifications: false, startAtLogin: false }, logsDir },
+    { type: 'desktop:settings', ok: true, settings: { keepInBackground: true, notifications: true, startAtLogin: false, localDictation: false }, logsDir },
+    { type: 'desktop:settings', ok: true, settings: { keepInBackground: true, notifications: false, startAtLogin: false, localDictation: false }, logsDir },
     { type: 'desktop:settings', ok: false, message: 'Le réglage notifications doit être vrai ou faux.' },
     { type: 'desktop:settings', ok: false, message: 'Réglage du bureau inconnu : theme.' },
     { type: 'desktop:settings', ok: false, message: 'Démarrage à la connexion refusé.' },
@@ -408,7 +408,7 @@ const ask = message => new Promise(done => {
     { type: 'desktop:ack', ok: false, message: 'Le dossier des journaux n’a pas pu être ouvert.' },
     { type: 'vault:loaded', persistent: true, key: null },
   ]);
-  assert.deepEqual(settings, { keepInBackground: true, notifications: false, startAtLogin: false });
+  assert.deepEqual(settings, { keepInBackground: true, notifications: false, startAtLogin: false, localDictation: false });
   await until(() => logs.length >= 4, 2000);
   assert.deepEqual([...logs].sort(), ['avertissement synthétique', JSON.stringify({ event: 'channel', kind: 'telegram', state: 'error' }), 'texte libre',
     JSON.stringify({ event: 'ready', url: backend.url })].sort());
@@ -439,7 +439,7 @@ test('a setting changed from the tray reaches the real server, whose new revisio
   const root = tempDir(t);
   const serverDir = join(root, 'server');
   mkdirSync(serverDir, { recursive: true, mode: 0o700 });
-  const view = { settings: { keepInBackground: true, notifications: true, startAtLogin: false }, logsDir: join(root, 'logs') };
+  const view = { settings: { keepInBackground: true, notifications: true, startAtLogin: false, localDictation: false }, logsDir: join(root, 'logs') };
   const backend = await launch(serverDir, await freePort(), {
     vault: Promise.resolve(createSecretVault(root, fakeSafeStorage())),
     desktopControl: { getSettings: () => view, updateSettings: () => view, openLogs: () => true },

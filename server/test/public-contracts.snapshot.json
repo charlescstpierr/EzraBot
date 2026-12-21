@@ -16071,6 +16071,10 @@
               "const": true,
               "type": "boolean"
             },
+            "dictated": {
+              "const": true,
+              "type": "boolean"
+            },
             "files": {
               "items": {
                 "pattern": "^[A-Za-z0-9_-]{1,80}$",
@@ -18791,6 +18795,9 @@
         "keepInBackground": {
           "type": "boolean"
         },
+        "localDictation": {
+          "type": "boolean"
+        },
         "notifications": {
           "type": "boolean"
         },
@@ -18841,6 +18848,9 @@
         "keepInBackground": {
           "type": "boolean"
         },
+        "localDictation": {
+          "type": "boolean"
+        },
         "notifications": {
           "type": "boolean"
         },
@@ -18850,6 +18860,7 @@
       },
       "required": [
         "keepInBackground",
+        "localDictation",
         "notifications",
         "startAtLogin"
       ],
