@@ -586,20 +586,22 @@ export class Controller {
     this.emit();
   }
   boot() {
-    return this.serial(() => this.load());
+    return this.serial(async () => { await this.load(); });
   }
   recover(purpose: "cleanup" | "access" = "cleanup") {
     return this.serial(async () => {
-      if (purpose === "access" && this.connection.kind === "revoked") {
-        await this.finishWipe();
-        if (this.bootFailure?.localOnly) {
-          const prior = await this.readStored("local");
-          if (prior && prior.kind !== "identity") await this.resetStored(prior);
-        }
-      } else if (this.bootFailure || this.wipe) {
-        await this.load(this.bootFailure?.localOnly ? "local" : undefined);
+      if (purpose === "cleanup") {
+        if (this.bootFailure || this.wipe) await this.load(this.bootFailure?.localOnly ? "local" : undefined);
+        return;
       }
-      if (purpose === "access" && this.connection.kind === "revoked") await this.load();
+      if (!this.bootFailure && !this.wipe && this.connection.kind !== "revoked") return;
+      await this.finishWipe();
+      if (this.bootFailure?.localOnly) {
+        const prior = await this.readStored("local");
+        if (prior && prior.kind !== "identity") await this.resetStored(prior);
+      }
+      if (await this.load() !== "erased") return;
+      if (await this.load() === "erased") throw Error(INVALID);
     });
   }
   private async readStored(mode?: "local"): Promise<Stored | null> {
@@ -645,15 +647,15 @@ export class Controller {
   private resetStored(stored: Exclude<Stored, { kind: "identity" }>) {
     return stored.kind === "erase" ? this.reset(ERASED, stored.owner, true) : this.reset(INVALID, stored.owner);
   }
-  private async load(mode?: "local") {
+  private async load(mode?: "local"): Promise<"unpaired" | "erased" | "loaded"> {
     const localOnly = this.wipe !== null || mode === "local";
     await this.finishWipe();
     this.bootFailure = null;
     const stored = await this.readStored(localOnly ? "local" : undefined);
-    if (!stored) return;
+    if (!stored) return "unpaired";
     if (stored.kind !== "identity") {
       await this.resetStored(stored);
-      return;
+      return "erased";
     }
     this.secret = stored.secret;
     const { session } = this.secret;
@@ -678,12 +680,13 @@ export class Controller {
     }
     if (restored.kind === "reset") {
       await this.reset(restored.message);
-      return;
+      return "erased";
     }
     this.connection = this.secret.claim || 'kind' in session
       ? { kind: "pairing", confirmCode: "" }
       : { kind: "offline", message: "Connexion au PC…" };
     this.emit();
+    return "loaded";
   }
   private async startPairing(secret: Secret) {
     await this.storage.writeSecret(JSON.stringify(secret)).catch(cacheFailure);
