@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { BackendError, reapServerTree, startBackend, type Backend } from './backend';
 import { readSettings, syncAutostart, writeSettings, execArg, type DesktopSettings, type DesktopSettingsPatch } from './desktop-settings';
-import { createDesktopShare } from './desktop-share';
+import { createDesktopTools, type DesktopTools } from './desktop-pilot-app';
 import {
   backgroundAllowed, dataLayout, dataRoot, type DataLayout, DesktopConfigError, desktopPort, ENGINES_NOTICE, findEngines,
   preparePrivateDir, searchDirs, serverEnvironment, shouldWarnMissingEngines, xdgConfigHome,
@@ -19,7 +19,6 @@ import { createSecretVault } from './secret-vault';
 import { createTray, type DesktopTray, type ServerStatus, type TrayState } from './tray';
 import { debControl, installedVersion, openInstaller, updateSupport } from './update-system';
 import { createUpdater, isUpdateAction, updateView, type Updater, type UpdateView } from './updater';
-import type { WindowShare } from './window-share';
 import { createMainWindow, lockSession, revealOnFirstPage } from './window';
 
 function serverEntry(): string {
@@ -95,7 +94,7 @@ function run(): void {
       if (window && !window.isDestroyed()) window.webContents.send(MODE_CHANNELS.ended, { generation, reason });
     },
   });
-  let share: WindowShare | null = null;
+  let tools: DesktopTools | null = null;
   function showWindow(via: string): void {
     if (!window || window.isDestroyed()) return;
     if (window.isMinimized()) window.restore();
@@ -106,7 +105,7 @@ function run(): void {
   app.on('second-instance', (_event, argv) => { if (!argv.includes('--hidden')) showWindow('second-instance'); });
 
   function trayState(): TrayState {
-    return { status, settings, share: share?.kind() ?? 'idle' };
+    return { status, settings, share: tools?.share.kind() ?? 'idle', pilot: tools?.pilot.kind() ?? 'idle' };
   }
 
   function setStatus(next: ServerStatus): void {
@@ -186,12 +185,14 @@ function run(): void {
     }
     recovering = false;
     mode.attach(current.mode);
+    tools?.attach(current.pilot);
     setStatus({ kind: 'ready', port: current.port });
     log({ event: 'backend-ready', url: current.url, pid: current.pid, dataDir: current.dataDir });
     void current.exited.then(code => {
       if (backend !== current) return;
       backend = null;
       mode.attach(null);
+      tools?.attach(null);
       log({ event: 'backend-exited', code });
       backendDown('Le serveur d’EzraBot s’est arrêté de façon inattendue.', `code ${code ?? 'signal'}`);
     });
@@ -383,7 +384,8 @@ function run(): void {
         },
         onOpenLogs: () => void openLogs(),
         onQuit: () => app.quit(),
-        share: { start: () => share?.start(), stop: reason => share?.stop(reason) },
+        share: { start: () => tools?.share.start(), stop: reason => tools?.share.stop(reason) },
+        pilot: { start: () => tools?.pilot.start(), stop: reason => tools?.pilot.stop(reason) },
       }, trayState());
     } catch (error) {
       log({ event: 'tray-failed', error: String(error) });
@@ -396,7 +398,7 @@ function run(): void {
     clearTimeout(startingTimer);
     clearTimeout(restartTimer);
     updater?.dispose();
-    await share?.dispose();
+    await tools?.dispose();
     tray?.destroy();
     tray = null;
     await starting?.catch(() => undefined);
@@ -454,8 +456,8 @@ function run(): void {
       else log({ event: 'update-action-refused' });
     });
     const icon = join(__dirname, '../assets/ezrabot.png');
-    share = createDesktopShare({
-      icon, env, headless: app.commandLine.getSwitchValue('ozone-platform') === 'headless', log,
+    tools = createDesktopTools({
+      icon, env, headless: app.commandLine.getSwitchValue('ozone-platform') === 'headless', log, link: backend?.pilot ?? null,
       onChange: () => tray?.update(trayState()),
     });
     window = createMainWindow({
@@ -486,7 +488,7 @@ function run(): void {
       clearTimeout(startingTimer);
       window = null;
       // The preview would otherwise keep the application open after its window closed.
-      share?.stop('quit');
+      tools?.share.stop('quit');
     });
     // At launch the window stays hidden until its first page: the app itself, when the server is ready in time.
     if (page === startingPage()) startingTimer = setTimeout(() => void show(page), STARTING_PAGE_DELAY_MS);

@@ -1,4 +1,4 @@
-import { dialog, Menu, nativeTheme, powerMonitor, type MenuItemConstructorOptions } from 'electron';
+import { dialog, nativeTheme, powerMonitor, type MenuItemConstructorOptions } from 'electron';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { openSharePreview, STAGE } from './share-preview';
@@ -35,20 +35,13 @@ export function createDesktopShare(options: DesktopShareOptions): WindowShare {
     openPreview: events => openSharePreview(options.icon, events),
     spawnHelper: callbacks =>
       spawnShareHelper({ file: PYTHON, args: ['-I', SCRIPT, nativeTheme.shouldUseDarkColors ? STAGE.dark : STAGE.light] }, options.env, callbacks),
-    onChange: kind => {
-      setMenu(kind);
-      options.onChange(kind);
-    },
+    onChange: options.onChange,
     onEnded: reason => {
       const message = endedMessage(reason);
       if (message) void dialog.showMessageBox({ type: 'info', title: 'EzraBot', message: 'Partage de fenêtre arrêté', detail: message });
     },
     log: options.log,
   });
-  function setMenu(kind: ShareKind): void {
-    Menu.setApplicationMenu(Menu.buildFromTemplate([{ label: '&Partage', submenu: shareMenuItems(kind, share) }]));
-  }
-  setMenu('idle');
   powerMonitor.on('lock-screen', () => share.stop('locked'));
   powerMonitor.on('suspend', () => share.stop('suspend'));
   return share;

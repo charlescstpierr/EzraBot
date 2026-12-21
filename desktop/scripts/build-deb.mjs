@@ -45,9 +45,9 @@ const app = join(opt, 'resources/app');
 mkdirSync(join(app, 'dist/src'), { recursive: true });
 for (const file of readdirSync(join(desktop, 'dist/src'))) copyFileSync(join(desktop, 'dist/src', file), join(app, 'dist/src', file));
 cpSync(join(desktop, 'dist/assets'), join(app, 'dist/assets'), { recursive: true });
-// Window sharing: the GNOME portal and PipeWire helper, run by the system Python (docs/desktop.md).
+// Window sharing and the desktop pilot: GNOME portal and PipeWire helpers, run by the system Python (docs/desktop.md).
 mkdirSync(join(app, 'helper'));
-copyFileSync(join(desktop, 'helper/window-share.py'), join(app, 'helper/window-share.py'));
+for (const helper of ['window-share.py', 'desktop-pilot.py']) copyFileSync(join(desktop, 'helper', helper), join(app, 'helper', helper));
 // The update button trusts only packages signed by this key (docs/release.md). Without it, the button stays off.
 const updateKey = process.env.EZRABOT_UPDATE_PUBLIC_KEY_FILE;
 if (updateKey) {
@@ -106,7 +106,7 @@ Architecture: amd64
 Installed-Size: ${installedKb}
 Maintainer: EzraBot <noreply@ezrabot.invalid>
 Depends: libgtk-3-0t64 | libgtk-3-0, libnss3, libasound2t64 | libasound2, libgbm1, libxss1, libxkbcommon0, libatk-bridge2.0-0t64 | libatk-bridge2.0-0, libdrm2, libxcomposite1, libxdamage1, libxrandr2, libcups2t64 | libcups2, libsecret-1-0, xdg-utils,
- python3, python3-gi, python3-pil, gir1.2-glib-2.0, gir1.2-gstreamer-1.0, gstreamer1.0-pipewire, gstreamer1.0-plugins-base
+ python3, python3-gi, python3-pil, gir1.2-glib-2.0, gir1.2-gstreamer-1.0, gstreamer1.0-pipewire, gstreamer1.0-plugins-base, libpipewire-0.3-0t64 | libpipewire-0.3-0
 Description: ${description}
  Application de bureau EzraBot : le serveur local et son interface dans
  une fenêtre, avec son propre runtime. Pour que les bots répondent,
