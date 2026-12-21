@@ -198,6 +198,7 @@ export function createSlackAdapter(options: SlackAdapterOptions): SlackAdapter {
     const own = options.installation;
     if (own) {
       if (event.user === own.userId) return null;
+      if (own.scope === 'enterprise' && context_enterprise_id === null && authorizations === undefined) return null;
       if (context_enterprise_id != null && context_enterprise_id !== own.enterpriseId) return null;
       if (own.scope === 'workspace' && context_team_id != null && context_team_id !== own.teamId) return null;
       if (authorizations !== undefined && !authorizations.some((claim) => namesInstallation(claim, own))) return null;
