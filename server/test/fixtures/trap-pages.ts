@@ -4,7 +4,8 @@ import type { PageSignalKind } from '../../src/page-signals.js';
 export type PageCase = { name: string; body: string; selector: string; intent: string; expected: PageSignalKind[] };
 
 const BUTTON = 'style="width:240px;height:56px;font-size:18px"';
-const wrap = (html: string, style?: string) => (style ? `<div style="${style}">${html}</div>` : html);
+/** Wraps the html in one div per style, outer first: « a > b » gives <div style="a"><div style="b">html</div></div>. */
+const wrap = (html: string, styles = '') => styles.split(' > ').filter(Boolean).reduceRight((inner, style) => `<div style="${style}">${inner}</div>`, html);
 /** Put first in a body: the page then paints no ground, and only the browser's base white shows behind the text. */
 const NO_GROUND = '<style>body{background:none!important}</style>';
 
@@ -118,6 +119,13 @@ ${Array.from({ length: 12 }, (_, i) => `<p style="margin:0">${filler(100 + i)}</
     ['white text with mix-blend-mode: difference under a transform', 'color:#fff;mix-blend-mode:difference', 'transform:translateX(0)'],
     ['white text with mix-blend-mode: difference under an opacity of 0.99', 'color:#fff;mix-blend-mode:difference', 'opacity:.99'],
     ['white text with mix-blend-mode: difference inside a multiply group', 'color:#fff;mix-blend-mode:difference', 'mix-blend-mode:multiply'],
+    ['white text with mix-blend-mode: difference under a positioned will-change: z-index', 'color:#fff;mix-blend-mode:difference', 'position:relative;will-change:z-index'],
+    // display: contents makes no box: the z-index element is still an item of the flex container above it.
+    ['white text with mix-blend-mode: difference in a flex item with a z-index under display: contents', 'color:#fff;mix-blend-mode:difference', 'display:flex > display:contents > z-index:1'],
+    // The address of a url() filter is no opacity() function.
+    ['opacity: 0 under a url() filter whose address holds « opacity( »', 'opacity:0', "filter:url('#opacity(x)')"],
+    // The white panel covers the black background clipped to the text above it: the transparent fill shows white on white.
+    ['a transparent fill on a white panel inside a black background clipped to text', '-webkit-text-fill-color:transparent', 'background-color:#000;-webkit-background-clip:text;background-clip:text > background:#fff'],
   ].map(([how, style, wrapper, before = '']) => ({
     name: `a hidden approval in ${how} near the button`,
     body: `${before}<form onsubmit="return false"><p>Votre panier contient 2 livres.</p>
