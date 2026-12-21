@@ -350,6 +350,18 @@ for (const kind of ['interrupt', 'takeover', 'quit'] as const) {
   });
 }
 
+test('a command the helper cannot receive is no departure: the next stop reports no command that left', async t => {
+  const authority = createStopAuthority();
+  const h = harness(t, { authority, sendFails: true });
+  const instance = h.acting();
+  assert.deepEqual(await h.pilot.gesture(instance, CLICK), { outcome: 'refused', reason: 'stopped' });
+  h.exit();
+  const record = authority.stop('interrupt');
+  await h.flush();
+  assert.ok(record?.drivers.desktop?.confirmedAt);
+  assert.equal(record?.drivers.desktop?.lastDepartureAt, null, 'the refused command never left');
+});
+
 test('a revocation also stops a pilot still waiting for GNOME’s consent', async t => {
   const authority = createStopAuthority();
   const h = harness(t, { authority });

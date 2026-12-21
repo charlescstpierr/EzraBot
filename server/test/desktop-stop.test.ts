@@ -257,3 +257,36 @@ test('a lease idle since a takeover waits for a fresh answer: a hand given back 
     await s.close();
   }
 });
+
+test('a gesture refused in its final guard after the lease held is no departure: the last departure stays the click that left', async () => {
+  const app = desktopApp();
+  let endTurn = false;
+  const s = serverWith(app, {
+    beforeGo: () => {
+      if (!endTurn) return;
+      for (const work of s.store.view().works) s.store.dispatch({ type: 'work.cancel', requestId: randomUUID(), workId: work.id }, { activeWorkIds: [], entry: 'pc' });
+    },
+  });
+  const lastDeparture = async () => {
+    app.authority.stop('interrupt');
+    await until(() => app.authority.pending().length === 0);
+    return app.authority.current()?.drivers[BROWSER_DRIVER]?.lastDepartureAt;
+  };
+  try {
+    await s.open();
+    const left = s.click();
+    await s.approve();
+    assert.equal((await left).success, true);
+    const departed = await lastDeparture();
+    assert.equal(typeof departed, 'number', 'the click that left is the last departure');
+
+    endTurn = true;
+    const refused = s.click();
+    await s.approve();
+    assert.equal((await refused).success, false);
+    assert.deepEqual(s.clicks(), ['click'], 'the turn ended after the lease check: the second click never left');
+    assert.equal(await lastDeparture(), departed, 'a refused gesture moves no departure');
+  } finally {
+    await s.close();
+  }
+});
