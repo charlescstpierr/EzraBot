@@ -818,6 +818,10 @@ export function createApiEngine(options: ApiEngineOptions, now: () => number = D
     const turnId = randomUUID();
 
     const rounds: { round: Round; replies: { call: Call; reply: ToolReply }[] }[] = [];
+    const historyUnderCurrentRights = () => rounds.flatMap(({ round, replies }) => {
+      const current = replies.map(({ call, reply }) => ({ call, reply: reply.replyUnderCurrentRights?.() ?? reply }));
+      return [round.replay, ...provider.results(round, current)];
+    });
     const total: TokenCounts = { input: 0, cachedInput: 0, cacheWriteInput: 0, output: 0, reasoningOutput: 0, total: 0 };
     let usageKnown = true;
     let writing = false;
@@ -846,10 +850,7 @@ export function createApiEngine(options: ApiEngineOptions, now: () => number = D
         return engineFailure('unauthorized', `${label.name} n’a pas pu renouveler sa connexion. Reconnectez-vous dans Fournisseurs IA. ${unsent}`);
       }
       if (signal.aborted) return { kind: 'cancelled' };
-      // Rebuilt after the last wait: a reply given earlier in the turn may have lost its right since.
-      const history = rounds.flatMap(({ round, replies }) =>
-        [round.replay, ...provider.results(round, replies.map(({ call, reply }) => ({ call, reply: reply.recheck?.() ?? reply })))]);
-      const request = provider.request(roundInput, history, maxTokens, apiKey);
+      const request = provider.request(roundInput, historyUnderCurrentRights(), maxTokens, apiKey);
       const body = JSON.stringify(request.body);
       const permit = takePermit(roundNo);
       if (!permit.ok) return engineFailure('admission_refused', permit.reason);

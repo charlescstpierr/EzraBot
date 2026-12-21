@@ -128,8 +128,8 @@ export function createComposioProvider(options: {
     }
   }
 
-  const requireRight = (canRead?: () => boolean) => {
-    if (canRead?.() === false) throw new ProviderError('unavailable');
+  const requireRight = (canRequest?: () => boolean) => {
+    if (canRequest?.() === false) throw new ProviderError('unavailable');
   };
 
   const pinnedSession = (toolkit: string, accountId: string, only: readonly string[] | undefined, signal: AbortSignal) =>
@@ -280,11 +280,11 @@ export function createComposioProvider(options: {
         return { accountId: request.id, toolkit: service.toolkit, redirectUrl: request.redirectUrl };
       }, outer);
     },
-    async account(accountId, toolkit, outer, canRead) {
+    async account(accountId, toolkit, outer, canRequest) {
       return guarded(async signal => {
         let cursor: string | undefined;
         for (let page = 0; page < MAX_PAGES; page += 1) {
-          requireRight(canRead);
+          requireRight(canRequest);
           const listed = await sdk.connectedAccounts.list({ userIds: [ownerId], toolkitSlugs: [toolkit], limit: PAGE_LIMIT, ...(cursor ? { cursor } : {}) }, { signal });
           const found = listed.items.find(item => item.id === accountId);
           if (found) {
@@ -298,11 +298,11 @@ export function createComposioProvider(options: {
         return null;
       }, outer);
     },
-    async toolsFor(toolkit, accountId, only, outer, canRead) {
+    async toolsFor(toolkit, accountId, only, outer, canRequest) {
       return guarded(async signal => {
-        requireRight(canRead);
+        requireRight(canRequest);
         const { sessionId } = await pinnedSession(toolkit, accountId, only, signal);
-        requireRight(canRead);
+        requireRight(canRequest);
         return rawTools(sessionId, signal);
       }, outer);
     },

@@ -175,7 +175,7 @@ export function createActionDesk(options: {
 
   const isStaleProvider = (epoch: number, signal: AbortSignal): boolean => closed || epoch !== providerEpoch || signal.aborted;
 
-  const proposalAllowed = (proposalId: string) => () => !closed && ledger.proposalGranted(proposalId);
+  const proposalAllowed = (proposalId: string) => () => !closed && ledger.isProposalGrantActive(proposalId);
 
   async function dispatch(executionId: string, pin: Pin, port: Provider, epoch: number, signal: AbortSignal): Promise<void> {
     const allowed = proposalAllowed(pin.proposalId);
@@ -548,7 +548,7 @@ export function createActionDesk(options: {
     const grant = claim.toolGrants.find(candidate => candidate.toolSlug === call.tool);
     const refusal = () => {
       if (!channelAllowed(claim)) return withdrawn;
-      return grant && !closed && ledger.grantHolds(grant.grantId) ? null : rightWithdrawn;
+      return grant && !closed && ledger.isGrantActive(grant.grantId) ? null : rightWithdrawn;
     };
     const allowed = () => refusal() === null;
     const live = grant ? await readLive(port, grant.accountId, grant.toolkit, [grant.toolSlug], signal, allowed) : null;
@@ -573,8 +573,8 @@ export function createActionDesk(options: {
       ledger.settle(permit, result, true);
       log({ event: 'tools', action: 'dispatch.inline', ok: result.kind === 'completed', code: result.kind });
       const reply = inlineReply(permit.pin, result);
-      const recheck = () => refusal() ?? reply;
-      return { ...recheck(), recheck };
+      const replyUnderCurrentRights = () => refusal() ?? reply;
+      return { ...replyUnderCurrentRights(), replyUnderCurrentRights };
     });
   }
 

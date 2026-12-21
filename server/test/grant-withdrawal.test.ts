@@ -37,17 +37,16 @@ const HTTP_ENGINES = ['openai', 'anthropic', 'gemini', 'local'] as const;
 type HttpEngine = (typeof HTTP_ENGINES)[number];
 type EngineName = HttpEngine | 'codex' | 'claude';
 
-/** What the model answers to one request: tool calls, a reply, or an HTTP failure. */
-type Step = { tools: string[] } | { reply: string } | { status: number };
+type ModelAnswer = { tools: string[] } | { reply: string } | { status: number };
 
 let calls = 0;
-const chatEvents = (step: Exclude<Step, { status: number }>) => [
+const chatEvents = (step: Exclude<ModelAnswer, { status: number }>) => [
   sse({ choices: [{ index: 0, delta: 'reply' in step ? { content: JSON.stringify({ reply: step.reply, deliverable: null }) }
     : { tool_calls: step.tools.map((name, index) => ({ index, id: `appel_${++calls}`, type: 'function', function: { name, arguments: '{"query":"boite"}' } })) } }] }),
   sse({ choices: [{ index: 0, delta: {}, finish_reason: 'reply' in step ? 'stop' : 'tool_calls' }] }),
   sse('[DONE]'),
 ];
-const EVENTS: Record<HttpEngine, (step: Exclude<Step, { status: number }>) => string[]> = {
+const EVENTS: Record<HttpEngine, (step: Exclude<ModelAnswer, { status: number }>) => string[]> = {
   openai: chatEvents,
   local: chatEvents,
   anthropic: step => {
@@ -71,7 +70,7 @@ const EVENTS: Record<HttpEngine, (step: Exclude<Step, { status: number }>) => st
   })],
 };
 
-async function startModel(engine: HttpEngine, steps: Step[]) {
+async function startModel(engine: HttpEngine, steps: ModelAnswer[]) {
   const requests: string[] = [];
   const hold: { answer?: Promise<void> } = {};
   const server = createServer((req, res) => {
@@ -95,7 +94,7 @@ function gate() {
   return { wait, open };
 }
 
-type LabOptions = { engine?: EngineName; path?: string; steps?: Step[]; provider?: Provider };
+type LabOptions = { engine?: EngineName; path?: string; steps?: ModelAnswer[]; provider?: Provider };
 
 async function openLab(t: TestContext, options: LabOptions = {}) {
   const name = options.engine ?? 'openai';
@@ -334,8 +333,7 @@ for (const engine of HTTP_ENGINES) {
   });
 }
 
-/** A read the PC approved by hand, up to the instant the desk is about to run it. */
-async function approvedRead(lab: Lab): Promise<{ workId: string; approve(): void }> {
+async function proposeReadForApproval(lab: Lab): Promise<{ workId: string; approve(): void }> {
   grant(lab.store, [READ, SEND_EMAIL.slug]);
   const workId = ask(lab, 'Lis mes courriels');
   await settled(lab);
@@ -349,7 +347,7 @@ async function approvedRead(lab: Lab): Promise<{ workId: string; approve(): void
     },
   };
 }
-const PROPOSES: Step[] = [{ tools: [READ] }, { reply: 'Je propose cette lecture.' }];
+const PROPOSES: ModelAnswer[] = [{ tools: [READ] }, { reply: 'Je propose cette lecture.' }];
 
 function assertReportClosed(lab: Lab, workId: string, transmitted = 0) {
   assert.equal(lab.model.requests.filter(request => request.includes(MARK)).length, transmitted, 'the result went out no more');
@@ -365,7 +363,7 @@ function assertReportClosed(lab: Lab, workId: string, transmitted = 0) {
 for (const withdrawal of WITHDRAWAL_NAMES) {
   test(`lecture approuvée à la main : ${withdrawal} pendant l’appel, aucun compte rendu ne transmet le résultat`, async (t) => {
     const lab = await openLab(t, { steps: [...PROPOSES] });
-    const { workId, approve } = await approvedRead(lab);
+    const { workId, approve } = await proposeReadForApproval(lab);
     const { wait, open } = gate();
     lab.provider.outcome = async () => {
       await wait;
@@ -382,7 +380,7 @@ for (const withdrawal of WITHDRAWAL_NAMES) {
 
   test(`reçu en file : ${withdrawal}, le compte rendu ne part pas et la suite avance`, async (t) => {
     const lab = await openLab(t, { steps: [...PROPOSES] });
-    const { workId, approve } = await approvedRead(lab);
+    const { workId, approve } = await proposeReadForApproval(lab);
     lab.hold.wake = false;
     approve();
     await lab.desk.idle();
@@ -395,7 +393,7 @@ for (const withdrawal of WITHDRAWAL_NAMES) {
 
   test(`compte rendu qui attend la clé : ${withdrawal}, la requête ne part pas et ne reste pas en échec`, async (t) => {
     const lab = await openLab(t, { steps: [...PROPOSES] });
-    const { workId, approve } = await approvedRead(lab);
+    const { workId, approve } = await proposeReadForApproval(lab);
     const { wait, open } = gate();
     lab.hold.key = wait;
     approve();
@@ -411,7 +409,7 @@ for (const withdrawal of WITHDRAWAL_NAMES) {
 
 test('un compte rendu en échec se ferme au retrait, et sa relance est refusée avec la raison', async (t) => {
   const lab = await openLab(t, { steps: [...PROPOSES, { status: 500 }] });
-  const { workId, approve } = await approvedRead(lab);
+  const { workId, approve } = await proposeReadForApproval(lab);
   approve();
   await until(() => executionOf(lab.store, workId).report === 'failed', 'compte rendu en échec');
   WITHDRAWALS['retrait puis nouveau droit identique'](lab.store);
@@ -421,7 +419,7 @@ test('un compte rendu en échec se ferme au retrait, et sa relance est refusée 
 
 test('un compte rendu relancé puis retiré avant son départ ne transmet rien de plus', async (t) => {
   const lab = await openLab(t, { steps: [...PROPOSES, { status: 500 }] });
-  const { workId, approve } = await approvedRead(lab);
+  const { workId, approve } = await proposeReadForApproval(lab);
   approve();
   await until(() => executionOf(lab.store, workId).report === 'failed', 'compte rendu en échec');
   await settled(lab);
@@ -443,7 +441,7 @@ for (const [moment, sql] of [
 ] as const) {
   test(`après fermeture et réouverture, un compte rendu ${moment} ne ressuscite pas un droit retiré`, async (t) => {
     const first = await openLab(t, { steps: [...PROPOSES] });
-    const { workId, approve } = await approvedRead(first);
+    const { workId, approve } = await proposeReadForApproval(first);
     first.hold.wake = false;
     approve();
     await first.desk.idle();
@@ -464,7 +462,7 @@ for (const [moment, sql] of [
 
 test('un compte rendu en file sans retrait part après la réouverture, même si un autre droit est retiré', async (t) => {
   const first = await openLab(t, { steps: [...PROPOSES] });
-  const { workId, approve } = await approvedRead(first);
+  const { workId, approve } = await proposeReadForApproval(first);
   first.hold.wake = false;
   approve();
   await first.desk.idle();
@@ -481,7 +479,7 @@ test('un compte rendu en file sans retrait part après la réouverture, même si
 
 test('un retrait après le départ du compte rendu garde la réponse déjà demandée', async (t) => {
   const lab = await openLab(t, { steps: [...PROPOSES, { reply: 'Voici le compte rendu.' }] });
-  const { workId, approve } = await approvedRead(lab);
+  const { workId, approve } = await proposeReadForApproval(lab);
   const { wait, open } = gate();
   lab.model.hold.answer = wait;
   approve();
@@ -494,8 +492,7 @@ test('un retrait après le départ du compte rendu garde la réponse déjà dema
   assert.equal(repliesOf(lab.store, workId).at(-1), 'Voici le compte rendu.');
 });
 
-/** The real Composio adapter behind its lazy load, on a synthetic SDK that names each step it runs. */
-function steppedComposio(onStep: (step: string) => void) {
+function composioWithStepTrace(onStep: (step: string) => void) {
   const steps: string[] = [];
   const counts = new Map<string, number>();
   const step = (name: string) => {
@@ -545,7 +542,7 @@ const INLINE_STEPS = ['chargement 1', 'comptes 1', 'comptes 2', 'session 1', 'ca
 for (const right of ['droit', 'désignation'] as const) {
   for (const moment of [...INLINE_STEPS.slice(0, -1), 'aucun']) {
     test(`lecture automatique : retrait (${right}) pendant « ${moment} », aucune consultation suivante`, async (t) => {
-      const { provider, steps } = steppedComposio(step => {
+      const { provider, steps } = composioWithStepTrace(step => {
         if (step !== moment) return;
         if (right === 'droit') WITHDRAWALS['retrait puis nouveau droit identique'](lab.store);
         else lab.store.channels.replaceDesignations('slack', SENDER.accountId, []);
@@ -570,11 +567,11 @@ for (const right of ['droit', 'désignation'] as const) {
 const MANUAL_STEPS = ['chargement 1', 'comptes 1', 'comptes 2', 'session 1', 'catalogue 1', 'exécution 1'];
 for (const moment of [...MANUAL_STEPS.slice(0, -1), 'aucun']) {
   test(`lecture approuvée à la main : retrait pendant « ${moment} », la lecture ne part pas`, async (t) => {
-    const { provider, steps } = steppedComposio(step => {
+    const { provider, steps } = composioWithStepTrace(step => {
       if (step === moment) WITHDRAWALS['retrait puis nouveau droit identique'](lab.store);
     });
     const lab = await openLab(t, { provider, steps: [...PROPOSES] });
-    const { workId, approve } = await approvedRead(lab);
+    const { workId, approve } = await proposeReadForApproval(lab);
     approve();
     await settled(lab);
     assert.deepEqual(steps, moment === 'aucun' ? MANUAL_STEPS : MANUAL_STEPS.slice(0, MANUAL_STEPS.indexOf(moment) + 1));
@@ -586,7 +583,7 @@ for (const moment of [...MANUAL_STEPS.slice(0, -1), 'aucun']) {
 }
 
 test('après un retrait, les réglages du PC consultent encore le compte et son catalogue', async (t) => {
-  const { provider, steps } = steppedComposio(() => {});
+  const { provider, steps } = composioWithStepTrace(() => {});
   const lab = await openLab(t, { provider });
   grant(lab.store, [READ]);
   revoke(lab.store);
