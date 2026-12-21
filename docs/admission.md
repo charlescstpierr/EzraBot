@@ -162,6 +162,19 @@ Si le tour du responsable ou le contrôle final se termine sans confirmation, Mi
 
 Au démarrage, Mino écarte sans permis les suites, étapes et relectures incompatibles avec un résultat inconnu. Pour reprendre une relecture interrompue, vous devez demander une nouvelle relecture. Elle reste en lecture seule. Une demande automatique du responsable ne suffit pas. Mino écarte aussi les demandes en écriture restées en file pour une étape d’un ancien objectif.
 
+### Constater, puis autoriser une écriture
+
+Après un résultat inconnu, Mino ne réécrit pas tout de suite. Il faut deux gestes : un constat en lecture seule, puis un accord sur ce constat.
+
+- **Le constat reste une lecture.** La commande `mission.inspect` nomme le résultat inconnu vu à l’écran. Si ce résultat n’est plus l’actuel, par exemple après un envoi retardé ou un redémarrage, Mino refuse et rien ne démarre. L’ancienne commande `mission.resume` fait encore un constat tant que le résultat est inconnu. Elle ne nomme pas ce résultat : envoyée en retard par un ancien client, elle peut redevenir une reprise ordinaire.
+- **L’accord porte sur un seul constat.** Mino le vérifie à la commande, dans la file, puis juste avant le départ du tour. Il le refuse si l’objectif, une étape de la mission coordonnée ou le contrôle du projet a changé, même si l’ancien contrôle a été remis. Il le refuse aussi si une autre mission du même projet a pu écrire depuis. Une lecture, un autre projet, une commande refusée ou le même réglage enregistré à nouveau ne changent rien. Un refus libère le permis et garde le résultat inconnu.
+- **Un constat illisible n’autorise rien.** C’est le cas d’un rapport vide, d’une décision du responsable illisible ou que Mino refuserait, d’une question du responsable, d’une lecture Git en échec ou d’un dossier changé pendant le constat. Mino affiche la raison. Vous pouvez refaire un constat. Un dossier sans dépôt Git reste accepté : Mino indique alors qu’il ne peut pas lister les changements.
+- **La décision du responsable reste une proposition.** Le PC, le chat et le téléphone montrent sa raison, l’action et l’étape visée. Mino n’applique pas cette décision. Après l’accord, le responsable reçoit le constat que vous avez lu et décide à nouveau.
+- **Un nouvel objectif demande un nouveau constat.** « Enregistrer et relancer » en lance un, même après un constat terminé.
+- **Le budget compte chaque constat.** Une écriture demande une place, ou deux pour une mission coordonnée : le tour du responsable, puis l’étape. Mino prévient avant un constat qui ne laisserait plus assez de places. Au plafond, il propose de vérifier le dossier et de créer une nouvelle mission.
+
+Limites : Mino numérote les écritures possibles de ses propres missions. Avant le départ, il compare aussi la liste Git des fichiers modifiés avec celle du constat. Il ne voit pas un nouveau changement dans un fichier déjà modifié, un changement hors du dossier, ni une écriture d’un autre programme qui ne change pas cette liste.
+
 ### Fermer Mino et retrouver le constat
 
 - Si vous arrêtez la mission pendant le constat initial, la tentative s’arrête avant le départ. Si Mino se ferme ou si le constat ne confirme pas sa fin, la tentative échoue avant le départ. Le permis est libéré. La tentative compte dans le budget, sans consommation manquante. Sans Podman, Git passe par Codex en lecture seule, sans lancer de tour.

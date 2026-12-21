@@ -17,8 +17,6 @@ import { loadMascots } from '../src/domain.js';
 import { openMissions, type AttemptClaim, type Missions } from '../src/missions.js';
 import { openStore } from '../src/store.js';
 
-// #426: after an unknown result, a resume first inspects the folder in read-only; writing again needs a distinct accord on that inspection.
-
 const mascots = loadMascots(new URL('../../assets/mascots.json', import.meta.url));
 const fixture = fileURLToPath(new URL('./fixtures/fake-agent-server.js', import.meta.url));
 const rid = () => randomUUID();
@@ -52,7 +50,6 @@ function registries(box: Box) {
   return { store, missions, close() { missions.close(); store.close(); } };
 }
 
-/** The sandbox of every turn and check the fake App Server received, in order. */
 const probe = (box: Box) => existsSync(box.probe) ? readFileSync(box.probe, 'utf8').trim().split('\n').filter(Boolean) : [];
 const detail = (missions: Missions, id: string): MissionDetail => {
   const found = missions.detail(id);
@@ -96,7 +93,6 @@ function interrupted(missions: Missions, claim: AttemptClaim): void {
   missions.setObserved(claim.attemptId, OBSERVED);
 }
 
-/** A direct mission whose first attempt wrote, then lost its connection before Codex confirmed the end. */
 function unknownAfterWrite(missions: Missions, box: Box, checkCommand = 'make-report', goal = 'Ajoute une page contact.'): string {
   const project = missions.dispatch({ type: 'project.add', requestId: rid(), path: box.project, checkCommand });
   assert.ok(project.ok);
@@ -106,7 +102,6 @@ function unknownAfterWrite(missions: Missions, box: Box, checkCommand = 'make-re
   return mission.id;
 }
 
-/** Runs every queued attempt on the real worker and engine over the fake App Server. */
 async function drain(box: Box, missions: Missions, scenario = 'edit', beforeDeparture = () => {}): Promise<void> {
   process.env.MINO_TEST_TURN_PROBE = box.probe;
   const engine = createAgentEngine({ command: process.execPath, args: [fixture, scenario], tmpDir: join(box.dataDir, 'agent-tmp'), clientVersion: 'test', interruptGraceMs: 300 });
@@ -382,8 +377,6 @@ test('waking the lead after its unknown turn only inspects: its decision is show
   } finally { open.close(); rmSync(box.base, { recursive: true, force: true }); }
 });
 
-// Review R1 of #426.
-
 const revise = (missions: Missions, missionId: string, goal: string, start: boolean) =>
   missions.dispatch({ type: 'mission.revise', requestId: rid(), missionId, goal, start }, nova);
 const grant = (missions: Missions, missionId: string) => ok(missions.dispatch({ type: 'mission.budget', requestId: rid(), missionId }));
@@ -393,7 +386,6 @@ function newMission(missions: Missions, projectId: string, goal = 'Écris une au
   return mission.ok ? mission.id : '';
 }
 const INSPECTED = 'CONSTAT : la page existe à moitié.';
-/** A direct mission whose unknown write was inspected. */
 function inspected(missions: Missions, box: Box, checkCommand?: string) {
   const id = unknownAfterWrite(missions, box, checkCommand);
   ok(resume(missions, id));
@@ -624,7 +616,7 @@ test('an accord queued on an inspection recorded before the writes were numbered
     db.close();
     open = registries(box);
     assert.equal(open.missions.claimNext(), null);
-    assert.match(detail(open.missions, id).authorizeBlocked ?? '', /Refaites un constat/);
+    assert.match(detail(open.missions, id).authorizeBlocked ?? '', /depuis ce constat\. Budget atteint.*Accordez-en deux/);
   } finally { open.close(); rmSync(box.base, { recursive: true, force: true }); }
 });
 

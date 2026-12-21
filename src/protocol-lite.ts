@@ -735,6 +735,7 @@ const AGENT_KEYS = {
     "missionId",
     "inspectionId",
   ]),
+  "mission.inspect": new Set(["type", "requestId", "missionId", "unknownId"]),
 } as const;
 const ORIGIN_KEYS = new Set(["messageId"]);
 
@@ -902,6 +903,19 @@ export function parseAgentCommand(v: unknown): ParseResult<AgentCommand> {
         requestId: v.requestId,
         missionId: v.missionId,
         inspectionId: v.inspectionId,
+      });
+    case "mission.inspect":
+      if (
+        !hasOnlyKeys(v, AGENT_KEYS["mission.inspect"]) ||
+        !isId(v.missionId) ||
+        !isId(v.unknownId)
+      )
+        return fail;
+      return ok({
+        type: "mission.inspect",
+        requestId: v.requestId,
+        missionId: v.missionId,
+        unknownId: v.unknownId,
       });
     default:
       return fail;

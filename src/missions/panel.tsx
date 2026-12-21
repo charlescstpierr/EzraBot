@@ -2,6 +2,10 @@ import { useEffect, useState } from "react";
 import {
   AGENT_LIMITS,
   currentThreadRefusal,
+  inspectionLimits,
+  inspectionNotes,
+  inspectionReport,
+  inspectionToRead,
   type AgentCommand,
   type AttemptView,
   type EvidenceView,
@@ -66,6 +70,9 @@ function Evidence({
 }
 
 function Attempt({ attempt }: { attempt: AttemptView }) {
+  const report = attempt.inspects
+    ? inspectionReport(attempt)
+    : attempt.finalText;
   return (
     <details className="missions-attempt">
       <summary>
@@ -84,7 +91,7 @@ function Attempt({ attempt }: { attempt: AttemptView }) {
           {attempt.errorCode} · {attempt.errorMessage}
         </p>
       )}
-      {attempt.finalText && <Markdown text={attempt.finalText} />}
+      {report && <Markdown text={report} />}
       <p>
         {attempt.usage
           ? `${attempt.usage.total} tokens rapportés, dont ${attempt.usage.input} en entrée et ${attempt.usage.output} en sortie.`
@@ -170,15 +177,7 @@ function MissionHead({
   );
 }
 
-function resumeLabel(mission: MissionDetail): string {
-  if (!mission.resumeInspects) return "Reprendre après vérification du dossier";
-  return mission.can.authorize
-    ? "Refaire un constat en lecture seule"
-    : "Faire un constat en lecture seule";
-}
-
-/** The read-only inspection after an unknown result, and the person's distinct accord to write again. */
-function InspectionAccord({
+function InspectionActions({
   mission,
   locked,
   send,
@@ -187,35 +186,54 @@ function InspectionAccord({
   locked: boolean;
   send: (input: AgentCommand) => Promise<void>;
 }) {
-  const inspection = mission.attempts.find(
-    (attempt) => attempt.id === mission.can.authorize,
-  );
-  if (!inspection) return null;
+  const inspection = inspectionToRead(mission);
+  const { inspect: unknownId, authorize: inspectionId } = mission.can;
   return (
     <>
-      <section className="missions-card">
-        <h2>Constat en lecture seule · essai {inspection.n}</h2>
-        <Markdown text={inspection.finalText ?? "Aucun rapport fourni."} />
-        <p>
-          Rien n’a été écrit pendant ce constat. Reprendre en écriture peut
-          refaire une action déjà faite.
-        </p>
-      </section>
-      <button
-        disabled={locked}
-        onClick={() =>
-          void send({
-            type: "mission.authorize",
-            requestId: uid(),
-            missionId: mission.id,
-            inspectionId: inspection.id,
-          })
-        }
-      >
-        {mission.mode === "coordinated"
-          ? "Autoriser le responsable à reprendre"
-          : "Autoriser la reprise en écriture"}
-      </button>
+      {inspection && (
+        <section className="missions-card">
+          <h2>Constat en lecture seule · essai {inspection.n}</h2>
+          <Markdown
+            text={inspectionReport(inspection) ?? "Aucun rapport fourni."}
+          />
+          <p>{inspectionLimits(inspection)}</p>
+        </section>
+      )}
+      {inspectionNotes(mission).map((note) => (
+        <p key={note}>{note}</p>
+      ))}
+      {unknownId && (
+        <button
+          disabled={locked}
+          onClick={() =>
+            void send({
+              type: "mission.inspect",
+              requestId: uid(),
+              missionId: mission.id,
+              unknownId,
+            })
+          }
+        >
+          {inspection ? "Refaire" : "Faire"} un constat en lecture seule
+        </button>
+      )}
+      {inspectionId && (
+        <button
+          disabled={locked}
+          onClick={() =>
+            void send({
+              type: "mission.authorize",
+              requestId: uid(),
+              missionId: mission.id,
+              inspectionId,
+            })
+          }
+        >
+          {mission.mode === "coordinated"
+            ? "Autoriser le responsable à reprendre"
+            : "Autoriser la reprise en écriture"}
+        </button>
+      )}
     </>
   );
 }
@@ -247,8 +265,10 @@ function MissionActions({
   return (
     <div className="missions-actions">
       {mission.can.stop && order("mission.stop", "Arrêter")}
-      {mission.can.resume && order("mission.resume", resumeLabel(mission))}
-      <InspectionAccord mission={mission} locked={locked} send={send} />
+      {mission.can.resume &&
+        !mission.can.inspect &&
+        order("mission.resume", "Reprendre après vérification du dossier")}
+      <InspectionActions mission={mission} locked={locked} send={send} />
       {mission.can.continue && (
         <button disabled={locked} onClick={() => edit("continue")}>
           Préciser à Mino

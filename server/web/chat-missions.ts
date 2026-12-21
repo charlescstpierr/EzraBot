@@ -1,4 +1,7 @@
-import { AGENT_LIMITS, type AgentCommand, type AgentsView, type MissionDetail, type MissionMode, type MissionStatus } from '../src/agent-protocol.js';
+import {
+  AGENT_LIMITS, inspectionLimits, inspectionNotes, inspectionReport, inspectionToRead,
+  type AgentCommand, type AgentsView, type MissionDetail, type MissionMode, type MissionStatus,
+} from '../src/agent-protocol.js';
 import type { BotView, MessageView } from '../src/protocol.js';
 
 type Body<T> = T extends unknown ? Omit<T, 'requestId'> : never;
@@ -171,10 +174,16 @@ export function createChatMissions(context: Context) {
     const actions = el('div', 'chat-mission-actions');
     const act = (text: string, command: Command) => actions.append(button(text, () => void post(card, command), card.busy || card.uncertain));
     if (m.can.stop) act('Arrêter', { type: 'mission.stop', missionId: m.id });
-    const inspection = m.attempts.find(a => a.id === m.can.authorize);
-    if (inspection) content.push(el('p', '', `Constat en lecture seule, sans écriture : ${inspection.finalText ?? 'aucun rapport fourni.'}`));
-    if (m.can.resume) act(m.resumeInspects ? `${inspection ? 'Refaire' : 'Faire'} un constat en lecture seule` : 'Reprendre avec Mino après vérification', { type: 'mission.resume', missionId: m.id });
-    if (inspection) act(m.mode === 'coordinated' ? 'Autoriser le responsable à reprendre' : 'Autoriser la reprise en écriture', { type: 'mission.authorize', missionId: m.id, inspectionId: inspection.id });
+    const inspection = inspectionToRead(m);
+    if (inspection) {
+      const report = inspectionReport(inspection) ?? 'Aucun rapport fourni.';
+      content.push(el('p', '', 'Constat en lecture seule :'), ...report.split(/\n{2,}/).map(part => el('p', '', part)),
+        el('p', 'chat-mission-muted', inspectionLimits(inspection)));
+    }
+    content.push(...inspectionNotes(m).map(note => el('p', '', note)));
+    if (m.can.inspect) act(`${inspection ? 'Refaire' : 'Faire'} un constat en lecture seule`, { type: 'mission.inspect', missionId: m.id, unknownId: m.can.inspect });
+    else if (m.can.resume) act('Reprendre avec Mino après vérification', { type: 'mission.resume', missionId: m.id });
+    if (m.can.authorize) act(m.mode === 'coordinated' ? 'Autoriser le responsable à reprendre' : 'Autoriser la reprise en écriture', { type: 'mission.authorize', missionId: m.id, inspectionId: m.can.authorize });
     if (m.can.continue) actions.append(button('Préciser à Mino', () => { card.editing = 'continue'; renderEditor(card); }, card.busy || card.uncertain));
     if (m.can.revise && m.status !== 'accepted') actions.append(button('Modifier l’objectif', () => {
       card.editing = 'revise'; card.revision ||= m.goals.at(-1)?.text ?? ''; renderEditor(card);
@@ -204,7 +213,8 @@ export function createChatMissions(context: Context) {
     for (const attempt of m.attempts) {
       const item = el('details'); item.append(el('summary', '', `Essai ${attempt.n} · ${attempt.state}`));
       if (attempt.threadId) item.append(el('p', '', `Fil de l’exécutant : ${attempt.threadId}`));
-      if (attempt.finalText) item.append(el('pre', '', attempt.finalText));
+      const report = attempt.inspects ? inspectionReport(attempt) : attempt.finalText;
+      if (report) item.append(el('pre', '', report));
       if (attempt.errorMessage) item.append(el('p', '', attempt.errorMessage));
       if (attempt.check) item.append(el('pre', '', `Contrôle : ${attempt.check.command.join(' ')}\nCode de sortie : ${attempt.check.exitCode ?? 'inconnu'}\n${attempt.check.output}\n${attempt.check.error ?? ''}`));
       if (attempt.observed) item.append(el('pre', '', `Constaté par Mino dans le dossier\n${attempt.observed.status.join('\n')}\n${attempt.observed.diffStat}\n${attempt.observed.error ?? ''}`));
