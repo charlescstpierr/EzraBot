@@ -150,6 +150,17 @@ test('le motif courant du responsable ne répète pas le refus et suit la derni�
   }
 });
 
+test('le refus du contrôle final ne double pas le motif et cède la place à une étape plus récente', () => {
+  const reason = 'Le contrôle en file portait déjà un fil.';
+  const refused = attempt({ kind: 'final', state: 'failed', startedAt: null, turnId: null, errorCode: 'thread_refused', errorMessage: reason });
+  const final = coordinated({ attempts: [refused], waiting: reason });
+  const after = coordinated({ attempts: [refused], children: [mission({ status: 'failed' })], waiting: 'Une étape n’est pas terminée.' });
+  for (const explain of [leadSays, minoCoordinationSays]) {
+    assert.equal(explain(final), final.waiting);
+    assert.equal(explain(after), after.waiting);
+  }
+});
+
 test('a coordinated mission shows its shared budget, its usage and the attempts without usage', () => {
   assert.equal(budgetLine(coordinated({})), `5 / 8 essais · ${(41200).toLocaleString('fr-FR')} jetons (non fournie pour 1 essai)`);
   assert.equal(budgetLine(mission({})), '', 'a direct mission keeps its own counter');
