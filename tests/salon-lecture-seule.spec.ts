@@ -219,3 +219,27 @@ test("une conversation privée à part se lit comme telle, jamais comme un salon
     await lab.close();
   }
 });
+test("le journal avancé distingue les messages personnels, privés et de salon dans le fil et la recherche", async ({ page }) => {
+  const lab = await openLab(page, async context => {
+    await fromRoom(context);
+    await fromPrivateChat(context);
+  });
+  try {
+    await page.goto(lab.url + "advanced");
+    const sent = page.locator(".user-message");
+    await expect(sent.filter({ hasText: PRIVATE })).toHaveAccessibleName("Votre message à " + lab.botName);
+    for (const [request, source] of [[ASKED, "Salon"], [ASKED_PRIVATELY, "Conversation privée"]] as const) {
+      const message = sent.filter({ hasText: request });
+      await expect(message).toHaveAccessibleName(new RegExp("^" + source));
+      await expect(message).toContainText(source);
+    }
+    await page.keyboard.press("Control+k");
+    await page.locator("#search-input").fill("Camille");
+    const hits = page.locator(".search-hit-row small");
+    await expect(hits.filter({ hasText: "Conversation privée" })).toHaveCount(1);
+    await expect(hits.filter({ hasText: "Salon" })).toHaveCount(1);
+    await expect(hits.filter({ hasText: "vous" })).toHaveCount(0);
+  } finally {
+    await lab.close();
+  }
+});
