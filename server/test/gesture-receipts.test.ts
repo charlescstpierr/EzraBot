@@ -70,3 +70,49 @@ test('a server killed after a gesture left: on restart its receipt is unknown, t
     { surface: 'browser', action: 'click', state: 'unknown', reason: 'restart', act: 'browser.act', actState: 'unknown' },
   ], 'a departure without an end became unknown at restart, and keeps its debit');
 });
+
+test('a receipt stays while its work lives, and goes only with its Bot', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mino-gesture-purge-'));
+  const path = join(dir, 'mino.sqlite');
+  const effects = join(dir, 'effects.txt');
+  writeFileSync(effects, '');
+  const server = crashServer(path, countingDriver(effects));
+  try {
+    server.store.dispatch({ type: 'message.send', requestId: randomUUID(), botId: 'nova', text: 'Clique', attachments: [] }, { activeWorkIds: [], entry: 'pc' });
+    const { claim, call } = await server.turn('s1');
+    const reply = await call('browser_session_click', { sessionId: 's1', intent: 'envoyer le formulaire de test', selector: '#envoyer' });
+    assert.equal(reply.success, true, reply.text);
+    const cancelled = server.store.dispatch({ type: 'work.cancel', requestId: randomUUID(), workId: claim.workId }, { activeWorkIds: [] });
+    assert.equal(cancelled.ok, true, JSON.stringify(cancelled));
+    const bot = server.store.view().bots.find(found => found.id === 'nova')!;
+    const erased = server.store.dispatch({ type: 'bot.delete', requestId: randomUUID(), botId: 'nova', confirmName: bot.name, expected: bot.deletion }, { activeWorkIds: [] });
+    assert.equal(erased.ok, true, JSON.stringify(erased));
+  } finally {
+    await server.actions.close();
+    server.store.close();
+    await server.registry.closeAll();
+  }
+  assert.deepEqual(rows(path, 'SELECT id FROM gesture_receipts'), [], 'erasing the Bot erased its receipt');
+  assert.equal(lines(effects), 1);
+});
+
+test('SQLite refuses to delete a receipt outside an erasure, or to move it back', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mino-gesture-kept-'));
+  const path = join(dir, 'mino.sqlite');
+  const effects = join(dir, 'effects.txt');
+  writeFileSync(effects, '');
+  const server = crashServer(path, countingDriver(effects));
+  try {
+    server.store.dispatch({ type: 'message.send', requestId: randomUUID(), botId: 'nova', text: 'Clique', attachments: [] }, { activeWorkIds: [], entry: 'pc' });
+    const { call } = await server.turn('s1');
+    assert.equal((await call('browser_session_click', { sessionId: 's1', intent: 'envoyer le formulaire de test', selector: '#envoyer' })).success, true);
+  } finally {
+    await server.actions.close();
+    server.store.close();
+    await server.registry.closeAll();
+  }
+  assert.throws(() => rows(path, 'DELETE FROM gesture_receipts RETURNING id'), /erased only with its conversation/);
+  assert.throws(() => rows(path, `UPDATE gesture_receipts SET state = 'sent', ended_at = NULL RETURNING id`), /only moves forward/);
+  assert.throws(() => rows(path, `UPDATE gesture_receipts SET reason = 'https://example.com' RETURNING id`), /CHECK constraint failed|only moves forward/);
+  assert.deepEqual(rows(path, 'SELECT state, reason FROM gesture_receipts'), [{ state: 'unverified', reason: 'no_change' }]);
+});
