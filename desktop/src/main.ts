@@ -90,9 +90,9 @@ function run(): void {
   let updateShown: UpdateView = { visible: false };
   const headless = app.commandLine.getSwitchValue('ozone-platform') === 'headless';
   let tools: DesktopTools | null = null;
-  const { mode, widget, stops } = createModeAndWidget({
+  const { mode, widget, stops, dictation } = createModeAndWidget({
     icon: join(__dirname, '../assets/ezrabot.png'), env, headless, log, share: () => tools?.share ?? null, showWindow, onChange: () => menusChanged(),
-    page: () => (window && !window.isDestroyed() ? window.webContents : null),
+    page: () => (window && !window.isDestroyed() ? window.webContents : null), consent: () => settings.localDictation, trusted: trustedSender,
   });
   function showWindow(via: string): void {
     if (!window || window.isDestroyed()) return;
@@ -102,7 +102,6 @@ function run(): void {
     log({ event: 'window-shown', via });
   }
   app.on('second-instance', (_event, argv) => { if (!argv.includes('--hidden')) showWindow('second-instance'); });
-
   function trayState(): TrayState {
     return { status, settings, share: tools?.share.kind() ?? 'idle', mode: widget.state() !== null, pilot: tools?.pilot.kind() ?? 'idle' };
   }
@@ -129,6 +128,7 @@ function run(): void {
     if (next.startAtLogin !== settings.startAtLogin) syncAutostart(next.startAtLogin, xdgConfigHome(env, home), launchCommand());
     writeSettings(layout.root, next);
     settings = next;
+    dictation.consentChanged();
     tray?.update(trayState());
     log({ event: 'desktop-settings', ...settings });
     return settings;

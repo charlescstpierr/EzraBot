@@ -7,6 +7,7 @@ import { BROWSER_DRIVER, type StopMessage } from '../src/desktop-stop';
 import { createDriverLease } from '../src/driver-lease';
 import { createModeStops } from '../src/mode-stops';
 import { widgetDrawing, type WidgetState, type WidgetWindowEvents } from '../src/mode-widget';
+import { fakeMic, sound } from './dictation-audio';
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 async function until(check: () => boolean, ms = 2_000) {
@@ -66,8 +67,20 @@ function fakeServer() {
 function app() {
   const server = fakeServer();
   const windows: { events: WidgetWindowEvents; closed: boolean; shown: WidgetState[] }[] = [];
-  const { mode, widget, stops } = createModeStops({
-    log: () => {},
+  const mic = fakeMic();
+  const logs: Record<string, unknown>[] = [];
+  const returned: string[] = [];
+  const { mode, widget, stops, dictation } = createModeStops({
+    log: event => logs.push(event),
+    // An engine that answers at once: this file tests who closes the microphone, dictation.test.ts what is heard.
+    dictation: {
+      consent: () => true,
+      engineCommand: () => ({ file: 'parakeet', modelDir: 'modele' }),
+      startEngine: () => ({ ready: Promise.resolve(), transcribe: () => Promise.resolve('bonjour Pixel'), close: () => {} }),
+      startCapture: mic.start,
+      send: () => true,
+      returnDraft: (_place, text) => returned.push(text),
+    },
     widget: {
       open: (_face, events) => {
         const window = { events, closed: false, shown: [] as WidgetState[] };
@@ -95,7 +108,7 @@ function app() {
   });
   const drawing = () => widgetDrawing(windows.at(-1)!.shown.at(-1)!);
   return {
-    server, mode, widget, stops, power, windows, drawing,
+    server, mode, widget, stops, power, windows, drawing, mic, logs, returned, dictation,
     /** The chat opens the mode; the widget's page says it listens. */
     async enter() {
       assert.equal((await mode.enter('nova', 'nova')).ok, true);
@@ -167,4 +180,33 @@ test('a lock while a driver holds a lease revokes it at once; a widget quit stay
   a.windows.at(-1)!.events.command('stop');
   await until(() => a.windows.at(-1)!.closed);
   assert.equal(a.server.quits().length, 2, 'the red stop is one quit, and the end of its mode adds none');
+});
+
+test('a lock, sleep or mute while the person dictates closes the microphone first; the words said go back to the thread', async () => {
+  for (const end of ['lock-screen', 'suspend', 'mute'] as const) {
+    const a = app();
+    await a.enter();
+    a.windows.at(-1)!.events.command('dictate');
+    assert.equal(a.drawing().status, 'Écoute…', end);
+    a.mic.feed(sound([{ silence: 200 }, { word: 'bonjour' }, { word: 'Pixel' }]).blocks);
+    const stops = a.server.sent.length;
+    if (end === 'mute') a.windows.at(-1)!.events.command('mute', performance.timeOrigin + performance.now());
+    else a.power.emit(end);
+    assert.equal(a.mic.mic.closes, 1, `${end}: the microphone closes in the same turn`);
+    assert.equal(a.dictation.view().listening, false, end);
+    await until(() => a.logs.some(event => event.event === 'dictation-closed'));
+    const closed = a.logs.find(event => event.event === 'dictation-closed')!;
+    assert.equal(closed.reason, end === 'mute' ? 'mute' : 'quit', end);
+    assert.equal(typeof closed.cutMs, 'number', `${end}: the delay to the helper’s confirmation is logged`);
+    if (end === 'mute') {
+      await until(() => !a.dictation.view().busy);
+      assert.deepEqual([a.dictation.view().draft, a.drawing().stopping, a.windows.at(-1)!.closed], ['bonjour Pixel', false, false],
+        'mute keeps the mode and the words said, with no « Arrêt demandé »');
+      assert.equal(a.server.sent.slice(stops).filter(message => message.type === 'desktop:stop').length, 0, 'a mute reaches no driver');
+    } else {
+      await until(() => a.returned.length > 0);
+      assert.deepEqual(a.returned, ['bonjour Pixel'], `${end}: the draft goes back to the thread, unsent`);
+      assert.equal(a.mic.mic.stops, 1, `${end}: the capture helper ends with the mode`);
+    }
+  }
 });

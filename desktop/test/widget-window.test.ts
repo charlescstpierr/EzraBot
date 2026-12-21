@@ -10,7 +10,7 @@ type Page = {
   view: string; name: string; status: string; reply: string; live: string; buttons: string[]; unnamed: string[];
   stopInside: boolean; details: string[]; focused: string | null;
 };
-type Seen = { ready: number; failed: number; closed: number; commands: string[]; pressed: (number | null)[]; windows: number; page: unknown; strangerHeard: number };
+type Seen = { ready: number; failed: number; closed: number; drafts: string[]; commands: string[]; pressed: (number | null)[]; windows: number; page: unknown; strangerHeard: number };
 
 async function widget(scenario: string): Promise<Seen> {
   const child = spawn(runtime, [join(__dirname, 'widget-host.js'), '--no-sandbox', '--ozone-platform=headless', scenario], {
@@ -29,13 +29,14 @@ test('the widget shows the Bot, the thread, what it does, and a named stop; a sc
   const page = seen.page as Page;
   assert.equal(seen.ready, 1);
   assert.deepEqual([page.view, page.name, page.status], ['bar', 'Mino', 'Escapade à Québec · Réfléchit…']);
-  assert.deepEqual(page.buttons, ['face', 'interrupt', 'more', 'stop'], 'the panel is folded; the Bot thinks, so its turn can be cut; no share is running, so no share stop');
+  assert.deepEqual(page.buttons, ['face', 'interrupt', 'dictate', 'more', 'stop'],
+    'the panel is folded; the Bot thinks, so its turn can be cut; the microphone is closed, so « Dicter »; no share is running, so no share stop');
   assert.deepEqual(page.unnamed, [], 'every visible button has a name');
   assert.equal(page.live, 'Mino : Réfléchit…');
   assert.equal(page.stopInside, true);
   assert.deepEqual(page.details, [
     'Observer : Fermé', 'Guider : Fermé', 'Agir : Fermé', 'Fenêtre : Aucune fenêtre partagée', 'Micro : Coupé',
-    'Envois : Vos messages écrits vont à Mino. Aucune image ni aucun son ne part.',
+    'Envois : Vos messages vont à Mino quand vous les envoyez. Aucune image ni aucun son ne part.',
   ]);
 });
 
@@ -99,7 +100,7 @@ test('Ctrl+= zooms the widget and its window grows: the stop stays whole', async
 test('while the Bot replies, « Interrompre la réponse » shows; a real click on the stop says « Arrêt demandé » at once, before main answers', async () => {
   const seen = await widget('stopping');
   const { before, after } = seen.page as { before: Page; after: Page & { stopping: string } };
-  assert.deepEqual(before.buttons, ['face', 'interrupt', 'more', 'stop']);
+  assert.deepEqual(before.buttons, ['face', 'interrupt', 'dictate', 'more', 'stop']);
   assert.deepEqual(before.unnamed, []);
   assert.deepEqual(seen.commands, ['stop']);
   assert.equal(typeof seen.pressed[0], 'number', 'main gets the time of the press');
@@ -115,4 +116,23 @@ test('when the person holds the PC, the panel says so and offers to give it back
   assert.ok(!page.buttons.includes('takeover'));
   assert.ok(page.details.includes('Agir : Fermé : vous avez la main'), page.details.join(' | '));
   assert.deepEqual(page.unnamed, []);
+});
+
+test('while the microphone listens, the widget says « Écoute… », offers the mute, and the draft can be neither edited nor sent', async () => {
+  const page = (await widget('listening')).page as Page & { readOnly: boolean; value: string; sendDisabled: boolean };
+  assert.equal(page.status, 'Escapade à Québec · Écoute…');
+  assert.equal(page.live, 'Mino : Écoute…');
+  assert.ok(page.buttons.includes('mute') && !page.buttons.includes('dictate'), 'the mute replaces « Dicter »');
+  assert.deepEqual([page.readOnly, page.value, page.sendDisabled], [true, 'Bonjour Mino', true], 'a partial transcription never leaves');
+  assert.ok(page.details.includes('Micro : Ouvert : la dictée écoute'));
+});
+
+test('the draft is the keyboard: real keys edit it and reach main, main’s echo leaves the caret alone, Échap leaves the field, Ctrl+Entrée sends', async () => {
+  const seen = await widget('draft');
+  const { typed, afterEcho, afterEscape } = seen.page as { typed: string; afterEcho: string; afterEscape: Page };
+  assert.equal(typed, 'Bonjour Zoé', 'Ctrl+Fin and Retour arrière edit the field: the widget lets the editing keys through');
+  assert.equal(seen.drafts.at(-1), 'Bonjour Zoé');
+  assert.equal(afterEcho, 'Bonjour Zoé', 'a late echo of main does not undo what the person is typing');
+  assert.equal(afterEscape.focused, 'face', 'Échap in the field leaves it');
+  assert.deepEqual(seen.commands, ['send-draft'], 'Échap in the field never stops the mode; Ctrl+Entrée is « Envoyer »');
 });

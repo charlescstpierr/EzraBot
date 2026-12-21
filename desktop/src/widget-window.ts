@@ -4,6 +4,8 @@ import { join } from 'node:path';
 import {
   cornerOf, fitOnScreen, isWidgetCommand, pressedAt, resized, widgetDrawing, type Rect, type WidgetFace, type WidgetWindow, type WidgetWindowEvents,
 } from './mode-widget';
+import { DRAFT_MAX } from './dictation';
+import { draftInput } from './widget-dictation';
 import { lockSession } from './window';
 
 /** No `persist:` prefix: the widget's session lives in memory only, apart from the application's. */
@@ -13,6 +15,7 @@ const STATE_CHANNEL = 'widget:state';
 const READY_CHANNEL = 'widget:ready';
 const COMMAND_CHANNEL = 'widget:command';
 const SIZE_CHANNEL = 'widget:size';
+const DRAFT_CHANNEL = 'widget:draft';
 const FIRST_SIZE = { width: 320, height: 64 };
 const SIZE_LIMIT = { min: 24, max: 1200 };
 
@@ -35,6 +38,11 @@ const INTERRUPT_ICON = ICON('<path d="M9 6v12M15 6v12"/>', 2.25);
 const HAND_ICON = ICON('<path d="M8 13V6.5a1.5 1.5 0 0 1 3 0V12m0-6.5v-1a1.5 1.5 0 0 1 3 0V12m0-6a1.5 1.5 0 0 1 3 0v8'
   + 'a6 6 0 0 1-6 6h-.5a6 6 0 0 1-5-2.7L3.8 14a1.5 1.5 0 0 1 2.4-1.8L8 14"/>', 1.75);
 const GIVE_BACK_ICON = ICON('<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>', 1.75);
+const MIC_PATH = '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/>';
+const MIC_ICON = ICON(MIC_PATH, 1.9);
+const MUTE_ICON = ICON(`${MIC_PATH}<path d="M4 4l16 16"/>`, 1.9);
+/** Ctrl with these keys edits the draft, as in any text field. */
+const EDIT_KEYS = ['a', 'c', 'v', 'x', 'z', 'y', 'backspace', 'delete', 'arrowleft', 'arrowright', 'arrowup', 'arrowdown', 'home', 'end', 'enter'];
 
 const STYLE = `
 :root {
@@ -73,6 +81,7 @@ button:focus-visible { outline: 3px solid var(--ring); outline-offset: 2px; }
 .face svg { width: 40px; height: 36px; }
 .face::after { content: ""; position: absolute; inset: -3px; border-radius: 50%; border: 2px solid var(--primary); opacity: 0; }
 #widget[data-activity="thinking"] .face::after, #widget[data-activity="replying"] .face::after { opacity: 1; animation: ez-pulse 1.4s ease-in-out infinite; }
+#widget[data-activity="listening"] .face::after { opacity: 1; border-color: var(--danger); animation: ez-pulse 1s ease-in-out infinite; }
 @keyframes ez-pulse { 0%, 100% { opacity: .25; transform: scale(.96); } 50% { opacity: 1; transform: scale(1.04); } }
 @media (prefers-reduced-motion: reduce) {
   #widget[data-activity] .face::after { animation: none; transform: none; }
@@ -89,8 +98,9 @@ button:focus-visible { outline: 3px solid var(--ring); outline-offset: 2px; }
 @media (prefers-reduced-motion: reduce) { #more svg { transition: none; } }
 .stop { background: var(--danger-surface); color: var(--danger); }
 .stop:hover { background: var(--danger-surface); color: var(--danger-text); }
-#share-stop { color: var(--danger); }
-#widget[data-view="icon"] .copy, #widget[data-view="icon"] #more, #widget[data-view="icon"] #interrupt { display: none; }
+#share-stop, #mute { color: var(--danger); }
+#mute { background: var(--danger-surface); }
+#widget[data-view="icon"] .copy, #widget[data-view="icon"] #more, #widget[data-view="icon"] #interrupt, #widget[data-view="icon"] #dictate { display: none; }
 #widget:not([data-view="panel"]) section { display: none; }
 section { border-top: 1px solid var(--line); margin: 0 12px; padding: 10px 2px 12px; }
 .reply { margin: 2px 0 10px; font-size: 15px; max-height: 7.2em; overflow: auto; user-select: text; white-space: pre-wrap; }
@@ -98,6 +108,17 @@ section { border-top: 1px solid var(--line); margin: 0 12px; padding: 10px 2px 1
 dl { display: grid; grid-template-columns: auto 1fr; gap: 3px 10px; margin: 0 0 10px; font-size: 12px; }
 dt { color: var(--muted); }
 dd { margin: 0; }
+.draft { margin: 0 0 10px; }
+textarea { display: block; width: 100%; min-height: 4.6em; max-height: 10em; resize: none; padding: 8px 10px; border: 1px solid var(--line);
+  border-radius: 14px; background: var(--soft); color: inherit; font: inherit; font-size: 14px; user-select: text; }
+textarea:focus-visible { outline: 3px solid var(--ring); outline-offset: 1px; }
+textarea[readonly] { color: var(--muted); }
+.notice { margin: 6px 2px 0; font-size: 12px; color: var(--muted); }
+.notice:empty { display: none; }
+.draft-actions { display: flex; gap: 6px; margin-top: 6px; }
+.draft-actions button { min-height: 36px; background: var(--soft); }
+.draft-actions .primary { background: var(--primary); color: var(--on-primary); font-weight: 600; }
+.draft-actions button:disabled { opacity: .45; cursor: default; }
 .actions { display: flex; flex-direction: column; gap: 4px; }
 .actions button { width: 100%; justify-content: flex-start; background: var(--soft); }
 .actions button:hover { background: var(--hover); }
@@ -121,11 +142,19 @@ ${STYLE}</style></head><body>
 <button id="share-stop" class="control" type="button" aria-label="Arrêter le partage de fenêtre" title="Arrêter le partage de fenêtre"
 hidden>${SHARE_STOP_ICON}</button>
 <button id="interrupt" class="control" type="button" aria-label="Interrompre la réponse" title="Interrompre la réponse" hidden>${INTERRUPT_ICON}</button>
+<button id="dictate" class="control" type="button" aria-label="Dicter" title="Dicter" hidden>${MIC_ICON}</button>
+<button id="mute" class="control" type="button" aria-label="Couper le micro" title="Couper le micro" hidden>${MUTE_ICON}</button>
 <button id="more" class="control" type="button" aria-controls="panel">${CHEVRON}</button>
 <button id="stop" class="control stop" type="button" aria-label="Arrêter le mode bureau" title="Arrêter le mode bureau">${STOP_ICON}</button>
 </div>
 <section id="panel" aria-label="Détails du mode bureau">
 <p id="reply" class="reply"></p>
+<div class="draft">
+<textarea id="draft" rows="3" maxlength="${DRAFT_MAX}" spellcheck="false" placeholder="Dictez ou écrivez ici. Rien ne part sans « Envoyer »."></textarea>
+<p id="notice" class="notice" aria-live="polite"></p>
+<div class="draft-actions"><button id="send-draft" class="primary" type="button" disabled>Envoyer</button>
+<button id="clear-draft" type="button" disabled>Effacer</button></div>
+</div>
 <dl id="details"></dl>
 <div class="actions">
 <button id="share-start" type="button" hidden>${WINDOW_ICON}Partager une fenêtre</button>
@@ -152,11 +181,19 @@ function guard(window: BrowserWindow, fail: () => void): void {
   contents.on('will-attach-webview', event => event.preventDefault());
   contents.setWindowOpenHandler(() => ({ action: 'deny' }));
   // On Linux the application menu reaches every window, so its shortcuts would act from the widget. Only
-  // Ctrl with a zoom key passes, for the page; Alt, Super and every other Ctrl shortcut stop here.
+  // Ctrl with a zoom key or a text-editing key passes, for the page; Alt, Super and every other Ctrl shortcut stop here.
   contents.on('before-input-event', (event, input) => {
-    const zoom = input.control && !input.alt && !input.meta && ['+', '=', '-', '0'].includes(input.key);
-    if ((input.control || input.alt || input.meta) && !zoom) event.preventDefault();
+    const ctrl = input.control && !input.alt && !input.meta;
+    const page = ctrl && (['+', '=', '-', '0'].includes(input.key) || EDIT_KEYS.includes(input.key.toLowerCase()));
+    if ((input.control || input.alt || input.meta) && !page) event.preventDefault();
   });
+}
+
+/** A size the page asks for, in whole pixels, or null when it is not a plausible widget. */
+function sizeOf(width: unknown, height: unknown): { width: number; height: number } | null {
+  if (typeof width !== 'number' || typeof height !== 'number') return null;
+  const size = { width: Math.ceil(width), height: Math.ceil(height) };
+  return [size.width, size.height].every(n => Number.isFinite(n) && n >= SIZE_LIMIT.min && n <= SIZE_LIMIT.max) ? size : null;
 }
 
 function workAreas(): Rect[] {
@@ -204,10 +241,12 @@ export function openWidgetWindow(options: {
       if (fromWidget(event) && isWidgetCommand(command)) events.command(command, pressedAt(at, performance.timeOrigin + performance.now()));
     }],
     [SIZE_CHANNEL, (event, width, height) => {
-      if (!fromWidget(event) || typeof width !== 'number' || typeof height !== 'number') return;
-      const size = { width: Math.ceil(width), height: Math.ceil(height) };
-      if ([size.width, size.height].some(n => !Number.isFinite(n) || n < SIZE_LIMIT.min || n > SIZE_LIMIT.max)) return;
-      window.setBounds(resized(window.getBounds(), size, workAreas()));
+      const size = fromWidget(event) ? sizeOf(width, height) : null;
+      if (size) window.setBounds(resized(window.getBounds(), size, workAreas()));
+    }],
+    [DRAFT_CHANNEL, (event, raw) => {
+      const text = fromWidget(event) ? draftInput(raw, DRAFT_MAX) : null;
+      if (text !== null) events.draft(text);
     }],
   ];
   for (const [channel, listener] of listeners) ipcMain.on(channel, listener);

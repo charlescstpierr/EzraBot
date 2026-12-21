@@ -1,8 +1,9 @@
 // docs/desktop.md#widget-du-mode-bureau
-import { app, Menu, type MenuItemConstructorOptions, type WebContents } from 'electron';
+import { app, ipcMain, Menu, type IpcMainEvent, type MenuItemConstructorOptions, type WebContents } from 'electron';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { MODE_CHANNELS } from './desktop-mode';
+import { dictationElectron } from './desktop-dictation';
 import { shareMenuItems, shareUnavailable } from './desktop-share';
 import { createModeStops, type ModeStops } from './mode-stops';
 import { widgetMenuItems, type ModeWidget } from './mode-widget';
@@ -37,10 +38,19 @@ export function createModeAndWidget(options: {
   showWindow(via: string): void;
   /** The mode opened or closed: the menus follow. */
   onChange(): void;
+  /** The person's consent to the local dictation, from the settings. */
+  consent(): boolean;
+  /** Only the application's own page sends the result of « Envoyer » and takes a returned draft. */
+  trusted(event: IpcMainEvent): boolean;
   log: (event: Record<string, unknown>) => void;
 }): Omit<ModeStops, 'widget'> & { widget: DesktopWidget } {
-  const { mode, widget, stops } = createModeStops({
+  const electron = dictationElectron({
+    env: options.env, packaged: app.isPackaged, desktopDir: resolve(__dirname, '../..'), consent: () => options.consent(),
+    page: () => options.page(), trusted: event => options.trusted(event), ipcMain, log: options.log,
+  });
+  const { mode, widget, stops, dictation } = createModeStops({
     log: options.log,
+    dictation: electron.deps,
     widget: {
       open: (face, events) => openWidgetWindow({ icon: options.icon, symbols: symbols(), face, events }),
       share: { kind: () => options.share()?.kind() ?? 'idle', start: () => options.share()?.start(), stop: reason => options.share()?.stop(reason) },
@@ -53,6 +63,7 @@ export function createModeAndWidget(options: {
       options.page()?.send(MODE_CHANNELS.ended, { generation, reason });
     },
   });
+  electron.serve(result => dictation.sent(result));
   /** The open widget comes back to the corner; with no mode, the thread shown in the window opens one. */
   const menu = {
     show() {
@@ -65,7 +76,7 @@ export function createModeAndWidget(options: {
     },
     stop: () => { if (!widget.quit()) mode.leave(); },
   };
-  return { stops, mode, widget: {
+  return { stops, mode, dictation, widget: {
     ...widget,
     menu,
     setMenu(share, pilot) {

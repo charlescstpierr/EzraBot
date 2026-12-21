@@ -3,12 +3,11 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
-import type { Capture, CaptureMessage } from '../src/dictation-capture';
 import { engineCommand, startEngine, type EngineCommand } from '../src/dictation-engine';
 import { createSegmenter, type SegmenterEvent } from '../src/dictation-segmenter';
 import { stitch } from '../src/dictation-text';
 import { createDictation, NOTICES, type DictatedSend, type DictationDeps } from '../src/dictation';
-import { fakeRuntime, sound, type Part } from './dictation-audio';
+import { fakeMic, fakeRuntime, sound, type Part } from './dictation-audio';
 import { tempDir } from './support';
 
 const PLACE = { generation: 1, botId: 'pixel', threadId: 'fil-agenda', botName: 'Pixel' };
@@ -47,31 +46,6 @@ test('a long run of speech is cut at its quietest block, and the words at a cut 
   assert.equal(stitch('non', 'non merci', false), 'non non merci', 'after a pause, a word said twice stays twice');
   assert.equal(stitch('je', 'euh, voudrais Euh hum', false), 'je voudrais', 'hesitations never reach the draft');
 });
-
-/** A microphone the test feeds. `open` answers like the helper: opened, or refused, or nothing at all. */
-function fakeMic(answer: 'opened' | 'refused' | 'silent' = 'opened') {
-  const mic = { opens: 0, closes: 0, stops: 0, answer, listener: null as ((message: CaptureMessage) => void) | null, onExit: () => {} };
-  const capture: Capture = {
-    open() {
-      mic.opens++;
-      if (mic.answer !== 'silent') mic.listener?.({ event: mic.answer });
-    },
-    close() {
-      mic.closes++;
-      queueMicrotask(() => mic.listener?.({ event: 'closed', blocks: 0 }));
-    },
-    stop() { mic.stops++; },
-  };
-  return {
-    mic,
-    start: (callbacks: { onMessage(message: CaptureMessage): void; onExit(): void }) => {
-      mic.listener = callbacks.onMessage;
-      mic.onExit = callbacks.onExit;
-      return capture;
-    },
-    feed: (blocks: Int16Array[]) => { for (const pcm of blocks) mic.listener?.({ event: 'block', pcm }); },
-  };
-}
 
 function harness(t: TestContext, options: { consent?: boolean; engine?: Record<string, unknown> | 'absent'; mic?: 'opened' | 'refused' | 'silent' } = {}) {
   const root = tempDir(t);

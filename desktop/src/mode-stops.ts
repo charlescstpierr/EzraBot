@@ -1,6 +1,7 @@
 // docs/desktop.md#arrêt-et-reprise-de-la-main
 import { createDesktopMode, type DesktopMode, type ModeEnd, type ModeLink, type ModeSession } from './desktop-mode';
 import { createDesktopStops, type DesktopStops, type StopLink } from './desktop-stop';
+import { createDictation, type Dictation, type DictationDeps } from './dictation';
 import type { StopKind } from './driver-lease';
 import { createModeWidget, type ModeWidget, type ModeWidgetDeps } from './mode-widget';
 
@@ -8,6 +9,7 @@ export type ModeStops = {
   mode: Omit<DesktopMode, 'attach'> & { attach(link: (ModeLink & StopLink) | null): void };
   widget: ModeWidget;
   stops: DesktopStops;
+  dictation: Dictation;
 };
 
 /**
@@ -16,9 +18,13 @@ export type ModeStops = {
  * ends it: the widget, a lock, sleep, the chat, the server or the loss of its channel. The drivers are revoked, the turn
  * stops, the task's authorization ends and the hand goes back to the Bot, as the next widget shows it. A quit already
  * asked for the mode, by the widget, covers its end: never a second stop.
+ *
+ * The dictation follows the same session: its engine warms when the mode opens, and its draft goes back to the thread when
+ * the mode ends. A `mute` or a `quit` closes its microphone first, before any driver hears of the stop.
  */
 export function createModeStops(options: {
-  widget: Omit<ModeWidgetDeps, 'stop' | 'restore' | 'leave' | 'log'>;
+  widget: Omit<ModeWidgetDeps, 'stop' | 'restore' | 'leave' | 'log' | 'dictation'>;
+  dictation: Omit<DictationDeps, 'onChange' | 'log'>;
   onEntered(session: ModeSession): void;
   onEnded(generation: number, reason: ModeEnd): void;
   log: (event: Record<string, unknown>) => void;
@@ -27,7 +33,10 @@ export function createModeStops(options: {
   const stops = createDesktopStops({ log });
   /** The open mode, whose turn a stop ends: the server checks its ref again before cancelling anything. */
   let open: { generation: number; ref: string; quit: boolean } | null = null;
+  const dictation = createDictation({ ...options.dictation, log, onChange: () => widget.dictationChanged() });
   const stop = (kind: StopKind, requestedAt?: number) => {
+    // `requestedAt` is wall-clock time; the dictation counts from this process's time origin.
+    if (kind === 'mute' || kind === 'quit') dictation.cut(kind, requestedAt === undefined ? undefined : requestedAt - performance.timeOrigin);
     if (kind === 'quit' && open) open.quit = true;
     return stops.stop(kind, { ref: open?.ref ?? null, ...(requestedAt === undefined ? {} : { requestedAt }) });
   };
@@ -36,6 +45,7 @@ export function createModeStops(options: {
     onEntered: session => {
       open = { generation: session.generation, ref: session.ref, quit: false };
       widget.entered(session);
+      dictation.modeOpened({ generation: session.generation, botId: session.botId, threadId: session.threadId, botName: session.botName });
       options.onEntered(session);
     },
     onEnded: (generation, reason) => {
@@ -45,6 +55,7 @@ export function createModeStops(options: {
       }
       log({ event: 'desktop-mode-ended', generation, reason });
       widget.ended(generation);
+      dictation.modeEnded(generation);
       options.onEnded(generation, reason);
     },
   });
@@ -53,7 +64,8 @@ export function createModeStops(options: {
     stop,
     restore: () => { stops.restore(); },
     leave: generation => mode.leave({ generation }),
+    dictation,
     log,
   });
-  return { stops, widget, mode: { ...mode, attach: link => { stops.attach(link); mode.attach(link); } } };
+  return { stops, widget, dictation, mode: { ...mode, attach: link => { stops.attach(link); mode.attach(link); } } };
 }

@@ -5,6 +5,7 @@
 import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { BLOCK_SAMPLES, SAMPLE_RATE } from '../src/dictation-segmenter';
+import type { Capture, CaptureMessage } from '../src/dictation-capture';
 import { ENGINE_BINARY, ENGINE_FILES, ENGINE_MODEL } from '../src/dictation-engine';
 
 export const WORDS = [
@@ -72,4 +73,29 @@ export function fakeRuntime(root: string, mode: Record<string, unknown> = {}): s
   for (const file of ENGINE_FILES) writeFileSync(join(model, file), '');
   writeFileSync(join(model, 'fake-mode.json'), JSON.stringify(mode));
   return runtime;
+}
+
+/** A microphone the test feeds. `open` answers like the helper: opened, or refused, or nothing at all. */
+export function fakeMic(answer: 'opened' | 'refused' | 'silent' = 'opened') {
+  const mic = { opens: 0, closes: 0, stops: 0, answer, listener: null as ((message: CaptureMessage) => void) | null, onExit: () => {} };
+  const capture: Capture = {
+    open() {
+      mic.opens++;
+      if (mic.answer !== 'silent') mic.listener?.({ event: mic.answer });
+    },
+    close() {
+      mic.closes++;
+      queueMicrotask(() => mic.listener?.({ event: 'closed', blocks: 0 }));
+    },
+    stop() { mic.stops++; },
+  };
+  return {
+    mic,
+    start: (callbacks: { onMessage(message: CaptureMessage): void; onExit(): void }) => {
+      mic.listener = callbacks.onMessage;
+      mic.onExit = callbacks.onExit;
+      return capture;
+    },
+    feed: (blocks: Int16Array[]) => { for (const pcm of blocks) mic.listener?.({ event: 'block', pcm }); },
+  };
 }
