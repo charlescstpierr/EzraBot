@@ -870,3 +870,52 @@ test("a view from a ready API engine is applied with its command reply and kept 
   await c.refresh();
   assert.deepEqual([c.connection.kind, c.local.snapshot?.rev, c.local.snapshot?.engine], ["offline", 2, engine]);
 });
+
+test("the API cache keeps the conversation and queued message readable by a phone that only knows the chatgpt account", async () => {
+  const f = fixture();
+  const engine = { state: "ready", account: "api", models: [] };
+  const view = { ...f.snapshot, engine, bots: [bot("bot", "Nova")], messages: [message("m1", "Bonjour", "user")] };
+  const c = new Controller(f.storage, async () => view);
+  await c.boot();
+  await c.refresh();
+  await c.setDraft("bot", { text: "Brouillon", mentions: [] });
+  await c.enqueue({ ...command, attachments: [] });
+
+  const cached = JSON.parse(f.data.get(cacheKey) ?? "null");
+  const legacyView = MobileSnapshotSchema.parse(cached.snapshot);
+  assert.equal(legacyView.engine.state, "unavailable");
+  assert.equal(legacyView.messages[0]?.text, "Bonjour");
+  assert.equal(cached.queue[0].bytes, c.local.queue[0]?.bytes);
+  assert.deepEqual((await reload(f.storage)).snapshot, c.local.snapshot);
+
+  cached.snapshot.apiEngine.account = "autre";
+  f.data.set(cacheKey, JSON.stringify(cached));
+  const unreadable = await reload(f.storage);
+  assert.equal(unreadable.snapshot?.engine.state, "unavailable");
+  assert.equal(unreadable.queue[0]?.bytes, c.local.queue[0]?.bytes);
+  assert.equal(unreadable.drafts.bot?.text, "Brouillon");
+
+  f.data.set(cacheKey, JSON.stringify({ ...cached, snapshot: legacyView }));
+  const restored = await reload(f.storage);
+  assert.ok(f.getSecret());
+  assert.equal(restored.queue[0]?.bytes, c.local.queue[0]?.bytes);
+  assert.equal(restored.drafts.bot?.text, "Brouillon");
+});
+
+test("a ready API account replaces the old cache notice at the same revision without replacing the conversation", async () => {
+  const f = fixture();
+  const engine = { state: "ready", account: "api", models: [] };
+  const view = { ...f.snapshot, rev: 2, engine };
+  const saved = { ...view, messages: [message("m1", "Bonjour", "user")], engine: { state: "unavailable", message: "Mise à jour" } };
+  const responses = [saved, view, { ...saved, rev: 1 }];
+  const c = new Controller(f.storage, async () => responses.shift());
+  await c.boot();
+  await c.refresh();
+  const messages = c.local.snapshot?.messages;
+  await c.refresh();
+  assert.deepEqual(c.local.snapshot?.engine, engine);
+  assert.equal(c.local.snapshot?.messages, messages);
+  await c.refresh();
+  assert.deepEqual(c.local.snapshot?.engine, engine);
+  assert.deepEqual((await reload(f.storage)).snapshot, c.local.snapshot);
+});
