@@ -892,6 +892,61 @@ test('a registry written before this fix: a goal-change wake queued before Mino�
   b.cleanup();
 });
 
+/** An earlier version wrote `rev:<n>` for every goal-change wake. */
+function asWrittenBefore(b: ReturnType<typeof box>): void {
+  const db = new DatabaseSync(join(b.dataDir, 'm.sqlite'));
+  try { db.exec("UPDATE attempts SET trigger='rev:' || goal_rev WHERE kind='lead' AND trigger NOT LIKE 'rev:%' AND goal_rev>1 AND state='queued'"); } finally { db.close(); }
+}
+
+for (const which of ['final', 'lead'] as const) {
+  test(`a registry written before this fix: a goal change asked after ${which === 'final' ? 'Mino’s final check' : 'the lead turn'} ended unknown wakes the lead once, over two restarts with the same clock`, () => {
+    const b = box();
+    const first = registry(b, 'm.sqlite', FIXED);
+    const { rootId } = unknownOnRoot(first, which);
+    assert.ok(first.say({ type: 'mission.revise', missionId: rootId, goal: GOAL_V2, start: true }).ok);
+    first.close();
+    asWrittenBefore(b);
+    for (let restart = 0; restart < 2; restart += 1) {
+      const again = openMissions({ path: join(b.dataDir, 'm.sqlite'), minoRoot: b.minoRoot, dataDir: b.dataDir, home: b.home, admission: admissionIn(b.dataDir), now: FIXED });
+      try {
+        again.recoverInterrupted();
+        const last = again.detail(rootId)?.attempts.at(-1);
+        assert.deepEqual([last?.kind, last?.state, last?.trigger], ['lead', 'queued', 'rev:2'], 'the later request is kept');
+        if (restart === 1) {
+          const wake = again.claimNext();
+          assert.equal(wake?.kind, 'lead');
+          assert.ok(wake?.input.includes('MARQUEUR_INCONNU'), 'the lead learns the result is unknown');
+          assert.equal(again.claimNext(), null, 'one wake only');
+        }
+      } finally { again.close(); }
+    }
+    b.cleanup();
+  });
+}
+
+test('a registry written before this fix: when a stop was asked during the check that ended unknown, a later goal change cannot be ordered and waits for a new request', () => {
+  const b = box();
+  const first = registry(b, 'm.sqlite', FIXED);
+  const { rootId, final } = toFinal(first);
+  assert.ok(first.say({ type: 'mission.stop', missionId: rootId }).ok);
+  assert.equal(first.missions.verified(final, { check: null, observed, end: 'unknown' }), 'interrupted');
+  assert.ok(first.say({ type: 'mission.revise', missionId: rootId, goal: GOAL_V2, start: true }).ok);
+  first.close();
+  asWrittenBefore(b);
+  for (let restart = 0; restart < 2; restart += 1) {
+    const again = openMissions({ path: join(b.dataDir, 'm.sqlite'), minoRoot: b.minoRoot, dataDir: b.dataDir, home: b.home, admission: admissionIn(b.dataDir), now: FIXED });
+    try {
+      again.recoverInterrupted();
+      assert.equal(again.claimNext(), null);
+      const root = again.detail(rootId);
+      assert.deepEqual([root?.attempts.at(-1)?.kind, root?.attempts.at(-1)?.state], ['lead', 'stopped']);
+      assert.match(root?.attempts.at(-1)?.errorMessage ?? '', /Réveil non démarré : le contrôle final de Mino a un résultat inconnu/);
+      assert.equal(root?.can.resume, true, 'the person may ask again');
+    } finally { again.close(); }
+  }
+  b.cleanup();
+});
+
 for (const request of ['revise', 'note', 'resume'] as const) {
   test(`a ${request} asked after Mino’s final check ended unknown wakes the lead, even after two restarts with the same clock`, () => {
     const b = box();

@@ -509,3 +509,185 @@ for (const end of ['closing before the permit', 'an unknown initial observation'
     rmSync(box.base, { recursive: true, force: true });
   });
 }
+
+const nova = { bot: () => ({ botId: 'nova', name: 'Nova', shape: 'cloud', color: '#5b7bd5' }), origin: () => null };
+const decision = (fields: Record<string, unknown>) => JSON.stringify({
+  kind: 'delegate', why: 'Étape suivante.', childId: null, title: null, goal: null, note: null, question: null, summary: null, limits: null, evidence: [], ...fields,
+});
+function departed(missions: Missions, claim: AttemptClaim): void {
+  if (claim.kind === 'final') return;
+  missions.bindThread(claim, `thread-${claim.kind}`, 'fake-sol', 'low');
+  assert.deepEqual(missions.depart(claim), { ok: true });
+  missions.bindTurn(claim, `turn-${claim.attemptId}`);
+}
+function completed(missions: Missions, claim: AttemptClaim, finalText: string | null): void {
+  departed(missions, claim);
+  assert.equal(missions.finish(claim, { kind: 'completed', finalText, threadId: 'x', turnId: 'y' }), 'verifying');
+  assert.equal(missions.verified(claim, { check: null, observed: OBSERVED, end: 'done' }), 'completed');
+}
+/** Copies the missions database with its write-ahead log, as a backup taken while Mino runs between two transactions. */
+function copyMissions(from: string, to: string): void {
+  for (const suffix of ['', '-wal']) {
+    if (existsSync(from + suffix)) copyFileSync(from + suffix, to + suffix);
+    else rmSync(to + suffix, { force: true });
+  }
+  rmSync(`${to}-shm`, { force: true });
+}
+
+const USED_AFTER_RESTORE = { lead: 2, step: 3, final: 4 } as const;
+for (const active of ['lead', 'step', 'final'] as const) {
+  const what = { lead: 'a lead turn', step: 'a step', final: 'Mino’s final check' }[active];
+  test(`a restored missions registry: ${what} still active and the goal-change wake whose permit left both stay unknown and counted, over two restarts`, () => {
+    const box = sandbox();
+    let open = registries(box);
+    const project = open.missions.dispatch({ type: 'project.add', requestId: rid(), path: box.project, checkCommand: '' });
+    assert.ok(project.ok);
+    const root = open.missions.dispatch({ type: 'mission.create', requestId: rid(), projectId: project.id, goal: 'Coordonne.', model: null, effort: null, mode: 'coordinated', leadBotId: 'nova' }, nova);
+    assert.ok(root.ok, JSON.stringify(root));
+    let claim = claimed(open.missions);
+    if (active !== 'lead') {
+      completed(open.missions, claim, decision({ title: 'Étape', goal: 'Teste.' }));
+      claim = claimed(open.missions);
+      if (active === 'final') {
+        const step = claim;
+        completed(open.missions, step, 'Conforme.');
+        completed(open.missions, claimed(open.missions), decision({ kind: 'finish', summary: 'S', limits: 'L', evidence: [{ childId: step.missionId, attemptId: step.attemptId }] }));
+        claim = claimed(open.missions);
+        assert.equal(open.missions.finish(claim, { kind: 'completed', finalText: null, threadId: '', turnId: '' }), 'verifying');
+      }
+    }
+    departed(open.missions, claim);
+    assert.ok(open.missions.dispatch({ type: 'mission.revise', requestId: rid(), missionId: root.id, goal: 'Objectif deux.', start: true }, nova).ok);
+    const backup = join(box.base, 'missions-backup.sqlite');
+    copyMissions(box.missionsDb, backup);
+    if (active === 'final') assert.equal(open.missions.verified(claim, { check: null, observed: OBSERVED, end: 'cancelled' }), 'stopped');
+    else assert.equal(open.missions.finish(claim, { kind: 'stopped', threadId: 'x', turnId: 'y' }), 'stopped');
+    const wake = claimed(open.missions);
+    assert.equal(wake.kind, 'lead');
+    assert.deepEqual(open.missions.depart(wake), { ok: true });
+    open.close();
+    copyMissions(backup, box.missionsDb);
+
+    for (let restart = 0; restart < 2; restart += 1) {
+      open = registries(box);
+      const detail = open.missions.detail(root.id);
+      const stateOf = (c: AttemptClaim) => open.missions.detail(c.missionId)?.attempts.find(a => a.id === c.attemptId)?.state;
+      assert.deepEqual([stateOf(claim), stateOf(wake)], ['interrupted', 'interrupted'], 'both attempts may have acted');
+      assert.equal(detail?.tree?.used, USED_AFTER_RESTORE[active], 'the departed wake uses the shared budget');
+      assert.equal(detail?.tokens.unknownAttempts, USED_AFTER_RESTORE[active]);
+      assert.equal(open.missions.claimNext(), null, 'nothing leaves a second time');
+      open.close();
+      const permits = reservations(box.chatDb);
+      assert.equal(permits.find(row => row.target_id === wake.attemptId)?.state, 'unknown');
+      assert.equal(permits.some(row => row.state === 'released'), false, 'no used permit is released');
+    }
+    open = registries(box);
+    assert.ok(open.missions.dispatch({ type: 'mission.resume', requestId: rid(), missionId: root.id }, nova).ok);
+    assert.equal(claimed(open.missions).kind, 'lead', 'the person may still wake the lead');
+    open.close();
+    rmSync(box.base, { recursive: true, force: true });
+  });
+}
+
+test('closing Mino during the observation before a turn starts no Codex process and releases the permit, over two restarts', async () => {
+  const box = sandbox();
+  let open = registries(box);
+  const probe = join(box.dataDir, 'rpc.log');
+  process.env.MINO_TEST_RPC_PROBE = probe;
+  const codex = createAgentEngine({ command: process.execPath, args: [fixture, 'edit'], tmpDir: join(box.dataDir, 'agent-tmp'), clientVersion: 'test', interruptGraceMs: 300 });
+  let closing: Promise<void> | undefined;
+  const worker: ReturnType<typeof createAgentWorker> = createAgentWorker({ missions: open.missions, sandbox: null, engine: {
+    ...codex,
+    exec: input => { closing ??= worker.close(); return gitAnswers(input); },
+  } });
+  const missionId = created(open.missions, box);
+  try {
+    worker.kick();
+    await worker.idle();
+    await closing;
+    assert.equal(existsSync(probe) ? readFileSync(probe, 'utf8').trim() : '', '', 'Codex receives no request');
+    const attempt = lastAttempt(open.missions, missionId);
+    assert.equal(attempt.state, 'failed');
+    assert.match(attempt.errorMessage ?? '', /n’est pas partie/);
+    assert.doesNotMatch(attempt.errorMessage ?? '', /Codex/, 'no stop is attributed to Codex');
+  } finally {
+    await worker.close();
+    await codex.close();
+    delete process.env.MINO_TEST_RPC_PROBE;
+    open.close();
+  }
+  assert.deepEqual(reservations(box.chatDb).map(row => row.state), ['released']);
+  for (let restart = 0; restart < 2; restart += 1) {
+    open = registries(box);
+    assert.equal(lastAttempt(open.missions, missionId).state, 'failed');
+    assert.equal(open.missions.claimNext(), null);
+    open.close();
+  }
+  rmSync(box.base, { recursive: true, force: true });
+});
+
+const untilAborted = (signal: AbortSignal) => new Promise<void>(resolve => {
+  if (signal.aborted) resolve();
+  else signal.addEventListener('abort', () => resolve());
+});
+for (const end of ['the turn completes', 'Mino’s check is cancelled', 'Codex confirms the stop'] as const) {
+  test(`closing Mino when ${end} starts no check afterwards and Mino observes the folder at the next start, over two restarts`, async () => {
+    const box = sandbox();
+    let open = registries(box);
+    const missionId = created(open.missions, box);
+    assert.ok(open.missions.dispatch({ type: 'project.update', requestId: rid(), projectId: open.missions.detail(missionId)?.projectId ?? '', checkCommand: 'verifie' }).ok);
+    let status = '';
+    const git = async (input: ExecInput): Promise<ExecOutcome> => ({ kind: 'exited', exitCode: 0, stdout: input.argv.includes('rev-parse') ? 'abc\n' : input.argv.includes('status') ? status : '', stderr: '' });
+    const checks: boolean[] = [];
+    let closing: Promise<void> | undefined;
+    const worker: ReturnType<typeof createAgentWorker> = createAgentWorker({ missions: open.missions, sandbox: null, engine: {
+      exec: async (input: ExecInput): Promise<ExecOutcome> => {
+        if (input.argv[0] !== 'verifie') return git(input);
+        checks.push(input.signal.aborted);
+        if (input.signal.aborted) return { kind: 'cancelled' };
+        closing ??= worker.close();
+        await untilAborted(input.signal);
+        return { kind: 'cancelled' };
+      },
+      run: async (input: AgentRunInput): Promise<AgentRunOutcome> => {
+        assert.equal(input.depart().ok, true);
+        input.onTurn('turn-1');
+        status = '?? fait-par-le-tour.txt\n';
+        if (end !== 'Mino’s check is cancelled') {
+          closing ??= worker.close();
+          await untilAborted(input.signal);
+        }
+        return end === 'Codex confirms the stop' ? { kind: 'stopped', threadId: 't', turnId: 'turn-1' } : { kind: 'completed', finalText: 'RAPPORT', threadId: 't', turnId: 'turn-1' };
+      },
+    } as unknown as AgentEngine });
+    try {
+      worker.kick();
+      await worker.idle();
+      await closing;
+      const attempt = lastAttempt(open.missions, missionId);
+      assert.deepEqual(checks, end === 'Mino’s check is cancelled' ? [false] : [], 'no check starts after the close');
+      assert.equal(attempt.state, end === 'the turn completes' ? 'verifying' : 'stopped');
+      assert.equal(attempt.observed, null);
+    } finally {
+      await worker.close();
+      open.close();
+    }
+    for (let restart = 0; restart < 2; restart += 1) {
+      open = registries(box);
+      const again = createAgentWorker({ missions: open.missions, sandbox: null, engine: {
+        exec: (input: ExecInput) => input.argv[0] === 'git' ? git(input) : assert.fail('no check after a restart'),
+        run: () => assert.fail('nothing starts after a restart'),
+      } as unknown as AgentEngine });
+      again.kick();
+      await again.idle();
+      await again.close();
+      const attempt = lastAttempt(open.missions, missionId);
+      assert.equal(attempt.state, end === 'the turn completes' ? 'interrupted' : 'stopped');
+      assert.deepEqual(attempt.observed?.status, ['?? fait-par-le-tour.txt'], 'what the turn left is observed at the next start');
+      if (end !== 'Codex confirms the stop') assert.equal(attempt.finalText, 'RAPPORT', 'the report stays');
+      assert.equal(open.missions.claimNext(), null);
+      open.close();
+    }
+    rmSync(box.base, { recursive: true, force: true });
+  });
+}
