@@ -1,6 +1,6 @@
 import { mkdtempSync } from './fixtures/temp.js';
 import assert from 'node:assert/strict';
-import { chmodSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { createAgentEngine } from '../src/agent-engine.js';
 import { createCodexEngine, type AgentText, type Engine, type ToolCall, type ToolReply, type TurnTools } from '../src/engine.js';
 import { composeContext } from '../src/context.js';
-import { ENGINE_ERRORS, type EngineOutcome } from '../src/domain.js';
+import { ENGINE_ERRORS, type EngineOutcome, type UsageObservation } from '../src/domain.js';
 import type { BotChoice } from '../src/protocol.js';
 
 const fixture = fileURLToPath(new URL('./fixtures/fake-app-server.js', import.meta.url));
@@ -22,7 +22,7 @@ const { turn } = composeContext({
 });
 const defaultChoice: BotChoice = { model: null, effort: null, speed: 'standard' };
 
-function engineFor(scenario: string, overrides: { command?: string; turnTimeoutMs?: number; dynamicTools?: true; procRoot?: string } = {}): Engine {
+function engineFor(scenario: string, overrides: { command?: string; turnTimeoutMs?: number; requestTimeoutMs?: number; dynamicTools?: true; procRoot?: string } = {}): Engine {
   return createCodexEngine({
     ...(overrides.dynamicTools ? { dynamicTools: true as const } : {}),
     ...(overrides.procRoot ? { procRoot: overrides.procRoot } : {}),
@@ -31,7 +31,7 @@ function engineFor(scenario: string, overrides: { command?: string; turnTimeoutM
     workDir,
     clientVersion: 'test',
     turnTimeoutMs: overrides.turnTimeoutMs ?? 5000,
-    requestTimeoutMs: 2000,
+    requestTimeoutMs: overrides.requestTimeoutMs ?? 2000,
     interruptGraceMs: 500,
   });
 }
@@ -403,5 +403,141 @@ test('an engine without the tool option keeps the experimental API off and refus
     assert.equal(failureCode(await runWithTools('reply', gateway().tools)), 'rpc_refused', 'the fake refuses tools in every scenario that does not expect them');
   } finally {
     delete process.env.MINO_TEST_INIT_PROBE;
+  }
+});
+
+async function withReleaseProbe(answer: 'refuse' | 'silent' | 'late-usage' | null, body: (probe: { released(): string[]; starts(): number }) => Promise<void>): Promise<void> {
+  const file = join(mkdtempSync(join(tmpdir(), 'mino-release-')), 'rpc.log');
+  const lines = () => (existsSync(file) ? readFileSync(file, 'utf8').split('\n') : []);
+  const { MINO_TEST_RPC_PROBE: previousProbe, MINO_TEST_UNSUBSCRIBE: previousAnswer } = process.env;
+  process.env.MINO_TEST_RPC_PROBE = file;
+  process.env.MINO_TEST_UNSUBSCRIBE = answer ?? '';
+  try {
+    await body({ released: () => lines().filter(line => /^(unsubscribed|notSubscribed|notLoaded|refused) /.test(line)), starts: () => lines().filter(line => line === 'initialize').length });
+  } finally {
+    if (previousProbe === undefined) delete process.env.MINO_TEST_RPC_PROBE;
+    else process.env.MINO_TEST_RPC_PROBE = previousProbe;
+    if (previousAnswer === undefined) delete process.env.MINO_TEST_UNSUBSCRIBE;
+    else process.env.MINO_TEST_UNSUBSCRIBE = previousAnswer;
+  }
+}
+
+async function until<T>(read: () => T | null, label: string): Promise<T> {
+  for (let i = 0; i < 200; i += 1) {
+    const value = read();
+    if (value !== null) return value;
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  throw new Error(`never happened: ${label}`);
+}
+
+function runOn(engine: Engine, options: { depart?: boolean; abortOnTurn?: boolean; failBinding?: boolean } = {}): Promise<{ outcome: EngineOutcome; threads: string[] }> {
+  const controller = new AbortController();
+  const threads: string[] = [];
+  return engine.run({
+    turn, choice: defaultChoice, signal: controller.signal, onStage: () => {},
+    depart: () => (options.depart === false ? { ok: false, reason: 'Plafond atteint.' } : { ok: true }),
+    onThread: id => {
+      threads.push(id);
+      if (options.failBinding) throw new Error('binding failed');
+    },
+    onTurn: () => { if (options.abortOnTurn) setTimeout(() => controller.abort(), 20); },
+  }).then(outcome => ({ outcome, threads }));
+}
+
+test('each temporary thread is released on its own connection once its call ends, whatever the outcome', async () => {
+  for (const [scenario, options, expected] of [
+    ['reply', {}, 'succeeded'],
+    ['turn-failed', {}, 'usage_limit'],
+    ['reject-turn', {}, 'rpc_refused'],
+    ['reply', { depart: false }, 'admission_refused'],
+    ['reply', { failBinding: true }, 'rpc_refused'],
+    ['item:commandExecution', {}, 'tool_blocked'],
+    ['slow', { abortOnTurn: true }, 'cancelled'],
+  ] as const) {
+    await withReleaseProbe(null, async probe => {
+      const engine = engineFor(scenario);
+      try {
+        const { outcome, threads } = await runOn(engine, options);
+        assert.equal(outcome.kind === 'failed' ? outcome.code : outcome.kind, expected, scenario);
+        assert.equal(threads.length, 1, scenario);
+        const released = await until(() => probe.released().length ? probe.released() : null, `${scenario} released`);
+        assert.deepEqual(released, [`unsubscribed ${threads[0]}`], scenario);
+      } finally {
+        await engine.close();
+      }
+    });
+  }
+});
+
+test('a thread whose model is different or missing is released, and the call is still refused', async () => {
+  for (const scenario of ['model-swap', 'no-model']) {
+    await withReleaseProbe(null, async probe => {
+      const engine = engineFor(scenario);
+      try {
+        const { outcome, threads } = await runOn(engine);
+        assert.equal(failureCode(outcome), 'rpc_refused', scenario);
+        assert.deepEqual(threads, [], scenario);
+        await until(() => probe.released().length ? true : null, `${scenario} thread released`);
+      } finally {
+        await engine.close();
+      }
+      assert.equal(probe.released().length, 1, scenario);
+      assert.match(probe.released()[0] ?? '', /^unsubscribed thread-/, scenario);
+    });
+  }
+});
+
+test('two successive calls on one App Server each release only their own thread, and the process stays', async () => {
+  await withReleaseProbe(null, async probe => {
+    const engine = engineFor('reply');
+    try {
+      const first = await runOn(engine);
+      const second = await runOn(engine);
+      assert.deepEqual([first.outcome.kind, second.outcome.kind], ['succeeded', 'succeeded']);
+      const released = await until(() => probe.released().length === 2 ? probe.released() : null, 'both threads released');
+      assert.deepEqual(released, [`unsubscribed ${first.threads[0]}`, `unsubscribed ${second.threads[0]}`]);
+      assert.equal(probe.starts(), 1);
+    } finally {
+      await engine.close();
+    }
+  });
+});
+
+test('usage that arrives after the release still reaches the listeners, after a reply and after an interruption', async () => {
+  for (const [scenario, options] of [['reply', {}], ['slow', { abortOnTurn: true }]] as const) {
+    await withReleaseProbe('late-usage', async probe => {
+      const engine = engineFor(scenario);
+      const late: { usage: UsageObservation; releasedBefore: number }[] = [];
+      engine.onUsage(usage => late.push({ usage, releasedBefore: probe.released().length }));
+      try {
+        const { threads } = await runOn(engine, options);
+        const seen = await until(() => late.find(entry => entry.usage.usage.total.total === 3300) ?? null, `${scenario} late usage`);
+        assert.equal(seen.usage.threadId, threads[0], scenario);
+        assert.equal(seen.releasedBefore, 1, `${scenario}: the thread was already released when its usage arrived`);
+      } finally {
+        await engine.close();
+      }
+    });
+  }
+});
+
+test('a release that the App Server refuses or never answers changes no outcome and delays neither the next call nor the close', { timeout: 10_000 }, async () => {
+  for (const answer of ['refuse', 'silent'] as const) {
+    await withReleaseProbe(answer, async probe => {
+      const engine = engineFor('reply', { requestTimeoutMs: 30_000 });
+      try {
+        const first = await runOn(engine);
+        await until(() => probe.released().length ? true : null, `${answer}: first release sent`);
+        const second = await runOn(engine);
+        assert.deepEqual([first.outcome.kind, second.outcome.kind], ['succeeded', 'succeeded'], answer);
+        const status = answer === 'refuse' ? 'refused' : 'unsubscribed';
+        const released = await until(() => probe.released().length === 2 ? probe.released() : null, `${answer}: both releases sent`);
+        assert.deepEqual(released, [`${status} ${first.threads[0]}`, `${status} ${second.threads[0]}`], answer);
+        assert.equal(probe.starts(), 1, `${answer}: the App Server process is kept`);
+      } finally {
+        await engine.close();
+      }
+    });
   }
 });
