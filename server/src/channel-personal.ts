@@ -29,23 +29,23 @@ export const WITHHELD_REPLY = 'Réponse retenue : cette personne n’est plus d�
 export const CUT_REPLY = 'Réponse interrompue : cette personne n’est plus désignée pour le contexte personnel. La suite n’a pas été envoyée. '
   + 'Ce qui est déjà parti ne peut pas être repris.';
 
-export function channelEntry(message: ChannelInboundMessage, ledger: Pick<ChannelLedger, 'designation'>): {
+export function channelEntry(message: ChannelInboundMessage, ledger: Pick<ChannelLedger, 'currentDesignationId'>): {
   conversation: NonNullable<DispatchContext['channelConversation']>;
   transport: string;
-  allowed: () => boolean;
+  canSendNextPart: () => boolean;
 } {
-  const designation = message.conversation === 'direct' ? ledger.designation(message) : null;
-  const allowed = () => designation === null || ledger.designation(message) === designation;
+  const designation = message.conversation === 'direct' ? ledger.currentDesignationId(message) : null;
+  const canSendNextPart = () => designation === null || ledger.currentDesignationId(message) === designation;
   const label = message.adapter === 'telegram' ? 'Telegram' : 'Slack';
   let entered: Entered = 'room';
   if (message.conversation === 'direct') entered = designation === null ? 'private' : 'personal';
   const signed = [message.adapter, message.accountId, message.chatId, message.threadKey, message.senderId, message.messageId, entered];
   const transport = JSON.stringify(entered === 'personal' ? [...signed, designation] : signed);
-  if (entered === 'personal') return { conversation: { kind: 'direct', accountId: message.accountId, senderId: message.senderId }, transport, allowed };
+  if (entered === 'personal') return { conversation: { kind: 'direct', accountId: message.accountId, senderId: message.senderId }, transport, canSendNextPart };
   const own = entered === 'private' ? [message.senderId] : [];
   const key = createHash('sha256').update(JSON.stringify([message.adapter, message.accountId, message.chatId, ...own])).digest('hex');
   const title = entered === 'private'
     ? `Privé ${label} ${maskChannelId('user', message.senderId).slice('user:'.length)}`
     : `Salon ${label} ${maskChannelId('chat', message.chatId).slice('chat:'.length)}`;
-  return { conversation: { kind: entered, key, title }, transport, allowed };
+  return { conversation: { kind: entered, key, title }, transport, canSendNextPart };
 }

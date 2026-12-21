@@ -138,8 +138,8 @@ function slackApi(options: SlackConnection) {
   const insecureLoopback = options.allowInsecureLoopbackForTest ?? false;
   const base = channelBaseUrl(options.apiBaseUrl ?? 'https://slack.com/api', insecureLoopback);
   const timeoutMs = requestTimeoutMs(options.requestTimeoutMs);
-  const post = (method: string, token: string, body: string, contentType: string, signal: AbortSignal, allowed?: () => boolean) => channelPost({
-    url: `${base}/${method}`, headers: { authorization: `Bearer ${token}`, 'content-type': contentType }, body, signal, timeoutMs, secrets, allowed,
+  const post = (method: string, token: string, body: string, contentType: string, signal: AbortSignal, canSendNextPart?: () => boolean) => channelPost({
+    url: `${base}/${method}`, headers: { authorization: `Bearer ${token}`, 'content-type': contentType }, body, signal, timeoutMs, secrets, canSendNextPart,
   });
   return { secrets, insecureLoopback, post };
 }
@@ -325,17 +325,17 @@ export function createSlackAdapter(options: SlackAdapterOptions): SlackAdapter {
   }
 
   async function send(
-    target: ChannelTarget, text: string, idempotencyKey: string, signal: AbortSignal, allowed?: () => boolean,
+    target: ChannelTarget, text: string, idempotencyKey: string, signal: AbortSignal, canSendNextPart?: () => boolean,
   ): Promise<ChannelSendResult> {
     try {
-      return await sendChunks(target, text, idempotencyKey, signal, allowed);
+      return await sendChunks(target, text, idempotencyKey, signal, canSendNextPart);
     } catch (error) {
       throw redactError(error, secrets);
     }
   }
 
   async function sendChunks(
-    target: ChannelTarget, text: string, idempotencyKey: string, signal: AbortSignal, allowed?: () => boolean,
+    target: ChannelTarget, text: string, idempotencyKey: string, signal: AbortSignal, canSendNextPart?: () => boolean,
   ): Promise<ChannelSendResult> {
     const threadTs = target.threadKey ?? target.replyToMessageId;
     const invalid = checkIdempotencyKey(idempotencyKey)
@@ -347,7 +347,7 @@ export function createSlackAdapter(options: SlackAdapterOptions): SlackAdapter {
     const remoteMessageIds: string[] = [];
     for (const chunk of chunks) {
       const body = JSON.stringify({ channel: target.chatId, text: chunk, ...(threadTs === null ? {} : { thread_ts: threadTs }) });
-      const sent = postedTs(await post('chat.postMessage', options.botToken, body, 'application/json; charset=utf-8', signal, allowed));
+      const sent = postedTs(await post('chat.postMessage', options.botToken, body, 'application/json; charset=utf-8', signal, canSendNextPart));
       if ('reason' in sent) {
         const partial = remoteMessageIds.length > 0;
         return {

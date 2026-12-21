@@ -386,7 +386,7 @@ for (const open of [telegramKit, slackKit]) {
       config: kit.config, ledger: old.store.channels, ...FAST,
       onMessage: async (message) => {
         const legacyOrigin = JSON.stringify([message.adapter, message.accountId, message.chatId, message.threadKey, message.senderId, message.messageId]);
-        old.store.channels.designate(message.adapter, message.accountId, [message.senderId]);
+        old.store.channels.replaceDesignations(message.adapter, message.accountId, [message.senderId]);
         ok(old.store.dispatch(
           { type: 'message.send', requestId: channelRequestId(message), botId: BOT, text: prefixOf(message) + message.text, attachments: [] },
           { activeWorkIds: [], channelKind: message.adapter, channelConversation: { kind: 'direct', accountId: message.accountId, senderId: message.senderId }, entry: 'channel', transport: legacyOrigin },
@@ -596,8 +596,8 @@ const answered = (reply: Answer['reply']): Answer =>
 const ROOM = { kind: 'room', key: 'c'.repeat(64), title: 'Salon Slack C0••••A' } as const;
 const DIRECT = { kind: 'direct', accountId: 'T0SALONS', senderId: SLACK_USER } as const;
 const designated = (store: Store) => {
-  store.channels.designate('slack', DIRECT.accountId, [DIRECT.senderId]);
-  store.channels.designate('telegram', DIRECT.accountId, [DIRECT.senderId]);
+  store.channels.replaceDesignations('slack', DIRECT.accountId, [DIRECT.senderId]);
+  store.channels.replaceDesignations('telegram', DIRECT.accountId, [DIRECT.senderId]);
   return DIRECT;
 };
 const fromChannel = (store: Store, botId: string, text: string, conversation: typeof ROOM | typeof DIRECT) =>

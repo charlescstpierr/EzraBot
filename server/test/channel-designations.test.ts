@@ -48,11 +48,7 @@ const personalIn = (value: unknown) => markersIn(value).filter(key => PERSONAL.i
 type ModelBody = { messages?: unknown; tools?: unknown[] };
 type Model = Awaited<ReturnType<typeof startFakeProvider>>;
 
-/**
- * Answers each turn with the markers it received, so a reply shows what reached the model. A gated marker waits for `gate`.
- * `padding` goes before the markers, so a long reply carries them in its last part.
- */
-const echoModel = (requests: () => Model['requests'], gated?: { marker: Marker; gate: Promise<void> }, padding = ''): Scripted[] =>
+const echoModel = (requests: () => Model['requests'], gated?: { marker: Marker; gate: Promise<void> }, textBeforeMarkers = ''): Scripted[] =>
   Array.from({ length: 40 }, () => ({
     get pauseBefore() {
       return gated && markersIn((requests().at(-1)?.body as ModelBody).messages).includes(gated.marker) ? 0 : -1;
@@ -60,7 +56,7 @@ const echoModel = (requests: () => Model['requests'], gated?: { marker: Marker; 
     gate: gated?.gate ?? Promise.resolve(),
     get events() {
       const seen = markersIn((requests().at(-1)?.body as ModelBody).messages);
-      const reply = { reply: `${padding}ÉCHO ${seen.map(key => MARK[key]).join(' ')}`, deliverable: null };
+      const reply = { reply: `${textBeforeMarkers}ÉCHO ${seen.map(key => MARK[key]).join(' ')}`, deliverable: null };
       return [
         sse({ choices: [{ index: 0, delta: { content: JSON.stringify(reply) } }] }),
         sse({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }),
@@ -189,7 +185,7 @@ test('un fil privé à part se distingue d’un salon par la donnée, même reno
 });
 
 const designate = (store: Store, adapter: ChannelKind, account: 0 | 1, senders: ('owner' | 'peer')[]) =>
-  store.channels.designate(adapter, IDS[adapter].accounts[account], senders.map(sender => IDS[adapter][sender]));
+  store.channels.replaceDesignations(adapter, IDS[adapter].accounts[account], senders.map(sender => IDS[adapter][sender]));
 const freshPath = () => join(mkdtempSync(join(tmpdir(), 'mino-designation-')), 'mino.sqlite');
 
 for (const adapter of ['telegram', 'slack'] as const) {

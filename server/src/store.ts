@@ -143,6 +143,10 @@ export type ProfilePhotoOutcome = { ok: true; profile: ProfileView } | { ok: fal
 export type MessageVisualSource = { found: false } | { found: true; verdict: VisualProvenanceVerdict; text: string };
 export type DiscardOutcome = { ok: true; removed: boolean } | { ok: false; code: 'invalid_transition'; message: string };
 
+type ChannelConversation =
+  | { kind: 'direct'; accountId: string; senderId: string }
+  | { kind: 'room' | 'private'; key: string; title: string };
+
 /** What the HTTP layer knows about both lanes at the instant it dispatches, in the same synchronous tick: calls not returned yet. */
 export type DispatchContext = {
   activeWorkIds: readonly string[];
@@ -159,12 +163,7 @@ export type DispatchContext = {
   transport?: string;
   /** For `message.send`: the external channel the request arrived through. Recorded on its origin; its reply never renders visuals. */
   channelKind?: ChannelKind;
-  /**
-   * For a channel's `message.send`: `direct` for a private chat whose sender the PC designated on the verified account that
-   * received it. Else `private` for any other private chat, `room` for a room: the request enters that chat's own thread
-   * and its turn sees that thread only. Absent: the request is never treated as direct.
-   */
-  channelConversation?: { kind: 'direct'; accountId: string; senderId: string } | { kind: 'room' | 'private'; key: string; title: string };
+  channelConversation?: ChannelConversation;
   /**
    * For `message.send`: the route the request came in through, set by that route and never read from the body. Recorded on
    * its origin. Absent: unknown, and the request never reaches a « Navigateur des Bots » session.
@@ -1922,7 +1921,7 @@ export function openStore(options: StoreOptions): Store {
     if (request.attachments.length + uploads.length > LIMITS.attachments) throw new Refusal('invalid_command', `Une demande porte au plus ${LIMITS.attachments} fichiers.`);
     const room = channelKind !== undefined && channelConversation && channelConversation.kind !== 'direct' ? channelConversation : null;
     const direct = channelKind !== undefined && channelConversation?.kind === 'direct' ? { adapter: channelKind, ...channelConversation } : null;
-    const designation = direct ? channels.designation(direct) : null;
+    const designation = direct ? channels.currentDesignationId(direct) : null;
     if (direct && designation === null) {
       throw new Refusal('invalid_transition',
         'Cet expéditeur n’est pas désigné sur ce compte : sa conversation privée reste à part. Rien n’a été envoyé.');

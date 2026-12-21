@@ -90,18 +90,9 @@ export type ChannelLedger = {
   releaseUnknown(kind: ChannelKind, accountId: string): number;
   /** Called inside a bot deletion: a channel aimed at it falls back to the active character. */
   forgetBot(botId: string): void;
-  /** The senders designated on this account, in the order they were designated. */
   designations(kind: ChannelKind, accountId: string): string[];
-  /**
-   * Replaces the senders designated on this account. A sender kept on the list keeps its designation; a sender added,
-   * even one withdrawn before, gets a new one. Other accounts keep theirs.
-   */
-  designate(kind: ChannelKind, accountId: string, senderIds: readonly string[]): void;
-  /**
-   * The opaque id of this sender's current designation on this very account, else null. A withdrawal ends it for good: a
-   * request admitted under it never reaches the personal context again, even once the sender is designated anew.
-   */
-  designation(principal: ChannelPrincipal): string | null;
+  replaceDesignations(kind: ChannelKind, accountId: string, senderIds: readonly string[]): void;
+  currentDesignationId(principal: ChannelPrincipal): string | null;
 };
 
 /** The outbox key of the reply to one inbound message, under `CHANNEL_LIMITS.maxIdempotencyKeyChars`. */
@@ -205,7 +196,7 @@ export function createChannelLedger(kit: Pick<LedgerKit, 'get' | 'all' | 'run' |
       run('UPDATE channel_settings SET bot_id = NULL WHERE bot_id = ?', botId);
     },
     designations,
-    designate(kind, accountId, senderIds) {
+    replaceDesignations(kind, accountId, senderIds) {
       const wanted = new Set(senderIds);
       kit.transaction(() => {
         const held = new Set(designations(kind, accountId));
@@ -219,7 +210,7 @@ export function createChannelLedger(kit: Pick<LedgerKit, 'get' | 'all' | 'run' |
         }
       });
     },
-    designation({ adapter, accountId, senderId }) {
+    currentDesignationId({ adapter, accountId, senderId }) {
       const row = get('SELECT designation_id FROM channel_designations WHERE adapter = ? AND account_id = ? AND sender_id = ?', adapter, accountId, senderId);
       return row ? str(row, 'designation_id') : null;
     },

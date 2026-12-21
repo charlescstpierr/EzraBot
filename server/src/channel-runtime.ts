@@ -28,7 +28,7 @@ export const CHANNEL_KINDS = ['telegram', 'slack'] as const satisfies readonly C
  * Sends the reply to one inbound message, through the outbox guard. A second call for the same message returns
  * the first result, and a send that ended `unknown` is never tried again.
  */
-export type ChannelReply = (text: string, allowed?: () => boolean) => Promise<ChannelSendResult>;
+export type ChannelReply = (text: string, canSendNextPart?: () => boolean) => Promise<ChannelSendResult>;
 export type ChannelInboundHandler = (message: ChannelInboundMessage, reply: ChannelReply, signal: AbortSignal) => void | Promise<void>;
 
 type TelegramConfig = { kind: 'telegram'; token: string; allowlist: ChannelAllowlist; apiBaseUrl?: string };
@@ -255,7 +255,7 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
         return;
       }
       const target = { chatId: message.chatId, threadKey: message.threadKey, replyToMessageId: message.messageId };
-      const reply: ChannelReply = (text, allowed) => guard.send(target, text, channelReplyKey(message.updateId), signal, allowed);
+      const reply: ChannelReply = (text, canSendNextPart) => guard.send(target, text, channelReplyKey(message.updateId), signal, canSendNextPart);
       inFlight.add(key);
       // The loop never waits for a reply: a slow turn must not block polling or the Slack acknowledgements.
       const work = Promise.resolve()
@@ -380,7 +380,7 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
       return settingsOf(kind).enabled ? startNow(kind) : statusOf(kind);
     }),
     releaseUnknown: (kind, accountRef) => onCard(kind, accountRef, (accountId) => ledger.releaseUnknown(kind, accountId)),
-    designate: (kind, accountRef, senderIds) => onCard(kind, accountRef, (accountId) => ledger.designate(kind, accountId, senderIds)),
+    designate: (kind, accountRef, senderIds) => onCard(kind, accountRef, (accountId) => ledger.replaceDesignations(kind, accountId, senderIds)),
     setCredentials: (credentials) => queueCredentialChange(credentials.kind, (slot) => {
       const { kind } = credentials;
       const base = slot.config ?? options.config.defaults?.[kind] ?? { allowlist: { chatIds: [], userIds: [] } };
@@ -396,7 +396,7 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
 
 type ReplyStore = {
   view(): StoreView;
-  channels: Pick<ChannelLedger, 'designation'>;
+  channels: Pick<ChannelLedger, 'currentDesignationId'>;
   /** `channelKind` marks the request's origin, so its reply never renders visuals. */
   dispatch(input: unknown, context?: DispatchContext): DispatchOutcome;
   commandResult(requestId: string): CommandResult | null;
@@ -419,13 +419,22 @@ const REFUSALS: Partial<Record<string, string>> = {
 };
 const refusalOf = (code: string) => `${REFUSALS[code] ?? 'Message refusé : le Bot ne peut pas prendre cette demande.'} Aucune réponse ni nouveau tour.`;
 
-/**
- * The EzraBot side of a channel: each message enters where `channelEntry` says, as an ordinary chat request. The finished
- * reply goes back once, each part only while `channelEntry` allows it. A replayed command starts no new turn. Its reply
- * goes through the outbox guard again, which keeps the first result of a sent key and blocks an `unknown` one: only a key
- * the operator released sends the reply already written. A replay whose origin or content differs, or whose first receipt
- * names no account, is refused: it throws, so the channel shows why, and nothing is sent. So is a withheld or cut reply.
- */
+function firstChannelResult(store: ReplyStore, message: ChannelInboundMessage, requestId: string) {
+  const prior = store.commandResult(requestId);
+  const unidentified = channelRequestId({ ...message, accountId: LEGACY_ACCOUNT });
+  if (!prior && message.accountId !== LEGACY_ACCOUNT && store.commandResult(unidentified)) {
+    throw new Error('Rejeu refusé : ce numéro a déjà été reçu avant l’identification du compte. Aucune réponse ni nouveau tour.');
+  }
+  return prior;
+}
+
+async function sendWhileAuthorized(reply: ChannelReply, text: string, canSendNextPart: () => boolean) {
+  if (!canSendNextPart()) throw new Error(WITHHELD_REPLY);
+  const sent = await reply(text, canSendNextPart);
+  if (!sent.ok && !canSendNextPart()) throw new Error(CUT_REPLY);
+  return sent;
+}
+
 export function createThreadReplyHandler(options: {
   store: ReplyStore;
   /** The character this channel is aimed at. Null, or absent: the active character. */
@@ -437,11 +446,7 @@ export function createThreadReplyHandler(options: {
   const timeoutMs = options.replyTimeoutMs ?? 10 * 60_000;
   return async (message, reply, signal) => {
     const requestId = channelRequestId(message);
-    const prior = options.store.commandResult(requestId);
-    const unidentified = channelRequestId({ ...message, accountId: LEGACY_ACCOUNT });
-    if (!prior && message.accountId !== LEGACY_ACCOUNT && options.store.commandResult(unidentified)) {
-      throw new Error('Rejeu refusé : ce numéro a déjà été reçu avant l’identification du compte. Aucune réponse ni nouveau tour.');
-    }
+    const prior = firstChannelResult(options.store, message, requestId);
     // A message already admitted keeps its first work, even if the channel now aims at another character.
     const botId = prior?.kind === 'message'
       ? options.store.view().works.find((work) => work.id === prior.workId)?.botId
@@ -449,7 +454,7 @@ export function createThreadReplyHandler(options: {
     if (!botId) return;
     const label = message.adapter === 'telegram' ? 'Telegram' : 'Slack';
     const prefix = `[${label}${message.senderName ? ` · ${message.senderName.slice(0, 60)}` : ''}] `;
-    const { conversation, transport, allowed } = channelEntry(message, options.store.channels);
+    const { conversation, transport, canSendNextPart } = channelEntry(message, options.store.channels);
     const outcome = options.store.dispatch({
       type: 'message.send', requestId, botId,
       text: (prefix + message.text).slice(0, LIMITS.messageChars), attachments: [],
@@ -460,9 +465,7 @@ export function createThreadReplyHandler(options: {
     else options.worker.sync();
     const text = await waitForReply(options.store, outcome.result.workId, signal, timeoutMs);
     if (text === null) return;
-    if (!allowed()) throw new Error(WITHHELD_REPLY);
-    const sent = await reply(text, allowed);
-    if (!sent.ok && !allowed()) throw new Error(CUT_REPLY);
+    const sent = await sendWhileAuthorized(reply, text, canSendNextPart);
     options.log?.({ event: 'channel-reply', kind: message.adapter, ok: sent.ok, ...(sent.ok ? {} : { outcome: sent.outcome }) });
   };
 }

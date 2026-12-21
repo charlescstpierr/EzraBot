@@ -170,7 +170,7 @@ test('a phone, channel, routine or legacy request keeps its public reads but is 
     assert.equal(routine.ok, true);
     const fromRoutine = r.next();
     const owner = { accountId: '987654321', senderId: '424242' };
-    r.store.channels.designate('telegram', owner.accountId, [owner.senderId]);
+    r.store.channels.replaceDesignations('telegram', owner.accountId, [owner.senderId]);
     const requests: [string, Claim][] = [
       ['phone', r.ask('Depuis le téléphone', { activeWorkIds: [], entry: 'device' }).claim],
       ['channel', r.ask('Depuis Telegram', { activeWorkIds: [], channelKind: 'telegram', channelConversation: { kind: 'direct', ...owner }, entry: 'channel' }).claim],
