@@ -141,6 +141,7 @@
           "interrupted",
           "waiting"
         ],
+        "currentThreadRefusal": "[function currentThreadRefusal/1]",
         "refusedDecisionReason": "[function refusedDecisionReason/1]"
       }
     },

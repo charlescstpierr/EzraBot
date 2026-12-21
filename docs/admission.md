@@ -182,7 +182,8 @@ Quand la mission ou son responsable a déjà un fil Codex, la reprise demande ce
 
 - Si des pointeurs manquent, Mino reprend le fil que les pointeurs restants désignent.
 - Si deux pointeurs désignent des fils différents, ou si un identifiant est vide ou ne contient que des espaces, Mino refuse la tentative.
-- Si tous les pointeurs manquent, Mino refuse la reprise dès qu’un tour a un identifiant, a terminé son travail ou a utilisé son permis. Il la refuse aussi si le résultat reste inconnu et que le registre des permis a perdu la trace du départ. Un permis libéré prouve que le tour n’est pas parti.
+- Si une tentative en file porte déjà un identifiant de fil ou de tour, Mino la refuse sans écraser cet identifiant.
+- Si tous les pointeurs manquent, Mino refuse la reprise dès qu’un tour a un identifiant, a terminé son travail ou a obtenu le droit de partir. Mino enregistre cette autorisation dans la base des missions avant l’envoi à Codex. Une copie plus ancienne des permis ne peut donc pas en effacer la trace. Pour une tentative interrompue d’une ancienne version sans cette information ni fil, Mino refuse aussi la reprise.
 - Si aucun tour précédent n’est parti, Mino ouvre un fil neuf : premier essai, arrêt avant l’ouverture du fil ou fil refusé par Codex.
 
 Ce refus arrête la tentative avec `thread_refused` avant toute réservation. Codex ne reçoit rien. Mino ne réécrit aucun pointeur. Le PC et le téléphone indiquent la cause du refus. Le résultat inconnu précédent reste inconnu. La tentative refusée compte dans la limite d’une mission directe. Elle ne consomme aucun essai du budget commun d’une mission coordonnée. Si aucun fil fiable ne peut être retrouvé, vérifiez le dossier avant de créer une nouvelle mission.

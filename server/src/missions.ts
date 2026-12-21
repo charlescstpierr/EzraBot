@@ -143,6 +143,7 @@ const ADDED_COLUMNS = [
   ['attempts', 'check_command', 'TEXT'],
   ['attempts', 'trigger', 'TEXT'],
   ['attempts', 'input', 'TEXT'],
+  ['attempts', 'departure_authorized', 'INTEGER CHECK(departure_authorized IN (0,1))'],
   ['projects', 'lead_bot_id', 'TEXT'],
   ['missions', 'mode', "TEXT NOT NULL DEFAULT 'direct'"],
   ['missions', 'parent_id', 'TEXT'],
@@ -569,8 +570,8 @@ export function openMissions(options: {
     const next = n(get('SELECT COALESCE(MAX(n), 0) + 1 AS n FROM attempts WHERE mission_id=?', missionId) ?? { n: 1 }, 'n');
     const id = `att_${randomUUID()}`;
     const sandbox = extra.sandbox ?? (kind === 'review' || kind === 'lead' ? 'read-only' : 'workspace-write');
-    run(`INSERT INTO attempts(id, mission_id, n, kind, goal_rev, state, sandbox, model, effort, note, created_at, trigger)
-         VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?)`,
+    run(`INSERT INTO attempts(id, mission_id, n, kind, goal_rev, state, sandbox, model, effort, note, created_at, trigger, departure_authorized)
+         VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, 0)`,
     id, missionId, next, kind, n(mission, 'goal_rev'), sandbox, sn(mission, 'model'), sn(mission, 'effort'), note, now(), extra.trigger ?? null);
     run('UPDATE missions SET updated_at=? WHERE id=?', now(), missionId);
     return id;
@@ -582,17 +583,18 @@ export function openMissions(options: {
     return enqueue(root, 'lead', note, { trigger });
   }
 
-  /**
-   * What this registry can say about a reserved turn after a restart. A turn is bound only after `turn/start` was sent,
-   * so an attempt that ended without one never left. Null: the attempt runs now and settles itself.
-   */
+  function possibleDeparture(row: Row): boolean {
+    return row.turn_id !== null || row.state === 'completed' || row.departure_authorized === 1
+      || (row.state === 'interrupted' && row.departure_authorized === null);
+  }
+
   function departureOf(attemptId: string): Evidence | null {
-    const row = get('SELECT state, turn_id FROM attempts WHERE id=?', attemptId);
+    const row = get('SELECT state, turn_id, departure_authorized FROM attempts WHERE id=?', attemptId);
     if (!row) return 'unknown';
     const state = pick(row, 'state', ATTEMPT_STATES);
     if (state === 'queued') return 'not_departed';
     if (ACTIVE.has(state)) return null;
-    if (sn(row, 'turn_id') === null && state !== 'completed') return 'not_departed';
+    if (!possibleDeparture(row)) return 'not_departed';
     return state === 'interrupted' ? 'unknown' : 'ended';
   }
 
@@ -688,16 +690,24 @@ export function openMissions(options: {
     return allowed ? null : `Non démarrée : la tentative n° ${own.n} a un résultat inconnu. Reprenez-la après vérification.`;
   }
 
-  function mayHaveDeparted(attempt: AttemptView): boolean {
-    if (attempt.turnId !== null || attempt.state === 'completed') return true;
-    const permit = gate.reservationState(CAPABILITY, { kind: 'mission', id: attempt.id });
+  function mayHaveDeparted(attempt: Row): boolean {
+    if (possibleDeparture(attempt)) return true;
+    const permit = gate.reservationState(CAPABILITY, { kind: 'mission', id: s(attempt, 'id') });
     if (permit === null) return attempt.state === 'interrupted';
     return permit !== 'released' && permit !== 'reserved';
   }
 
   function missionThread(mission: Row, attempt: Row): { threadId: string | null } | { refusal: string } {
-    const earlier = attemptsOf(s(mission, 'id')).filter(a => a.n < n(attempt, 'n') && a.kind !== 'review' && a.kind !== 'final');
-    const stored = new Set([sn(mission, 'thread_id'), ...earlier.map(a => a.threadId)].filter(id => id !== null));
+    if (attempt.thread_id !== null || attempt.turn_id !== null || attempt.departure_authorized === 1) {
+      return { refusal: THREAD_MISMATCH + THREAD_REFUSAL };
+    }
+    if (attempt.kind === 'review' || attempt.kind === 'final') return { threadId: null };
+    const earlier = all(`SELECT id, state, thread_id, turn_id, departure_authorized, started_at FROM attempts
+      WHERE mission_id=? AND n<? AND kind NOT IN ('review','final')`, s(mission, 'id'), n(attempt, 'n'));
+    if (earlier.some(a => a.started_at === null && (a.thread_id !== null || a.turn_id !== null))) {
+      return { refusal: THREAD_MISMATCH + THREAD_REFUSAL };
+    }
+    const stored = new Set([sn(mission, 'thread_id'), ...earlier.map(a => sn(a, 'thread_id'))].filter(id => id !== null));
     const [threadId = null] = stored;
     if (stored.size > 1 || threadId?.trim() === '') {
       return { refusal: THREAD_MISMATCH + THREAD_REFUSAL };
@@ -1221,7 +1231,7 @@ export function openMissions(options: {
             refused = true;
             continue;
           }
-          const thread = kind === 'review' || kind === 'final' ? { threadId: null } : missionThread(mission, attempt);
+          const thread = missionThread(mission, attempt);
           if ('refusal' in thread) {
             setState(s(attempt, 'id'), 'failed', { errorCode: 'thread_refused', errorMessage: thread.refusal });
             refused = true;
@@ -1276,7 +1286,9 @@ export function openMissions(options: {
       if (!row || !this.owns(claim) || s(row, 'state') !== 'running') {
         return { ok: false, reason: 'Cette tentative a été arrêtée avant son départ.' };
       }
-      return gate.depart(CAPABILITY, { kind: 'mission', id: claim.attemptId, revision: String(n(row, 'goal_rev')) });
+      const departure = gate.depart(CAPABILITY, { kind: 'mission', id: claim.attemptId, revision: String(n(row, 'goal_rev')) });
+      if (departure.ok) run('UPDATE attempts SET departure_authorized=1 WHERE id=?', claim.attemptId);
+      return departure;
     },
     setBaseline(claim: AttemptClaim, lines: string[] | null): void {
       if (!this.owns(claim)) return;
