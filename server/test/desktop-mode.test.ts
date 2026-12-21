@@ -388,7 +388,7 @@ test('a v29 database gains an empty desktop mode mark on every request, and the 
   store.close();
   const raw = new DatabaseSync(path);
   try {
-    assert.equal(raw.prepare('PRAGMA user_version').get()?.user_version, 30);
+    assert.equal(raw.prepare('PRAGMA user_version').get()?.user_version, 31);
     assert.deepEqual(raw.prepare('SELECT desktop_mode FROM origins').all().map(row => row.desktop_mode), [null]);
     const insert = (entry: string, mark: string) => raw.prepare(`INSERT INTO origins(message_id, bot_id, kind, occurrence, fingerprint, created_at, entry, desktop_mode)
       SELECT id, bot_id, 'human', ?, 'f', created_at, ?, ? FROM messages LIMIT 1`).run(rid(), entry, mark);

@@ -78,7 +78,7 @@ function fakeDriver(options: {
           if (request.action === 'click') await options.hold;
           if (options.lost) return { ok: false, code: 'timeout', message: 'Chromium n’a pas répondu en 1 ms.' };
           if (request.action === 'scroll') return { ok: true, value: { sent: true, scrolled: SCROLLED } };
-          const sent = options.changed ? { sent: true as const, changed: true as const } : { sent: true as const };
+          const sent = { sent: true as const, href: 'https://example.com/', ...(options.changed ? { changed: true as const } : {}) };
           return { ok: true, value: sent };
         },
         input: async input => { calls.push(`input ${JSON.stringify(input)}`); return { ok: true, value: undefined }; },
@@ -836,7 +836,7 @@ test('a click or typing target whose surroundings were not read is refused befor
   }
 });
 
-test('an inspection is not a call of the model: five approved clicks fit in one turn, and a refusal after the departure says it spent the permit', async () => {
+test('an inspection is not a call of the model: five approved clicks fit in one turn, and a refusal before the departure spends nothing', async () => {
   const fake = fakeDriver();
   const { registry, bridge } = wired(fake);
   const d = desk(registry, bridge);
