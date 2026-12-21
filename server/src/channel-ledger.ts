@@ -44,10 +44,6 @@ CREATE TABLE channel_settings(
 ) STRICT;
 `;
 
-/**
- * v34: the senders whose private chats reach the owner's personal context, each on the verified account that receives
- * them. Nothing fills it but the PC: no allowlist entry, name, first sender or former setting designates anyone.
- */
 export const CHANNEL_DESIGNATIONS_TABLE = `
 CREATE TABLE channel_designations(
   adapter TEXT NOT NULL CHECK(adapter IN (${KINDS})),
@@ -59,7 +55,6 @@ CREATE TABLE channel_designations(
 ) STRICT;
 `;
 
-/** A sender on the verified account that received its message. */
 type ChannelPrincipal = Pick<ChannelInboundMessage, 'adapter' | 'accountId' | 'senderId'>;
 
 export type ChannelSettings = {

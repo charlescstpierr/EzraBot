@@ -645,10 +645,6 @@ ALTER TABLE threads ADD COLUMN channel_room TEXT CHECK(channel_room IS NULL OR (
 CREATE UNIQUE INDEX threads_by_channel_room ON threads(bot_id, channel_room) WHERE channel_room IS NOT NULL;
 `;
 
-/**
- * A private channel request keeps the designation it was admitted under. Its turn reaches the personal context only while
- * that designation lasts: a request admitted before this migration has none.
- */
 const CHANNEL_DESIGNATIONS_MIGRATION = `${CHANNEL_DESIGNATIONS_TABLE}
 ALTER TABLE origins ADD COLUMN channel_designation TEXT CHECK(channel_designation IS NULL OR channel_conversation = 'direct');
 ALTER TABLE threads ADD COLUMN channel_private INTEGER NOT NULL DEFAULT 0
@@ -2331,8 +2327,7 @@ export function openStore(options: StoreOptions): Store {
   const pcWork = (workId: string): boolean =>
     get(`SELECT 1 AS x FROM works w JOIN origins o ON o.message_id = w.request_message_id WHERE w.id = ? AND ${PC_WORK}`, workId) !== undefined;
 
-  /** A channel request whose turn stays outside the personal context: a room, or a private chat whose sender is no longer designated. */
-  const roomRequest = (messageId: string): boolean =>
+  const outsidePersonalContext = (messageId: string): boolean =>
     get(`SELECT 1 AS x FROM origins o WHERE o.message_id = ? AND o.channel_kind IS NOT NULL AND NOT (o.channel_conversation IS 'direct'
       AND EXISTS(SELECT 1 FROM channel_designations d WHERE d.designation_id = o.channel_designation))`,
     messageId) !== undefined;
@@ -2411,7 +2406,7 @@ export function openStore(options: StoreOptions): Store {
   function startAttempt(lane: Lane, given: Prepared, frozen: {
     step: TaskStep; taskRevision: number; baseVersionId: string | null; eventsThrough: number; handoffId: string | null; continued: boolean;
   } | null, purpose: Claim['purpose'] = { kind: 'request' }): Claim {
-    const fromRoom = roomRequest(given.requestMessageId);
+    const fromRoom = outsidePersonalContext(given.requestMessageId);
     const prepared = fromRoom ? roomTurn(given) : given;
     const trigger = prepared.source.request.trigger;
     // An event never gets a right, an MCP read, a connection or a skill; a check-in gets nothing beyond its fact list.
@@ -2544,7 +2539,7 @@ export function openStore(options: StoreOptions): Store {
     const plan = transaction((): RecallPlan => {
       if (chatFull() || nextReport()) return { kind: 'none' };
       const next = peekChat();
-      return next && str(next, 'origin_kind') !== 'event' && str(next, 'origin_kind') !== 'checkin' && !roomRequest(str(next, 'message_id'))
+      return next && str(next, 'origin_kind') !== 'event' && str(next, 'origin_kind') !== 'checkin' && !outsidePersonalContext(str(next, 'message_id'))
         ? memory.plan(candidateOf(next)) : { kind: 'none' };
     });
     if (plan.kind === 'unavailable') changed();
@@ -2561,14 +2556,14 @@ export function openStore(options: StoreOptions): Store {
     const recalledFor = recall && 'workId' in recall ? recall.workId : null;
     const next = peekChat(recalledFor);
     const report = next && str(next, 'work_id') === recalledFor ? null : nextReport();
-    if (report && roomRequest(report.requestMessageId)) return suppressRoomReport(report);
+    if (report && outsidePersonalContext(report.requestMessageId)) return suppressRoomReport(report);
     if (report) return claimReport(report);
     if (!next) return null;
     if (str(next, 'origin_kind') === 'checkin') return claimCheckin(next);
     const workId = str(next, 'work_id');
     const botId = str(next, 'bot_id');
     const fromEvent = str(next, 'origin_kind') === 'event';
-    const recalled = fromEvent || roomRequest(str(next, 'message_id')) ? null : memory.recall(candidateOf(next), recall);
+    const recalled = fromEvent || outsidePersonalContext(str(next, 'message_id')) ? null : memory.recall(candidateOf(next), recall);
     if (recalled === 'replan') return 'replan';
     const bot = requireBot(botId);
     const memories = memoriesOf(botId);
@@ -2856,7 +2851,7 @@ export function openStore(options: StoreOptions): Store {
         const fromEvent = origin === 'event';
         const checkin = origin === 'checkin';
         const inDesktopMode = desktopWork(claim.workId);
-        const reply: EngineReply = roomRequest(str(work, 'request_message_id'))
+        const reply: EngineReply = outsidePersonalContext(str(work, 'request_message_id'))
           ? { reply: outcome.reply.reply, deliverable: outcome.reply.deliverable }
           : outcome.reply;
         const handoff = reportOf === null && !fromEvent && !checkin && !inDesktopMode && str(work, 'bot_id') === MINO_ID && threadBot === MINO_ID ? reply.handoff ?? null : null;
@@ -3489,7 +3484,7 @@ export function openStore(options: StoreOptions): Store {
         FROM messages reply JOIN attempts a ON a.id = reply.attempt_id JOIN works w ON w.id = a.work_id
         JOIN messages request ON request.id = w.request_message_id
         WHERE reply.id = ? AND reply.role = 'assistant' AND reply.handoff IS NOT NULL AND reply.bot_id = ? AND request.bot_id = ?`, messageId, MINO_ID, MINO_ID);
-      return row && !roomRequest(str(row, 'request_id')) ? { text: str(row, 'text') } : null;
+      return row && !outsidePersonalContext(str(row, 'request_id')) ? { text: str(row, 'text') } : null;
     },
     leadCandidate(botId) {
       const bot = get('SELECT id, name, shape, color FROM bots WHERE id = ? AND deleted_at IS NULL', botId);

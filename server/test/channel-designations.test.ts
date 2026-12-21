@@ -99,7 +99,6 @@ function openSpace(t: TestContext, path: string, model: Model): Space {
   return { store, worker, router, close };
 }
 
-/** The owner's own data: a profile, instructions, a memory and an answered PC exchange in the main thread. */
 async function personalSide({ store, worker }: Space) {
   command(store, { type: 'bot.configure', requestId: randomUUID(), botId: BOT, model: null, effort: null, speed: 'standard', engine: 'openai' });
   command(store, { type: 'profile.update', requestId: randomUUID(), name: MARK.profile });
@@ -127,7 +126,6 @@ const recorder = () => {
   return { sent, reply: (text: string) => (sent.push(text), Promise.resolve({ ok: true as const, remoteMessageIds: ['1'] })) };
 };
 
-/** Sends one message through the channel handler and returns what the model received and what went back. */
 async function exchange(space: Space, model: Model, message: ChannelInboundMessage) {
   const asked = model.requests.length;
   const { sent, reply } = recorder();
@@ -389,7 +387,6 @@ for (const adapter of ['telegram', 'slack'] as const) {
   });
 }
 
-/** Designates the owner from the card of the verified account, then sends one private message from each sender. */
 async function designateAndAsk(runtime: ChannelRuntime, space: Space, model: Model, platform: Awaited<ReturnType<typeof platformOf>>, adapter: ChannelKind) {
   const card = () => runtime.status().find(status => status.kind === adapter);
   await until(() => card()?.accountRef != null && platform.listening(), 'compte vérifié et connexion ouverte');

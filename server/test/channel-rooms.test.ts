@@ -594,7 +594,6 @@ type Answer = Extract<EngineOutcome, { kind: 'succeeded' }>;
 const answered = (reply: Answer['reply']): Answer =>
   ({ kind: 'succeeded', reply, used: { model: 'gpt-test', effort: 'low', speed: 'standard' }, threadId: 't', turnId: 'u' });
 const ROOM = { kind: 'room', key: 'c'.repeat(64), title: 'Salon Slack C0••••A' } as const;
-/** A private chat whose sender the PC designated on its account: it keeps the personal context. */
 const DIRECT = { kind: 'direct', accountId: 'T0SALONS', senderId: SLACK_USER } as const;
 const designated = (store: Store) => {
   store.channels.designate('slack', DIRECT.accountId, [DIRECT.senderId]);

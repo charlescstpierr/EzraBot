@@ -94,7 +94,6 @@ const TRIGGERS: Record<"routine" | "event" | "voice" | "checkin", string> = {
   voice: "Voix",
   checkin: "Bilan",
 };
-/** How the PC names a channel thread: by its mark, never by its title. */
 const CHANNEL_THREADS = {
   room: {
     author: "Salon",

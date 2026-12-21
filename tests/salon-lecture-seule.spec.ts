@@ -62,7 +62,6 @@ const fromRoom = ({ store, botId }: Lab) => ask(store, botId, ASKED, {
   transport: "salon-synthetique",
 });
 
-/** A private chat from a sender nobody designated, through the real channel handler. */
 const fromPrivateChat = ({ store, worker, botId }: Lab) => createThreadReplyHandler({ store, worker, botFor: () => botId, replyTimeoutMs: 5_000 })({
   adapter: "telegram", accountId: "987654321", updateId: "1", messageId: "1", chatId: "515151", threadKey: null, senderId: "515151",
   senderName: "Camille", text: ASKED_PRIVATELY.slice("[Telegram · Camille] ".length), receivedAt: new Date(0).toISOString(),

@@ -5,10 +5,6 @@ const SENDER_PLACEHOLDER: Record<ChannelStatus["kind"], string> = {
   slack: "U012ABCDEF",
 };
 
-/**
- * Who uses the personal context through this channel: the people designated on the account the card shows. The form
- * replaces the whole list; an empty one removes them all. Without a verified account there is nothing to designate on.
- */
 export function PersonalContext({
   channel,
   busy,

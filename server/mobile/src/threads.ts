@@ -70,7 +70,6 @@ const missionStatus: Record<MissionStatus, Omit<ThreadStatus, 'state'>> = {
 const timestamp = (value: string | null) => value === null ? 0 : Date.parse(value) || 0;
 const normalized = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase('fr').trim();
 
-/** How the phone names a channel thread: by its mark, never by its title. */
 export const CHANNEL_THREADS = {
   room: { name: 'Salon', section: 'Salons · lecture seule', open: 'le salon', source: 'd’un salon Telegram ou Slack', target: 'le salon' },
   private: {

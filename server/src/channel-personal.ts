@@ -23,20 +23,12 @@ export function maskChannelId(prefix: 'chat' | 'user', id: string): string {
   return id.length <= 4 ? `${prefix}:••••` : `${prefix}:${id.slice(0, 2)}••••${id.slice(-2)}`;
 }
 
-/** `direct`: the personal context. `private`: a private chat kept apart. `room`: a room. */
-type Entered = 'direct' | 'private' | 'room';
+type Entered = 'personal' | 'private' | 'room';
 
 export const WITHHELD_REPLY = 'Réponse retenue : cette personne n’est plus désignée pour le contexte personnel. Rien n’a été envoyé.';
 export const CUT_REPLY = 'Réponse interrompue : cette personne n’est plus désignée pour le contexte personnel. La suite n’a pas été envoyée. '
   + 'Ce qui est déjà parti ne peut pas être repris.';
 
-/**
- * Where a channel message enters. A private chat whose sender the PC designated on this account reaches the personal
- * context. A room is one chat of one account. Any other private chat is one sender of its chat, with its own thread
- * and a key no room shares. The transport signs what the message entered, and the designation it entered under, so a
- * redelivery after a withdrawal is refused, even once the sender is designated anew. `allowed` stays true only while
- * that designation lasts.
- */
 export function channelEntry(message: ChannelInboundMessage, ledger: Pick<ChannelLedger, 'designation'>): {
   conversation: NonNullable<DispatchContext['channelConversation']>;
   transport: string;
@@ -46,10 +38,10 @@ export function channelEntry(message: ChannelInboundMessage, ledger: Pick<Channe
   const allowed = () => designation === null || ledger.designation(message) === designation;
   const label = message.adapter === 'telegram' ? 'Telegram' : 'Slack';
   let entered: Entered = 'room';
-  if (message.conversation === 'direct') entered = designation === null ? 'private' : 'direct';
+  if (message.conversation === 'direct') entered = designation === null ? 'private' : 'personal';
   const signed = [message.adapter, message.accountId, message.chatId, message.threadKey, message.senderId, message.messageId, entered];
-  const transport = JSON.stringify(entered === 'direct' ? [...signed, designation] : signed);
-  if (entered === 'direct') return { conversation: { kind: 'direct', accountId: message.accountId, senderId: message.senderId }, transport, allowed };
+  const transport = JSON.stringify(entered === 'personal' ? [...signed, designation] : signed);
+  if (entered === 'personal') return { conversation: { kind: 'direct', accountId: message.accountId, senderId: message.senderId }, transport, allowed };
   const own = entered === 'private' ? [message.senderId] : [];
   const key = createHash('sha256').update(JSON.stringify([message.adapter, message.accountId, message.chatId, ...own])).digest('hex');
   const title = entered === 'private'
