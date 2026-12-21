@@ -36,6 +36,12 @@ export const CLAUDE_MODELS: CatalogModel[] = [
   { id: 'claude-haiku-5-5', displayName: 'Claude Haiku 5.5', isDefault: false, efforts: EFFORTS, defaultEffort: 'medium', speeds: [] },
 ];
 
+/**
+ * The models that see an image returned by a tool: Anthropic gives every current Claude model image input. A model missing here is blind.
+ * `--no-session-persistence` keeps the image in memory: without it, Claude Code saves the image of an MCP tool in a file.
+ */
+const SIGHTED_MODELS: ReadonlySet<string> = new Set(['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-haiku-5-5']);
+
 export type ClaudeEngineOptions = {
   command: string;
   args?: readonly string[];
@@ -260,7 +266,11 @@ export function createClaudeEngine(options: ClaudeEngineOptions): Engine {
     let server: TurnServer | null = null;
     if (tools?.specs.length) {
       try {
-        server = await openTurnServer(tools, { verified: () => current?.verified() ?? false, onUnoffered: () => current?.stop(failure('tool_blocked')) });
+        server = await openTurnServer(tools, {
+          verified: () => current?.verified() ?? false,
+          seesImages: SIGHTED_MODELS.has(resolution.choice.model),
+          onUnoffered: () => current?.stop(failure('tool_blocked')),
+        });
       } catch {
         return failure('claude_start_failed', 'Mino n’a pas pu ouvrir les outils de ce tour. Rien n’est parti.');
       }

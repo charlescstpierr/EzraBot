@@ -2,7 +2,7 @@ import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { z } from 'zod';
-import type { ToolReply, TurnTools } from './engine.js';
+import { shownReply, type ToolCall, type ToolReply, type TurnTools } from './engine.js';
 
 /**
  * The MCP endpoint of one Claude Code turn: HTTP on the loopback, JSON-RPC over POST, one random token per turn.
@@ -70,9 +70,17 @@ function end(res: ServerResponse, status: number, body?: unknown): void {
 export type TurnGate = {
   /** True once `system:init` confirmed the CLI's tools and servers. A call before that reaches no tool. */
   verified: () => boolean;
+  /** The model of the turn sees an image returned by a tool. */
+  seesImages: boolean;
   /** Runs when the CLI calls a tool this turn did not offer. That call reaches no tool. */
   onUnoffered: () => void;
 };
+
+/** The answer to `tools/call`: the text, then the image as MCP image content. */
+const toolResult = ({ text, image, success }: ToolReply) => ({
+  content: [{ type: 'text', text }, ...(image ? [{ type: 'image', data: image.data, mimeType: image.mediaType }] : [])],
+  isError: !success,
+});
 
 export async function openTurnServer(tools: TurnTools, gate: TurnGate): Promise<TurnServer> {
   const token = randomBytes(32).toString('base64url');
@@ -97,10 +105,10 @@ export async function openTurnServer(tools: TurnTools, gate: TurnGate): Promise<
         gate.onUnoffered();
         return invalidParams(`outil non offert : ${call.data.name}`);
       }
-      const reply = stopped.signal.aborted || !gate.verified()
-        ? UNAVAILABLE
-        : await tools.call({ callId: randomUUID(), tool: call.data.name, arguments: call.data.arguments ?? {} }, stopped.signal).catch(() => UNAVAILABLE);
-      return { result: { content: [{ type: 'text', text: reply.text }], isError: !reply.success } };
+      const { seesImages } = gate;
+      const asked: ToolCall = { callId: randomUUID(), tool: call.data.name, arguments: call.data.arguments ?? {}, ...(seesImages ? { seesImages } : {}) };
+      const reply = stopped.signal.aborted || !gate.verified() ? UNAVAILABLE : await tools.call(asked, stopped.signal).catch(() => UNAVAILABLE);
+      return { result: toolResult(shownReply(reply, seesImages)) };
     }
     return { error: { code: -32601, message: 'Method not found' } };
   };

@@ -53,7 +53,7 @@ export type EngineOptions = {
 export type ToolSpec = { name: string; description: string; inputSchema: Record<string, unknown> };
 /**
  * `seesImages`: the model of this turn sees an image returned by a tool. Its engine sets it for the resolved model, and leaves it
- * out for a model it does not know. A tool that returns an image asks it before it does anything, and answers `BLIND_MODEL` without it.
+ * out for a model it does not know and in a mission. A tool that returns an image asks it before it does anything, and answers `BLIND_MODEL` without it.
  */
 export type ToolCall = { callId: string; tool: string; arguments: unknown; seesImages?: true };
 /**
@@ -62,9 +62,9 @@ export type ToolCall = { callId: string; tool: string; arguments: unknown; seesI
  */
 export type ToolReply = { success: true; text: string; image?: ToolImage } | { success: false; text: string; image?: never };
 
-const BLIND = 'le modèle de ce Bot ne voit pas les images rendues par un outil';
+const BLIND = 'dans ce tour, le Bot ne voit pas les images rendues par un outil';
 /** The refusal of a tool that shows an image, before it does anything. */
-export const BLIND_MODEL: ToolReply = { success: false, text: `Refus : ${BLIND}. Rien n’a été fait. Propose à la personne un modèle qui les voit.` };
+export const BLIND_MODEL: ToolReply = { success: false, text: `Refus : ${BLIND}. Rien n’a été fait. Il faut un tour de chat avec un modèle qui les voit.` };
 
 /** The reply the model gets. An image its model does not see is refused in words, never dropped in silence. */
 export function shownReply(reply: ToolReply, seesImages: boolean): ToolReply {
@@ -155,6 +155,8 @@ const ModelListSchema = z.object({
     supportedReasoningEfforts: z.array(z.object({ reasoningEffort: z.string() })),
     defaultReasoningEffort: z.string(),
     serviceTiers: z.array(z.object({ id: z.string(), name: z.string(), description: z.string() })).default([]),
+    /** Absent from an older Codex: the model then counts as blind. */
+    inputModalities: z.array(z.string()).default([]),
   })),
   nextCursor: z.string().nullable().optional(),
 });
@@ -210,6 +212,12 @@ const TurnCompletedSchema = z.object({
     status: z.string(),
     error: z.object({ codexErrorInfo: z.unknown().optional() }).nullable().optional(),
   }),
+});
+
+/** The answer to `item/tool/call`. Codex puts both items in the output of that call, the image as a data URL. */
+export const toolAnswer = ({ text, image, success }: ToolReply) => ({
+  contentItems: [{ type: 'inputText', text }, ...(image ? [{ type: 'inputImage', imageUrl: `data:${image.mediaType};base64,${image.data}` }] : [])],
+  success,
 });
 
 class RpcError extends Error {}
@@ -408,14 +416,18 @@ function checkConfig(value: unknown): boolean {
   return featuresOff && mcpOff && webSearch === 'disabled';
 }
 
+/** `sighted`: the models Codex lists with images among their inputs. */
+type Ready = { connection: Connection; models: CatalogModel[]; sighted: ReadonlySet<string> };
+
 export function createCodexEngine(options: EngineOptions): Engine {
   const requestTimeout = options.requestTimeoutMs ?? 30_000;
   const turnTimeout = options.turnTimeoutMs ?? 5 * 60_000;
   const interruptGrace = options.interruptGraceMs ?? 5_000;
   let status: EngineStatus = { state: 'starting' };
   let connection: Connection | null = null;
-  let starting: Promise<{ connection: Connection; models: CatalogModel[] }> | null = null;
+  let starting: Promise<Ready> | null = null;
   let models: CatalogModel[] = [];
+  let sighted: ReadonlySet<string> = new Set();
   let active = false;
   let masked: readonly string[] = [];
   const usageListeners = new Set<(observation: UsageObservation) => void>();
@@ -445,7 +457,7 @@ export function createCodexEngine(options: EngineOptions): Engine {
     else reportUsage(parsed.data);
   };
 
-  async function start(): Promise<{ connection: Connection; models: CatalogModel[] }> {
+  async function start(): Promise<Ready> {
     try {
       return await open();
     } catch (error) {
@@ -459,7 +471,7 @@ export function createCodexEngine(options: EngineOptions): Engine {
     }
   }
 
-  async function open(): Promise<{ connection: Connection; models: CatalogModel[] }> {
+  async function open(): Promise<Ready> {
     const conn = new Connection(options, observe, masked);
     try {
       await conn.spawned;
@@ -474,12 +486,14 @@ export function createCodexEngine(options: EngineOptions): Engine {
       const account = AccountSchema.safeParse(await conn.request('account/read', { refreshToken: false }, requestTimeout));
       if (!account.success || account.data.account?.type !== 'chatgpt') throw new StartFailure('not_chatgpt');
       const listed: CatalogModel[] = [];
+      const seeing = new Set<string>();
       let cursor: string | null = null;
       for (let page = 0; page < 10; page += 1) {
         const parsed = ModelListSchema.safeParse(await conn.request('model/list', { limit: 100, cursor }, requestTimeout));
         if (!parsed.success) throw new StartFailure('codex_start_failed');
         for (const model of parsed.data.data) {
           if (model.hidden) continue;
+          if (model.inputModalities.includes('image')) seeing.add(model.id);
           listed.push({
             id: model.id,
             displayName: model.displayName,
@@ -492,7 +506,7 @@ export function createCodexEngine(options: EngineOptions): Engine {
         cursor = parsed.data.nextCursor ?? null;
         if (!cursor) break;
       }
-      return { connection: conn, models: listed };
+      return { connection: conn, models: listed, sighted: seeing };
     } catch (error) {
       const left = await conn.kill();
       if (error instanceof McpServersEnabled && left !== 'gone') throw new StartFailure('unsafe_config');
@@ -508,6 +522,7 @@ export function createCodexEngine(options: EngineOptions): Engine {
       const ready = await starting;
       connection = ready.connection;
       models = ready.models;
+      sighted = ready.sighted;
       status = { state: 'ready', account: 'chatgpt', models };
       return { ok: true, connection };
     } catch (error) {
@@ -539,6 +554,7 @@ export function createCodexEngine(options: EngineOptions): Engine {
     const resolution = resolveChoice(models, choice);
     if (!resolution.ok) return engineFailure('choice_unavailable', resolution.message);
     const used = resolution.choice;
+    const seesImages = sighted.has(used.model);
     const conn = ready.connection;
     const release = (id: string) => void conn.request('thread/unsubscribe', { threadId: id }, requestTimeout).catch(() => {});
     let threadId: string | undefined;
@@ -646,9 +662,10 @@ export function createCodexEngine(options: EngineOptions): Engine {
       const answerToolCall = async (request: ServerRequest, call: z.infer<typeof ToolCallSchema>, offer: TurnTools) => {
         await turnKnownOrSettled;
         if (settled || aborting || call.turnId !== turnId) return refuse(request);
-        const reply = await offer.call({ callId: call.callId, tool: call.tool, arguments: call.arguments }, toolCalls.signal)
+        const asked: ToolCall = { callId: call.callId, tool: call.tool, arguments: call.arguments, ...(seesImages ? { seesImages } : {}) };
+        const reply = await offer.call(asked, toolCalls.signal)
           .catch((): ToolReply => ({ success: false, text: 'Action refusée : le service est indisponible. Rien n’a été enregistré.' }));
-        request.respond({ contentItems: [{ type: 'inputText', text: reply.text }], success: reply.success });
+        request.respond(toolAnswer(shownReply(reply, seesImages)));
       };
 
       conn.listener = {

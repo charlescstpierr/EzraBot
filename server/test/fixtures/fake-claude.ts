@@ -157,6 +157,7 @@ async function mcpTurn(model: string): Promise<void> {
   await pause(20);
   const called = await client.rpc('tools/call', { name: scenario === 'mcp-unoffered' ? 'not_offered' : listed[0]?.name, arguments: FAKE_TOOL_ARGUMENTS })
     .catch(() => null);
+  if (process.env.MINO_TEST_TOOL_ANSWERS) writeFileSync(process.env.MINO_TEST_TOOL_ANSWERS, JSON.stringify(called?.result));
   if (scenario === 'mcp-unoffered' || !called) return hold();
   emit({ type: 'stream_event', event: { type: 'message_start', message: { id: 'msg_2' } } });
   await answerWith({ reply: called.result?.content?.[0]?.text ?? '', deliverable: null }, model);
