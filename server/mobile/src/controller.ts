@@ -407,6 +407,9 @@ function cacheFailure(cause: unknown): never {
   throw new CacheAccessError(UNREADABLE, { cause });
 }
 type LiveSecret = Secret & { claimReceived?: true };
+type BootFailure =
+  | { kind: "secret"; transient: boolean; localOnly: boolean }
+  | { kind: "cache"; owner: PairingScope; localOnly: boolean };
 type RefreshFlight = {
   secret: LiveSecret;
   controller: AbortController;
@@ -420,7 +423,7 @@ export class Controller {
   private held: HeldUntilSpaceView | null = null;
   private unsavedView = false;
   private secret: LiveSecret | null = null;
-  private bootFailure: { kind: "secret"; transient: boolean } | { kind: "cache"; owner: PairingScope } | null = null;
+  private bootFailure: BootFailure | null = null;
   private wipe: (Erasure & { message: string }) | null = null;
   private savedDrafts = new WeakSet<Draft>();
   private listeners = new Set<() => void>();
@@ -587,11 +590,16 @@ export class Controller {
   }
   recover(purpose: "cleanup" | "access" = "cleanup") {
     return this.serial(async () => {
-      if (this.wipe && purpose === "access") return this.finishWipe();
-      if (this.bootFailure || this.wipe) {
-        const localOnly = purpose === "cleanup" && this.connection.kind === "revoked";
-        await this.load(localOnly ? "local" : undefined);
+      if (purpose === "access" && this.connection.kind === "revoked") {
+        await this.finishWipe();
+        if (this.bootFailure?.localOnly) {
+          const prior = await this.readStored("local");
+          if (prior && prior.kind !== "identity") await this.resetStored(prior);
+        }
+      } else if (this.bootFailure || this.wipe) {
+        await this.load(this.bootFailure?.localOnly ? "local" : undefined);
       }
+      if (purpose === "access" && this.connection.kind === "revoked") await this.load();
     });
   }
   private async readStored(mode?: "local"): Promise<Stored | null> {
@@ -600,7 +608,11 @@ export class Controller {
       raw = await this.storage.readSecret(mode);
     } catch (error) {
       const remote = error instanceof RemoteError;
-      this.bootFailure = { kind: "secret", transient: remote && (error.status === 0 || error.status === 429 || error.status >= 500) };
+      this.bootFailure = {
+        kind: "secret",
+        transient: remote && (error.status === 0 || error.status === 429 || error.status >= 500),
+        localOnly: mode === "local" || error instanceof InterruptedErase,
+      };
       if (error instanceof InterruptedErase) {
         this.connection = { kind: "revoked", message: UNREADABLE };
         this.emit();
@@ -658,7 +670,7 @@ export class Controller {
         if (restored.kind === "ready") await this.saveDrafts(restored.purgedOnDisk);
       }
     } catch {
-      this.bootFailure = { kind: "cache", owner: session };
+      this.bootFailure = { kind: "cache", owner: session, localOnly };
       this.secret = null;
       this.local = blank();
       this.held = null;
@@ -738,7 +750,6 @@ export class Controller {
   requestBrowserAccess(claim: () => Promise<BrowserSession>) {
     return this.exclusive("claim", async () => {
       await this.recover("access");
-      if (this.connection.kind === "revoked") await this.boot();
       if (this.connection.kind !== "pairing" && this.connection.kind !== "online")
         await this.connectBrowser(await claim());
     });
@@ -749,7 +760,7 @@ export class Controller {
         await this.finishWipe();
         if (this.bootFailure?.kind !== "secret") return false;
         const stored = await this.readStored();
-        this.bootFailure = stored?.kind === "identity" ? { kind: "cache", owner: stored.secret.session } : null;
+        this.bootFailure = stored?.kind === "identity" ? { kind: "cache", owner: stored.secret.session, localOnly: false } : null;
         if (stored && stored.kind !== "identity") await this.resetStored(stored);
         return stored?.kind === "identity";
       });
