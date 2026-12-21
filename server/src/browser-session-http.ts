@@ -66,9 +66,9 @@ const JSON_ACTIONS: ReadonlySet<string> = new Set(['input', 'takeover', 'release
 /** The exact media type, so `application/jsonx` is refused while `application/json; charset=utf-8` passes. */
 const isJson = (req: IncomingMessage) => (req.headers['content-type'] ?? '').split(';')[0]!.trim().toLowerCase() === 'application/json';
 const sessionView = (info: SessionInfo, receipt: BrowserSessionReceipt | null): BrowserSessionView => ({
-  receipt, id: info.sessionId, mode: info.mode, generation: info.generation, url: info.url, viewerCount: info.viewers.length, lastActivityAt: info.lastActivityAt,
+  id: info.sessionId, mode: info.mode, generation: info.generation, url: info.url, viewerCount: info.viewers.length, lastActivityAt: info.lastActivityAt,
   hasFrame: info.frameSeq > 0, frameSeq: info.frameSeq, approval: info.approval, origin: info.origin,
-  thread: info.owner && { botId: info.owner.botId, threadId: info.owner.threadId }, instance: info.instance,
+  thread: info.owner && { botId: info.owner.botId, threadId: info.owner.threadId }, instance: info.instance, receipt,
 });
 
 const frameMeta = (frame: Frame) => ({ frameSeq: frame.seq, width: frame.width, height: frame.height, capturedAt: frame.at });
