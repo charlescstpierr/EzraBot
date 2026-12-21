@@ -854,3 +854,19 @@ test("corrupt JSON in the separate drafts key preserves pairing and the send que
   assert.equal(booted.local.queue[0]?.command.requestId, command.requestId);
   assert.equal(f.data.has(`${cacheKey}:drafts`), false);
 });
+
+test("a view from a ready API engine is applied with its command reply and kept after a restart; an unknown account keeps the last view", async () => {
+  const f = fixture();
+  const engine = { state: "ready", account: "api", models: [{ id: "gpt-5", displayName: "GPT-5", isDefault: true, efforts: ["low"], defaultEffort: "low", speeds: [] }] };
+  const view = { ...f.snapshot, rev: 2, engine };
+  const views: unknown[] = [view, { ...view, rev: 3, engine: { ...engine, account: "autre" } }];
+  const c = new Controller(f.storage, async (_s, _path, body) =>
+    body ? { ok: true, replayed: false, result: { kind: "message", messageId: "m", workId: "w" }, view } : JSON.parse(JSON.stringify(views.shift())));
+  await c.boot();
+  await c.enqueue({ ...command, attachments: [] });
+  await c.refresh();
+  assert.deepEqual([c.connection.kind, c.local.queue.length, c.local.snapshot?.engine], ["online", 0, engine]);
+  assert.deepEqual((await reload(f.storage)).snapshot?.engine, engine);
+  await c.refresh();
+  assert.deepEqual([c.connection.kind, c.local.snapshot?.rev, c.local.snapshot?.engine], ["offline", 2, engine]);
+});
