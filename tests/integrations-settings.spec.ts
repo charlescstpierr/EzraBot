@@ -357,6 +357,9 @@ for (const refused of [false, true]) {
     await expect(telegram.getByText("1 identifiant autorisé")).toBeVisible();
     await telegram.getByLabel("Jeton du bot").fill(TOKEN);
     await telegram.getByRole("button", { name: "Enregistrer le jeton" }).click();
+    await expect(telegram.getByRole("button", { name: /^(Arrêter|Démarrer)$/ })).toBeEnabled();
+    const start = telegram.getByRole("button", { name: "Démarrer" });
+    if (await start.isVisible()) await start.click();
     await expect(telegram.getByText("En marche")).toBeVisible();
 
     let release!: () => void;
