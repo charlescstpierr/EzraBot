@@ -26,6 +26,7 @@ function qaSession(detail: string | null): BrowserSessionView {
     origin: null,
     thread: null,
     instance: "poste-qa-1",
+    receipt: null,
   };
 }
 

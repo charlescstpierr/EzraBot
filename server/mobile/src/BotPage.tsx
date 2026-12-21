@@ -4,7 +4,7 @@ import { SvgXml } from 'react-native-svg';
 import { phoneRoutineActions, type MobileBot, type MobileSnapshot } from './generated/mobile-protocol';
 import type { BrowserControlClient } from './browser-control';
 import { ThreadBrowser } from './BrowserControl';
-import { Profile, type Dispatch } from './details';
+import { Profile, type Dispatch, type LoadPinnedCatalog } from './details';
 import { Button, Mascot, s, useMotion } from './ui';
 import {
   BOT_SEGMENTS, phoneActivityRows, phoneApprovalRows, phoneBotStatus, phoneMemoryRows, phoneRoutineRows, shortDate,
@@ -72,8 +72,8 @@ const EMPTY: Record<Exclude<BotSegment, 'browser'>, (name: string) => string> = 
  * The page of one Bot, as in Muse: its mascot in a round, what it does now, and five icon segments over the data the
  * PC already sends to the phone. The pencil opens the settings editor that already exists.
  */
-export function BotPage({ bot, snapshot, send, online, browser, openWork, initialSegment = 'activity', editable = true }: {
-  bot: MobileBot; snapshot: MobileSnapshot; send: Dispatch; online: boolean; browser: BrowserControlClient; openWork(id: string): void;
+export function BotPage({ bot, snapshot, send, pinnedCatalog, online, browser, openWork, initialSegment = 'activity', editable = true }: {
+  bot: MobileBot; snapshot: MobileSnapshot; send: Dispatch; pinnedCatalog: LoadPinnedCatalog; online: boolean; browser: BrowserControlClient; openWork(id: string): void;
   /** The segment shown first, for a shortcut of the Bot's card. */
   initialSegment?: BotSegment;
   /** The phone edits Mino only: the page of another Bot shows no pencil and no way to its settings. */
@@ -86,7 +86,7 @@ export function BotPage({ bot, snapshot, send, online, browser, openWork, initia
     return (
       <View>
         <View style={styles.bar}><RoundButton icon="back" label={`Revenir à la page de ${bot.name}`} onPress={() => setEditing(false)} /></View>
-        <Profile bot={bot} snapshot={snapshot} send={send} />
+        <Profile bot={bot} snapshot={snapshot} online={online} send={send} pinnedCatalog={pinnedCatalog} />
       </View>
     );
   const status = phoneBotStatus(snapshot, bot.id, online);

@@ -162,7 +162,7 @@ const TokenUsageUpdatedSchema = z.object({
   usage: { last: n.tokenUsage.last, total: n.tokenUsage.total, modelContextWindow: n.tokenUsage.modelContextWindow ?? null },
 }));
 
-const ThreadStartSchema = z.object({ thread: z.object({ id: z.string() }), model: z.string() });
+const ThreadStartSchema = z.object({ thread: z.object({ id: z.string() }), model: z.unknown().optional() });
 const TurnStartSchema = z.object({ turn: z.object({ id: z.string() }) });
 const ThreadScopedSchema = z.object({ threadId: z.string() });
 const ItemEventSchema = z.object({ threadId: z.string(), turnId: z.string(), item: z.object({
@@ -521,7 +521,8 @@ export function createCodexEngine(options: EngineOptions): Engine {
     if (!resolution.ok) return engineFailure('choice_unavailable', resolution.message);
     const used = resolution.choice;
     const conn = ready.connection;
-    let threadId: string;
+    const release = (id: string) => void conn.request('thread/unsubscribe', { threadId: id }, requestTimeout).catch(() => {});
+    let threadId: string | undefined;
     try {
       const started = ThreadStartSchema.safeParse(await conn.request('thread/start', {
         model: used.model,
@@ -534,12 +535,15 @@ export function createCodexEngine(options: EngineOptions): Engine {
         ...(tools ? { dynamicTools: serviceNamespace('Outils de service d’EzraBot : les lectures autorisées répondent dans ce tour, toute autre action attend une confirmation sur le PC.', tools.specs) } : {}),
       }, requestTimeout));
       if (!started.success) return engineFailure('rpc_refused');
+      threadId = started.data.thread.id;
+      if (typeof started.data.model !== 'string') throw new RpcError('invalid model');
       if (started.data.model !== used.model) {
+        release(threadId);
         return engineFailure('rpc_refused', 'Codex a annoncé un autre modèle que celui choisi. Mino a arrêté l’appel.');
       }
-      threadId = started.data.thread.id;
       onThread(threadId);
     } catch {
+      if (threadId !== undefined) release(threadId);
       return engineFailure(conn.alive ? 'rpc_refused' : 'engine_exited');
     }
 
@@ -734,7 +738,7 @@ export function createCodexEngine(options: EngineOptions): Engine {
         releaseUsage();
       });
       if (signal.aborted) onAbort();
-    });
+    }).finally(() => release(threadId));
   }
 
   return {

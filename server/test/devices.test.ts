@@ -14,7 +14,8 @@ import { openDevices } from '../src/devices.js';
 import { createDeviceServer } from '../src/device-http.js';
 import { createHttpServer } from '../src/http.js';
 import { loadMascots } from '../src/domain.js';
-import { createEngineRouter } from '../src/engine-pool.js';
+import { createApiEngine } from '../src/api-engine.js';
+import { createEngineRouter, isRouter, type EngineRouter } from '../src/engine-pool.js';
 import type { Engine } from '../src/engine.js';
 import {
   MobileSnapshotSchema, MobileReplySchema, PairGrantSchema, PairStatusSchema, phoneRoutineActions, phoneSubscriptionActions,
@@ -30,22 +31,23 @@ async function port(): Promise<number> {
   await new Promise<void>(r => probe.close(() => r())); if (!address || typeof address === 'string') throw new Error('Missing port'); return address.port;
 }
 const closeServer = async (server: Server) => { server.closeAllConnections(); await new Promise<void>(r => server.close(() => r())); };
-/** `routed` puts the engine behind a router that knows only `codex`, as a server with one configured engine. */
-async function fixture(memory?: { workspacePrefix: string }, events?: { transport: string }, routed = false) {
+async function fixture(memory?: { workspacePrefix: string }, events?: { transport: string }, deviceEngine?: (engine: Engine) => Engine) {
   const dir = mkdtempSync(join(tmpdir(), 'mino-device-'));
   execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', join(dir, 'key.pem'), '-out', join(dir, 'cert.pem'), '-days', '1', '-subj', '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1,DNS:localhost'], { stdio: 'ignore' });
   const cert = readFileSync(join(dir, 'cert.pem'), 'utf8'); const key = readFileSync(join(dir, 'key.pem'), 'utf8');
-  const store = openStore({ path: join(dir, 'app.sqlite'), mascots: loadMascots(join(root, 'assets/mascots.json')), ...(memory ? { memory } : {}), ...(events ? { events } : {}) });
   const engine: Engine = {
     status: () => ({ state: 'ready', account: 'chatgpt', models: [{ id: 'test', displayName: 'Test', isDefault: true, efforts: ['low'], defaultEffort: 'low', speeds: [] }] }),
     catalog: async () => engine.status(), close: async () => {}, onUsage: () => () => {},
     run: async input => { const id = randomUUID(); input.onThread('thread_' + id); input.onTurn('turn_' + id); const departure = input.depart(); if (!departure.ok) return { kind: 'failed', code: 'admission_refused', message: departure.reason }; return { kind: 'succeeded', reply: { reply: 'Réponse de contrôle', deliverable: { title: 'Plan Boréal', body: 'Budget 8 000 €' } }, used: { model: 'test', effort: 'low', speed: 'standard' }, threadId: 'thread_' + id, turnId: 'turn_' + id }; },
   };
+  const served = deviceEngine?.(engine) ?? engine;
+  const routed = isRouter(served) ? served : undefined;
+  const engines = { default: 'codex' as const, configured: () => routed?.kinds ?? ['codex' as const], tools: ['codex' as const] };
+  const store = openStore({ path: join(dir, 'app.sqlite'), mascots: loadMascots(join(root, 'assets/mascots.json')), engines, ...(memory ? { memory } : {}), ...(events ? { events } : {}) });
   const worker = createWorker({ store, engines: { chat: engine, doc: engine } });
   const devicePort = await port(); const localPort = await port();
   const url = `https://127.0.0.1:${devicePort}`; const localUrl = `http://127.0.0.1:${localPort}`;
   const devices = openDevices({ path: join(dir, 'devices.sqlite'), spaceId: store.view().spaceId, publicUrl: url });
-  const served = routed ? createEngineRouter({ defaultKind: 'codex', engines: { codex: engine }, capacity: 1 }) : engine;
   const server = createDeviceServer({ store, worker, engine: served, devices, publicUrl: url, cert, key, longPollMs: 300 });
   const localServer = createHttpServer({ sessions: pcSession(localPort).sessions, store, worker, engine, devices, port: localPort, root, csrfToken: 'local-test-token' });
   await Promise.all([
@@ -122,6 +124,7 @@ async function fixture(memory?: { workspacePrefix: string }, events?: { transpor
       await closeServer(server);
       await closeServer(localServer);
       await worker.close();
+      await served.close();
       store.close();
       devices.close();
       rmSync(dir, { recursive: true, force: true });
@@ -194,7 +197,7 @@ test('pairing refusals keep their public status and code on the phone and PC rou
 });
 
 test('the phone refuses a bot choice this server cannot run with 422 choice_unavailable', async () => {
-  const f = await fixture(undefined, undefined, true);
+  const f = await fixture(undefined, undefined, engine => createEngineRouter({ defaultKind: 'codex', engines: { codex: engine }, capacity: 1 }));
   try {
     await f.pair();
     const configure = { type: 'bot.configure', botId: 'nova', effort: null, speed: 'standard' };
@@ -203,6 +206,123 @@ test('the phone refuses a bot choice this server cannot run with 422 choice_unav
     const missingEngine = { ...configure, requestId: 'phone-configure-engine', model: null, engine: 'claude' };
     assert.deepEqual(refusal(await f.call('/m/commands', missingEngine, f.auth)), [422, 'choice_unavailable']);
   } finally { await f.close(); }
+});
+
+test('a phone reads the view and the command replies when the default engine is a ready API engine', async () => {
+  const f = await fixture(undefined, undefined, engine => createEngineRouter({
+    defaultKind: 'openai', capacity: 1,
+    engines: { codex: engine, openai: createApiEngine({ provider: 'openai', apiKey: '', baseUrl: 'http://127.0.0.1:9/v1' }) },
+  }));
+  try {
+    await f.pair();
+    const catalog = await f.call('/m/catalog', undefined, f.auth);
+    assert.deepEqual([catalog.status, z.object({ account: z.string() }).parse(catalog.body).account], [200, 'api']);
+    const view = await f.call('/m/view', undefined, f.auth);
+    assert.equal(view.status, 200);
+    const engine = MobileSnapshotSchema.parse(view.body).engine;
+    assert.equal(engine.state === 'ready' && engine.account, 'api');
+    const threads = () => f.store.view().bots.find(bot => bot.id === 'mino')?.threads.length;
+    const before = threads();
+    assert.ok(before !== undefined);
+    const command = { type: 'thread.create', requestId: 'phone-thread-api', botId: 'mino', title: 'Fil de vérification' };
+    const first = await f.call('/m/commands', command, f.auth);
+    assert.equal(first.status, 200);
+    const created = MobileReplySchema.parse(first.body);
+    assert.ok(created.ok);
+    assert.equal(created.replayed, false);
+    const replay = MobileReplySchema.parse((await f.call('/m/commands', command, f.auth)).body);
+    assert.equal(replay.ok && replay.replayed, true);
+    assert.equal(threads(), before + 1);
+    f.devices.revoke(f.credential.deviceId);
+    assert.deepEqual(refusal(await f.call('/m/view', undefined, f.auth)), [401, 'device_unauthorized']);
+    assert.deepEqual(refusal(await f.call('/m/commands', { ...command, requestId: 'phone-thread-api-2' }, f.auth)), [401, 'device_unauthorized']);
+    assert.equal(threads(), before + 1);
+  } finally { await f.close(); }
+});
+
+function pinnedEngine() {
+  let hold: Promise<void> | null = null;
+  let release = () => {};
+  let reading = () => {};
+  const engine: Engine = {
+    status: () => ({ state: 'ready', account: 'chatgpt', models: [{ id: 'opus-test', displayName: 'Opus de test', isDefault: true, efforts: ['high'], defaultEffort: 'high', speeds: [] }] }),
+    catalog: async () => { reading(); if (hold) await hold; return engine.status(); },
+    close: async () => {}, onUsage: () => () => {}, run: () => Promise.reject(new Error('Aucun tour dans ce test.')),
+  };
+  return {
+    engine,
+    hold(): { read: Promise<void>; release: () => void } {
+      hold = new Promise<void>(r => { release = () => { hold = null; r(); }; });
+      return { read: new Promise<void>(r => { reading = r; }), release: () => release() };
+    },
+  };
+}
+const models = (body: unknown) => z.object({ state: z.literal('ready'), models: z.array(z.object({ id: z.string() })) }).parse(body).models.map(m => m.id);
+const pin = (f: Awaited<ReturnType<typeof fixture>>, botId: string, engine: 'claude' | 'codex' | null) =>
+  assert.ok(f.store.dispatch({ type: 'bot.configure', requestId: randomUUID(), botId, model: null, effort: null, speed: 'standard', engine }, { activeWorkIds: [], entry: 'pc', checkedEngine: engine }).ok);
+
+test('the phone reads the catalog of the engine pinned to a Bot and keeps the pin when it chooses a model', async () => {
+  const claude = pinnedEngine();
+  let router: EngineRouter | undefined;
+  const f = await fixture(undefined, undefined, engine => (router = createEngineRouter({ defaultKind: 'codex', engines: { codex: engine, claude: claude.engine }, capacity: 1 })));
+  try {
+    await f.pair();
+    pin(f, 'mino', 'claude');
+    const bots = MobileSnapshotSchema.parse((await f.call('/m/view', undefined, f.auth)).body).bots;
+    assert.partialDeepStrictEqual(bots.find(bot => bot.id === 'mino'), { engine: 'claude' });
+    assert.partialDeepStrictEqual(bots.find(bot => bot.id === 'nova'), { engine: null });
+    assert.deepEqual(models((await f.call('/m/catalog', undefined, f.auth)).body), ['test'], 'without a Bot, the default catalog');
+    const path = '/m/catalog/pinned?botId=mino&engine=claude';
+    assert.deepEqual(refusal(await f.call(path)), [401, 'device_unauthorized']);
+    const scoped = await f.call(path, undefined, f.auth);
+    assert.deepEqual([scoped.status, models(scoped.body)], [200, ['opus-test']]);
+    const choose = { type: 'bot.configure', requestId: 'phone-pinned-choice', botId: 'mino', model: 'opus-test', effort: 'high', speed: 'standard' };
+    assert.equal((await f.call('/m/commands', choose, f.auth)).status, 200);
+    assert.deepEqual([f.store.botEngine('mino'), f.store.botChoice('mino')?.model], ['claude', 'opus-test']);
+    assert.deepEqual(refusal(await f.call('/m/catalog/pinned?botId=nova&engine=claude', undefined, f.auth)), [409, 'engine_changed'], 'Nova follows the default');
+    assert.deepEqual(refusal(await f.call('/m/catalog/pinned?botId=absent&engine=claude', undefined, f.auth)), [404, 'unknown_bot']);
+    for (const query of ['botId=mino', 'botId=mino&engine=autre', 'engine=claude', 'botId=&engine=claude']) {
+      assert.deepEqual(refusal(await f.call(`/m/catalog/pinned?${query}`, undefined, f.auth)), [400, 'invalid_query'], query);
+    }
+    await router?.removeEngine('claude');
+    const removed = await f.call('/m/catalog/pinned?botId=mino&engine=claude', undefined, f.auth);
+    assert.deepEqual([removed.status, z.object({ state: z.literal('unavailable'), message: z.string() }).parse(removed.body).message],
+      [200, 'Le moteur « claude » n’est pas configuré sur ce serveur.'], 'never the models of another engine');
+  } finally { await f.close(); }
+});
+
+test('a pinned catalog read refuses a change of pin, of engine or of right that happens while it reads', async () => {
+  const claude = pinnedEngine();
+  let router: EngineRouter | undefined;
+  const f = await fixture(undefined, undefined, engine => (router = createEngineRouter({ defaultKind: 'codex', engines: { codex: engine, claude: claude.engine }, capacity: 1 })));
+  try {
+    await f.pair();
+    pin(f, 'mino', 'claude');
+    const during = async (change: () => Promise<void> | void) => {
+      const held = claude.hold();
+      const reply = f.call('/m/catalog/pinned?botId=mino&engine=claude', undefined, f.auth);
+      try {
+        assert.equal(await Promise.race([held.read, reply]), undefined, 'the resolved catalog must come from the pinned engine');
+        await change();
+      } finally {
+        held.release();
+      }
+      return refusal(await reply);
+    };
+    assert.deepEqual(await during(() => pin(f, 'mino', 'codex')), [409, 'engine_changed'], 'another pin');
+    pin(f, 'mino', 'claude');
+    assert.deepEqual(await during(() => router?.setEngine('claude', pinnedEngine().engine)), [409, 'engine_changed'], 'a replaced engine');
+    await router?.setEngine('claude', claude.engine);
+    assert.deepEqual(await during(() => router?.removeEngine('claude')), [409, 'engine_changed'], 'a removed engine');
+    await router?.setEngine('claude', claude.engine);
+    assert.deepEqual(await during(() => f.devices.revoke(f.credential.deviceId)), [401, 'device_unauthorized']);
+  } finally { await f.close(); }
+});
+
+test('the phone view accepts exactly the accounts of the PC engine status', () => {
+  const ready = { state: 'ready', models: [] };
+  for (const account of ['chatgpt', 'api']) assert.equal(MobileSnapshotSchema.shape.engine.safeParse({ ...ready, account }).success, true, account);
+  for (const account of ['autre', '', 'API', null]) assert.equal(MobileSnapshotSchema.shape.engine.safeParse({ ...ready, account }).success, false, String(account));
 });
 
 test('an unexpected error on a phone route answers 500 internal', async () => {

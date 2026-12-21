@@ -1054,9 +1054,13 @@ export type CatalogModel = {
   speeds: { id: string; name: string; description: string }[];
 };
 
+/** How a ready engine is reached: a sign-in of a local CLI (`chatgpt`) or a provider's API (`api`). */
+export const ENGINE_ACCOUNTS = ['chatgpt', 'api'] as const;
+export type EngineAccount = (typeof ENGINE_ACCOUNTS)[number];
+
 export type EngineStatus =
   | { state: 'starting' }
-  | { state: 'ready'; account: 'chatgpt' | 'api'; models: CatalogModel[] }
+  | { state: 'ready'; account: EngineAccount; models: CatalogModel[] }
   | { state: 'unavailable'; message: string };
 
 export type AppView = StoreView & { engine: EngineStatus };

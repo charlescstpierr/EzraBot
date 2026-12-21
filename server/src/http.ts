@@ -26,7 +26,7 @@ import type { BrowserSessionRegistry, SessionOwner } from './browser-session.js'
 import type { BrowserSessionLogEntry } from './browser-session-http.js';
 import { createFileCache } from './browser-static.js';
 import { matchesEtag } from './etag.js';
-import { BROWSER_SESSIONS_PATH } from './browser-session-protocol.js';
+import { BROWSER_SESSIONS_PATH, type BrowserSessionReceipt } from './browser-session-protocol.js';
 import type { ProviderDesk, XaiOAuthDesk } from './provider-config-protocol.js';
 import { DesktopSettingsPatchSchema, type IntegrationsDesk } from './integrations-config-protocol.js';
 import { DesktopBridgeError, type DesktopBridge } from './desktop-bridge.js';
@@ -373,11 +373,23 @@ export function createHttpServer(options: HttpOptions): Server {
     return threads.some(thread => thread.id === threadId && thread.archivedAt === null) ? { spaceId: store.spaceId, botId, threadId } : null;
   }
 
+  const browserAction = (action: string): action is BrowserSessionReceipt['action'] => action === 'click' || action === 'type' || action === 'scroll';
+  /** The browser gesture receipts the PC sees and unlocks. */
+  const receipts = {
+    latest(sessionId: string, instance: string): BrowserSessionReceipt | null {
+      const found = store.gestures.latest('browser', sessionId, instance);
+      if (!found || !browserAction(found.action)) return null;
+      const { id, action, state, sentAt, endedAt, locked } = found;
+      return { id, action, state, sentAt, endedAt, locked };
+    },
+    clear: (sessionId: string, receiptId: string): boolean => store.gestures.clear('browser', sessionId, receiptId),
+  };
+
   /** The « Navigateur des Bots » routes load at their first request, and only on a server that has the sessions. A new registry gets a new handler. */
   function browserSessions(registry: BrowserSessionRegistry): Promise<BrowserSessionHandler> {
     if (browserSessionHandler?.registry === registry) return browserSessionHandler.handler;
     const handler = import('./browser-session-http.js').then(({ createBrowserSessionHttpHandler }) => createBrowserSessionHttpHandler({
-      registry, checkLocalGet: requireLocalGet, checkLocalPost: requireLocalCaller, conversation,
+      registry, checkLocalGet: requireLocalGet, checkLocalPost: requireLocalCaller, conversation, receipts,
       ...(options.browserSessionLog ? { logger: options.browserSessionLog } : {}),
     }), error => {
       if (browserSessionHandler?.handler === handler) browserSessionHandler = undefined;

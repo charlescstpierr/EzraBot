@@ -111,10 +111,23 @@ const taskOf = (view: AppView, id: string): TaskView | undefined => view.tasks.f
 
 test('over HTTP: the chat answers during a relay, progress persists in several received states, B reads A and A reads B', async () => {
   const app = await start();
+  const draftDone = gate();
+  const chatDone = gate();
+  const firstBodyRead = gate();
   try {
-    const draftDone = gate();
-    const chatDone = gate();
-    app.doc.next.push(streamed('Brouillon prêt REPLY_A.', { title: 'Note', body: 'CANARI_CORPS ' + 'ligne\n'.repeat(30) }, draftDone.wait));
+    const draft = { reply: 'Brouillon prêt REPLY_A.', deliverable: { title: 'Note', body: 'CANARI_CORPS ' + 'ligne\n'.repeat(30) } };
+    const full = JSON.stringify(draft);
+    const bodyStarted = full.slice(0, full.indexOf('ligne'));
+    const bodyNearlyDone = full.slice(0, full.lastIndexOf('ligne'));
+    app.doc.next.push(async (input, ids) => {
+      input.onText?.({ ...ids, itemId: 'item', text: bodyStarted, final: false });
+      await firstBodyRead.wait;
+      input.onText?.({ ...ids, itemId: 'item', text: bodyNearlyDone, final: false });
+      await draftDone.wait;
+      if (input.signal.aborted) return { kind: 'cancelled' };
+      input.onText?.({ ...ids, itemId: 'item', text: full, final: true });
+      return { kind: 'succeeded', reply: draft, used, ...ids };
+    });
     app.doc.next.push(streamed('Avis : ajoute la date AVIS_B.', null, Promise.resolve()));
     app.doc.next.push(streamed('Date ajoutée.', { title: 'Note', body: 'CANARI_CORPS final daté' }, Promise.resolve()));
     app.chat.next.push(async (_input, ids) => {
@@ -143,9 +156,13 @@ test('over HTTP: the chat answers during a relay, progress persists in several r
     const bodies = new Set<string>();
     const answered = await app.until(v => {
       const progress = taskOf(v, taskId)?.progress;
-      if (progress?.body) bodies.add(progress.body);
+      if (progress?.body) {
+        bodies.add(progress.body);
+        firstBodyRead.open();
+      }
       return bodies.size >= 2 && v.messages.some(m => m.text === 'Le document avance, Pixel le relira.') && v;
     });
+    assert.deepEqual([...bodies], ['CANARI_CORPS ', 'CANARI_CORPS ' + 'ligne\n'.repeat(29)]);
     assert.equal(taskOf(answered, taskId)?.status, 'running', 'the chat reply arrived before the document finished');
     assert.equal(taskOf(answered, taskId)?.calls.length, 1);
 
@@ -169,6 +186,7 @@ test('over HTTP: the chat answers during a relay, progress persists in several r
     assert.deepEqual(actors, [['mino', 'mino'], ['pixel', 'mino'], ['mino', 'mino']]);
     assert.doesNotMatch(JSON.stringify(after), /CANARI|AVIS_B|REPLY_A|cantine/);
   } finally {
+    for (const held of [chatDone, firstBodyRead, draftDone]) held.open();
     await app.stop();
   }
 });

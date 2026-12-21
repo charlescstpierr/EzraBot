@@ -10,6 +10,7 @@ const coordDir = scenario === 'coord' ? procDir : undefined;
 // `reads@<dir>`: the thread's dynamic tools go to <dir>/dynamic-tools.json; the turn calls each read of MINO_TEST_READ_CALLS
 // in order, and Mino's answers go to <dir>/tool-replies.json.
 const readsDir = scenario === 'reads' ? procDir : undefined;
+const answeredThread = scenario === 'thread-id' ? procDir ?? '' : undefined;
 
 /** `$child1` and `$cite1` name the first step and its citable attempt, as listed in the dossier the lead received. */
 function leadAnswer(text: string): string {
@@ -174,13 +175,13 @@ input.on('line', line => {
     case 'account/read': return reply({ account: { type: 'chatgpt' } });
     case 'model/list': return reply({ data: MODELS, nextCursor: null });
     case 'thread/start': {
-      const id = `thread-${threads.size + 1}`;
+      const id = answeredThread ?? `thread-${threads.size + 1}`;
       if (readsDir) writeFileSync(join(readsDir, 'dynamic-tools.json'), JSON.stringify(params.dynamicTools ?? null));
       threads.set(id, String(params.cwd));
       return reply(opened(id, params));
     }
     case 'thread/resume': {
-      const id = String(params.threadId);
+      const id = answeredThread ?? String(params.threadId);
       threads.set(id, String(params.cwd));
       return reply(opened(id, params));
     }

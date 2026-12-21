@@ -46,6 +46,7 @@ const send = (value: unknown) => {
 const notify = (method: string, params: unknown) => send({ method, params });
 let serverRequestId = 1000;
 let activeTurn: { threadId: string; turnId: string } | null = null;
+let lastCompleted: { threadId: string; turnId: string } | null = null;
 let experimentalApi = false;
 /** Tools registered on each thread, as the real App Server keeps them. */
 const threadTools = new Map<string, string[]>();
@@ -53,6 +54,8 @@ const threadTools = new Map<string, string[]>();
 const answers = new Map<string | number, { count: number; settle: (answer: Record<string, unknown>) => void }>();
 /** Report turns already failed once, for a request that asks for a fragile report. */
 const fragileReports = new Set<string>();
+const unsubscribed = new Set<string>();
+const NO_ANSWER = Symbol('no answer');
 
 const MODELS = [
   { id: 'fake-sol', displayName: 'Fake Sol', hidden: false, isDefault: true, supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'high' }], defaultReasoningEffort: 'low', serviceTiers: [{ id: 'priority', name: 'Fast', description: '2x' }] },
@@ -64,6 +67,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function complete(threadId: string, turnId: string, status: string, error: unknown = null) {
+  lastCompleted = { threadId, turnId };
   notify('turn/completed', { threadId, turn: { id: turnId, status, error, items: [] } });
   if (turnLines) process.stdout.write(turnLines.join(''));
   turnLines = null;
@@ -380,7 +384,18 @@ function handle(method: string, params: Record<string, unknown>): unknown {
       if (functions.some((tool: unknown) => !isRecord(tool) || tool.type !== 'function' || typeof tool.name !== 'string' || typeof tool.description !== 'string' || !isRecord(tool.inputSchema))) throw new Error('bad tool spec');
       const threadId = `thread-${Date.now()}-${serverRequestId++}`;
       threadTools.set(threadId, functions.map((tool: unknown) => isRecord(tool) ? String(tool.name) : ''));
-      return { thread: { id: threadId }, model: params.model, modelProvider: 'openai', serviceTier: null };
+      if (scenario === 'no-model') return { thread: { id: threadId } };
+      return { thread: { id: threadId }, model: scenario === 'model-swap' ? 'fake-other' : params.model, modelProvider: 'openai', serviceTier: null };
+    }
+    case 'thread/unsubscribe': {
+      const threadId = String(params.threadId);
+      const answer = process.env.MINO_TEST_UNSUBSCRIBE;
+      const status = !threadTools.has(threadId) ? 'notLoaded' : unsubscribed.has(threadId) ? 'notSubscribed' : 'unsubscribed';
+      if (process.env.MINO_TEST_RPC_PROBE) appendFileSync(process.env.MINO_TEST_RPC_PROBE, `${answer === 'refuse' ? 'refused' : status} ${threadId}\n`);
+      if (answer === 'refuse') throw new Error('unknown method');
+      unsubscribed.add(threadId);
+      if (answer === 'late-usage' && lastCompleted?.threadId === threadId) usage(threadId, lastCompleted.turnId, 3000);
+      return answer === 'silent' ? NO_ANSWER : { status };
     }
     case 'turn/start': {
       if (process.env.MINO_TEST_BOUNDARY_PROBE) writeFileSync(process.env.MINO_TEST_BOUNDARY_PROBE, JSON.stringify({ argv: args, thread: threadParams, turn: params }));
@@ -420,7 +435,8 @@ createInterface({ input: process.stdin }).on('line', line => {
   if (message.id === undefined) return;
   if (process.env.MINO_TEST_RPC_PROBE) appendFileSync(process.env.MINO_TEST_RPC_PROBE, message.method + '\n');
   try {
-    send({ id: message.id, result: handle(message.method, isRecord(message.params) ? message.params : {}) });
+    const result = handle(message.method, isRecord(message.params) ? message.params : {});
+    if (result !== NO_ANSWER) send({ id: message.id, result });
   } catch {
     send({ id: message.id, error: { code: -32600, message: 'refused' } });
   }

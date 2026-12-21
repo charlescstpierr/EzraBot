@@ -273,7 +273,7 @@
   },
   "server/src/browser-session-http.ts": {
     "max-len": {
-      "count": 4
+      "count": 3
     },
     "max-lines-per-function": {
       "count": 2
@@ -301,7 +301,7 @@
       "count": 3
     },
     "max-len": {
-      "count": 6
+      "count": 5
     },
     "max-lines-per-function": {
       "count": 1
@@ -313,7 +313,7 @@
       "count": 1
     },
     "sonarjs/no-nested-template-literals": {
-      "count": 2
+      "count": 1
     }
   },
   "server/src/browser-session.ts": {
@@ -564,7 +564,7 @@
   },
   "server/src/device-http.ts": {
     "max-len": {
-      "count": 20
+      "count": 19
     },
     "max-lines-per-function": {
       "count": 2

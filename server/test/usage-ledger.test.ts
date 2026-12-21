@@ -243,7 +243,7 @@ test('a v18 database migrates to v19, keeps its data, and a bot with ledger rows
     store.close();
     await fake.close();
   }
-  assert.deepEqual(raw(path, db => [db.prepare('PRAGMA user_version').get()?.user_version, db.prepare('SELECT COUNT(*) AS n FROM usage_ledger').get()?.n]), [30, 0]);
+  assert.deepEqual(raw(path, db => [db.prepare('PRAGMA user_version').get()?.user_version, db.prepare('SELECT COUNT(*) AS n FROM usage_ledger').get()?.n]), [31, 0]);
 });
 
 test('diagnostics list providers, budgets, today’s usage and reads, and never carry an API key', async () => {
@@ -323,6 +323,48 @@ test('each request of a tool loop reserves its own slot: a spent budget stops th
     }
     const states = raw(path, db => db.prepare(`SELECT state FROM reservations WHERE capability = 'openai.chat'`).all().map(row => row.state));
     assert.deepEqual(states, Array<string>(callsPerDay).fill('settled'), 'one settled reservation per request that left');
+  }
+});
+
+test('a request takes its slot once its key is ready: a refused key keeps no slot, and a key wait past UTC midnight leaves on no stale one', async () => {
+  const cases = [
+    { name: 'refused key', scripts: [openaiReply(20, 5)], at: 1, fault: 'refused', requests: 0, rows: ['released 2026-12-10'] },
+    { name: 'refused key after a read', scripts: [openaiToolCall, openaiReply(20, 5)], at: 2, fault: 'refused', requests: 1, rows: ['settled 2026-12-10'] },
+    { name: 'key wait past midnight', scripts: [openaiReply(20, 5)], at: 1, fault: 'midnight', requests: 0, rows: ['released 2026-12-10'] },
+    { name: 'renewal after a read crosses midnight', scripts: [openaiToolCall, openaiReply(20, 5)], at: 2, fault: 'midnight', requests: 2, rows: ['settled 2026-12-10', 'settled 2026-12-11'] },
+  ] as const;
+  for (const { name, scripts, at, fault, requests, rows } of cases) {
+    const time = steppingClock('2026-12-10T23:59:59.000Z');
+    const fake = await startFakeProvider([...scripts]);
+    const path = tempPath();
+    const store = open(path, { ...WITH_OPENAI, now: time.now });
+    let keys = 0;
+    const getApiKey = async () => {
+      keys += 1;
+      if (keys === at) {
+        if (fault === 'refused') throw new Error('renouvellement refusé');
+        time.set('2026-12-11T00:00:01.000Z');
+      }
+      return KEY;
+    };
+    const codex = fakeCodex();
+    const router = createEngineRouter({ defaultKind: 'codex', capacity: 2, engines: { codex, openai: createApiEngine({ provider: 'openai', apiKey: '', getApiKey, baseUrl: fake.baseUrl }) } });
+    const worker = createWorker({ store, engines: { chat: router, doc: codex }, tools: searchTools });
+    try {
+      ok(pin(store, 'nova', 'openai'));
+      say(store, 'nova');
+      worker.kick();
+      await worker.idle();
+      assert.equal(lastAttempt(store, 'nova')?.state, requests === 2 ? 'succeeded' : 'failed', name);
+      assert.equal(fake.requests.length, requests, `${name}: requests that left`);
+    } finally {
+      await worker.close();
+      await router.close();
+      store.close();
+      await fake.close();
+    }
+    const kept = raw(path, db => db.prepare(`SELECT state, day FROM reservations WHERE capability = 'openai.chat' ORDER BY rowid`).all().map(row => `${String(row.state)} ${String(row.day)}`));
+    assert.deepEqual(kept, rows, `${name}: one slot per request that left, none for the rest`);
   }
 });
 
@@ -488,7 +530,7 @@ async function migrateBack(undo: string, from: number, prepare: (db: DatabaseSyn
 
   open(path).close();
   raw(path, db => {
-    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 30);
+    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 31);
     assert.deepEqual(snapshot(db), before, 'rows, sequence, triggers and indexes are the same');
     assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
     assert.deepEqual(db.prepare('PRAGMA integrity_check').all().map(row => ({ ...row })), [{ integrity_check: 'ok' }]);

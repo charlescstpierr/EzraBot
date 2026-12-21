@@ -29,7 +29,7 @@ import { fetchProfilePhoto } from "./src/network";
 import { userMessageAuthor } from "./src/profile";
 import { Button, Code, Field, Mascot, Sheet, s, useMotion } from "./src/ui";
 import { C, T, botTint } from "./src/theme";
-import { CreateBot, Work, type Dispatch } from "./src/details";
+import { CreateBot, Work, type Dispatch, type LoadPinnedCatalog } from "./src/details";
 import { BotPage } from "./src/BotPage";
 import { BotCards } from "./src/BotCards";
 import type { BotSegment } from "./src/bot-page";
@@ -51,6 +51,7 @@ import { AccessKeyCard } from './src/AccessKey';
 const controller = new Controller(storage, transport, allowDevWeb, (session, photo, signal) => fetchProfilePhoto(session, photo, { allowDevWeb, signal }));
 const missionsClient = createMissionsClient(storage, transport, () => Crypto.randomUUID());
 const browserClient = createBrowserControlClient(storage, transport);
+const pinnedCatalog: LoadPinnedCatalog = (botId, engine, signal) => controller.pinnedCatalog(botId, engine, signal);
 const accessKeyClient = createAccessKeyClient(storage, transport);
 type Panel =
   | "fan"
@@ -501,14 +502,14 @@ function Main() {
                   </View>
                 ))}
             {panel === "profile" && bot && snapshot && (
-              <BotPage key={bot.id} bot={bot} snapshot={snapshot} send={send} online={online} browser={browserClient} openWork={openWork} />
+              <BotPage key={bot.id} bot={bot} snapshot={snapshot} send={send} pinnedCatalog={pinnedCatalog} online={online} browser={browserClient} openWork={openWork} />
             )}
             {panel === "fan" && snapshot && (
               <BotCards snapshot={snapshot} online={online} create={() => openPanel("create")}
                 open={(botId, segment) => openPanel({ kind: "bot", botId, segment })} />
             )}
             {pageBot && snapshot && typeof panel === "object" && panel?.kind === "bot" && (
-              <BotPage key={`${pageBot.id}:${panel.segment}`} bot={pageBot} snapshot={snapshot} send={send} online={online}
+              <BotPage key={`${pageBot.id}:${panel.segment}`} bot={pageBot} snapshot={snapshot} send={send} pinnedCatalog={pinnedCatalog} online={online}
                 browser={browserClient} openWork={openWork} initialSegment={panel.segment} editable={pageBot.id === "mino"} />
             )}
             {panel === "create" && <CreateBot send={send} guard={createGuard} close={closePanel} />}

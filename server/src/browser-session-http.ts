@@ -3,8 +3,8 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { z } from 'zod';
 import { SESSION_ID, type BrowserSessionRegistry, type Frame, type SessionCode, type SessionInfo, type SessionOwner } from './browser-session.js';
 import {
-  BROWSER_SESSIONS_PATH, MAX_STREAM_VIEWERS, type BrowserSessionErrorCode, type BrowserSessionFrameEvent, type BrowserSessionReply, type BrowserSessionStreamState,
-  type BrowserSessionView,
+  BROWSER_SESSIONS_PATH, MAX_STREAM_VIEWERS, type BrowserSessionErrorCode, type BrowserSessionFrameEvent, type BrowserSessionReceipt, type BrowserSessionReply,
+  type BrowserSessionStreamState, type BrowserSessionView,
 } from './browser-session-protocol.js';
 import {
   BROWSER_PATCH_MAX_RANGES, BROWSER_STREAM_BINARY, BROWSER_STREAM_HEADER_MAX_BYTES, BROWSER_STREAM_PATCH, type BrowserStreamHeader,
@@ -28,6 +28,13 @@ export type BrowserSessionHttpOptions = {
   checkLocalPost: LocalCheck;
   /** The open conversation `threadId` of the Bot `botId` in this data space, or null when there is none. */
   conversation: (botId: string, threadId: string) => SessionOwner | null;
+  /** The gesture receipts of the sessions. Without it no view carries a receipt and nothing can be unlocked. */
+  receipts?: {
+    /** The receipt that locks the session, else the last one of this instance. */
+    latest(sessionId: string, instance: string): BrowserSessionReceipt | null;
+    /** The person checked the page: lifts the lock of one unknown receipt. False when it locks nothing. */
+    clear(sessionId: string, receiptId: string): boolean;
+  };
   logger?: (entry: BrowserSessionLogEntry) => void;
 };
 
@@ -52,13 +59,16 @@ const ReleaseSchema = z.strictObject({ leaseId: z.string().min(1).max(64).option
 const OpenSchema = z.strictObject({ url: z.string().min(1).max(2048), sessionId: z.string().regex(SESSION_ID).optional() });
 const ApprovalSchema = z.strictObject({ approvalId: z.string().min(1).max(64), approve: z.boolean() });
 const AttachSchema = z.strictObject({ botId: z.string().min(1).max(200), threadId: z.string().min(1).max(200), instance: z.string().min(1).max(64) });
+const UnlockSchema = z.strictObject({ receiptId: z.string().min(1).max(64) });
+/** The routes that read a JSON body. */
+const JSON_ACTIONS: ReadonlySet<string> = new Set(['input', 'takeover', 'release', 'approval', 'attach', 'unlock']);
 
 /** The exact media type, so `application/jsonx` is refused while `application/json; charset=utf-8` passes. */
 const isJson = (req: IncomingMessage) => (req.headers['content-type'] ?? '').split(';')[0]!.trim().toLowerCase() === 'application/json';
-const view = (info: SessionInfo): BrowserSessionView => ({
+const sessionView = (info: SessionInfo, receipt: BrowserSessionReceipt | null): BrowserSessionView => ({
   id: info.sessionId, mode: info.mode, generation: info.generation, url: info.url, viewerCount: info.viewers.length, lastActivityAt: info.lastActivityAt,
   hasFrame: info.frameSeq > 0, frameSeq: info.frameSeq, approval: info.approval, origin: info.origin,
-  thread: info.owner && { botId: info.owner.botId, threadId: info.owner.threadId }, instance: info.instance,
+  thread: info.owner && { botId: info.owner.botId, threadId: info.owner.threadId }, instance: info.instance, receipt,
 });
 
 const frameMeta = (frame: Frame) => ({ frameSeq: frame.seq, width: frame.width, height: frame.height, capturedAt: frame.at });
@@ -152,7 +162,8 @@ async function readInput(req: IncomingMessage): Promise<unknown> {
  * Keyboard and mouse input reach the page only with the current lease; otherwise `403 observe_only` or `409 stale_lease`.
  */
 export function createBrowserSessionHttpHandler(options: BrowserSessionHttpOptions) {
-  const { registry, checkLocalGet, checkLocalPost, conversation, logger } = options;
+  const { registry, checkLocalGet, checkLocalPost, conversation, logger, receipts } = options;
+  const view = (info: SessionInfo) => sessionView(info, receipts?.latest(info.sessionId, info.instance) ?? null);
 
   return async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Promise<boolean> {
     const path = url.pathname;
@@ -230,7 +241,7 @@ export function createBrowserSessionHttpHandler(options: BrowserSessionHttpOptio
       log(200);
       return true;
     }
-    const json = req.method === 'POST' && (action === 'input' || action === 'takeover' || action === 'release' || action === 'approval' || action === 'attach');
+    const json = req.method === 'POST' && JSON_ACTIONS.has(action);
     if (json && !isJson(req)) return refuse('unsupported', 'Format refusé.');
     if (json && action === 'input') {
       const parsed = HumanInputSchema.safeParse(await readInput(req));
@@ -268,6 +279,14 @@ export function createBrowserSessionHttpHandler(options: BrowserSessionHttpOptio
       const owner = conversation(parsed.data.botId, parsed.data.threadId);
       if (!owner) return refuse('not_found', 'Ce fil n’existe pas, est archivé ou son Bot a été supprimé.');
       return outcome(registry.attach(id, parsed.data.instance, owner));
+    }
+    if (json && action === 'unlock') {
+      const parsed = UnlockSchema.safeParse(await readInput(req));
+      if (!parsed.success) return refuse('bad_input', 'Donnez « receiptId », le reçu du geste à débloquer.');
+      const found = registry.info(id);
+      if (!found || !receipts?.clear(id, parsed.data.receiptId)) return refuse('not_found', 'Ce reçu ne bloque aucun geste de cette session.');
+      registry.touch(id);
+      return reply(200, { ok: true, session: view(found) });
     }
     if (req.method === 'POST' && action === 'suspend') return outcome(await registry.suspend(id));
     if (req.method === 'POST' && action === 'resume') return outcome(await registry.resume(id));

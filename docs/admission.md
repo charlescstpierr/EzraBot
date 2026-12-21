@@ -24,9 +24,11 @@ Le compteur est remis à zéro à minuit UTC.
 | `codex` | `codex.chat`, `codex.document`, `codex.mission` | 1000 appels | indisponible : l'abonnement ChatGPT n'annonce aucun prix |
 | `composio` | `composio.action`, `mcp.read` | 200 appels | indisponible : Composio et un serveur MCP n'annoncent aucun prix |
 | `web` | `web.search` | 100 recherches | indisponible : le moteur de recherche n'annonce aucun prix au serveur |
-| `browser` | `browser.read` | 50 pages | indisponible : le navigateur tourne sur ce PC |
+| `browser` | `browser.read`, `browser.act` | 50 appels (pages lues et gestes) | indisponible : le navigateur tourne sur ce PC |
 
 Le moteur de chat Claude (`MINO_CHAT_ENGINE=claude`) prend aussi la capacité `codex.chat` sur le budget `codex`.
+
+`browser.act` est le droit d’agir d’un geste du « Navigateur des Bots » (clic, saisie, défilement). Il partage le budget `browser` avec `browser.read`. Il est réservé seulement après l’accord du PC, et il part avec le reçu du geste (voir `docs/browser-session.md`, « Reçu du geste »). Un geste arrêté avant son départ libère sa place.
 
 Les budgets `web` et `browser` existent seulement quand leur outil est configuré. `MINO_BUDGETS` peut changer leur plafond, comme celui des autres budgets.
 
@@ -120,13 +122,17 @@ Si la valeur est invalide, le serveur refuse de démarrer et dit pourquoi. Au d�
 ## Vie d'une réservation
 
 1. `reserved` : la place est prise. Une transaction a vérifié le plafond.
-2. `started` : le permis est utilisé. Le moteur le prend dans le même instant que la requête `turn/start`. Pour Composio, il est pris dans la transaction qui écrit `dispatching`, avant l'envoi. Pour une lecture web ou de page, il est pris avec la ligne d'audit, avant l'appel. Pour une lecture MCP, il est pris avec la ligne d'audit, après la relecture `tools/list` et avant `tools/call`.
+2. `started` : le permis est utilisé. Codex le prend au moment de la requête `turn/start`. Claude Code le prend avant le lancement de sa commande. Pour Composio, il est pris dans la transaction qui écrit `dispatching`, avant l'envoi. Pour une lecture web ou de page, il est pris avec la ligne d'audit, avant l'appel. Pour une lecture MCP, il est pris avec la ligne d'audit, après la relecture `tools/list` et avant `tools/call`.
 3. `settled` : l'appel a une fin enregistrée.
 
 Deux autres fins existent :
 
 - `released` : le permis n'a jamais servi. La place est rendue.
 - `unknown` : le permis a servi et aucune fin n'est enregistrée. La place reste prise.
+
+Pour une requête API, le moteur attend la clé puis prend le permis juste avant l'envoi au modèle. Si la clé est refusée ou si la demande est annulée pendant cette attente, la place est rendue. Le renouvellement de la connexion peut avoir lieu avant un refus du permis. Il ne transmet pas le contenu du tour.
+
+Après une lecture, chaque nouvelle requête API réserve sa place au moment du départ, sur le budget du jour UTC en cours. Si elle échoue avant de partir, les requêtes précédentes restent comptées.
 
 Le permis est refusé si le travail est annulé, si un arrêt est demandé, ou si l'objectif a changé depuis la réservation. Un permis utilisé ne se redonne pas. La base refuse tout retour en arrière.
 
@@ -145,6 +151,10 @@ Les missions vivent dans `missions.sqlite`. Le registre des missions rapproche l
 - Tout autre cas devient `unknown`.
 
 Rien ne repart seul. Une reprise demande une action de la personne et crée une nouvelle tentative, avec une nouvelle réservation.
+
+Quand la mission ou son responsable a déjà un fil Codex, la reprise demande ce même fil. Si son identifiant enregistré est vide ou ne contient que des espaces, Mino refuse la reprise avant de contacter Codex. À l’ouverture, Codex doit fournir un identifiant non vide. À la reprise, il doit renvoyer exactement l’identifiant demandé.
+
+Si cette vérification échoue, la tentative s’arrête avec `thread_refused` avant `turn/start`. Le fil enregistré reste intact et le permis est libéré. La tentative compte dans la limite de la mission. La personne peut redemander une reprise tant que cette limite le permet. Mino n’ouvre pas un autre fil à la place d’une session disparue.
 
 ## Limites connues
 

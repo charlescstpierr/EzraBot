@@ -14,6 +14,7 @@ import {
   phoneSubscriptionActions,
   type Command,
   type MobileBot,
+  type MobileEngine,
   type MobileRoutine,
   type MobileSnapshot,
   type MobileSubscription,
@@ -22,6 +23,9 @@ import {
 } from "./generated/mobile-protocol";
 import { Button, Code, Field, Mascot, catalog, s } from "./ui";
 import { BLANK_DRAFT, createCommand, draftChanged, type BotDraft } from "./bot-cards";
+import { settingsEngine, type PinnedRead } from "./bot-page";
+import type { EngineKind } from "./generated/protocol";
+import { RemoteError } from "./controller";
 import { CHARACTER_TEMPLATES, type CharacterTemplate } from "./generated/bot-templates";
 import { T } from "./theme";
 type CommandInput = Command extends infer C
@@ -30,15 +34,39 @@ type CommandInput = Command extends infer C
     : never
   : never;
 export type Dispatch = (input: CommandInput) => Promise<void>;
+export type LoadPinnedCatalog = (botId: string, engine: EngineKind, signal: AbortSignal) => Promise<MobileEngine>;
+function useSettingsEngine(snapshot: MobileSnapshot, bot: MobileBot, online: boolean, load: LoadPinnedCatalog): MobileEngine {
+  const [read, setRead] = useState<PinnedRead | null>(null);
+  const { spaceId } = snapshot;
+  const { id: botId, engine } = bot;
+  useEffect(() => {
+    setRead(null);
+    if (!engine || !online) return;
+    const abort = new AbortController();
+    const done = (catalog: MobileEngine) => {
+      if (!abort.signal.aborted) setRead({ spaceId, botId, engine, catalog });
+    };
+    load(botId, engine, abort.signal).then(done, (error: unknown) =>
+      done({ state: "unavailable", message: error instanceof RemoteError ? error.message : "Catalogue indisponible." }),
+    );
+    return () => abort.abort();
+  }, [spaceId, botId, engine, online, load]);
+  return settingsEngine(snapshot, bot, read, online);
+}
 export function Profile({
   bot,
   snapshot,
   send,
+  online,
+  pinnedCatalog,
 }: {
   bot: MobileBot;
   snapshot: MobileSnapshot;
   send: Dispatch;
+  online: boolean;
+  pinnedCatalog: LoadPinnedCatalog;
 }) {
+  const engine = useSettingsEngine(snapshot, bot, online, pinnedCatalog);
   const [name, setName] = useState(bot.name);
   const [title, setTitle] = useState(bot.title);
   const [instructions, setInstructions] = useState(bot.instructions);
@@ -128,8 +156,8 @@ export function Profile({
         Choix actuel · {bot.choice.model ?? "Par défaut"} ·{" "}
         {bot.choice.effort ?? "défaut"} · {bot.choice.speed}
       </Text>
-      {snapshot.engine.state === "ready" ? (
-        snapshot.engine.models.map((model) => (
+      {engine.state === "ready" ? (
+        engine.models.map((model) => (
           <View key={model.id} style={s.card}>
             <Text style={s.text}>{model.displayName}</Text>
             <Button
@@ -180,8 +208,8 @@ export function Profile({
         ))
       ) : (
         <Text style={s.text}>
-          {snapshot.engine.state === "unavailable"
-            ? snapshot.engine.message
+          {engine.state === "unavailable"
+            ? engine.message
             : "Catalogue en cours de démarrage."}
         </Text>
       )}

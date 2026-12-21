@@ -216,6 +216,27 @@ Un appel part seulement vers son moteur figé :
 
 Les documents passent un à la fois, sans outil de service. Chaque moteur du serveur a sa propre instance pour les documents : un document ne prend jamais une place du chat. Un document réserve sa place dans le budget de son moteur, comme un message : `openai.document` dans `openai`, `anthropic.document` dans `anthropic`, `gemini.document` dans `gemini`, `local.document` dans `local`, `xai.document` dans `xai`, `compatible.document` dans `compatible`. Codex et Claude Code gardent `codex.document`, dans le budget `codex`. Une requête API d’un document est inscrite au registre d’usage, comme celle d’un message.
 
+## Changement de moteur dans une conversation
+
+Le Bot garde sa conversation dans SQLite. À chaque tour de chat, Mino reconstruit le contexte à partir des échanges du fil et des réglages actuels du Bot. Il choisit les outils selon les droits et l’origine de la demande. Si le moteur épinglé manque au démarrage, la demande échoue avec `provider_unavailable`. Aucun autre moteur ne la reçoit.
+
+L’historique des échanges reste propre au fil. Sa limite vaut 4 000, 12 000 ou 30 000 caractères selon le réglage du contexte. Mino peut abréger ou omettre les anciens échanges. Les consignes et la mémoire locale du Bot sont communes à ses fils. Les modifier ne réécrit pas les messages qui pourraient déjà les citer.
+
+Pour le chat, Mino ne reprend pas de session native du tour précédent. Codex ouvre un fil éphémère. Claude Code utilise `--no-session-persistence`. Le moteur API peut enchaîner plusieurs requêtes au cours d’un même tour, par exemple après la lecture d’un outil. Ces choix ne définissent pas la durée de conservation des données chez le fournisseur. Les missions suivent une autre règle et reprennent leur fil Codex.
+
+### Contrôle de continuité
+
+Le test passe de Codex à Claude Code, puis à l’API OpenAI et de nouveau à Codex. Entre les étapes, il ferme et rouvre la même base temporaire. Il compare les messages reçus par chaque moteur, sépare les échanges de deux fils et vérifie les changements de consigne et de mémoire. Il accorde une lecture avant le passage à l’API, la retire avant le retour à Codex, puis vérifie le refus quand Claude Code manque.
+
+Depuis la racine du dépôt, lancez les deux commandes suivantes.
+
+```bash
+npm run build --prefix server
+npm run test:run --prefix server -- dist/test/engine-continuity.test.js
+```
+
+Le test utilise le routeur, le traitement du chat, les adaptateurs et le bureau des outils de Mino. Des doublures remplacent les deux commandes et Composio. Un serveur HTTP local simule l’API. Le contrôle porte sur les données envoyées et les outils proposés. Il ne mesure pas la qualité des réponses.
+
 ## Requêtes et outils
 
 Les trois moteurs API utilisent le `fetch` de Node, en streaming SSE, sans SDK :
@@ -239,6 +260,14 @@ Quand Gemini donne un `id` à un appel de fonction, sa réponse (`functionRespon
 Les lectures gouvernées (`web_search`, `browser_read`, lectures MCP, actions Composio) passent par le même bureau que pour Codex : mêmes permis, même journal d’audit, même limite de 5 lectures par tour. Une lecture Composio ne reçoit pas le signal d’arrêt du tour : à la limite de 5 minutes, ou à l’annulation, le tour attend la fin de cette lecture, puis s’arrête. Le moteur fait au plus 5 tours d’outils. La requête suivante n’autorise aucun appel d’outil. Un outil non offert arrête le tour.
 
 Le moteur Claude Code reçoit les outils de son tour par un serveur MCP propre à ce tour. Ce serveur écoute sur la boucle locale (`127.0.0.1`) et exige un jeton aléatoire du tour. Le CLI reçoit ce jeton par son environnement (`EZRABOT_MCP_TOKEN`), jamais dans ses arguments. Le serveur liste seulement les outils que le tour offre. `--strict-mcp-config` écarte les serveurs MCP personnels de Claude Code, et `--allowedTools mcp__ezrabot` autorise seulement ce serveur. Le message `init` doit annoncer exactement `StructuredOutput`, les outils offerts et ce seul serveur, connecté. Sinon, le tour s’arrête (`unsafe_config`). Un appel à un outil non offert arrête le tour (`tool_blocked`). Un appel qui arrive avant ce message `init` n’atteint aucun outil. Chaque appel passe par le même bureau que pour Codex : mêmes permis, même journal d’audit, même limite de 5 lectures par tour. Claude Code n’a pas de limite de tours d’outils propre : la limite de 5 lectures et la limite de 5 minutes du tour le bornent. À la fin du tour, le serveur ferme et les appels en cours reçoivent le signal d’arrêt. Une lecture Composio ne reçoit pas ce signal : elle va jusqu’au bout, et sa réponse est perdue. Les documents ne reçoivent aucun outil.
+
+Pour le chat et les documents, Codex ouvre un fil éphémère par appel dans un processus App Server réutilisé. Quand Mino reçoit l’identifiant du fil, il envoie `thread/unsubscribe` en fin d’appel sur la connexion qui a ouvert ce fil. Il le fait aussi quand l’appel échoue, quand il refuse le départ ou le modèle, et quand le tour est interrompu. Les missions gardent leur fil.
+
+Le résultat, l’appel suivant et la fermeture n’attendent pas la réponse au désabonnement. Sans réponse, la demande expire après le délai des requêtes (30 secondes par défaut). Après un désabonnement réussi, App Server peut décharger le fil inactif qui n’a plus d’abonné.
+
+- Mino ne peut pas désabonner un fil si la réponse à `thread/start` arrive après l’expiration de la requête ou ne contient aucun identifiant lisible. Une version d’App Server qui refuse le désabonnement garde aussi le fil abonné. Le résultat de l’appel reste le même.
+- Mino traite encore les compteurs d’usage qui lui parviennent après le tour. Si App Server produit de nouveaux compteurs après le désabonnement, il peut ne plus les envoyer à Mino.
+- Si le processus s’arrête, il libère les fils qu’il gardait en mémoire.
 
 ## Budgets
 
@@ -294,6 +323,43 @@ Seuls ces modèles sont proposés, sauf pour xAI : un modèle annoncé par `GET 
 
 Ces champs ne contiennent ni clé ni adresse de fournisseur.
 
+## Téléphone
+
+La vue du téléphone (`GET /m/view`) et les réponses de `/m/commands` donnent l’état du moteur par défaut. Quand ce moteur est prêt, `account` vaut `chatgpt` pour un CLI local (`codex`, `claude`) ou `api` pour un moteur API. Les deux contrats utilisent `ENGINE_ACCOUNTS` dans `server/src/protocol.ts`. La commande `npm run sync-contract --prefix server/mobile` met à jour la copie de l’application.
+
+Une valeur inconnue empêche le serveur de produire la vue et entraîne une réponse `500 internal`. Si le téléphone reçoit une valeur inconnue, il garde sa dernière vue et passe hors ligne.
+
+Mettez à jour le serveur et l’application du téléphone ensemble. La nouvelle application lit les vues conservées par les anciennes versions.
+
+- Une ancienne application refuse `api` dans la vue du moteur par défaut. Elle reste hors ligne et garde ses commandes en attente, car elle lit la vue avant d’envoyer sa file au serveur.
+- Un ancien serveur répond `500 internal` à la demande de vue quand un moteur API est prêt par défaut. Même à jour, le téléphone reste alors hors ligne.
+
+Pour permettre un retour à une ancienne version, l’application range l’état d’un moteur API prêt dans le champ local `apiEngine` du cache. Une ancienne version ignore ce champ et lit un avis de mise à jour dans `engine`. Elle peut ainsi conserver la conversation, l’association, les brouillons et la file d’envoi. Ce format ne change ni les réponses du serveur ni les commandes.
+
+Au démarrage, l’application à jour relit l’état du moteur dans `apiEngine`. Si ce champ est illisible ou si une ancienne version a réécrit le cache, l’avis reste visible jusqu’à la prochaine vue reçue du PC. Cette vue actualise le moteur même quand la conversation a gardé la même révision. Si la file est vide, le serveur peut attendre jusqu’à 25 secondes par défaut avant de répondre.
+
+### Modèle d’un Bot épinglé
+
+Le panneau « Modèle sur le PC » utilise le moteur choisi sur le PC. Dans la vue du téléphone, le champ `engine` de chaque Bot indique son moteur épinglé. La valeur `null` désigne le moteur par défaut. Seul le profil de Mino offre le crayon pour ouvrir ce panneau.
+
+Quand Mino suit le moteur par défaut, le panneau utilise le catalogue de la vue. Pour un moteur épinglé, il demande `GET /m/catalog/pinned?botId=mino&engine=claude` en remplaçant `claude` par le moteur indiqué. Le téléphone écarte une réponse tardive si la personne ferme le panneau, change de moteur ou se déconnecte. Un changement de moteur efface la liste précédente. Une coupure du réseau rend la liste du moteur épinglé indisponible. Si le panneau reste ouvert, le téléphone la redemande à la reconnexion. Si le PC répond que le moteur est indisponible, fermez puis rouvrez le panneau pour réessayer. Le choix du modèle envoie `bot.configure` sans modifier l’épinglage. Le PC vérifie à nouveau le modèle, l’effort et la vitesse.
+
+La lecture exige une association active et renvoie le même type de catalogue que la vue. Le PC contrôle encore l’accès, l’épinglage et le moteur après la lecture.
+
+| Situation | Réponse de la lecture ciblée |
+|---|---|
+| Moteur absent du serveur | `200` avec l’état `unavailable` et le motif |
+| Paramètre manquant ou moteur inconnu | `400 invalid_query` |
+| Accès révoqué en cours de lecture | `401 device_unauthorized` |
+| Bot inconnu | `404 unknown_bot` |
+| Bot sans épinglage, épinglage différent, moteur remplacé ou retiré en cours de lecture | `409 engine_changed` |
+
+Un ancien PC ne transmet pas le champ `engine` du Bot. Dans ce cas, le téléphone garde le catalogue par défaut, avec un risque de refus `422 choice_unavailable` si le modèle ne convient pas au moteur épinglé. Si le cache du téléphone contient encore un épinglage, un ancien PC refuse la nouvelle route avec le statut `404`. La route historique `GET /m/catalog` continue de servir le catalogue par défaut.
+
+Une vue du PC à la même révision complète les épinglages absents d’un ancien cache sans remplacer la conversation. Mettez les deux applications à jour ensemble, en particulier si la liste des moteurs pris en charge change.
+
+Si un épinglage est illisible dans le cache du téléphone, l’application garde l’association, la conversation, les brouillons et la file d’envoi. Elle masque le catalogue par défaut jusqu’à la prochaine vue valide du PC. Un moteur inconnu dans une réponse du PC laisse le téléphone hors ligne, sans envoi. Les contrôles de l’espace et du contenu des commandes restent obligatoires.
+
 ## Limites connues
 
 - Les prix d’OpenAI et de Gemini viennent des grilles publiques connues à cette date. Ceux de `grok-4.7` et de `gemini-3.8-flash` viennent en partie de sources tierces. Vérifiez-les avant de vous fier aux coûts.
@@ -304,3 +370,4 @@ Ces champs ne contiennent ni clé ni adresse de fournisseur.
 - Le moteur `local` est vérifié avec un faux serveur compatible Ollama (liste des modèles, HTTP 400 sur `reasoning_effort`, appel d’outil en un seul morceau, compteur de jetons tardif ou absent). Aucun vrai Ollama ni vLLM ne tournait sur la machine pendant les tests automatiques.
 - Gemini avec outils reçoit le schéma dans ses consignes, sans contrainte de format : une réponse hors format échoue.
 - Aucun écran n’affiche encore le choix du moteur ni les coûts.
+- Le test de régression du téléphone utilise les routes HTTPS locales avec le moteur `openai`. Il ne contacte aucun fournisseur et ne requiert aucun appareil physique.

@@ -1,4 +1,4 @@
-import type { MobileBot, MobileRoutine, MobileSnapshot, MobileWork } from './generated/mobile-protocol';
+import type { MobileBot, MobileEngine, MobileRoutine, MobileSnapshot, MobileWork } from './generated/mobile-protocol';
 
 /** The five parts of a Bot page, in the order of its icon bar. */
 export const BOT_SEGMENTS = [
@@ -171,4 +171,13 @@ export function shortDate(iso: string, now = new Date()): string {
     ...(value.toDateString() === now.toDateString() ? {} : { day: 'numeric', month: 'short' }),
     ...(value.getFullYear() === now.getFullYear() ? {} : { year: 'numeric' }),
   });
+}
+
+export type PinnedRead = { spaceId: string; botId: string; engine: NonNullable<MobileBot['engine']>; catalog: MobileEngine };
+
+export function settingsEngine(snapshot: MobileSnapshot, bot: MobileBot, read: PinnedRead | null, online: boolean): MobileEngine {
+  if (!bot.engine) return snapshot.engine;
+  if (!online) return { state: 'unavailable', message: 'Catalogue indisponible.' };
+  const same = read?.spaceId === snapshot.spaceId && read.botId === bot.id && read.engine === bot.engine;
+  return same ? read.catalog : { state: 'starting' };
 }

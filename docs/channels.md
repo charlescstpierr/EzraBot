@@ -2,7 +2,7 @@
 
 `server/src/channel-adapter.ts` définit le contrat `ChannelAdapter`. `server/src/channel-telegram.ts` et `server/src/channel-slack.ts` l'implémentent. Le suivi global est #16. Telegram est le canal principal.
 
-`server/src/channel-runtime.ts` raccorde les deux canaux au serveur (#104). `main.ts` démarre les canaux configurés au lancement et les arrête à l'arrêt propre. `server/src/channel-http.ts` sert `/api/channels`. L'onglet « Canaux externes » de la Gouvernance montre l'état, permet de démarrer ou d'arrêter chaque canal, de remplacer sa liste autorisée et de choisir le personnage qui répond.
+`server/src/channel-runtime.ts` raccorde les deux canaux au serveur (#104). `main.ts` démarre les canaux configurés au lancement et les arrête à l'arrêt propre. `server/src/channel-http.ts` sert `/api/channels`. L’onglet « Canaux » de la Gouvernance permet de consulter l’état de chaque canal, de le démarrer ou de l’arrêter, de remplacer la liste autorisée et de choisir le Bot qui répond.
 
 ## Persistance SQLite v24
 
@@ -25,7 +25,7 @@ Un reçu est enregistré quand le traitement du message se termine. Un arrêt pe
 
 ## Configuration
 
-Les jetons se configurent seulement par variables d'environnement. Aucun jeton n'est enregistré dans la base ni envoyé au navigateur. La liste autorisée de l'environnement sert de valeur initiale. Une liste enregistrée depuis le PC la remplace.
+Sur le PC, ouvrez **Préférences › Gouvernance › Canaux**. Vous pouvez y saisir les jetons de Telegram ou Slack. Les jetons définis par les variables d’environnement du serveur ont priorité. Pour la liste autorisée, les variables donnent la valeur initiale. La liste que vous enregistrez sur le PC remplace toute la liste précédente.
 
 | Variable | Rôle |
 | --- | --- |
@@ -38,9 +38,28 @@ Les jetons se configurent seulement par variables d'environnement. Aucun jeton n
 | `EZRABOT_TELEGRAM_API_BASE`, `EZRABOT_SLACK_API_BASE` | Tests seulement. Base d'API locale. |
 | `EZRABOT_CHANNELS_INSECURE_LOOPBACK_FOR_TEST=1` | Tests seulement. Autorise HTTP et `ws://` sur une adresse IP de bouclage. |
 
-Une liste autorisée contient des entrées `chat:<id>` et `user:<id>`, séparées par des virgules ou des espaces. Une entrée sans préfixe est un utilisateur. Une entrée avec `:` qui n'est pas exactement `chat:<id>` ou `user:<id>` (`chat:`, `channel:C123`) arrête le serveur au lancement. Exemple : `EZRABOT_TELEGRAM_ALLOWLIST="user:123456789 chat:-1001234567890"`.
+Une liste autorisée contient des entrées `chat:<id>` et `user:<id>`, séparées par des virgules ou des espaces. Une entrée sans préfixe est un utilisateur. Une entrée avec `:` qui n'est pas exactement `chat:<id>` ou `user:<id>` (`chat:`, `channel:C123`) arrête le serveur au lancement. Dans l’environnement, vous pouvez écrire `EZRABOT_TELEGRAM_ALLOWLIST="chat:-1001234567890 user:123456789"`.
 
 **Fermé par défaut.** Un canal avec un jeton et une liste vide reste arrêté, à l'état `disabled`, avec la raison « Liste autorisée vide ». Il n'ouvre aucune connexion. Un jeton mal formé donne aussi `disabled`, avec une raison qui ne cite jamais le jeton. Slack avec un seul de ses deux jetons arrête le serveur au lancement.
+
+### Qui peut solliciter le Bot et lire sa réponse ?
+
+Dans « Nouvelle liste autorisée », indiquez les salons et les expéditeurs dont vous acceptez les demandes.
+
+| Liste | Demandes acceptées |
+| --- | --- |
+| Vide | Aucune. Le canal reste arrêté. |
+| Salons seuls (`chat:<id>`) | Celles de tous les expéditeurs dans ces salons. |
+| Expéditeurs seuls (`user:<id>`) | Celles de ces personnes dans toute conversation où le canal reçoit leurs messages. |
+| Salons et expéditeurs | Celles de ces personnes dans les salons de la liste. |
+
+**La réponse reste visible dans la conversation d’origine.** Avec la liste `chat:-1001234567890 user:123456789`, seul l’utilisateur `123456789` peut solliciter le Bot dans ce groupe Telegram. Les autres membres peuvent lire sa réponse. Sur Slack, la liste `chat:C0123456789 user:U0123456789` applique le même filtre. Le Bot répond dans le fil du message.
+
+Chaque demande acceptée rejoint le fil principal du Bot. Sa réponse peut reprendre des échanges antérieurs du PC ou du téléphone, des souvenirs et des résultats de lecture. Les réponses suivantes dans ce fil peuvent aussi citer le message reçu du salon.
+
+Pour limiter ce que le salon peut voir, choisissez un Bot précis dans « Bot qui répond » et relisez sa mémoire. Vérifiez ses droits dans « Services connectés ». Le choix « Bot actif » suit votre sélection dans l’application. Le canal revient à ce réglage si vous supprimez le Bot choisi.
+
+Dans **Gouvernance › Règles**, vérifiez quelles lectures de service sont autorisées d’avance pour le fil principal (« Ce fil ») ou par une règle « Toujours (épinglé) ». Le Bot peut en citer le résultat sans attendre un nouveau clic. Une proposition de service sans règle applicable attend votre décision sur le PC. Personne ne peut l’approuver depuis le salon.
 
 ## Flux d'un message
 
@@ -67,7 +86,7 @@ Chaque état porte `kind`, `configured`, `running`, `state` (`unconfigured`, `di
 
 ## Gouvernance
 
-L'onglet « Canaux externes » affiche, pour Telegram et Slack : l'état, le transport sortant, le nombre d'identifiants autorisés, la liste masquée, la raison d'un arrêt et la dernière erreur. Les boutons « Démarrer » et « Arrêter » appellent les routes ci-dessus. Le champ « Nouvelle liste autorisée » remplace toute la liste : la page ne connaît que la liste masquée. Le menu « Personnage qui répond » choisit le personnage ou le personnage actif. Quand des envois sont `unknown`, la carte affiche leur nombre et le bouton « Autoriser une nouvelle tentative ». Le navigateur ne reçoit et ne garde aucun secret.
+L’onglet « Canaux » affiche pour Telegram et Slack l’état, le transport sortant, le nombre d’identifiants autorisés, la liste masquée, la raison d’un arrêt et la dernière erreur. Les boutons « Démarrer » et « Arrêter » appellent les routes ci-dessus. Après enregistrement, la page affiche uniquement les identifiants masqués. Le bouton « Canaux externes » de la page des accès ouvre le même onglet. Quand des envois sont `unknown`, la carte affiche leur nombre et le bouton « Autoriser une nouvelle tentative ». Le serveur ne renvoie pas les jetons à la page.
 
 ## Contrat
 

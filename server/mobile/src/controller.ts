@@ -10,9 +10,11 @@ import {
   PairStatusSchema,
   type Command,
   type BrowserSession,
+  type MobileEngine,
   type MobileSnapshot,
   type PairGrant,
 } from "./generated/mobile-protocol";
+import type { EngineKind } from "./generated/protocol";
 import type { ProfilePhoto } from "./profile";
 
 export type Connection =
@@ -49,11 +51,26 @@ const PendingSchema = z
     }
   });
 export type Pending = z.infer<typeof PendingSchema>;
+const CachedSnapshotSchema = MobileSnapshotSchema.extend({
+  apiEngine: MobileSnapshotSchema.shape.engine
+    .refine((engine) => engine.state === "ready" && engine.account === "api")
+    .optional()
+    .catch(undefined),
+}).transform(({ apiEngine, ...snapshot }) =>
+  apiEngine ? { ...snapshot, engine: apiEngine } : snapshot,
+);
+const CachedBot = MobileSnapshotSchema.shape.bots.element;
+const CacheWithUnreadablePin = MobileSnapshotSchema.extend({
+  bots: CachedBot.extend({ engine: CachedBot.shape.engine.catch(undefined) }).array(),
+}).transform((snapshot): MobileSnapshot => ({
+  ...snapshot,
+  engine: { state: "unavailable", message: "Reconnectez-vous au PC pour actualiser les modèles." },
+}));
 const LocalSchema = z.object({
   drafts: z.record(z.string(), DraftSchema),
   selected: z.string(),
   queue: z.array(PendingSchema),
-  snapshot: MobileSnapshotSchema.nullable(),
+  snapshot: CachedSnapshotSchema.or(CacheWithUnreadablePin).nullable(),
   lastSeen: z.number().nullable(),
 });
 type Local = z.infer<typeof LocalSchema>;
@@ -217,6 +234,16 @@ function share<T>(prev: unknown, next: T): T {
   }
   return out as T;
 }
+function refreshEngineSettings(previous: MobileSnapshot, incoming: MobileSnapshot): MobileSnapshot {
+  const engine = share(previous.engine, incoming.engine);
+  const pins = new Map(incoming.bots.map((bot) => [bot.id, bot.engine]));
+  const bots = previous.bots.map((bot) => {
+    const pin = pins.get(bot.id);
+    return pin === bot.engine ? bot : { ...bot, engine: pin };
+  });
+  if (engine === previous.engine && bots.every((bot, i) => bot === previous.bots[i])) return previous;
+  return { ...previous, engine, bots };
+}
 const rowText = new WeakMap<object, string>();
 /** Snapshot rows are never mutated, so the text of a row kept by share() can be reused. */
 function rowsJson(rows: readonly Record<string, unknown>[]) {
@@ -239,6 +266,19 @@ function objectJson(
   }
   return `{${fields.join(",")}}`;
 }
+function forStorage(local: Local) {
+  const snapshot = local.snapshot;
+  if (snapshot?.engine.state !== "ready" || snapshot.engine.account !== "api") return local;
+  return {
+    ...local,
+    snapshot: {
+      ...snapshot,
+      apiEngine: snapshot.engine,
+      engine: { state: "unavailable" as const, message: "Mettez à jour l’application pour utiliser ce moteur." },
+    },
+  };
+}
+
 /** The same text as `JSON.stringify(stored)`. */
 function storedJson(stored: Local) {
   return objectJson(stored, (key, item) =>
@@ -320,7 +360,7 @@ export class Controller {
     if (this.secret)
       await this.storage.write(
         scope(this.secret.session),
-        storedJson(this.local),
+        storedJson(forStorage(this.local)),
       );
   }
   private async saveDrafts(changedBotIds: readonly string[]) {
@@ -498,11 +538,18 @@ export class Controller {
   private async apply(snapshot: MobileSnapshot) {
     if (snapshot.spaceId !== this.secret?.session.spaceId)
       throw new RemoteError(409, "space_mismatch", "Base différente");
-    if (this.local.snapshot && snapshot.rev <= this.local.snapshot.rev) {
+    const previous = this.local.snapshot;
+    if (previous && snapshot.rev <= previous.rev) {
+      if (snapshot.rev === previous.rev) {
+        const next = refreshEngineSettings(previous, snapshot);
+        if (next !== previous) {
+          this.local = { ...this.local, snapshot: next };
+          await this.save();
+        }
+      }
       this.syncPhoto();
       return;
     }
-    const previous = this.local.snapshot;
     const known = new Set(previous?.messages.map((m) => m.id));
     this.newMessageIds = new Set(
       previous
@@ -686,6 +733,20 @@ export class Controller {
         if (this.current(flight)) await this.fail(error);
       });
     }
+  }
+  async pinnedCatalog(botId: string, engine: EngineKind, signal?: AbortSignal): Promise<MobileEngine> {
+    const secret = this.secret;
+    const current = () => {
+      if (signal?.aborted) throw Error("Requête annulée.");
+      if (!secret || this.secret !== secret) throw Error("L’association a changé.");
+      if (this.local.snapshot?.bots.find((bot) => bot.id === botId)?.engine !== engine)
+        throw Error("Le moteur de ce Bot a changé. Rouvrez ses réglages.");
+      return secret;
+    };
+    const url = `/m/catalog/pinned?botId=${encodeURIComponent(botId)}&engine=${engine}`;
+    const reply = await this.transport(current().session, url, undefined, signal);
+    current();
+    return MobileSnapshotSchema.shape.engine.parse(reply);
   }
   enqueue(command: Command, sentDraft?: Draft) {
     return this.serial(async () => {

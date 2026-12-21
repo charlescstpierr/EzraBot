@@ -105,6 +105,7 @@ import { CHANNEL_MIGRATION, createChannelLedger, type ChannelLedger } from './ch
 import { EVENT_MIGRATION, EVENT_POLL_MIGRATION, EVENT_READ_TOOLS, EVENT_ROTATION_MIGRATION, EventCommandSchema, createEvents, type PollCommit, type PolledPage, type ReceiveOutcome } from './events.js';
 import type { VerifiedDelivery } from './event-ingress.js';
 import type { DesktopModeTicket, LiveConversation } from './desktop-mode.js';
+import { GESTURE_RECEIPTS_MIGRATION, createGestureReceipts, type GestureReceipts } from './gesture-receipts.js';
 
 export type Claim = {
   lane: Lane;
@@ -174,6 +175,8 @@ export type Store = {
   eventReadTools(workId: string): string[];
   /** The shared ceilings and one-use permits of every call, in this same database. */
   readonly admission: Admission;
+  /** One receipt per gesture that left a Bot for a page, with its read, approval, departure and result. */
+  readonly gestures: GestureReceipts;
   /** The Honcho project of each character: consent, sources, mapping and one row per request, in this same database. */
   readonly memory: MemoryLedger;
   /** One append-only row per request a provider billed, with its tokens and its cost when both are known. */
@@ -929,6 +932,7 @@ CREATE TRIGGER works_admitted BEFORE INSERT ON works
   { rebuild: true, sql: OPENBOT_PROVIDERS_MIGRATION },
   { sql: ENTRY_MIGRATION },
   { sql: DESKTOP_MODE_MIGRATION },
+  { sql: GESTURE_RECEIPTS_MIGRATION },
 ];
 export const SQLITE_COMPANIONS = ['', '-wal', '-shm', '-journal'] as const;
 export const managedBackupPaths = (path: string): string[] =>
@@ -936,6 +940,7 @@ export const managedBackupPaths = (path: string): string[] =>
 
 /** The rows erased with a bot, in an order that never leaves a dangling reference between statements. */
 const PURGE_ORDER = [
+  ['gesture_receipts', 'id'],
   ...USAGE_PURGE_ORDER,
   ...ROUTINE_PURGE_ORDER,
   ...MEMORY_PURGE_ORDER,
@@ -1207,6 +1212,7 @@ export function openStore(options: StoreOptions): Store {
     policy,
     (budget, utcDay) => (budget in RATES ? usageLedger.usdMicrosOnUtcDay(budget as PricedEngineKind, utcDay) : null),
   );
+  const gestures = createGestureReceipts({ get, run, transaction, now, newId }, admission);
   const channels = createChannelLedger({ get, all, run, now });
   const engineSettings = options.engines ?? { default: 'codex', configured: ['codex'], tools: ['codex'] };
   const listOf = (list: readonly EngineKind[] | (() => readonly EngineKind[])) => (typeof list === 'function' ? list() : list);
@@ -1991,6 +1997,7 @@ export function openStore(options: StoreOptions): Store {
     target('message_sources', `SELECT 'message_sources', message_id FROM message_sources WHERE message_id IN (${targetsOf('messages')})`);
     target('tool_connections', `SELECT 'tool_connections', id FROM tool_connections WHERE bot_id = ? OR work_id IN (${targetsOf('works')})`, botId);
     tools.markPurge(botId, targetsOf('works'));
+    gestures.markPurge(targetsOf('works'));
     memory.markPurge(botId, targetsOf('attempts'));
     usageLedger.markPurge(targetsOf('attempts'));
     routines.markPurge(botId);
@@ -2833,7 +2840,7 @@ export function openStore(options: StoreOptions): Store {
 
   function recoverInterrupted(): number {
     const recovered = transaction(() => {
-      const unknownSends = tools.recover() + memory.recover();
+      const unknownSends = tools.recover() + memory.recover() + gestures.recover();
       admission.recover();
       const interrupted = run(
         `UPDATE attempts SET state = 'interrupted', stage = NULL, error_code = 'interrupted', error_text = ?, finished_at = ? WHERE state = 'running'`,
@@ -3298,6 +3305,7 @@ export function openStore(options: StoreOptions): Store {
       return work ? events.liveReadsOf(str(work, 'request_message_id')).map(read => EVENT_READ_TOOLS[read]) : [];
     },
     admission,
+    gestures,
     memory,
     usageLedger,
     channels,
