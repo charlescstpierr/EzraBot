@@ -91,7 +91,7 @@ import { blob, int, oneOf, oneOfOrNull, str, strOrNull, type Row } from './sql-r
 import { APPROVAL_POLICY_MIGRATION, BUILTIN_AUDIT_MIGRATION, MCP_AUDIT_MIGRATION, SCOPED_RULES_MIGRATION, TOOL_MIGRATION, TOOL_PURGE_ORDER, TOOL_SOURCE_MIGRATION, createToolLedger, type GrantSnapshot, type ReportClaim, type ToolLedger } from './tool-ledger.js';
 import { SOURCE_MIGRATION, createSources } from './source.js';
 import { CONNECTION_MIGRATION, createConnections } from './connection.js';
-import { ADMISSION_MIGRATION, DEFAULT_POLICY, chatCapability, createAdmission, docCapability, type Admission, type Departure, type Target } from './admission.js';
+import { ADMISSION_MIGRATION, DEFAULT_POLICY, MISSION_DEPARTURE_MIGRATION, chatCapability, createAdmission, docCapability, type Admission, type Departure, type Target } from './admission.js';
 import { LOCAL_ENGINE_MIGRATION, OPENBOT_PROVIDERS_MIGRATION, RATES, USAGE_LEDGER_MIGRATION, USAGE_PURGE_ORDER, createUsageLedger, type BilledRequest, type PricedEngineKind, type UsageLedger } from './usage-ledger.js';
 import {
   AdmitSchema, ORIGIN_KINDS, REQUEST_ENTRIES, occurrenceOf, type AdmissionPolicy, type AutomaticOrigin, type Origin, type RequestEntry,
@@ -944,6 +944,7 @@ CREATE TRIGGER works_admitted BEFORE INSERT ON works
   { sql: DESKTOP_MODE_MIGRATION },
   { sql: GESTURE_RECEIPTS_MIGRATION },
   { sql: INPUT_MIGRATION },
+  { sql: MISSION_DEPARTURE_MIGRATION },
 ];
 export const SQLITE_COMPANIONS = ['', '-wal', '-shm', '-journal'] as const;
 export const managedBackupPaths = (path: string): string[] =>

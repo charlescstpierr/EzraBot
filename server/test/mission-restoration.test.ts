@@ -13,6 +13,7 @@ import { createAgentWorker } from '../src/agent-worker.js';
 import { loadMascots } from '../src/domain.js';
 import { openMissions, type AttemptClaim, type CoordinationDeps, type Missions } from '../src/missions.js';
 import { openStore } from '../src/store.js';
+import { UNDO_V33 } from './fixtures/undo-v33.js';
 
 const mascots = loadMascots(new URL('../../assets/mascots.json', import.meta.url));
 const OBSERVED: ObservedView = { git: true, head: null, status: [], diffStat: '', at: '2026-12-21T00:00:00.000Z', error: null, changedDuringAttempt: [] };
@@ -312,3 +313,30 @@ for (const stage of ['reserved', 'departed', 'ended'] as const) {
     rmSync(box.base, { recursive: true, force: true });
   });
 }
+
+test('a departure of an earlier version, without the link to its coordinated mission, is kept but invents no step', () => {
+  const box = sandbox();
+  const open = registries(box);
+  const rootId = coordinated(open.missions, project(open.missions, box));
+  turn(open.missions, decision({ kind: 'ask', question: 'Quelle page ?' }));
+  open.close();
+  const restore = backupOf(box);
+  const later = registries(box);
+  done(later.missions, { type: 'mission.continue', missionId: rootId, note: 'La page contact.' });
+  turn(later.missions, decision({ title: 'Étape', goal: 'Fais la page.' }));
+  advance(later.missions, 'departed');
+  later.close();
+  restore();
+  const old = new DatabaseSync(box.chatDb);
+  old.exec(`${UNDO_V33} PRAGMA user_version = 32;`);
+  old.close();
+
+  const billed = reservations(box);
+  reopened(box, missions => {
+    const root = detailOf(missions, rootId);
+    assert.deepEqual(root.children, []);
+    assert.equal(root.attempts.at(-1)?.state, 'interrupted', 'the lead turn names its own mission');
+  });
+  assert.equal(reservations(box), billed);
+  rmSync(box.base, { recursive: true, force: true });
+});
