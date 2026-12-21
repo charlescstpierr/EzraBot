@@ -69,8 +69,11 @@ test("un fil contradictoire explique le refus avant les actions de reprise", asy
   const ref = await serve(page, "decision", (mission) => {
     mission.children = mission.children.filter((step) => step.status !== "interrupted");
     mission.waiting = "Le tour du responsable reste sans résultat confirmé.";
+    mission.attempts.at(-2)!.state = "interrupted";
     const last = mission.attempts.at(-1)!;
     last.state = "failed";
+    last.startedAt = null;
+    last.turnId = null;
     last.errorCode = "thread_refused";
     last.errorMessage = reason;
   });

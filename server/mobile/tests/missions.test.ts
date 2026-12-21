@@ -117,10 +117,11 @@ test('un refus de Codex complète le constat et le budget sans masquer un arrêt
 
 test('le refus concerne une seule tentative et disparaît après un changement d’objectif ou l’interruption d’une étape', () => {
   const reason = 'Codex a refusé le fil. Aucune action n’a été lancée.';
-  const refused = attempt({ kind: 'lead', state: 'failed', errorCode: 'thread_refused', errorMessage: reason });
-  const lead = coordinated({ attempts: [refused], waiting: 'Question en attente.' });
+  const refused = attempt({ n: 2, kind: 'lead', state: 'failed', turnId: null, errorCode: 'thread_refused', errorMessage: reason });
+  const previous = attempt({ kind: 'lead', state: 'interrupted' });
+  const lead = coordinated({ attempts: [previous, refused], waiting: 'Tour non confirmé.' });
   for (const explain of [leadSays, minoCoordinationSays]) {
-    assert.match(explain(lead), /Tentative n° 1/);
+    assert.match(explain(lead), /Tentative n° 2/);
     assert.ok(!explain({ ...lead, goalRev: 2 }).includes(reason));
     const step = mission({ status: 'interrupted' });
     assert.equal(explain({ ...lead, children: [step], waiting: 'Étape à vérifier.' }), 'Étape à vérifier.');

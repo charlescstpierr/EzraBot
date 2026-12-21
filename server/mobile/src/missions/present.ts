@@ -1,4 +1,4 @@
-import { AGENT_LIMITS, currentThreadRefusal, refusedDecisionReason, type AgentEventView, type AttemptView, type DecisionKind, type DecisionView, type MissionDetail, type MissionStatus, type MissionSummary } from '../generated/agent-protocol';
+import { AGENT_LIMITS, currentThreadRefusal, mayHaveActed, refusedDecisionReason, type AgentEventView, type AttemptView, type DecisionKind, type DecisionView, type MissionDetail, type MissionStatus, type MissionSummary } from '../generated/agent-protocol';
 
 export const STATUS: Record<MissionStatus, { label: string; tone: 'busy' | 'attention' | 'done' | 'quiet' }> = {
   queued: { label: 'En attente', tone: 'busy' },
@@ -39,7 +39,7 @@ export function minoSays(m: MissionDetail, project: string): string {
       'Le travail s’est arrêté sans confirmation. Des fichiers ont pu changer : vérifie ce que j’ai constaté avant de reprendre.');
     case 'failed': return currentThreadRefusal(m) ?? 'L’essai a échoué. Le détail est ci-dessous.';
     case 'stopped': return 'Arrêt confirmé. Ce qui était déjà fait reste dans le dossier.';
-    case 'accepted': return 'Tu as validé ce résultat.';
+    case 'accepted': return withThreadRefusal(m, 'Tu as validé ce résultat.');
     case 'waiting': return m.waiting ?? 'Le responsable attend ta décision.';
   }
 }
@@ -81,9 +81,6 @@ export function lines(events: AgentEventView[], attemptId: string, ended: boolea
 }
 
 const ACTIVE: ReadonlySet<AttemptView['state']> = new Set(['queued', 'running', 'verifying', 'stopping']);
-function mayHaveActed(a: AttemptView): boolean {
-  return a.turnId !== null || a.state === 'completed' || a.state === 'interrupted';
-}
 
 function standingAttempt(attempts: AttemptView[]): AttemptView | undefined {
   const newestFirst = [...attempts].reverse();

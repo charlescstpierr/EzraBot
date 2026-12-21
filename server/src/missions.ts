@@ -3,7 +3,7 @@ import { chmodSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import {
-  AGENT_LIMITS, AgentCommandSchema, ATTEMPT_KINDS, ATTEMPT_STATES, DECISION_KINDS, MISSION_MODES, refusedDecisionReason,
+  AGENT_LIMITS, AgentCommandSchema, ATTEMPT_KINDS, ATTEMPT_STATES, DECISION_KINDS, MISSION_MODES, mayHaveActed, refusedDecisionReason,
   type AgentCommand, type AgentEventKind, type AgentEventView, type AgentOutcome, type AgentRefusalCode,
   type AttemptKind, type AttemptState, type AttemptView, type CheckView, type DecisionView, type EvidenceView, type GoalView, type LeadIdentity,
   type MissionDetail, type MissionStatus, type MissionSummary, type ObservedView, type ProjectView, type Usage,
@@ -33,14 +33,10 @@ const ACTIVE_SQL = [...ACTIVE].map(state => `'${state}'`).join(',');
 const RESUMABLE: ReadonlySet<AttemptState> = new Set(['interrupted', 'stopped', 'failed']);
 const LEGACY_CUT_OBSERVATION = `CASE WHEN json_valid(observed)
   THEN json_extract(observed, '$.error') = ? AND json_extract(observed, '$.status') = '[]' END`;
-const STOPPED_AFTER_WORK = "state IN ('stopped','failed') AND (turn_id IS NOT NULL OR check_result IS NOT NULL)";
+const STOPPED_AFTER_WORK = "started_at IS NOT NULL AND state IN ('stopped','failed') AND (turn_id IS NOT NULL OR check_result IS NOT NULL)";
 const MISSING_OBSERVATION = `(observed IS NULL OR ${LEGACY_CUT_OBSERVATION})`;
 
-function mayHaveActed(attempt: Pick<AttemptView, 'state' | 'turnId'>): boolean {
-  return attempt.turnId !== null || attempt.state === 'completed' || attempt.state === 'interrupted';
-}
-
-export function standingAttempt<T extends Pick<AttemptView, 'state' | 'turnId'>>(attempts: readonly T[]): T | undefined {
+export function standingAttempt<T extends Pick<AttemptView, 'state' | 'turnId' | 'startedAt'>>(attempts: readonly T[]): T | undefined {
   const last = attempts.at(-1);
   if (!last || ACTIVE.has(last.state)) return last;
   const acted = attempts.findLast(mayHaveActed);
@@ -592,7 +588,7 @@ export function openMissions(options: {
     const row = get('SELECT state, turn_id, departure_authorized FROM attempts WHERE id=?', attemptId);
     if (!row) return 'unknown';
     const state = pick(row, 'state', ATTEMPT_STATES);
-    if (state === 'queued') return 'not_departed';
+    if (state === 'queued') return possibleDeparture(row) ? 'unknown' : 'not_departed';
     if (ACTIVE.has(state)) return null;
     if (!possibleDeparture(row)) return 'not_departed';
     return state === 'interrupted' ? 'unknown' : 'ended';
@@ -697,14 +693,19 @@ export function openMissions(options: {
     return permit !== 'released' && permit !== 'reserved';
   }
 
+  function unexpectedBeforeStart(attempt: Row): boolean {
+    return attempt.thread_id !== null || attempt.turn_id !== null
+      || (attempt.departure_authorized === 1 && attempt.state !== 'interrupted');
+  }
+
   function missionThread(mission: Row, attempt: Row): { threadId: string | null } | { refusal: string } {
-    if (attempt.thread_id !== null || attempt.turn_id !== null || attempt.departure_authorized === 1) {
+    if (unexpectedBeforeStart(attempt)) {
       return { refusal: THREAD_MISMATCH + THREAD_REFUSAL };
     }
     if (attempt.kind === 'review' || attempt.kind === 'final') return { threadId: null };
     const earlier = all(`SELECT id, state, thread_id, turn_id, departure_authorized, started_at FROM attempts
       WHERE mission_id=? AND n<? AND kind NOT IN ('review','final')`, s(mission, 'id'), n(attempt, 'n'));
-    if (earlier.some(a => a.started_at === null && (a.thread_id !== null || a.turn_id !== null))) {
+    if (earlier.some(a => a.started_at === null && unexpectedBeforeStart(a))) {
       return { refusal: THREAD_MISMATCH + THREAD_REFUSAL };
     }
     const stored = new Set([sn(mission, 'thread_id'), ...earlier.map(a => sn(a, 'thread_id'))].filter(id => id !== null));
@@ -1107,11 +1108,20 @@ export function openMissions(options: {
     return !stopWasRequested(unknown.id) && goalRev > unknown.goalRev && namesCurrentGoal(wake, goalRev);
   }
 
+  function recordDeparture(id: string): void {
+    run('UPDATE attempts SET departure_authorized=1 WHERE id=?', id);
+  }
+
+  function permitUsed(id: string): boolean {
+    const permit = gate.reservationState(CAPABILITY, { kind: 'mission', id });
+    return permit === 'started' || permit === 'unknown' || permit === 'settled';
+  }
+
   function interruptAlreadyDepartedAttempts(): number {
     const departed = all("SELECT id FROM attempts WHERE state='queued' AND kind<>'final'").map(row => s(row, 'id'))
-      .filter(id => ['unknown', 'settled'].includes(gate.settle(CAPABILITY, { kind: 'mission', id }, 'unknown') ?? ''));
+      .filter(permitUsed);
     if (!departed.length) return 0;
-    run(`UPDATE attempts SET state='interrupted', ended_at=?, error_code='unknown_result', error_message=?
+    run(`UPDATE attempts SET state='interrupted', departure_authorized=1, ended_at=?, error_code='unknown_result', error_message=?
       WHERE id IN (SELECT value FROM json_each(?))`, now(), ALREADY_DEPARTED, JSON.stringify(departed));
     for (const id of departed) stopQueuedLeadWakes(id);
     return departed.length;
@@ -1121,7 +1131,7 @@ export function openMissions(options: {
     let total = 0;
     let unknownAttempts = 0;
     for (const row of rows) {
-      const neverLeft = sn(row, 'turn_id') === null && ['queued', 'stopped', 'failed'].includes(s(row, 'state'));
+      const neverLeft = (row.started_at === null || row.turn_id === null) && ['queued', 'stopped', 'failed'].includes(s(row, 'state'));
       if (s(row, 'kind') === 'final' || neverLeft) continue;
       const usage = json(row, 'usage', usageSchema);
       if (usage) total += usage.total;
@@ -1245,6 +1255,7 @@ export function openMissions(options: {
             });
             if (!reserved.ok) {
               if (reserved.code === 'already_departed') {
+                recordDeparture(s(attempt, 'id'));
                 setState(s(attempt, 'id'), 'interrupted', { errorCode: 'unknown_result', errorMessage: ALREADY_DEPARTED });
               } else setState(s(attempt, 'id'), 'failed', { errorCode: 'admission_refused', errorMessage: `Tentative non démarrée : ${reserved.message}` });
               refused = true;
@@ -1254,7 +1265,8 @@ export function openMissions(options: {
           const sandbox = pick(attempt, 'sandbox', ['workspace-write', 'read-only'] as const);
           const checkCommand = sandbox === 'workspace-write' ? json(project, 'check_command', argvSchema) : null;
           const input = inputFor(mission, attempt, project);
-          run("UPDATE attempts SET state='running', started_at=?, generation=?, policy_rev=?, check_command=?, input=? WHERE id=? AND state='queued'",
+          run(`UPDATE attempts SET state='running', departure_authorized=0, started_at=?, generation=?, policy_rev=?, check_command=?, input=?
+            WHERE id=? AND state='queued'`,
             now(), generation, n(project, 'check_rev'), checkCommand ? JSON.stringify(checkCommand) : null, input, s(attempt, 'id'));
           return {
             attemptId: s(attempt, 'id'), missionId: s(mission, 'id'), n: n(attempt, 'n'), kind,
@@ -1287,7 +1299,7 @@ export function openMissions(options: {
         return { ok: false, reason: 'Cette tentative a été arrêtée avant son départ.' };
       }
       const departure = gate.depart(CAPABILITY, { kind: 'mission', id: claim.attemptId, revision: String(n(row, 'goal_rev')) });
-      if (departure.ok) run('UPDATE attempts SET departure_authorized=1 WHERE id=?', claim.attemptId);
+      if (departure.ok) recordDeparture(claim.attemptId);
       return departure;
     },
     setBaseline(claim: AttemptClaim, lines: string[] | null): void {
@@ -1415,6 +1427,7 @@ export function openMissions(options: {
         const message = 'Mino s’est arrêté pendant cette tentative. '
           + 'Le résultat est inconnu : vérifiez les changements observés, puis reprenez explicitement.';
         for (const row of lost) {
+          if (permitUsed(s(row, 'id'))) recordDeparture(s(row, 'id'));
           run("UPDATE attempts SET state='interrupted', ended_at=?, error_code='unknown_result', error_message=? WHERE id=?", now(), message, s(row, 'id'));
           stopQueuedLeadWakes(s(row, 'id'));
         }
