@@ -1,7 +1,7 @@
 import { deflateSync } from 'node:zlib';
 import type { Lookup } from '../../src/browser-sandbox.js';
 import type {
-  ApprovalToken, BrowserSessionRegistry, GestureRequest, PageTarget, Scrolled, SessionDriver, SessionPage, SessionResult,
+  Acted, ApprovalToken, BrowserSessionRegistry, GestureRequest, PageTarget, Scrolled, SessionDriver, SessionPage, SessionResult,
 } from '../../src/browser-session.js';
 import type { DecisionHost } from '../../src/decision-model.js';
 import type { TargetFacts } from '../../src/page-signals.js';
@@ -126,7 +126,7 @@ export function fakeSessionDriver() {
   return { driver, calls, containers };
 }
 
-export async function approvedGesture(registry: BrowserSessionRegistry, id: string, request: GestureRequest, signal?: AbortSignal): Promise<SessionResult<Scrolled | null>> {
+export async function approvedGesture(registry: BrowserSessionRegistry, id: string, request: GestureRequest, signal?: AbortSignal): Promise<SessionResult<Acted>> {
   const proposal = await registry.inspect(id, request, signal);
   if (!proposal.ok) return proposal;
   const answer = registry.askApproval(id, proposal.value, signal);

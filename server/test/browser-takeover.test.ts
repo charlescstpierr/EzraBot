@@ -158,6 +158,25 @@ test('a takeover during an agent action blocks new actions at once, waits for th
   assert.equal(fake.count('pause'), 0);
 });
 
+test('a takeover that lands between the approval and the departure never reaches the final guard: no right to act leaves', async () => {
+  const fake = fakeDriver();
+  const registry = registryOver(fake);
+  await opened(registry);
+  const proposal = await registry.inspect('s1', { action: 'click', intent: 'tester le geste', hint: { x: 5, y: 5 } });
+  assert.ok(proposal.ok);
+  const asked = registry.askApproval('s1', proposal.value);
+  registry.decideApproval('s1', registry.info('s1')!.approval!.id, true);
+  const token = await asked;
+  assert.ok(token.ok);
+  const lease = await registry.requestTakeover('s1', { controllerId: 'alice' });
+  assert.ok(lease.ok, JSON.stringify(lease));
+  let guards = 0;
+  const late = await registry.perform('s1', token.value, () => { guards += 1; return true; });
+  assert.equal(code(late), 'human_control');
+  assert.equal(guards, 0, 'the desk never departs the permit, so the right to act is released and no receipt is written');
+  assert.equal(fake.count('click'), 0);
+});
+
 test('a slow pause times out and a failed or uncertain pause is refused; each leaves the session observing with no lease', async () => {
   const fake = fakeDriver();
   const registry = registryOver(fake);

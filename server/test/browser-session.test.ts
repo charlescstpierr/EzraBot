@@ -630,7 +630,7 @@ test('a scroll checks its direction, shows it to the PC on the bound page, and a
     return token.ok ? registry.perform('s1', token.value, () => true) : token;
   };
   const moved = await scroll('down');
-  assert.deepEqual(moved, { ok: true, value: view }, 'the page answers where it stopped, with its visible targets');
+  assert.deepEqual(moved, { ok: true, value: { scrolled: view, changed: true, href: null } }, 'the page answers where it stopped, with its visible targets');
   answer = { sent: false, reason: 'a changé d’adresse ou de position depuis la demande au PC' };
   const drifted = await scroll('up');
   assert.equal(code(drifted), 'stale_target');
@@ -638,5 +638,5 @@ test('a scroll checks its direction, shows it to the PC on the bound page, and a
   assert.deepEqual(fake.calls.filter(call => call.startsWith('scroll')), ['scroll down', 'scroll up']);
   answer = { sent: true };
   const clicked = await approvedClick(registry, 's1');
-  assert.deepEqual(await registry.perform('s1', clicked, () => true), { ok: true, value: null }, 'a click answers no position');
+  assert.deepEqual(await registry.perform('s1', clicked, () => true), { ok: true, value: { scrolled: null, changed: false, href: null } }, 'a click answers no position');
 });

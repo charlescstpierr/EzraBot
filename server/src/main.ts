@@ -299,7 +299,7 @@ const composioProvider = (apiKey: string) => providerOnFirstCall(async () => {
   return createComposioProvider({ sdk: createComposioSdk(apiKey), ownerId: store.tools.ownerId });
 });
 const desk = createActionDesk({
-  store, port, log, mcp,
+  store, port, log, mcp, onReceipt: sessionId => (browserSessions ?? integrationParts?.browserSessions())?.touch(sessionId),
   reads: builtinReads({ webSearch: webSearch ? createWebSearch(webSearch) : null, browser }),
   ...(sessionTools ? { sessionTools: sessionTools.tools } : {}),
   provider: providerKey ? composioProvider(providerKey) : null,
