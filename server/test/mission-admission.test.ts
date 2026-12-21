@@ -2590,6 +2590,7 @@ test('a turn id on a refused resume cannot clear the unknown step or let its lea
   const box = sandbox();
   let open = registries(box);
   const { rootId, stepId } = interruptedStep(open.missions, box);
+  const tokens = open.missions.detail(rootId)?.tokens;
   const unknown = lastAttempt(open.missions, stepId);
   open.missions.setObserved(unknown.id, OBSERVED);
   assert.ok(open.missions.dispatch({ type: 'mission.resume', requestId: rid(), missionId: stepId }).ok);
@@ -2608,6 +2609,7 @@ test('a turn id on a refused resume cannot clear the unknown step or let its lea
       assert.equal(open.missions.dispatch({ type: 'mission.resume', requestId: rid(), missionId: rootId }).ok, false);
       assert.equal(open.missions.claimNext(), null);
       assert.ok(!open.missions.unobserved().includes(queued.id));
+      assert.deepEqual(open.missions.detail(rootId)?.tokens, tokens);
     } finally { open.close(); }
   }
   rmSync(box.base, { recursive: true, force: true });
@@ -2669,14 +2671,15 @@ test('a contradictory departure and a restored reservation cannot be reconciled 
   rmSync(box.base, { recursive: true, force: true });
 });
 
-test('successive restores keep the departure learned from the other registry', () => {
+for (const snapshot of ['queued', 'claimed']) test(`successive restores keep the departure learned from the other registry (${snapshot})`, () => {
   const box = sandbox();
   const queued = join(box.base, 'queued.sqlite');
   const reserved = join(box.base, 'reserved.sqlite');
   let open = registries(box);
   const missionId = created(open.missions, box);
-  copyMissions(box.missionsDb, queued);
+  if (snapshot === 'queued') copyMissions(box.missionsDb, queued);
   const claim = claimed(open.missions);
+  if (snapshot === 'claimed') copyMissions(box.missionsDb, queued);
   copyMissions(box.chatDb, reserved);
   departed(open.missions, claim);
   open.close();
