@@ -762,7 +762,7 @@ export class Controller {
       const reloadIfLogoutFails = await this.serial(async () => {
         await this.finishWipe();
         if (this.bootFailure?.kind !== "secret") return false;
-        const stored = await this.readStored();
+        const stored = await this.readStored(this.bootFailure.localOnly ? "local" : undefined);
         this.bootFailure = stored?.kind === "identity" ? { kind: "cache", owner: stored.secret.session, localOnly: false } : null;
         if (stored && stored.kind !== "identity") await this.resetStored(stored);
         return stored?.kind === "identity";
