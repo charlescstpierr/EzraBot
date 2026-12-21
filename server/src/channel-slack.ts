@@ -77,6 +77,8 @@ const Authorization = z.object({
 const SocketEnvelope = z.object({ type: z.string(), envelope_id: z.string().max(200).optional(), payload: z.unknown().optional() });
 const SlackMessage = z.object({
   event_id: z.string().max(200).optional(),
+  context_team_id: SlackId,
+  context_enterprise_id: SlackId,
   authorizations: z.array(Authorization).max(20).optional(),
   event: z.object({
     type: z.literal('message'),
@@ -192,9 +194,14 @@ export function createSlackAdapter(options: SlackAdapterOptions): SlackAdapter {
   function toInbound(payload: unknown, envelopeId: string): ChannelInboundMessage | null {
     const parsed = SlackMessage.safeParse(payload);
     if (!parsed.success) return null;
-    const { event, authorizations } = parsed.data;
+    const { event, authorizations, context_team_id, context_enterprise_id } = parsed.data;
     const own = options.installation;
-    if (own && authorizations !== undefined && !authorizations.some((claim) => namesInstallation(claim, own))) return null;
+    if (own) {
+      if (event.user === own.userId) return null;
+      if (context_enterprise_id != null && context_enterprise_id !== own.enterpriseId) return null;
+      if (own.scope === 'workspace' && context_team_id != null && context_team_id !== own.teamId) return null;
+      if (authorizations !== undefined && !authorizations.some((claim) => namesInstallation(claim, own))) return null;
+    }
     if (event.subtype !== undefined || event.bot_id !== undefined || event.user === options.botUserId) return null;
     if (!isAllowedChannelSender(allowlist, { chatId: event.channel, senderId: event.user })) return null;
     return {
@@ -376,10 +383,6 @@ function installationOf(me: z.infer<typeof AuthTest>, refuse: (missing: string) 
   return { scope: 'workspace', teamId: me.team_id, enterpriseId: me.enterprise_id ?? null, userId: me.user_id };
 }
 
-/**
- * Only `authorizations` name the installation that receives an event: the top-level `team_id` and `event.team` may
- * name the author's workspace in a shared channel.
- */
 function namesInstallation(claim: z.infer<typeof Authorization>, own: SlackInstallation): boolean {
   if (claim.is_enterprise_install != null && claim.is_enterprise_install !== (own.scope === 'enterprise')) return false;
   if (claim.user_id != null && claim.user_id !== own.userId) return false;
