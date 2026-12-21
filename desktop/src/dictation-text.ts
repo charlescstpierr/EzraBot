@@ -2,7 +2,7 @@
 /** How the engine's texts of one dictation become the draft. Kept apart so the tests read it alone. */
 
 /** Hesitations the engine writes as words. They never reach the draft. */
-const FILLER = /^(?:euh+|heu+|hum+|hmm+|mmh*)$/iu;
+const FILLER = /^(?:euh+|heu+|hum+|hmm+|mmh+)$/iu;
 const word = (token: string) => token.toLowerCase().replace(/[^\p{L}\p{N}'’-]/gu, '');
 
 /** The text of one segment without its hesitations. */

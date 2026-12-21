@@ -5,7 +5,7 @@ import { test, type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { engineCommand, startEngine, type EngineCommand } from '../src/dictation-engine';
 import { createSegmenter, type SegmenterEvent } from '../src/dictation-segmenter';
-import { stitch } from '../src/dictation-text';
+import { stitch, withoutFillers } from '../src/dictation-text';
 import { createDictation, DICTATION_LIMITS, NOTICES, type DictatedSend, type DictationDeps } from '../src/dictation';
 import { micDetail } from '../src/widget-dictation';
 import { fakeMic, fakeRuntime, sound, type Part } from './dictation-audio';
@@ -64,6 +64,8 @@ test('a long run of speech is cut at its quietest block, and the words at a cut 
   assert.equal(stitch('je voudrais un rendez-vous,', 'Rendez-vous avec', true), 'je voudrais un rendez-vous, avec');
   assert.equal(stitch('non', 'non merci', false), 'non non merci', 'after a pause, a word said twice stays twice');
   assert.equal(stitch('je', 'euh, voudrais Euh hum', false), 'je voudrais', 'hesitations never reach the draft');
+  assert.equal(withoutFillers('Coupe la planche à 5 mm de plus'), 'Coupe la planche à 5 mm de plus', 'a unit is no hesitation');
+  assert.equal(withoutFillers('Mmh, hmm, je note'), 'je note');
 });
 
 function harness(t: TestContext, options: { consent?: boolean; engine?: Record<string, unknown> | 'absent'; mic?: 'opened' | 'refused' | 'silent' } = {}) {
