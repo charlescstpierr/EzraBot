@@ -40,7 +40,7 @@ const HAND_ICON = ICON('<path d="M8 13V6.5a1.5 1.5 0 0 1 3 0V12m0-6.5v-1a1.5 1.5
 const GIVE_BACK_ICON = ICON('<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>', 1.75);
 const MIC_PATH = '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/>';
 const MIC_ICON = ICON(MIC_PATH, 1.9);
-const MUTE_ICON = ICON(`${MIC_PATH}<path d="M4 4l16 16"/>`, 1.9);
+const DONE_ICON = ICON('<path d="M5 12.5l4.5 4.5L19 7.5"/>', 2.25);
 /** Ctrl with these keys edits the draft, as in any text field. */
 const EDIT_KEYS = ['a', 'c', 'v', 'x', 'z', 'y', 'backspace', 'delete', 'arrowleft', 'arrowright', 'arrowup', 'arrowdown', 'home', 'end', 'enter'];
 
@@ -98,8 +98,8 @@ button:focus-visible { outline: 3px solid var(--ring); outline-offset: 2px; }
 @media (prefers-reduced-motion: reduce) { #more svg { transition: none; } }
 .stop { background: var(--danger-surface); color: var(--danger); }
 .stop:hover { background: var(--danger-surface); color: var(--danger-text); }
-#share-stop, #mute { color: var(--danger); }
-#mute { background: var(--danger-surface); }
+#share-stop { color: var(--danger); }
+#mute { background: var(--primary); color: var(--on-primary); }
 #widget[data-view="icon"] .copy, #widget[data-view="icon"] #more, #widget[data-view="icon"] #interrupt, #widget[data-view="icon"] #dictate { display: none; }
 #widget:not([data-view="panel"]) section { display: none; }
 section { border-top: 1px solid var(--line); margin: 0 12px; padding: 10px 2px 12px; }
@@ -143,7 +143,7 @@ ${STYLE}</style></head><body>
 hidden>${SHARE_STOP_ICON}</button>
 <button id="interrupt" class="control" type="button" aria-label="Interrompre la réponse" title="Interrompre la réponse" hidden>${INTERRUPT_ICON}</button>
 <button id="dictate" class="control" type="button" aria-label="Dicter" title="Dicter" hidden>${MIC_ICON}</button>
-<button id="mute" class="control" type="button" aria-label="Couper le micro" title="Couper le micro" hidden>${MUTE_ICON}</button>
+<button id="mute" class="control" type="button" aria-label="Terminer la dictée" title="Terminer la dictée" hidden>${DONE_ICON}</button>
 <button id="more" class="control" type="button" aria-controls="panel">${CHEVRON}</button>
 <button id="stop" class="control stop" type="button" aria-label="Arrêter le mode bureau" title="Arrêter le mode bureau">${STOP_ICON}</button>
 </div>

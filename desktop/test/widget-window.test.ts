@@ -121,12 +121,13 @@ test('when the person holds the PC, the panel says so and offers to give it back
   assert.deepEqual(page.unnamed, []);
 });
 
-test('while the microphone listens, the widget says « Écoute… », offers the mute, and a final draft can be sent but not edited', async () => {
+test('while the microphone listens, the widget says « Écoute… », « Terminer » replaces « Dicter », and a final draft can be sent but not edited', async () => {
   const seen = await widget('listening');
   const page = seen.page as Page & { readOnly: boolean; value: string; sendDisabled: boolean; finish: string };
   assert.equal(page.status, 'Escapade à Québec · Écoute…');
   assert.equal(page.live, 'Mino : Écoute…');
-  assert.ok(page.buttons.includes('mute') && !page.buttons.includes('dictate'), 'the mute replaces « Dicter »');
+  assert.ok(page.buttons.includes('mute') && !page.buttons.includes('dictate'), '« Terminer » replaces « Dicter »');
+  assert.equal(page.finish, 'Terminer la dictée');
   assert.deepEqual([page.readOnly, page.value, page.sendDisabled], [true, 'Bonjour Mino', false], 'no speech pending: « Envoyer » is ready, the field waits');
   assert.ok(page.details.includes('Micro : Ouvert : la dictée écoute'));
   assert.deepEqual([seen.commands, seen.shown], [['send-draft'], ['Bonjour Mino']], '« Envoyer » carries the draft the person sees');
