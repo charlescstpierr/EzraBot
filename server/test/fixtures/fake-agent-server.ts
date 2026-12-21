@@ -84,6 +84,8 @@ function usage(threadId: string, turnId: string, total: number) {
   notify('thread/tokenUsage/updated', { threadId, turnId, tokenUsage: { last: b, total: b, modelContextWindow: 1000 } });
 }
 
+let readOnlyTurn = false;
+
 function runTurn(threadId: string, turnId: string, cwd: string, text: string) {
   notify('turn/started', { threadId, turn: { id: turnId, status: 'inProgress', items: [] } });
   const command = { type: 'commandExecution', id: 'c1', command: 'node --test', cwd, status: 'inProgress', exitCode: null, durationMs: null, aggregatedOutput: null };
@@ -101,10 +103,12 @@ function runTurn(threadId: string, turnId: string, cwd: string, text: string) {
 
 function finishTurn(threadId: string, turnId: string, cwd: string, text: string, command: Record<string, unknown>) {
   item('item/completed', threadId, turnId, { ...command, status: 'completed', exitCode: 0, durationMs: 12, aggregatedOutput: '✔ 1 test' });
-  writeFileSync(join(cwd, 'result.txt'), `fait: ${text.length}\n`);
-  item('item/completed', threadId, turnId, { type: 'fileChange', id: 'f1', status: 'completed', changes: [{ path: join(cwd, 'result.txt'), kind: { type: 'add' }, diff: '+fait' }] });
+  if (!readOnlyTurn) {
+    writeFileSync(join(cwd, 'result.txt'), `fait: ${text.length}\n`);
+    item('item/completed', threadId, turnId, { type: 'fileChange', id: 'f1', status: 'completed', changes: [{ path: join(cwd, 'result.txt'), kind: { type: 'add' }, diff: '+fait' }] });
+  }
   usage(threadId, turnId, 100);
-  item('item/completed', threadId, turnId, { type: 'agentMessage', id: 'a1', text: `Rapport : result.txt écrit. ${text.includes('version 2') ? 'OBJECTIF_V2' : 'OBJECTIF_V1'}${text.includes('inspecte l’état réel') ? ' INSPECTION_DEMANDEE' : ''}` });
+  item('item/completed', threadId, turnId, { type: 'agentMessage', id: 'a1', text: `Rapport : ${readOnlyTurn ? 'dossier lu, rien d’écrit' : 'result.txt écrit'}. ${text.includes('version 2') ? 'OBJECTIF_V2' : 'OBJECTIF_V1'}${text.includes('inspecte l’état réel') ? ' INSPECTION_DEMANDEE' : ''}` });
   usage(threadId, turnId, 50);
   notify('turn/completed', { threadId, turn: { id: turnId, status: 'completed', error: null, items: [] } });
   active = null;
@@ -188,8 +192,9 @@ input.on('line', line => {
       return reply(opened(id, params));
     }
     case 'turn/start': {
-      // `MINO_TEST_TURN_PROBE`: the sandbox each turn request carried, before the scenario answers it.
-      if (process.env.MINO_TEST_TURN_PROBE) appendFileSync(process.env.MINO_TEST_TURN_PROBE, `turn ${String((params.sandboxPolicy as { type?: unknown } | undefined)?.type)}\n`);
+      const sandbox = (params.sandboxPolicy as { type?: unknown } | undefined)?.type;
+      readOnlyTurn = sandbox === 'readOnly';
+      if (process.env.MINO_TEST_TURN_PROBE) appendFileSync(process.env.MINO_TEST_TURN_PROBE, `turn ${String(sandbox)}\n`);
       if (scenario === 'turn-refused') return send({ id: message.id, error: { code: -32000, message: 'Tour refusé.' } });
       const threadId = String(params.threadId);
       const turnId = `turn-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`;
