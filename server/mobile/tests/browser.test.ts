@@ -221,3 +221,49 @@ test('a browser sign-out cannot restart a send while it recovers the session', a
   assert.deepEqual(calls, []);
   assert.equal(phone.connection.kind, 'revoked');
 });
+
+test('a readable browser identity can be revoked even when reading the conversation always fails', async () => {
+  const c = cache();
+  const calls: string[] = [];
+  const access = createBrowserAccess(c, session.url, async path => {
+    calls.push(String(path));
+    return path === '/m/browser/session' ? response() : new Response('{}');
+  });
+  const phone = new Controller({
+    ...c,
+    readSecret: access.readSecret,
+    writeSecret: access.writeSecret,
+    read: async () => { throw Error('EIO'); },
+  }, offlineTransport);
+  await c.write(scope(session), 'cache');
+  await c.write(draftsScope(session), '{}');
+  await assert.rejects(phone.boot(), /données locales/);
+  await disconnect(phone, access);
+  assert.deepEqual(calls, ['/m/browser/session', '/m/browser/logout']);
+  assert.equal(c.values.size, 0);
+  assert.equal(phone.connection.kind, 'revoked');
+});
+
+test('a browser revocation or space switch cannot restore a prior identity offline when cleanup stops', async () => {
+  for (const reply of [unpaired, () => Response.json({ state: 'active', session: { ...session, spaceId: 'other' }, confirmCode: '271828', expiresAt: '2027-01-01T00:00:00Z' })]) {
+    for (const step of ['mino-browser-identity-v1', draftsScope(session), scope(session)]) {
+      const c = cache();
+      await c.write('mino-browser-identity-v1', JSON.stringify({ session, claim: null }));
+      await c.write(scope(session), JSON.stringify({ drafts: {}, queue: [], snapshot: null }));
+      await c.write(draftsScope(session), JSON.stringify({ mino: { text: 'Brouillon', mentions: [] } }));
+      const failing = createBrowserAccess({
+        ...c,
+        remove: async key => {
+          if (key === step) throw Error('EIO');
+          await c.remove(key);
+        },
+      }, session.url, async () => reply());
+      await assert.rejects(failing.readSecret(), /EIO/);
+      const offline = createBrowserAccess(c, session.url, async () => down());
+      const next = new Controller({ ...c, readSecret: offline.readSecret, writeSecret: offline.writeSecret }, offlineTransport);
+      await next.boot().catch(error => assert.match(error.message, /PC injoignable/));
+      assert.deepEqual(next.local.drafts, {}, step);
+      assert.notEqual(next.connection.kind, 'pairing', step);
+    }
+  }
+});
