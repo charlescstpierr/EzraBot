@@ -1,10 +1,10 @@
 import { z } from 'zod';
 import { BrowserSessionSchema, BrowserSessionStatusSchema } from './generated/mobile-protocol';
-import { EraseSchema, RemoteError, erasePairing, safeBase, scope, type Storage } from './controller';
+import { PendingEraseSchema, RemoteError, erasePairing, safeBase, scope, type Storage } from './controller';
 
 const key = 'mino-browser-identity-v1';
 const identitySchema = z.strictObject({ session: BrowserSessionSchema, claim: z.null() });
-const savedSchema = z.union([identitySchema, EraseSchema]);
+const savedSchema = z.union([identitySchema, PendingEraseSchema]);
 type Cache = Pick<Storage, 'read' | 'write' | 'remove'>;
 
 export function createBrowserAccess(cache: Cache, origin: string, fetcher: typeof fetch = fetch) {

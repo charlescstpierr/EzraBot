@@ -82,15 +82,13 @@ const SecretSchema = z.object({
 });
 export type Secret = z.infer<typeof SecretSchema>;
 export type Session = Secret['session'];
-/** The pairing whose two local keys are erased: no address, no secret. */
-type Owner = Pick<Session, "spaceId" | "deviceId">;
-/** Replaces the identity until its keys are gone, so a restart can only end the erase. */
-export const EraseSchema = z.strictObject({
+type PairingScope = Pick<Session, "spaceId" | "deviceId">;
+export const PendingEraseSchema = z.strictObject({
   erase: BrowserSessionSchema.pick({ spaceId: true, deviceId: true }),
 });
 type Stored =
   | { kind: "identity"; secret: Secret }
-  | { kind: "erase"; owner: Owner }
+  | { kind: "erase"; owner: PairingScope }
   | { kind: "invalid" };
 export type Storage = {
   readSecret(): Promise<string | null>;
@@ -168,16 +166,11 @@ const ERASED = "Déconnexion terminée. Associez à nouveau cet appareil.";
 const SIGNING_OUT = "Déconnexion en cours. Réessaie ensuite.";
 const REQUESTING = "Demande d’accès en cours. Réessaie ensuite.";
 const UNREACHABLE = "PC injoignable. Vérifie le réseau, puis réessaie.";
-/** Written by older versions, and by this one when the identity key cannot be written at all. */
-const PENDING_WIPE_MARKER = "mino:effacement-a-terminer";
+const CACHE_ERASE_MARKER = "mino:effacement-a-terminer";
 
-/**
- * Replaces the identity with an erase instruction, removes the drafts then the cache, and removes the
- * instruction last, so a stop after any finished write leaves either the identity untouched or the instruction.
- */
 export async function erasePairing(
   cache: Pick<Storage, "write" | "remove">,
-  owner: Owner | null,
+  owner: PairingScope | null,
   writeIdentity: (raw: string | null) => Promise<void>,
 ) {
   if (owner) {
@@ -188,7 +181,7 @@ export async function erasePairing(
       try {
         await writeIdentity(null);
       } catch (error) {
-        await cache.write(old, PENDING_WIPE_MARKER).catch(() => {});
+        await cache.write(old, CACHE_ERASE_MARKER).catch(() => {});
         throw error;
       }
     }
@@ -198,7 +191,7 @@ export async function erasePairing(
   await writeIdentity(null);
 }
 
-export const scope = (s: Owner) => `mino:${s.spaceId}:${s.deviceId}`;
+export const scope = (s: PairingScope) => `mino:${s.spaceId}:${s.deviceId}`;
 const draftsOf = (key: string) => `${key}:drafts`;
 export const draftsScope = (s: Session) => draftsOf(scope(s));
 function targetsPurgedIds(command: Command, purged: MobileSnapshot["purged"]): boolean {
@@ -410,13 +403,12 @@ export class Controller {
   private held: HeldUntilSpaceView | null = null;
   private unsavedView = false;
   private secret: Secret | null = null;
-  private bootFailure: { kind: "secret" } | { kind: "cache"; owner: Owner } | null = null;
-  private wipe: { owner: Owner | null } | null = null;
+  private bootFailure: { kind: "secret" } | { kind: "cache"; owner: PairingScope } | null = null;
+  private wipe: { owner: PairingScope | null } | null = null;
   private savedDrafts = new WeakSet<Draft>();
   private listeners = new Set<() => void>();
   private writer: Promise<unknown> = Promise.resolve();
   private refreshFlight: RefreshFlight | null = null;
-  /** One Safari access request or sign-out at a time: the other one is refused while it runs. */
   private browserTask: { kind: "claim" | "logout"; done: Promise<void> } | null = null;
   /** Memory only: the bytes never reach the local cache. */
   private photo: { sha256: string; url: string | null; abort: AbortController } | null = null;
@@ -502,7 +494,7 @@ export class Controller {
     if (dirty) await this.storage.write(key, JSON.stringify(merged));
     for (const draft of written) this.savedDrafts.add(draft);
   }
-  private pairingToErase(): Owner | null {
+  private pairingToErase(): PairingScope | null {
     if (this.secret) return this.secret.session;
     if (this.bootFailure?.kind === "cache") return this.bootFailure.owner;
     return this.wipe?.owner ?? null;
@@ -580,7 +572,7 @@ export class Controller {
     }
     if (!raw) return null;
     const value = readJson(raw);
-    const erase = EraseSchema.safeParse(value);
+    const erase = PendingEraseSchema.safeParse(value);
     if (erase.success) return { kind: "erase", owner: erase.data.erase };
     const secret = SecretSchema.safeParse(value);
     if (!secret.success) return { kind: "invalid" };
@@ -591,7 +583,6 @@ export class Controller {
     }
     return { kind: "identity", secret: secret.data };
   }
-  /** An erase instruction only ends the erase of its keys; an invalid identity erases itself alone. */
   private resetStored(stored: Exclude<Stored, { kind: "identity" }>) {
     return stored.kind === "erase" ? this.reset(ERASED, stored.owner) : this.reset(INVALID, null);
   }
@@ -609,7 +600,7 @@ export class Controller {
     let restored: Restored;
     try {
       const cached = await this.storage.read(scope(session));
-      restored = cached === PENDING_WIPE_MARKER
+      restored = cached === CACHE_ERASE_MARKER
         ? { kind: "reset", message: ERASED }
         : restoreLocal(session.spaceId, cached, await this.storage.read(draftsScope(session)));
       if (restored.kind !== "reset") {
@@ -696,7 +687,6 @@ export class Controller {
     this.browserTask = { kind, done };
     return done;
   }
-  /** Asks the PC for access only when a recovery has not found a pairing. */
   requestBrowserAccess(claim: () => Promise<BrowserSession>) {
     return this.exclusive("claim", async () => {
       await this.recover();
@@ -704,13 +694,9 @@ export class Controller {
         await this.connectBrowser(await claim());
     });
   }
-  /**
-   * Keeps a command already sent so its decision is saved, and starts no other send until the sign-out ends.
-   * An identity unreadable at start is read again without the cache; if the PC refuses, the start is done again.
-   */
   disconnectBrowser(logout: () => Promise<void>) {
     return this.exclusive("logout", async () => {
-      const reread = await this.serial(async () => {
+      const reloadIfLogoutFails = await this.serial(async () => {
         await this.finishWipe();
         if (this.bootFailure?.kind !== "secret") return false;
         const stored = await this.readStored();
@@ -721,7 +707,7 @@ export class Controller {
       try {
         await logout();
       } catch (error) {
-        if (reread) await this.serial(() => this.load()).catch(() => {});
+        if (reloadIfLogoutFails) await this.serial(() => this.load()).catch(() => {});
         throw error instanceof RemoteError ? error : Error(UNREACHABLE);
       }
       await this.forget("Cet appareil est déconnecté.");

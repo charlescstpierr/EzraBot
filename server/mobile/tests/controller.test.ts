@@ -1744,8 +1744,7 @@ test("an interrupted credential erase finishes without having to read a draft", 
   assert.equal(p.f.data.size, 0);
 });
 
-/** Copies the disk each time a write or a removal finishes, as a crash right after it would leave it. */
-function recordDisk(storage: Storage, data: Map<string, string>, secret: () => string | null) {
+function recordCrashStates(storage: Storage, data: Map<string, string>, secret: () => string | null) {
   const states: { secret: string | null; data: Map<string, string> }[] = [];
   const keep = () => states.push({ secret: secret(), data: new Map(data) });
   const { writeSecret, write, remove } = storage;
@@ -1777,7 +1776,7 @@ test("a sign-out or a revocation stopped after any finished write never brings b
       throw new RemoteError(401, "revoked", "Révoqué");
     });
     await phone.boot();
-    const states = recordDisk(p.f.storage, p.f.data, p.f.getSecret);
+    const states = recordCrashStates(p.f.storage, p.f.data, p.f.getSecret);
     if (trigger === "forget") await phone.forget();
     else await phone.refresh();
     assert.ok(states.length >= 2, trigger);
