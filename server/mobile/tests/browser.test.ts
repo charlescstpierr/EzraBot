@@ -1290,3 +1290,41 @@ test('an identity from a different PC is discarded before checking the current P
   assert.deepEqual(oldKeys(c), []);
   assert.deepEqual(phone.local.drafts, {});
 });
+
+test('a failed access request preserves the offline status until the PC answers', async () => {
+  const { controller, access, calls } = webPhone({ '/m/browser/session': [unavailable, unavailable, unavailable, unpaired] });
+  await assert.rejects(controller.boot(), /Panne transitoire/);
+  await controller.refresh();
+  assert.equal(controller.connection.kind, 'offline');
+  await assert.rejects(requestAccess(controller, access), /Panne transitoire/);
+  assert.equal(controller.connection.kind, 'offline');
+  await controller.refresh();
+  assert.equal(controller.connection.kind, 'unpaired');
+  assert.deepEqual(calls, Array(4).fill('/m/browser/session'));
+});
+
+for (const initial of ['local', 'network']) {
+  test(`an unreadable identity during access after a ${initial} failure still needs the PC to confirm the session`, async () => {
+    const c = pairedDisk();
+    const { read } = c;
+    let unreadable = initial === 'local';
+    c.read = async key => {
+      if (unreadable && key === identityKey) throw Error('EIO');
+      return read(key);
+    };
+    const calls: string[] = [];
+    const { phone, access } = phoneOn(c, path => {
+      calls.push(path);
+      return initial === 'network' && calls.length === 1 ? unavailable() : unpaired();
+    });
+    await assert.rejects(phone.boot(), initial === 'local' ? /données locales/ : /Panne transitoire/);
+    unreadable = true;
+    await assert.rejects(requestAccess(phone, access), { message: storageMessage });
+    unreadable = false;
+    await phone.recover();
+    assert.deepEqual(calls, Array(initial === 'network' ? 2 : 1).fill('/m/browser/session'));
+    assert.deepEqual(phone.local.drafts, {});
+    assert.equal(c.values.size, 0);
+    assert.equal(phone.connection.kind, 'unpaired');
+  });
+}
