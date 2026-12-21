@@ -561,15 +561,19 @@ test("le calculateur de budget suit son curseur à 360 et 760 px, en clair et en
 /**
  * Every running animation is paused at `steps` points of its cycle. At each, what an animated element or one of its
  * descendants paints (its box cut by each ancestor that clips it) must stay inside its ez-scene, or its card without one.
- * An absolutely positioned box is clipped only from its containing block up. `measured` counts the boxes checked.
+ * A positioned box is clipped only from its containing block up: a positioned or transformed ancestor for `absolute`, a
+ * transformed one for `fixed`. A box that paints nothing, such as a transparent wrapper, is measured too: the measure
+ * errs toward an escape. `measured` counts the boxes checked.
  * scripts/eval-visual-kit.mjs keeps a copy of this measure: change both.
  */
 function escapesFromScene(steps: number): { measured: number; escapes: string[] } {
   const animations = document.getAnimations();
   const escapes: string[] = [];
   let measured = 0;
-  const floats = (style: CSSStyleDeclaration) =>
-    style.position === "absolute" || style.position === "fixed";
+  const holds = (style: CSSStyleDeclaration, position: string) =>
+    position === "fixed"
+      ? style.transform !== "none"
+      : position !== "absolute" || style.position !== "static" || style.transform !== "none";
   for (let step = 0; step < steps; step += 1) {
     for (const animation of animations) {
       const duration = Number(animation.effect?.getComputedTiming().duration) || 0;
@@ -578,15 +582,16 @@ function escapesFromScene(steps: number): { measured: number; escapes: string[] 
     }
     for (const animation of animations) {
       const target = (animation.effect as KeyframeEffect | null)?.target;
-      const limit = target?.closest(".ez-scene") ?? target?.closest(".ez-layer, .ez-card");
+      const holder = target?.parentElement;
+      const limit = holder?.closest(".ez-scene") ?? holder?.closest(".ez-layer, .ez-card");
       if (!target || !limit) continue;
       const bounds = limit.getBoundingClientRect();
       for (const element of [target, ...target.querySelectorAll("*")]) {
         let { left, top, right, bottom } = element.getBoundingClientRect();
-        let floating = floats(getComputedStyle(element));
+        let position = getComputedStyle(element).position;
         for (let clip = element.parentElement; clip; clip = clip.parentElement) {
           const style = getComputedStyle(clip);
-          if (!(floating && style.position === "static")) {
+          if (holds(style, position)) {
             if (style.overflow !== "visible") {
               const box = clip.getBoundingClientRect();
               left = Math.max(left, box.left);
@@ -594,7 +599,7 @@ function escapesFromScene(steps: number): { measured: number; escapes: string[] 
               right = Math.min(right, box.right);
               bottom = Math.min(bottom, box.bottom);
             }
-            floating = floats(style);
+            position = style.position;
           }
           if (clip === limit) break;
         }

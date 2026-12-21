@@ -5,8 +5,9 @@
 //     Offline and deterministic. Grades the reference reply of each request: blocks, limits, no network, kit classes,
 //     known icons. Then, unless --no-browser, renders each block with renderInlineVisualHtml in light and dark, loads
 //     it in Chromium at 360 and 760 px inside a sandboxed frame under the route's CSP, and checks overflow, words cut
-//     across lines, icons drawn, animations that leave their scene or card, script errors and network requests. Only
-//     CSS and Web Animations are paused and measured: motion driven by requestAnimationFrame, timers or SVG <animate> is not. Sends nothing outside the machine.
+//     across lines, icons drawn, animations that leave their scene or card, empty scenes, script errors and network
+//     requests. Only CSS and Web Animations are paused and measured: motion driven by requestAnimationFrame, timers or
+//     SVG <animate> is not. Sends nothing outside the machine.
 //
 //   node scripts/eval-visual-kit.mjs --live --provider <codex|claude|openai|anthropic|gemini|local>[,<…>] [--model <id>] [--json] [--no-browser]
 //     Sends the 6 requests to each named engine with the real chat context (policy, kit guidance, example), then
@@ -197,11 +198,14 @@ function measureFrame() {
   noHyphens.remove();
   const icons = [...document.querySelectorAll('svg.ez-i use')].map(use => use.getBBox().width * use.getBBox().height);
   // Each running animation, paused at 8 points of its cycle: what it paints, cut by each ancestor that clips it, stays in
-  // its ez-scene, or its card without one. An absolutely positioned box is clipped only from its containing block up.
+  // its ez-scene, or its card without one. A positioned box is clipped only from its containing block up: a positioned or
+  // transformed ancestor for `absolute`, a transformed one for `fixed`. A box that paints nothing is measured too.
   // tests/chat-inline-visuals-kit.spec.ts keeps a copy of this measure (escapesFromScene): change both.
   const escapes = [];
   const animations = document.getAnimations();
-  const floats = style => style.position === 'absolute' || style.position === 'fixed';
+  const holds = (style, position) => position === 'fixed'
+    ? style.transform !== 'none'
+    : position !== 'absolute' || style.position !== 'static' || style.transform !== 'none';
   for (let step = 0; step < 8; step += 1) {
     for (const animation of animations) {
       animation.pause();
@@ -209,15 +213,16 @@ function measureFrame() {
     }
     for (const animation of animations) {
       const target = animation.effect?.target;
-      const limit = target?.closest('.ez-scene') ?? target?.closest('.ez-layer, .ez-card');
+      const holder = target?.parentElement;
+      const limit = holder?.closest('.ez-scene') ?? holder?.closest('.ez-layer, .ez-card');
       if (!target || !limit) continue;
       const bounds = limit.getBoundingClientRect();
       for (const element of [target, ...target.querySelectorAll('*')]) {
         let { left, top, right, bottom } = element.getBoundingClientRect();
-        let floating = floats(getComputedStyle(element));
+        let position = getComputedStyle(element).position;
         for (let clip = element.parentElement; clip; clip = clip.parentElement) {
           const style = getComputedStyle(clip);
-          if (!(floating && style.position === 'static')) {
+          if (holds(style, position)) {
             if (style.overflow !== 'visible') {
               const box = clip.getBoundingClientRect();
               left = Math.max(left, box.left);
@@ -225,7 +230,7 @@ function measureFrame() {
               right = Math.min(right, box.right);
               bottom = Math.min(bottom, box.bottom);
             }
-            floating = floats(style);
+            position = style.position;
           }
           if (clip === limit) break;
         }
@@ -237,6 +242,7 @@ function measureFrame() {
   }
   return {
     escapes,
+    emptyScenes: [...document.querySelectorAll('.ez-scene')].filter(scene => scene.getBoundingClientRect().height < 1).length,
     overflow: doc.scrollWidth - clientWidth,
     brokenWords,
     blankIcons: icons.filter(area => area === 0).length,
@@ -347,6 +353,7 @@ async function openBrowser() {
               seen.brokenWords.length && `mots coupés : ${seen.brokenWords.slice(0, 3).join(', ')}`,
               seen.blankIcons && `${seen.blankIcons} icône(s) vide(s)`,
               seen.escapes.length && `animation hors de sa scène ou de sa carte (jusqu’à ${Math.max(...seen.escapes)} px)`,
+              seen.emptyScenes && `${seen.emptyScenes} scène(s) vide(s) : hauteur 0`,
               block.kind === 'mermaid' && (seen.mermaidError || !seen.mermaidDrawn) && 'diagramme non dessiné',
               interactiveFailed && 'curseur inerte (aucun changement de valeur)',
               errors.length && `erreurs : ${errors.slice(0, 2).join(' | ')}`,
