@@ -98,7 +98,6 @@ const foreignError = (threadId: string) =>
 const reroute = (threadId: string, turnId?: string) =>
   notify('model/rerouted', { threadId, ...(turnId === undefined ? {} : { turnId }), fromModel: 'fake-sol', toModel: 'fake-other', reason: 'highRiskCyberActivity' });
 let afterForeignApproval: (() => void) | null = null;
-/** `turn-order-*`: what this fake does once Mino answered one of its requests, keyed by request id, with that answer. */
 const afterAnswer = new Map<number | string, (answer: { result?: unknown; error?: unknown }) => void>();
 
 function runTurn(threadId: string, turnId: string, cwd: string, text: string) {
@@ -127,10 +126,6 @@ function finishTurn(threadId: string, turnId: string, cwd: string, text: string,
   active = null;
 }
 
-/**
- * Turns whose events reach Mino in a set order around the answer to turn/start. A request this fake sends waits for
- * Mino's answer before the next step, so each step shows what Mino did with the one before.
- */
 function orderedTurn(startId: number | string, threadId: string, turnId: string, cwd: string, text: string) {
   const answer = () => send({ id: startId, result: { turn: { id: turnId, status: 'inProgress', items: [] } } });
   const ask = (id: string, method: string, params: Record<string, unknown>, then: (reply: { result?: unknown; error?: unknown }) => void) => {

@@ -202,7 +202,6 @@ const TurnCompletedSchema = z.object({
   }),
 });
 const EndedTurnSchema = z.object({ turn: z.object({ id: z.string() }) });
-/** The turn a `turn/completed` names, even when the rest of it is unreadable. */
 const endedTurn = (params: unknown): string | null => {
   const ended = EndedTurnSchema.safeParse(params);
   return ended.success ? ended.data.turn.id : null;
@@ -719,8 +718,7 @@ export function createCodexEngine(options: EngineOptions): Engine {
         return;
       }
       const releaseUsage = holdUsage();
-      /** Codex may have started a turn Mino cannot name: its connection is not used again. */
-      const retire = () => {
+      const closeUnidentifiedTurnConnection = () => {
         if (connection === conn) connection = null;
         void conn.kill();
       };
@@ -738,7 +736,7 @@ export function createCodexEngine(options: EngineOptions): Engine {
           if (settled) return;
           const parsed = TurnStartReplySchema.safeParse(result);
           if (!parsed.success) {
-            retire();
+            closeUnidentifiedTurnConnection();
             finish(engineFailure('rpc_refused'));
             return;
           }
@@ -755,7 +753,7 @@ export function createCodexEngine(options: EngineOptions): Engine {
           releaseUsage();
         }
       }, (error: unknown) => {
-        if (error instanceof RpcError && error.message === 'timeout') retire();
+        if (error instanceof RpcError && error.message === 'timeout') closeUnidentifiedTurnConnection();
         finish(aborting ?? engineFailure(conn.alive ? 'rpc_refused' : 'engine_exited'));
         releaseUsage();
       });

@@ -562,7 +562,6 @@ export function createAgentEngine(options: AgentEngineOptions): AgentEngine {
       let liveText = '';
       let spent: Usage = { input: 0, cachedInput: 0, output: 0, reasoningOutput: 0, total: 0 };
       let activity: string | null = 'Démarrage du tour';
-      /** What arrived before the turn id, replayed in order once it is known: notifications, declined requests, refused tool calls. */
       const early: ({ kind: 'notification' | 'request'; method: string; params: unknown } | { kind: 'refused_tool'; params: unknown; type: string })[] = [];
       /** Tool calls that arrived before the turn id: each is answered once the turn is known, or refused when it never is. */
       const waitingCalls: ((known: boolean) => void)[] = [];
@@ -729,10 +728,6 @@ export function createAgentEngine(options: AgentEngineOptions): AgentEngine {
         for (const waiting of waitingCalls.splice(0)) waiting(true);
       };
 
-      /**
-       * A read of this turn runs through Mino's gate; any other call is refused at once. The refusal stops the turn,
-       * unless the call names another turn of this thread: that one is not this turn's doing.
-       */
       conn.onToolCall = tools ? (params, answer) => {
         const call = ToolCallSchema.safeParse(params);
         if (!call.success || call.data.threadId !== threadId || call.data.namespace !== SERVICE_TOOL_NAMESPACE || !toolNames.has(call.data.tool)) {
