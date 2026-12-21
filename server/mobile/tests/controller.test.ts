@@ -2030,3 +2030,48 @@ test("a failed local activation write is explained and the next active status pe
   assert.equal(JSON.parse(f.getSecret()!).claim, null);
   assert.equal(phone.local.snapshot?.rev, 1);
 });
+
+test("a confirmed QR request only polls status, including after a failed local activation write", async () => {
+  const f = fixture();
+  const claim = { pairingId: deviceId, secret: "b".repeat(64), deviceId, deviceName: "Phone", deviceToken: session.token };
+  await f.storage.writeSecret(JSON.stringify({ session, claim }));
+  let approved = false;
+  const calls: string[] = [];
+  const phone = new Controller(f.storage, async (_session, path) => {
+    calls.push(path);
+    if (path === "/m/pair/claim" && calls.length > 1)
+      throw new RemoteError(429, "rate_limit", "Trop de tentatives.");
+    return path.startsWith("/m/pair/") ? { state: approved ? "active" : "pending", deviceId, spaceId: session.spaceId, confirmCode: "123456" } : f.snapshot;
+  });
+  await phone.boot();
+  await phone.refresh();
+  assert.equal(phone.connection.kind, "pairing");
+  const write = f.storage.writeSecret;
+  f.storage.writeSecret = async () => { f.storage.writeSecret = write; throw Error("EIO"); };
+  approved = true;
+  await phone.refresh();
+  assert.deepEqual(phone.connection, { kind: "offline", message: "Accès aux données locales impossible. Relancez l’application." });
+  await phone.refresh();
+  assert.deepEqual(calls, ["/m/pair/claim", "/m/pair/status", "/m/pair/status", "/m/pair/status", "/m/view?after=0"]);
+  assert.deepEqual(JSON.parse(f.getSecret()!), { session, claim: null });
+  assert.deepEqual(phone.connection, { kind: "online" });
+});
+
+for (const client of ["QR", "browser"]) test(`a failed first ${client} pairing write leaves no session for the next refresh`, async () => {
+  const f = fixture();
+  await f.storage.writeSecret(null);
+  f.storage.writeSecret = async () => { throw Error("EIO"); };
+  const calls: string[] = [];
+  const phone = new Controller(f.storage, async (_session, path) => { calls.push(path); return f.snapshot; });
+  await phone.boot();
+  const pair = client === "QR" ? phone.pair(
+    { version: 1, url: session.url, spaceId: session.spaceId, pairingId: deviceId, secret: "b".repeat(64), expiresAt: new Date(Date.now() + 60000).toISOString() },
+    { deviceId, deviceToken: session.token, deviceName: "Phone" },
+  ) : phone.connectBrowser({ kind: "cookie", url: session.url, deviceId, spaceId: session.spaceId });
+  const failure = await pair.then(() => null, (error: Error) => error.message);
+  await phone.refresh();
+  assert.deepEqual(calls, []);
+  assert.equal(failure, "Accès aux données locales impossible. Relancez l’application.");
+  assert.equal(f.getSecret(), null);
+  assert.deepEqual(phone.connection, { kind: "unpaired" });
+});
