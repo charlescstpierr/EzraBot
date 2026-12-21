@@ -2485,7 +2485,7 @@ function unknownTurnsOnThread(box: Box, rounds: 1 | 2, withTurn: boolean): strin
 }
 
 type Pointers = { mission?: string | null; attempts?: Record<number, string | null> };
-const THREAD_CASES: { name: string; rounds: 1 | 2; withTurn?: false; stored: Pointers; expect: 'resume' | 'refused' }[] = [
+const THREAD_CASES: { name: string; rounds: 1 | 2; withTurn?: false; missingPermit?: true; stored: Pointers; expect: 'resume' | 'refused' }[] = [
   { name: 'both pointers agree', rounds: 1, stored: {}, expect: 'resume' },
   { name: 'the mission pointer is missing', rounds: 1, stored: { mission: null }, expect: 'resume' },
   { name: 'only the attempt pointer is missing', rounds: 1, stored: { attempts: { 1: null } }, expect: 'resume' },
@@ -2500,11 +2500,18 @@ const THREAD_CASES: { name: string; rounds: 1 | 2; withTurn?: false; stored: Poi
   { name: 'two attempts name different threads', rounds: 2, stored: { attempts: { 1: 'thread-wrong' } }, expect: 'refused' },
   { name: 'a turn left but no pointer remains', rounds: 1, stored: { mission: null, attempts: { 1: null } }, expect: 'refused' },
   { name: 'a departed turn without id and no pointer', rounds: 1, withTurn: false, stored: { mission: null, attempts: { 1: null } }, expect: 'refused' },
+  { name: 'a lost reply without a permit or pointers', rounds: 1, withTurn: false, missingPermit: true, stored: { mission: null, attempts: { 1: null } }, expect: 'refused' },
 ];
 
 for (const scenario of THREAD_CASES) test(`a resume after a restart where ${scenario.name} is ${scenario.expect === 'resume' ? 'sent on thread-1' : 'refused before its permit'}`, async () => {
   const box = sandbox();
+  const before = join(box.base, 'avant.sqlite');
+  if (scenario.missingPermit) {
+    registries(box).close();
+    copyFileSync(box.chatDb, before);
+  }
   const missionId = unknownTurnsOnThread(box, scenario.rounds, scenario.withTurn ?? true);
+  if (scenario.missingPermit) copyFileSync(before, box.chatDb);
   const db = new DatabaseSync(box.missionsDb);
   try {
     if ('mission' in scenario.stored) db.prepare('UPDATE missions SET thread_id=? WHERE id=?').run(scenario.stored.mission ?? null, missionId);

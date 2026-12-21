@@ -62,6 +62,21 @@ async function serve(
   return ref;
 }
 
+test("un fil contradictoire explique le refus avant les actions de reprise", async ({
+  page,
+}) => {
+  const reason = "Les fils enregistrés ne concordent pas. Aucun tour envoyé.";
+  const ref = await serve(page, "decision", (mission) => {
+    mission.status = "interrupted";
+    const last = mission.attempts.at(-1)!;
+    last.state = "failed";
+    last.errorCode = "thread_refused";
+    last.errorMessage = reason;
+  });
+  await expect(page.getByRole("alert").filter({ hasText: reason })).toBeVisible();
+  expect(ref.commands).toHaveLength(0);
+});
+
 test("les étapes se rangent par version de l’objectif", () => {
   const { current, earlier } = stepsOf(missionOf(ROOT_ID, "decision"));
   expect(current.map((step) => step.id)).toEqual([

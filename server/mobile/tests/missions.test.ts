@@ -84,6 +84,20 @@ const coordinated = (over: Partial<MissionDetail>): MissionDetail => mission({
   can: { stop: true, resume: true, continue: true, revise: true, review: false, accept: null, budget: true }, ...over,
 });
 
+test('le refus du fil reste lisible à côté du constat inconnu, jusqu’au prochain essai', () => {
+  const reason = 'Les fils enregistrés ne concordent pas. Aucun tour envoyé.';
+  const previous = attempt({ state: 'interrupted', finalText: null, errorMessage: 'Tour non confirmé.' });
+  const refused = attempt({ id: 'att_2', n: 2, kind: 'resume', state: 'failed', errorCode: 'thread_refused', errorMessage: reason, startedAt: null, turnId: null });
+  const direct = mission({ status: 'interrupted', attempts: [previous, refused] });
+  assert.equal(latestWork(direct)?.id, previous.id);
+  assert.ok(minoSays(direct, 'site').includes(reason));
+  const lead = coordinated({ attempts: [{ ...previous, kind: 'lead' }, { ...refused, kind: 'lead' }] });
+  assert.ok(leadSays(lead).includes(reason));
+  assert.ok(minoCoordinationSays(lead).includes(reason));
+  lead.attempts.push(attempt({ kind: 'lead', state: 'completed', n: 3, id: 'att_3' }));
+  assert.ok(!minoCoordinationSays(lead).includes(reason));
+});
+
 test('a coordinated mission shows its shared budget, its usage and the attempts without usage', () => {
   assert.equal(budgetLine(coordinated({})), `5 / 8 essais · ${(41200).toLocaleString('fr-FR')} jetons (non fournie pour 1 essai)`);
   assert.equal(budgetLine(mission({})), '', 'a direct mission keeps its own counter');
