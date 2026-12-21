@@ -2080,14 +2080,15 @@ test('a failed write of the renewed prompt stops the worker before any further d
   }
 });
 
-for (const action of ['stop', 'close'] as const) {
-  test(`a ${action} cancels the quoted read and starts no further command`, async () => {
+for (const read of ['quoted', 'initial'] as const) for (const action of ['stop', 'close'] as const) {
+  test(`a ${action} cancels the ${read} read and starts no further command`, async () => {
     const box = sandbox();
     const open = registries(box);
     const missionId = created(open.missions, box);
     const first = claimed(open.missions);
     departed(open.missions, first);
     open.missions.finish(first, { kind: 'interrupted', message: 'Réponse perdue.' });
+    if (read === 'initial') open.missions.setObserved(first.attemptId, OBSERVED);
     assert.ok(open.missions.dispatch({ type: 'mission.resume', requestId: rid(), missionId }).ok);
     let reads = 0;
     let turns = 0;
@@ -2098,8 +2099,8 @@ for (const action of ['stop', 'close'] as const) {
         if (cancelled) callsAfterCancellation += 1;
         if (!input.argv.includes('status')) return gitAnswers(input);
         reads += 1;
-        if (reads === 1) return { kind: 'unknown', message: 'Lecture sans réponse.' };
-        if (reads === 2) {
+        if (read === 'quoted' && reads === 1) return { kind: 'unknown', message: 'Lecture sans réponse.' };
+        if (reads === (read === 'quoted' ? 2 : 1)) {
           if (action === 'close') void worker.close();
           else {
             assert.ok(open.missions.dispatch({ type: 'mission.stop', requestId: rid(), missionId }).ok);
@@ -2116,9 +2117,9 @@ for (const action of ['stop', 'close'] as const) {
       worker.kick();
       await worker.idle();
       const resume = lastAttempt(open.missions, missionId);
-      assert.deepEqual([cancelled, reads, turns, resume.state], [true, 2, 0, action === 'close' ? 'failed' : 'stopped']);
+      assert.deepEqual([cancelled, reads, turns, resume.state], [true, read === 'quoted' ? 2 : 1, 0, action === 'close' ? 'failed' : 'stopped']);
       assert.equal(callsAfterCancellation, 0);
-      assert.equal(open.missions.detail(missionId)?.attempts[0]?.observed, null);
+      assert.deepEqual(open.missions.detail(missionId)?.attempts[0]?.observed, read === 'quoted' ? null : OBSERVED);
     } finally {
       await worker.close();
       open.close();
@@ -2191,6 +2192,7 @@ for (const when of ['a refused turn', 'a final check'] as const) {
       assert.deepEqual(last.observed?.status, [FOUND]);
       assert.deepEqual(last.observed?.changedDuringAttempt, []);
       assert.equal(checks, 0);
+      if (when === 'a final check') assert.match(last.errorMessage ?? '', /avant le contrôle de Mino/);
       if (when === 'a refused turn') {
         assert.equal(last.errorCode, 'turn_refused');
         assert.ok(open.missions.dispatch({ type: 'mission.resume', requestId: rid(), missionId }).ok);
@@ -2251,3 +2253,29 @@ for (const kind of ['start', 'continue'] as const) {
     rmSync(box.base, { recursive: true, force: true });
   });
 }
+
+test('stopping a read-only resume of an old step keeps the question about the current goal', () => {
+  const box = sandbox();
+  const open = registries(box);
+  const { missions } = open;
+  try {
+    const missionId = coordinatedRoot(missions, box);
+    completed(missions, claimed(missions), decision({ title: 'Étape', goal: 'Prépare.' }));
+    const step = claimed(missions);
+    departed(missions, step);
+    missions.finish(step, { kind: 'stopped', threadId: 't', turnId: 'tour' });
+    assert.ok(missions.dispatch({ type: 'mission.revise', requestId: rid(), missionId, goal: 'Prépare la carte.', start: true }, nova).ok);
+    completed(missions, claimed(missions), decision({ kind: 'ask', question: 'Quelle couleur ?' }));
+    const question = 'Question du responsable : Quelle couleur ?';
+    assert.equal(missions.detail(missionId)?.waiting, question);
+    assert.ok(missions.dispatch({ type: 'mission.resume', requestId: rid(), missionId: step.missionId }).ok);
+    const retry = claimed(missions);
+    assert.equal(retry.sandbox, 'read-only');
+    assert.ok(missions.dispatch({ type: 'mission.stop', requestId: rid(), missionId: step.missionId }).ok);
+    assert.equal(missions.finish(retry, { kind: 'stopped', threadId: null, turnId: null }), 'stopped');
+    assert.equal(missions.detail(missionId)?.waiting, question);
+  } finally {
+    open.close();
+    rmSync(box.base, { recursive: true, force: true });
+  }
+});
