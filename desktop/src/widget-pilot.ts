@@ -5,7 +5,7 @@
  */
 import type { PilotKind } from './desktop-pilot';
 
-export const PILOT_DETAILS: Readonly<Record<PilotKind, string>> = {
+const PILOT_DETAILS: Readonly<Record<PilotKind, string>> = {
   idle: 'Fermé',
   consenting: 'Accord GNOME demandé…',
   acting: 'Le Bot agit sur le bureau',
