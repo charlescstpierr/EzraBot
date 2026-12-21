@@ -76,12 +76,16 @@ export const AgentCommandSchema = z.discriminatedUnion('type', [
    * Reads only while the latest result is unknown, or for a step of an older goal. `attemptId`: the mission's latest attempt on the
    * person's screen, refused as `stale` once another followed. Without it, a resume that could write is refused after any inspection.
    */
-  z.strictObject({ type: z.literal('mission.resume'), requestId, missionId: id, attemptId: id.optional() }),
+  z.strictObject({ type: z.literal('mission.resume'), requestId, missionId: id, attemptId: id.optional(), treeUsed: z.int().nonnegative().optional() }),
   /** Inspects the folder in read-only after this unknown result, and never writes: refused as `stale` once that result is no longer the current one. */
   z.strictObject({ type: z.literal('mission.inspect'), requestId, missionId: id, unknownId: id }),
   /** The person's accord to write again after reading this inspection. Checked when given and again when the attempt departs. */
   z.strictObject({ type: z.literal('mission.authorize'), requestId, missionId: id, inspectionId: id }),
-  z.strictObject({ type: z.literal('mission.continue'), requestId, missionId: id, note: z.string().trim().max(AGENT_LIMITS.noteChars) }),
+  z.strictObject({
+    type: z.literal('mission.continue'), requestId, missionId: id,
+    attemptId: id.optional(), treeUsed: z.int().nonnegative().optional(),
+    note: z.string().trim().max(AGENT_LIMITS.noteChars)
+  }),
   z.strictObject({ type: z.literal('mission.revise'), requestId, missionId: id, goal: text(AGENT_LIMITS.goalChars), start: z.boolean() }),
   z.strictObject({ type: z.literal('mission.review'), requestId, missionId: id }),
   z.strictObject({ type: z.literal('mission.accept'), requestId, missionId: id, attemptId: id }),
@@ -259,8 +263,11 @@ export function mayHaveActed(attempt: Pick<AttemptView, 'state' | 'turnId' | 'st
 export const ACCORD = 'accord:';
 export const accordedInspection = (trigger: string | null) => trigger?.startsWith(ACCORD) ? trigger.slice(ACCORD.length) : null;
 
-export const resumeCommand = (m: Pick<MissionDetail, 'id' | 'attempts'>) =>
-  ({ type: 'mission.resume' as const, missionId: m.id, attemptId: m.attempts.at(-1)?.id });
+const displayedAttempt = (m: Pick<MissionDetail, 'id' | 'attempts' | 'tree'>) =>
+  ({ missionId: m.id, attemptId: m.attempts.at(-1)?.id, ...(m.tree ? { treeUsed: m.tree.used } : {}) });
+
+export const resumeCommand = (m: MissionDetail) => ({ type: 'mission.resume' as const, ...displayedAttempt(m) });
+export const continueCommand = (m: MissionDetail, note: string) => ({ type: 'mission.continue' as const, ...displayedAttempt(m), note });
 
 const PROPOSED: Record<DecisionKind, string> = {
   delegate: 'confier une étape', continue: 'demander une suite', review: 'demander une relecture',

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import { inspectionLimits, inspectionNotes, inspectionReport, inspectionToRead, resumeCommand, type CheckView, type MissionDetail } from '../generated/agent-protocol';
+import { inspectionLimits, inspectionNotes, inspectionReport, inspectionToRead, continueCommand, resumeCommand, type CheckView, type MissionDetail } from '../generated/agent-protocol';
 import { Button, Mascot, s } from '../ui';
 import type { MissionCommand } from './client';
 import { Evidence } from './Evidence';
@@ -91,7 +91,7 @@ export function Coordination({ m, projectName, busy, message, act, open, back, i
         {has('continue') && (
           <View style={st.composer}>
             <TextInput accessibilityLabel={inline ? 'Précision à Mino pour la mission' : label('continue')} value={note} onChangeText={setNote} placeholder={inline ? 'Une précision pour la mission…' : `Une précision pour ${lead.name}…`} placeholderTextColor="#00000066" multiline style={st.noteInput} />
-            <Button title="Envoyer" label={inline ? 'Envoyer la précision à Mino' : `Envoyer la précision à ${lead.name}`} disabled={busy || !note.trim()} onPress={() => void act({ type: 'mission.continue', missionId: m.id, note: note.trim() }, () => clearSentNote(note))} />
+            <Button title="Envoyer" label={inline ? 'Envoyer la précision à Mino' : `Envoyer la précision à ${lead.name}`} disabled={busy || !note.trim()} onPress={() => void act(continueCommand(m, note.trim()), () => clearSentNote(note))} />
           </View>
         )}
         {has('revise') && (goalDraft === null

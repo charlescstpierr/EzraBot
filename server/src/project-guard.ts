@@ -109,7 +109,7 @@ export async function observeProject(path: string, baseline: string[] | null, no
     status: lines,
     diffStat: clip(diff.ok ? diff.out.trim() : '', AGENT_LIMITS.observedChars),
     at,
-    error: null,
+    error: diff.ok ? null : 'Git ne peut pas comparer le dossier au dernier commit. Vérifiez le dépôt avant de refaire le constat.',
     changedDuringAttempt: baseline === null ? [] : lines.filter(line => !before.has(line)),
   };
 }

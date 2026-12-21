@@ -32,6 +32,7 @@ const FIELDS = {
   note: "Précision",
   start: "Relance après enregistrement",
   attemptId: "Essai",
+  treeUsed: "Essais du groupe",
   inspectionId: "Constat",
   unknownId: "Résultat inconnu",
   model: "Modèle",

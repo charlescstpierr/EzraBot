@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import { inspectionLimits, inspectionNotes, inspectionReport, inspectionToRead, resumeCommand, type AgentsView, type AttemptView, type MissionDetail, type MissionMode, type ProjectView } from '../generated/agent-protocol';
+import { inspectionLimits, inspectionNotes, inspectionReport, inspectionToRead, continueCommand, resumeCommand, type AgentsView, type AttemptView, type MissionDetail, type MissionMode, type ProjectView } from '../generated/agent-protocol';
 import { Button, Mascot, Sheet, s } from '../ui';
 import type { MissionCommand, MissionDrafts, MissionPage, MissionsClient } from './client';
 import { Coordination } from './Coordination';
@@ -354,7 +354,7 @@ function Actions({ m, busy, note, setNote, goalDraft, setGoalDraft, clearSentNot
       {m.can.continue && (
         <View style={st.composer}>
           <TextInput accessibilityLabel="Précision pour la suite" value={note} onChangeText={setNote} placeholder={work?.goalRev !== m.goalRev ? 'Suite avec le nouvel objectif…' : 'Une précision pour la suite…'} placeholderTextColor="#00000066" multiline style={st.noteInput} />
-          <Button title="Continuer" disabled={busy} onPress={() => void act({ type: 'mission.continue', missionId: id, note: note.trim() }, () => clearSentNote(note))} />
+          <Button title="Continuer" disabled={busy} onPress={() => void act(continueCommand(m, note.trim()), () => clearSentNote(note))} />
         </View>
       )}
       {m.can.review && <Button title="Demander une relecture" disabled={busy} onPress={() => void act({ type: 'mission.review', missionId: id })} />}

@@ -1,5 +1,5 @@
 import {
-  AGENT_LIMITS, inspectionLimits, inspectionNotes, inspectionReport, inspectionToRead, resumeCommand,
+  AGENT_LIMITS, inspectionLimits, inspectionNotes, inspectionReport, inspectionToRead, continueCommand, resumeCommand,
   type AgentCommand, type AgentsView, type MissionDetail, type MissionMode, type MissionStatus,
 } from '../src/agent-protocol.js';
 import type { BotView, MessageView } from '../src/protocol.js';
@@ -153,7 +153,7 @@ export function createChatMissions(context: Context) {
       const current = card.mission;
       if (!current || card.busy || card.uncertain) return;
       if (editing === 'revise' && current.can.revise) void post(card, { type: 'mission.revise', missionId: current.id, goal: card.revision.trim(), start: card.start });
-      if (editing === 'continue' && current.can.continue) void post(card, { type: 'mission.continue', missionId: current.id, note: card.note.trim() });
+      if (editing === 'continue' && current.can.continue) void post(card, continueCommand(current, card.note.trim()));
     };
     card.editor.append(form);
   }
