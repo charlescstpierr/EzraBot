@@ -34,6 +34,7 @@ import {
   DesktopModeButton,
   DesktopModeStatus,
   useDesktopMode,
+  useModeReport,
 } from "./desktop-mode";
 import { SkillDraftModal } from "./skill-draft-modal";
 import { MessageFiles } from "./files";
@@ -713,6 +714,14 @@ function Thread({
     replies.find((p) => p.workId === animatedReply),
     replies[0],
     (id) => botsById.get(id)?.name ?? "Bot supprimé",
+  );
+  let lastReply = "";
+  for (let i = messages.length - 1; i >= 0 && !lastReply; i--)
+    if (messages[i]?.role === "assistant") lastReply = messages[i]?.text ?? "";
+  useModeReport(
+    desktop,
+    activity,
+    replies.find((p) => p.workId === animatedReply)?.reply || lastReply,
   );
   const subscriptionsById = useMemo(
     () => new Map(port.view.events.subscriptions.map((s) => [s.id, s])),

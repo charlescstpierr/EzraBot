@@ -3367,9 +3367,12 @@ export function openStore(options: StoreOptions): Store {
       return bot ? oneOfOrNull(bot, 'engine', ENGINE_KINDS) : undefined;
     },
     liveConversation(botId, threadId) {
-      const row = get(`SELECT b.name, b.engine FROM threads t JOIN bots b ON b.id = t.bot_id AND b.deleted_at IS NULL
+      const row = get(`SELECT b.name, b.shape, b.color, b.engine, t.title FROM threads t JOIN bots b ON b.id = t.bot_id AND b.deleted_at IS NULL
         WHERE t.id = ? AND t.bot_id = ? AND t.archived_at IS NULL`, threadId, botId);
-      return row ? { botName: str(row, 'name'), engine: oneOfOrNull(row, 'engine', ENGINE_KINDS) ?? engines.default } : null;
+      return row ? {
+        botName: str(row, 'name'), botShape: str(row, 'shape'), botColor: str(row, 'color'), threadTitle: str(row, 'title'),
+        engine: oneOfOrNull(row, 'engine', ENGINE_KINDS) ?? engines.default,
+      } : null;
     },
     desktopWork,
     botChoice(botId) {

@@ -6,6 +6,7 @@ import { test } from 'node:test';
 type ModeApi = {
   enter: (botId: unknown, threadId: unknown) => Promise<unknown>;
   leave: (target?: unknown) => Promise<unknown>;
+  report: (state: unknown) => void;
   onEnded: (listener: (ended: unknown) => void) => () => void;
 };
 
@@ -48,6 +49,7 @@ test('the preload exposes one frozen object and binds desktop mode opening stric
   const used: string[] = [];
   const listened: string[] = [];
   const invoked: unknown[][] = [];
+  const sent: unknown[][] = [];
   const relays = new Map<string, (event: unknown, value: unknown) => void>();
   const electron = new Proxy({
     contextBridge: { exposeInMainWorld: (name: string, value: unknown) => { exposed[name] = value; } },
@@ -55,6 +57,7 @@ test('the preload exposes one frozen object and binds desktop mode opening stric
       on: (channel: string, relay: (event: unknown, value: unknown) => void) => { listened.push(channel); relays.set(channel, relay); },
       off: (channel: string) => { relays.delete(channel); },
       invoke: async (...args: unknown[]) => { invoked.push(args); return { ok: true }; },
+      send: (...args: unknown[]) => { sent.push(args); },
     },
   }, { get: (target, key: string) => { used.push(key); return (target as Record<string, unknown>)[key]; } });
 
@@ -96,7 +99,7 @@ test('the preload exposes one frozen object and binds desktop mode opening stric
   }
 
   try {
-    assert.deepEqual(used, ['contextBridge', 'ipcRenderer']);
+    assert.deepEqual([...new Set(used)], ['contextBridge', 'ipcRenderer'], 'the preload touches no other Electron module');
     for (const run of domReady) run();
     assert.deepEqual(Object.keys(exposed), ['ezrabotDesktop']);
     const api = exposed.ezrabotDesktop as Record<string, unknown>;
@@ -105,8 +108,8 @@ test('the preload exposes one frozen object and binds desktop mode opening stric
     assert.ok(Object.isFrozen(api));
     const mode = api.mode as ModeApi;
     assert.ok(Object.isFrozen(mode));
-    assert.deepEqual(Object.keys(mode), ['enter', 'leave', 'onEnded'], 'only the three desktop mode calls cross the bridge');
-    assert.deepEqual(listened, ['desktop:update:view']);
+    assert.deepEqual(Object.keys(mode), ['enter', 'leave', 'report', 'onEnded'], 'only the four desktop mode calls cross the bridge');
+    assert.deepEqual(listened, ['desktop:mode:summon', 'desktop:update:view']);
     assert.deepEqual(loaded, [{ type: 'DOMContentLoaded', once: true }], 'the buttons wait for the page');
 
     // Clear startup update view invoke.
@@ -162,6 +165,25 @@ test('the preload exposes one frozen object and binds desktop mode opening stric
       ['desktop:mode:leave', undefined],
       ['desktop:mode:leave', { generation: 2, botId: 'pixel', threadId: 'th_2' }],
     ]);
+
+    // The page tells the widget what the thread does; the preload passes three checked fields only.
+    mode.report({ generation: 2, activity: 'thinking', reply: 'r'.repeat(900), extra: 'x' });
+    mode.report({ generation: '2', activity: 'thinking', reply: '' });
+    mode.report(null);
+    assert.deepEqual(sent, [['desktop:mode:report', { generation: 2, activity: 'thinking', reply: 'r'.repeat(600) }]]);
+
+    // The tray or Ctrl+Alt+W, from main only, opens the mode on the thread shown, as the button would.
+    invoked.length = 0;
+    let summoned: Promise<unknown> | null = null;
+    modeSlot.listeners.set('ez-desktop-mode-toggle', [() => { summoned = mode.enter('pixel', 'th_2'); }]);
+    modeSlot.dataset.active = '1';
+    relays.get('desktop:mode:summon')?.({ sender: 'main' }, undefined);
+    assert.equal(summoned, null, 'an open mode is not toggled off by a summon');
+    modeSlot.dataset.active = '0';
+    relays.get('desktop:mode:summon')?.({ sender: 'main' }, undefined);
+    assert.deepEqual(await summoned, { ok: true });
+    assert.deepEqual(invoked, [['desktop:mode:enter', 'pixel', 'th_2']]);
+    assert.deepEqual(await mode.enter('pixel', 'th_2'), { ok: false, message: 'Ouvrez le mode bureau avec le bouton du chat.' }, 'the summon arms one call only');
 
     const ended: unknown[] = [];
     const stop = mode.onEnded(value => ended.push(value));

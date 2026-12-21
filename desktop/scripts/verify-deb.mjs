@@ -36,6 +36,7 @@ for (const path of [
   './opt/ezrabot/ezrabot', './opt/ezrabot/chrome-sandbox', './opt/ezrabot/resources/app/dist/src/main.js',
   './opt/ezrabot/resources/app/dist/src/preload.js', './opt/ezrabot/resources/app/dist/src/server-guard.js',
   './opt/ezrabot/resources/app/dist/src/share-preview-preload.js', './opt/ezrabot/resources/app/helper/window-share.py',
+  './opt/ezrabot/resources/app/dist/src/widget-preload.js', './opt/ezrabot/resources/server/assets/symbols.svg',
   './opt/ezrabot/resources/server/dist/src/main.js', './opt/ezrabot/resources/server/dist/web/react-app.js',
   './opt/ezrabot/resources/server/dist/web/react-app.css',
   './opt/ezrabot/resources/server/web/login.html', './opt/ezrabot/resources/server/dist/web/login.js',

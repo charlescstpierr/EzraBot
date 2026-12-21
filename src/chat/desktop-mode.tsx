@@ -12,7 +12,12 @@ type Bridge = {
   enter(botId: string, threadId: string): Promise<unknown>;
   leave(target?: LeaveTarget): Promise<unknown>;
   onEnded(listener: (ended: unknown) => void): () => void;
+  report?(state: { generation: number; activity: WidgetActivity; reply: string }): void;
 };
+
+/** What the widget of the desktop app says the Bot does (docs/desktop.md#widget-du-mode-bureau). */
+export type WidgetActivity = "idle" | "thinking" | "replying";
+const REPLY_MAX = 600;
 
 const MODE_SLOT_ID = "ez-desktop-mode";
 const MODE_TOGGLE_EVENT = "ez-desktop-mode-toggle";
@@ -66,6 +71,7 @@ const ENDED: Record<string, string> = {
 export type DesktopMode = {
   available: boolean;
   ref: string | null;
+  generation: number | null;
   botName: string;
   opening: boolean;
   notice: string;
@@ -198,7 +204,7 @@ export function useDesktopMode(
     leaveCurrent(api, current, false, botId, threadId);
   }
   return {
-    available: api !== null, ref: session?.ref ?? null, botName: session?.botName ?? "",
+    available: api !== null, ref: session?.ref ?? null, generation: session?.generation ?? null, botName: session?.botName ?? "",
     opening, notice, toggle: () => (live.current ? leave() : void enter()), leave,
   };
 }
@@ -266,4 +272,24 @@ export function DesktopModeStatus({ mode }: { mode: DesktopMode }) {
       </button>
     </div>
   );
+}
+
+/** The widget's word for what the thread header shows: thinking, writing, or nothing. */
+function widgetActivity(live: "thinking" | "writing" | undefined | null): WidgetActivity {
+  if (live === null) return "idle";
+  return live === "writing" ? "replying" : "thinking";
+}
+
+/** While the mode is open, tells the desktop widget what the Bot does and its latest reply. */
+export function useModeReport(
+  mode: DesktopMode,
+  activity: { live: "thinking" | "writing" | undefined } | null,
+  latestReply: string,
+) {
+  const reply = latestReply.slice(0, REPLY_MAX);
+  const { generation } = mode;
+  const doing = widgetActivity(activity === null ? null : activity.live);
+  useEffect(() => {
+    if (generation !== null) bridge()?.report?.({ generation, activity: doing, reply });
+  }, [generation, doing, reply]);
 }

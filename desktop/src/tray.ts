@@ -1,10 +1,11 @@
 import { Menu, nativeImage, Tray } from 'electron';
 import type { DesktopSettings } from './desktop-settings';
 import { shareMenuItems } from './desktop-share';
+import { widgetMenuItems } from './mode-widget';
 import type { ShareKind, WindowShare } from './window-share';
 
 export type ServerStatus = { kind: 'starting' } | { kind: 'ready'; port: number } | { kind: 'restarting' } | { kind: 'stopped' };
-export type TrayState = { status: ServerStatus; settings: DesktopSettings; share: ShareKind };
+export type TrayState = { status: ServerStatus; settings: DesktopSettings; share: ShareKind; mode: boolean };
 
 export type TrayHandlers = {
   onOpen(): void;
@@ -12,6 +13,7 @@ export type TrayHandlers = {
   onOpenLogs(): void;
   onQuit(): void;
   share: Pick<WindowShare, 'start' | 'stop'>;
+  widget: { show(): void; stop(): void };
 };
 
 export type DesktopTray = { update(state: TrayState): void; destroy(): void };
@@ -36,12 +38,14 @@ export function createTray(iconPath: string, handlers: TrayHandlers, initial: Tr
   tray.setToolTip('EzraBot');
   tray.on('click', () => handlers.onOpen());
 
-  function update({ status, settings, share }: TrayState): void {
+  function update({ status, settings, share, mode }: TrayState): void {
     tray.setContextMenu(Menu.buildFromTemplate([
       { label: 'Ouvrir EzraBot', click: () => handlers.onOpen() },
       { label: statusLabel(status), enabled: false },
       { type: 'separator' },
       ...shareMenuItems(share, handlers.share),
+      { type: 'separator' },
+      ...widgetMenuItems(mode, handlers.widget),
       { type: 'separator' },
       ...TOGGLES.map(([key, label]) => ({
         label,

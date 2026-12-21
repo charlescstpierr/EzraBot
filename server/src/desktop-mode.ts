@@ -11,7 +11,8 @@ const NO_RIGHTS: DesktopRights = Object.freeze({ observe: 'off', guide: 'off', a
 export const DESKTOP_MODE_ENDS = ['left', 'replaced', 'expired', 'conversation', 'engine', 'link'] as const;
 export type DesktopModeEnd = (typeof DESKTOP_MODE_ENDS)[number];
 
-export type LiveConversation = { botName: string; engine: EngineKind };
+/** The thread title and the Bot's face come with it: the desktop widget shows them (docs/desktop.md#widget-du-mode-bureau). */
+export type LiveConversation = { botName: string; botShape: string; botColor: string; threadTitle: string; engine: EngineKind };
 
 export type DesktopModeView = {
   ref: string;
@@ -20,6 +21,9 @@ export type DesktopModeView = {
   botId: string;
   threadId: string;
   botName: string;
+  botShape: string;
+  botColor: string;
+  threadTitle: string;
   expiresAt: string;
   rights: DesktopRights;
 };
@@ -79,7 +83,8 @@ export function createDesktopModeRegistry(options: {
       end('replaced');
       const session: Session = {
         ref: randomBytes(32).toString('base64url'), id: `dm_${randomUUID()}`, generation: ++generation, spaceId: options.spaceId,
-        botId, threadId, botName: live.botName, engine: live.engine, expiresAt: '', expiresAtMs: 0, rights: NO_RIGHTS,
+        botId, threadId, botName: live.botName, botShape: live.botShape, botColor: live.botColor, threadTitle: live.threadTitle,
+        engine: live.engine, expiresAt: '', expiresAtMs: 0, rights: NO_RIGHTS,
       };
       arm(session);
       current = session;
