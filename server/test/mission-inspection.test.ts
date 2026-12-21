@@ -951,6 +951,10 @@ async function drainLead(box: Box, missions: Missions, beforeDeparture = nothing
 }
 
 for (const [name, before, during] of [
+  ['Git ne peut pas comparer les fichiers à HEAD', box => {
+    gitIn(box, 'checkout', '--orphan', 'sans-historique', '-q');
+    editReadme('un\n')(box);
+  }, editReadme('un\ndeux\ntrois\n')],
   ['un fichier non suivi disparaît', box => writeFileSync(inProject(box, NOTE), 'avant\n'), box => rmSync(inProject(box, NOTE))],
   ['une modification est annulée', editReadme('modifié\n'), editReadme('site\n')],
   ['le dépôt Git disparaît', nothing, removeGit],
@@ -1302,5 +1306,61 @@ test('a question about an earlier goal is no longer the current one', () => {
     assert.doesNotMatch(detail(open.missions, rootId).authorizeBlocked ?? '', /Question du responsable/);
     answer(open.missions, rootId, 'EN_MARKDOWN');
     assert.ok(!claimed(open.missions).input.includes(QUESTION));
+  } finally { open.close(); rmSync(box.base, { recursive: true, force: true }); }
+});
+
+for (const named of [false, true]) {
+  test('a delayed answer cannot name another question after restart, attempt included: ' + named, () => {
+    const box = sandbox();
+    let open = registries(box);
+    try {
+      const { rootId, unknownId } = unknownLead(open.missions, box);
+      const first = leadInspection(open.missions, rootId, unknownId, ASK);
+      const command = { type: 'mission.continue' as const, requestId: rid(), missionId: rootId, note: 'Non', ...(named ? { attemptId: first } : {}) };
+      leadInspection(open.missions, rootId, unknownId, decision({ kind: 'ask', question: 'Garder les brouillons ?' }));
+      open.close();
+      open = registries(box);
+      const stale = refused(open.missions.dispatch(command, nova));
+      if (!stale.ok) assert.equal(stale.code, 'stale');
+      assert.equal(open.missions.claimNext(), null);
+    } finally { open.close(); rmSync(box.base, { recursive: true, force: true }); }
+  });
+}
+
+
+test('a final check refused before execution stops invalidating another inspection before Git finishes', () => {
+  const box = sandbox();
+  const open = registries(box);
+  try {
+    const { id, inspectionId, final } = inspectedBesideFinalCheck(open.missions, box);
+    const check = { ...CHECKED, exitCode: null, error: 'Commande refusée.' };
+    open.missions.finish(final, { kind: 'completed', finalText: null, threadId: '', turnId: '' });
+    open.missions.recordCheck(final, check, false);
+    assert.equal(detail(open.missions, id).can.authorize, inspectionId);
+    open.missions.verified(final, { check, observed: OBSERVED, end: 'done' });
+    assert.equal(detail(open.missions, id).can.authorize, inspectionId);
+  } finally { open.close(); rmSync(box.base, { recursive: true, force: true }); }
+});
+
+test('a delayed wake cannot cover a later attempt of a step that the root has not seen', () => {
+  const box = sandbox();
+  const open = registries(box);
+  try {
+    const rootId = coordinatedRoot(open.missions, box);
+    completed(open.missions, claimed(open.missions), STEP);
+    const step = claimed(open.missions);
+    const failStep = (claim: AttemptClaim) => {
+      departed(open.missions, claim);
+      open.missions.finish(claim, { kind: 'failed', code: 'turn_failed', message: 'Échec.', effects: true });
+    };
+    failStep(step);
+    const shown = detail(open.missions, rootId);
+    const queued = { ...protocol.resumeCommand(shown), requestId: rid() };
+    ok(resume(open.missions, step.missionId));
+    failStep(claimed(open.missions));
+    assert.equal(detail(open.missions, rootId).attempts.at(-1)?.id, shown.attempts.at(-1)?.id);
+    refused(open.missions.dispatch(queued, nova));
+    assert.equal(open.missions.claimNext(), null);
+    ok(open.missions.dispatch({ ...protocol.resumeCommand(detail(open.missions, rootId)), requestId: rid() }, nova));
   } finally { open.close(); rmSync(box.base, { recursive: true, force: true }); }
 });
