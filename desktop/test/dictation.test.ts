@@ -63,6 +63,10 @@ test('a long run of speech is cut at its quietest block, and the words at a cut 
   assert.equal(stitch('je voudrais un', 'un rendez-vous', true), 'je voudrais un rendez-vous');
   assert.equal(stitch('je voudrais un rendez-vous,', 'Rendez-vous avec', true), 'je voudrais un rendez-vous, avec');
   assert.equal(stitch('non', 'non merci', false), 'non non merci', 'after a pause, a word said twice stays twice');
+  assert.equal(stitch('demain nous', 'nous sommes chez Maëlle', true), 'demain nous nous sommes chez Maëlle',
+    'French says « nous nous » and « vous vous »: alone at a cut, they were said twice');
+  assert.equal(stitch('vous', 'Vous trompez', true), 'vous Vous trompez');
+  assert.equal(stitch('demain nous nous', 'nous nous voyons', true), 'demain nous nous voyons', 'two words heard twice are still one sound');
   assert.equal(stitch('je', 'euh, voudrais Euh hum', false), 'je voudrais', 'hesitations never reach the draft');
   assert.equal(withoutFillers('Coupe la planche à 5 mm de plus'), 'Coupe la planche à 5 mm de plus', 'a unit is no hesitation');
   assert.equal(withoutFillers('Mmh, hmm, je note'), 'je note');
