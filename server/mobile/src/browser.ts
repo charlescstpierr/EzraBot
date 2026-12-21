@@ -70,7 +70,7 @@ export function createBrowserAccess(cache: Cache, origin: string, fetcher: typeo
   }
   return {
     async readSecret(mode?: 'local'): Promise<string | null> {
-      const prior = await saved();
+      let prior = await saved();
       if (pendingErase?.owner) {
         if (!prior || ('session' in prior && scope(prior.session) === scope(pendingErase.owner))) {
           await erase(pendingErase.owner);
@@ -83,7 +83,11 @@ export function createBrowserAccess(cache: Cache, origin: string, fetcher: typeo
         }
         pendingErase = null;
       }
-      if (mode === 'local' || (prior && ('erase' in prior || !sameOrigin(prior.session.url)))) return currentIdentity(prior);
+      if (mode === 'local' || (prior && 'erase' in prior)) return currentIdentity(prior);
+      if (prior && !sameOrigin(prior.session.url)) {
+        await erase(prior.session);
+        prior = null;
+      }
       let value: unknown;
       try { value = await request('/m/browser/session'); }
       catch (error) {

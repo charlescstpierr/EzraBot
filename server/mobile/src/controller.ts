@@ -596,7 +596,7 @@ export class Controller {
       }
       if (!this.bootFailure && !this.wipe && this.connection.kind !== "revoked") return;
       await this.finishWipe();
-      if (this.bootFailure?.localOnly) {
+      if (this.bootFailure?.kind === "secret" || this.bootFailure?.localOnly) {
         const prior = await this.readStored("local");
         if (prior && prior.kind !== "identity") await this.resetStored(prior);
       }
