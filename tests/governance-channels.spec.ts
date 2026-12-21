@@ -6,6 +6,8 @@ import { qaReady, qaServerTest, qaStorageWith } from "./fixtures/pc-login";
 // Telegram runs against a local fake Bot API; Slack has tokens but an empty allowlist. Every value is synthetic.
 
 const QA = "http://127.0.0.1:4394";
+// The fake Bot API of the QA server, with its test controls.
+const TELEGRAM = "http://127.0.0.1:4374";
 // This spec starts its own QA server: each test signs in on it through its login route.
 const test = qaServerTest(startQaServer, stopQaServer);
 test.use({ storageState: async ({}, use) => use(await qaStorageWith(4394)) });
@@ -15,6 +17,8 @@ const TOKENS = [
   "xoxb-1-QA-synthetic",
   "123456789",
   "-1001234567890",
+  "QA-synthetic-token-b",
+  "987654321",
 ];
 // Set to save the full-window desktop capture outside the repository, e.g. in the agent's notes folder.
 const SHOT = process.env.EZRABOT_CHANNELS_SHOT;
@@ -126,4 +130,57 @@ test("la Gouvernance remplace la liste autorisée et choisit le Bot, sans renvoy
   const html = await page.content();
   for (const secret of [...TOKENS, "U0QA12345"])
     expect(html).not.toContain(secret);
+});
+
+async function control(path: string): Promise<unknown> {
+  const response = await fetch(TELEGRAM + path, { method: "POST" });
+  expect(response.status).toBe(200);
+  return ((await response.json()) as { result: unknown }).result;
+}
+
+test("la carte suit l’identification du compte, puis refuse l’autorisation d’une carte périmée sans rien libérer", async ({
+  page,
+}) => {
+  await control("/qa/hold");
+  await page.goto(QA);
+  await page.getByRole("button", { name: /^Préférences/ }).click();
+  await page.getByRole("button", { name: /^Gouvernance/ }).click();
+  await page.getByRole("tab", { name: "Canaux" }).click();
+
+  const telegram = page.getByRole("article", { name: "Canal Telegram" });
+  const blocked = telegram.getByText(/réponse bloquée/);
+  const retry = telegram.getByRole("button", {
+    name: "Autoriser une nouvelle tentative",
+  });
+  await expect(telegram.getByText("En marche")).toBeVisible();
+  await expect(blocked).toHaveCount(0);
+
+  await control("/qa/identify");
+  await expect(blocked).toBeVisible();
+  const reads: string[] = [];
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname === "/api/channels")
+      reads.push(request.method());
+  });
+  await page.waitForTimeout(2_500);
+  expect(reads, "le compte connu, la carte n’est plus relue").toEqual([]);
+
+  await control("/qa/switch");
+  await retry.click();
+  await expect(page.getByRole("alert")).toContainText(
+    "Le compte du canal a changé",
+  );
+  expect(await control("/qa/outbox")).toEqual({
+    "123456789": "unknown",
+    "987654321": "unknown",
+  });
+  await expect(blocked).toBeVisible();
+  await retry.click();
+  await expect(blocked).toHaveCount(0);
+  expect(await control("/qa/outbox")).toEqual({
+    "123456789": "unknown",
+    "987654321": null,
+  });
+  const html = await page.content();
+  for (const secret of TOKENS) expect(html).not.toContain(secret);
 });

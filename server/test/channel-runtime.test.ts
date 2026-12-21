@@ -49,6 +49,11 @@ function ledger() {
   return store.channels;
 }
 
+/** The release the PC card sends, with the reference of the account it shows. */
+function release(runtime: ChannelRuntime, kind: 'telegram' | 'slack') {
+  return runtime.releaseUnknown(kind, runtime.status().find((status) => status.kind === kind)?.accountRef ?? '');
+}
+
 async function until(condition: () => boolean, label: string, ms = 5_000): Promise<void> {
   const deadline = Date.now() + ms;
   while (!condition()) {
@@ -510,7 +515,9 @@ test('/api/channels/:channel/config garde la liste et le Bot en SQLite, sans jet
   await configure({ botId });
   const stopped = ChannelsReplySchema.parse(await (await fetch(`${http.base}/api/channels/telegram/stop`, { method: 'POST', headers: local, body: '{}' })).json());
   assert.equal(stopped.channels[0]?.enabled, false);
-  assert.equal((await fetch(`${http.base}/api/channels/telegram/release-unknown`, { method: 'POST', headers: local, body: '{}' })).status, 200);
+  const releaseWith = (body: unknown) => fetch(`${http.base}/api/channels/telegram/release-unknown`, { method: 'POST', headers: local, body: JSON.stringify(body) });
+  assert.equal((await releaseWith({})).status, 400, 'sans référence de compte, rien n’est libéré');
+  assert.equal((await releaseWith({ accountRef: stopped.channels[0]?.accountRef })).status, 200, 'la carte du compte arrêté reste valable');
   await runtime.stop();
   await http.close();
   store.close();
@@ -615,7 +622,8 @@ test('release-unknown : la réponse bloquée repart une fois, sans nouveau tour,
   assert.equal(tg.sends().length, 1, 'tant que l’opérateur n’a rien fait, le doublon reste bloqué');
 
   const local = { origin: http.base, 'x-mino-csrf': CSRF, 'content-type': 'application/json' };
-  const released = ChannelsReplySchema.parse(await (await fetch(`${http.base}/api/channels/telegram/release-unknown`, { method: 'POST', headers: local, body: '{}' })).json());
+  const card = runtime.status()[0]?.accountRef;
+  const released = ChannelsReplySchema.parse(await (await fetch(`${http.base}/api/channels/telegram/release-unknown`, { method: 'POST', headers: local, body: JSON.stringify({ accountRef: card }) })).json());
   assert.equal(released.channels[0]?.unknownOutboxCount, 0);
   assert.equal(store.channels.seen(message), false, 'le reçu du message libéré est oublié');
 
@@ -671,7 +679,7 @@ test('release-unknown puis changement de Bot : le doublon renvoie la réponse d�
   await until(() => runtime.status()[0]?.unknownOutboxCount === 1 && store.channels.seen(message), 'envoi incertain');
   assert.equal(tg.sends().length, 1);
 
-  runtime.releaseUnknown('telegram');
+  release(runtime, 'telegram');
   await runtime.configure('telegram', { botId: botB });
   await runtime.stopChannel('telegram');
   served = 0;
@@ -825,7 +833,7 @@ test('Telegram : après un envoi incertain libéré, un autre compte au même nu
   const runtime = keep(createChannelRuntime({ config: config({ telegram: telegram(tg.url).telegram }), onMessage, ...FAST, ledger: cursorCut(store.channels) }), (opened) => opened.stop());
   await runtime.start();
   await until(() => runtime.status()[0]?.unknownOutboxCount === 1 && handled.count === 1, 'envoi incertain');
-  runtime.releaseUnknown('telegram');
+  release(runtime, 'telegram');
   await runtime.stopChannel('telegram');
   updates.splice(0, updates.length, tgUpdate(940, TG_USER, 'QUESTION_DEUX', ROOM_TWO));
   await runtime.setCredentials({ kind: 'telegram', token: OTHER_TOKEN });
@@ -854,7 +862,7 @@ test('Telegram : le même numéro rejoué vers un autre salon après libération
   const runtime = keep(createChannelRuntime({ config: config({ telegram: telegram(tg.url).telegram }), onMessage, ...FAST, ledger: cursorCut(store.channels) }), (opened) => opened.stop());
   await runtime.start();
   await until(() => runtime.status()[0]?.unknownOutboxCount === 1 && handled.count === 1, 'envoi incertain');
-  runtime.releaseUnknown('telegram');
+  release(runtime, 'telegram');
   await runtime.stopChannel('telegram');
   updates.splice(0, updates.length, tgUpdate(940, TG_USER, 'QUESTION_UN', ROOM_TWO));
   await runtime.startChannel('telegram');
@@ -977,7 +985,7 @@ test('Slack : un événement rejoué vers un autre salon après libération est 
   }), (opened) => opened.stop());
   await runtime.start();
   await until(() => runtime.status()[1]?.unknownOutboxCount === 1 && handled.count === 1, 'envoi incertain');
-  runtime.releaseUnknown('slack');
+  release(runtime, 'slack');
   await runtime.stopChannel('slack');
   channel = 'C0AUTRESALON';
   await runtime.startChannel('slack');
@@ -1036,7 +1044,7 @@ test('Telegram : un rejeu refusé après libération ne laisse aucun reçu, et l
   const server = lives(dbPath(), () => config({ telegram: telegram(tg.url).telegram }), true);
   await server.run(async ({ store, runtime, handled }) => {
     await until(() => runtime.status()[0]?.unknownOutboxCount === 1 && handled.count === 1 && store.channels.seen(message), 'envoi incertain');
-    runtime.releaseUnknown('telegram');
+    release(runtime, 'telegram');
   });
   updates.splice(0, updates.length, tgUpdate(940, TG_USER, 'QUESTION_UN', ROOM_TWO));
   await server.run(async ({ store, runtime, handled }) => {
@@ -1066,7 +1074,7 @@ test('Slack : un rejeu refusé après libération ne laisse aucun reçu, et la r
   const server = lives(dbPath(), () => config({ slack: slackConfig(slack.api) }));
   await server.run(async ({ store, runtime, handled }) => {
     await until(() => runtime.status()[1]?.unknownOutboxCount === 1 && handled.count === 1 && slackSeen(store, 'Ev7'), 'envoi incertain');
-    runtime.releaseUnknown('slack');
+    release(runtime, 'slack');
   });
   thread = '1700000000.000088';
   await server.run(async ({ store, runtime, handled }) => {
@@ -1098,7 +1106,7 @@ test('Telegram : après libération, la boucle en marche laisse repasser la red�
   const message = { adapter: 'telegram' as const, accountId: '987654321', updateId: '31' };
   await runtime.start();
   await until(() => runtime.status()[0]?.unknownOutboxCount === 1 && store.channels.seen(message), 'envoi incertain');
-  runtime.releaseUnknown('telegram');
+  release(runtime, 'telegram');
   redeliver = true;
   await until(() => tg.sends().length === 2, 'réponse renvoyée sans redémarrage');
   await until(() => store.channels.seen(message), 'reçu écrit');
@@ -1118,7 +1126,7 @@ test('Slack : après libération, la connexion ouverte laisse repasser la redél
   const runtime = keep(createChannelRuntime({ config: config({ slack: slackConfig(slack.api) }), onMessage: createThreadReplyHandler({ store, worker }), ...FAST, ledger: store.channels }), (opened) => opened.stop());
   await runtime.start();
   await until(() => runtime.status()[1]?.unknownOutboxCount === 1 && slackSeen(store, 'Ev4'), 'envoi incertain');
-  runtime.releaseUnknown('slack');
+  release(runtime, 'slack');
   slack.push(slackEvent(4, SLACK_USER, 'réponds'));
   await until(() => slack.posts.length === 2, 'réponse renvoyée sans reconnexion');
   await until(() => slackSeen(store, 'Ev4'), 'reçu écrit');
@@ -1257,18 +1265,19 @@ test('Telegram : seuls les envois incertains du compte identifié sont comptés 
   assert.equal(count(), 1, 'après un arrêt volontaire, seul le compte appris est compté');
   await runtime.startChannel('telegram');
 
+  const cardA = runtime.status()[0]?.accountRef;
   holdOther = true;
   await runtime.setCredentials({ kind: 'telegram', token: OTHER_TOKEN });
   await until(() => heldMe.length === 1, 'identification du compte B en cours');
   assert.equal(count(), 0, 'avant l’identification, aucun compte n’est supposé');
-  runtime.releaseUnknown('telegram');
+  assert.equal(runtime.releaseUnknown('telegram', cardA ?? ''), null, 'la carte du compte A ne libère rien');
   assert.deepEqual([stateOf('987654321', 'reply:940'), store.channels.seen(a)], ['unknown', true], 'rien n’est libéré avant l’identification');
 
   holdOther = false;
   reply(heldMe[0]!, 200, { ok: true, result: { id: 123456780, is_bot: true, first_name: 'B' } });
   await until(() => sent[OTHER_TOKEN] === 1 && store.channels.seen(b), 'envoi incertain du compte B');
   assert.equal(count(), 1, 'seul le compte B est compté');
-  runtime.releaseUnknown('telegram');
+  release(runtime, 'telegram');
   assert.deepEqual([stateOf('123456780', 'reply:10'), store.channels.seen(b)], [undefined, false], 'le compte B est libéré');
   assert.deepEqual([stateOf('987654321', 'reply:940'), store.channels.seen(a)], ['unknown', true], 'le compte A reste bloqué');
   assert.equal(stateOf('default', 'reply:5'), 'unknown', 'une ligne héritée sans compte n’est jamais libérée');
@@ -1298,7 +1307,7 @@ const questionA = { envelope_id: 'env-1', type: 'events_api', payload: { type: '
 test('Slack : un autre espace ne renvoie jamais la réponse du premier, même au même event_id après libération', async (t) => {
   const s = await slackSwitch(t, () => questionA, failFirst);
   await until(() => s.runtime.status()[1]?.unknownOutboxCount === 1 && s.handled.count === 1 && slackSeen(s.store, 'Ev1'), 'envoi incertain');
-  s.runtime.releaseUnknown('slack');
+  release(s.runtime, 'slack');
   await s.runtime.setCredentials({ kind: 'slack', appToken: APP_TOKEN_B, botToken: BOT_TOKEN_B });
   await until(() => s.handled.count === 2, 'événement du second espace');
   await s.worker.idle();
@@ -1328,7 +1337,7 @@ test('Slack : sans event_id, une enveloppe au même identifiant dans un autre es
 test('Slack : un nouveau jeton de la même installation garde ses reçus et renvoie la réponse déjà écrite après libération', async (t) => {
   const s = await slackSwitch(t, () => questionA, failFirst);
   await until(() => s.runtime.status()[1]?.unknownOutboxCount === 1 && s.handled.count === 1 && slackSeen(s.store, 'Ev1'), 'envoi incertain');
-  s.runtime.releaseUnknown('slack');
+  release(s.runtime, 'slack');
   await s.runtime.setCredentials({ kind: 'slack', appToken: APP_TOKEN, botToken: BOT_TOKEN_ROTATED });
   await until(() => s.slack.posts.length === 2, 'réponse renvoyée');
   await s.worker.idle();
@@ -1415,7 +1424,7 @@ test('Slack : une ancienne commande sous « default » n’est ni comptée, ni l
   await runtime.start();
   await until(() => slack.opened() === 1, 'socket ouverte');
   assert.equal(runtime.status()[1]?.unknownOutboxCount, 0, 'une ligne sans compte n’est attribuée à aucune installation');
-  runtime.releaseUnknown('slack');
+  release(runtime, 'slack');
   assert.equal(store.channels.outbox('slack').get(legacyKey)?.state, 'unknown');
   slack.push(slackEvent(5, SLACK_USER, 'QUESTION_UN'));
   await until(() => handled.count === 1, 'rejeu hérité traité');
@@ -1423,4 +1432,254 @@ test('Slack : une ancienne commande sous « default » n’est ni comptée, ni l
   assert.equal(slack.posts.length, 0, 'aucune réponse ancienne ne part');
   assert.equal(counter.turns, 1, 'aucun nouveau tour');
   assert.match(runtime.status()[1]?.lastError ?? '', /Rejeu refusé/);
+});
+
+const BOT_TOKEN_THIRD = 'xoxb-1-runtime-third-bot-token';
+const { user_id: _withoutUser, ...BOT_ID_ONLY } = SLACK_IDENTITY;
+const { bot_id: _withoutBot, ...USER_ID_ONLY } = SLACK_IDENTITY;
+
+test('Slack : la rotation du même bot garde son compte avec user_id seul, et bot_id seul n’ouvre aucune socket ni seconde demande', async (t) => {
+  const keep = closing(t);
+  const answers: Record<string, unknown> = {
+    [`Bearer ${BOT_TOKEN}`]: SLACK_IDENTITY, [`Bearer ${BOT_TOKEN_ROTATED}`]: USER_ID_ONLY, [`Bearer ${BOT_TOKEN_THIRD}`]: BOT_ID_ONLY,
+  };
+  const slack = keep(await fakeSlack((send) => send(questionA), undefined, (authorization, res) => reply(res, 200, answers[authorization])), (server) => server.close());
+  const { store, worker, counter } = threadSetup(keep(openLocalStore(), (opened) => opened.close()));
+  keep(worker, (opened) => opened.close());
+  const { onMessage, handled } = counting(createThreadReplyHandler({ store, worker }));
+  const runtime = keep(createChannelRuntime({ config: config({ slack: slackConfig(slack.api) }), onMessage, ...FAST, ledger: store.channels }), (opened) => opened.stop());
+  await runtime.start();
+  await until(() => slack.posts.length === 1 && slackSeen(store, 'Ev1'), 'première réponse');
+
+  await runtime.setCredentials({ kind: 'slack', appToken: APP_TOKEN, botToken: BOT_TOKEN_ROTATED });
+  await until(() => slack.acks.length === 2, 'redélivrance acquittée après la rotation');
+  await new Promise((r) => setTimeout(r, 50));
+  await worker.idle();
+  assert.equal(runtime.status()[1]?.state, 'running', 'user_id seul identifie le même bot');
+  assert.deepEqual([slack.posts.length, counter.turns, handled.count], [1, 1, 1], 'aucune seconde demande');
+
+  await runtime.setCredentials({ kind: 'slack', appToken: APP_TOKEN, botToken: BOT_TOKEN_THIRD });
+  await until(() => runtime.status()[1]?.state === 'error', 'bot_id seul refusé');
+  assert.match(runtime.status()[1]?.lastError ?? '', /user_id/);
+  assert.equal(slack.opened(), 2, 'aucune socket sans user_id');
+  await worker.idle();
+  assert.deepEqual([slack.posts.length, counter.turns, handled.count], [1, 1, 1], 'aucune seconde demande');
+});
+
+test('Slack : auth.test sans user_id, ou une organisation sans enterprise_id, est refusé de façon explicite', async (t) => {
+  const keep = closing(t);
+  const cases: Array<[string, unknown, RegExp]> = [
+    ['bot_id seul', BOT_ID_ONLY, /user_id/],
+    ['organisation sans enterprise_id', { ...SLACK_IDENTITY, is_enterprise_install: true }, /enterprise_id/],
+    ['espace sans team_id', { ok: true, enterprise_id: 'E0GRID', user_id: 'U0RUNBOT', bot_id: 'B0RUNBOT' }, /team_id/],
+  ];
+  for (const [label, identity, reason] of cases) {
+    const slack = keep(await fakeSlack(() => {}, undefined, (_authorization, res) => reply(res, 200, identity)), (server) => server.close());
+    const runtime = keep(createChannelRuntime({ config: config({ slack: slackConfig(slack.api) }), onMessage: () => assert.fail('aucun message attendu'), ...FAST, ledger: ledger() }), (opened) => opened.stop());
+    await runtime.start();
+    await until(() => runtime.status()[1]?.state === 'error', `erreur ${label}`);
+    assert.deepEqual(slack.methods, ['auth.test'], `${label} : aucune socket`);
+    assert.match(runtime.status()[1]?.lastError ?? '', reason, label);
+    await runtime.stop();
+  }
+});
+
+test('Slack : un événement n’est admis que si une de ses autorisations nomme l’installation, par espace ou par organisation', async (t) => {
+  const keep = closing(t);
+  const claim = (fields: Record<string, unknown>) => ({ enterprise_id: null, team_id: null, user_id: null, is_bot: true, ...fields });
+  const workspace = { ok: true, team_id: 'T0RUN', user_id: 'U0RUNBOT', bot_id: 'B0RUNBOT' };
+  const cases: Array<{ label: string; identity: unknown; account: string; events: Array<[string, unknown[] | undefined]>; admitted: string[] }> = [
+    {
+      label: 'espace', identity: workspace, account: 'T0RUN:U0RUNBOT',
+      events: [
+        ['VIDE', []],
+        ['CHAMPS_VIDES', [claim({})]],
+        ['AUTRE_ESPACE', [claim({ team_id: 'T0AUTRE', is_enterprise_install: false })]],
+        ['AUTRE_ORGANISATION', [claim({ enterprise_id: 'E0AUTRE', is_enterprise_install: true })]],
+        ['INDICATION_CONTRAIRE', [claim({ team_id: 'T0RUN', user_id: 'U0RUNBOT', is_enterprise_install: true })]],
+        ['AUTRE_BOT', [claim({ team_id: 'T0RUN', user_id: 'U0AUTREBOT' })]],
+        ['CONNECT_DEUX_INSTALLATIONS', [claim({ team_id: 'T0AUTRE', user_id: 'U0AUTREBOT' }), claim({ team_id: 'T0RUN', user_id: 'U0RUNBOT', is_enterprise_install: false })]],
+        ['SANS_UTILISATEUR', [claim({ team_id: 'T0RUN' })]],
+        ['SANS_AUTORISATION', undefined],
+      ],
+      admitted: ['CONNECT_DEUX_INSTALLATIONS', 'SANS_UTILISATEUR', 'SANS_AUTORISATION'],
+    },
+    {
+      label: 'espace d’une organisation', identity: { ...workspace, enterprise_id: 'E0GRID' }, account: 'T0RUN:U0RUNBOT',
+      events: [
+        ['ORGANISATION_ETRANGERE', [claim({ enterprise_id: 'E0AUTRE', team_id: 'T0RUN', user_id: 'U0RUNBOT' })]],
+        ['MEME_ESPACE', [claim({ enterprise_id: 'E0GRID', team_id: 'T0RUN', user_id: 'U0RUNBOT', is_enterprise_install: false })]],
+      ],
+      admitted: ['MEME_ESPACE'],
+    },
+    {
+      label: 'organisation', identity: { ...workspace, enterprise_id: 'E0RUN', is_enterprise_install: true }, account: 'E0RUN:U0RUNBOT',
+      events: [
+        ['ESPACE_HORS_ORGANISATION', [claim({ team_id: 'T0AUTRE', is_enterprise_install: false })]],
+        ['INSTALLATION_D_ESPACE', [claim({ team_id: 'T0RUN', user_id: 'U0RUNBOT', is_enterprise_install: false })]],
+        ['AUTRE_ORGANISATION', [claim({ enterprise_id: 'E0AUTRE', is_enterprise_install: true })]],
+        ['ORGANISATION', [claim({ enterprise_id: 'E0RUN', user_id: 'U0RUNBOT', is_enterprise_install: true })]],
+      ],
+      admitted: ['ORGANISATION'],
+    },
+  ];
+  for (const { label, identity, account, events, admitted } of cases) {
+    const slack = keep(await fakeSlack((send) => events.forEach(([text, authorizations], n) => {
+      const base = slackEvent(n + 1, SLACK_USER, text);
+      send({ ...base, payload: { ...base.payload, team_id: 'T0EXTERNE', ...(authorizations ? { authorizations } : {}) } });
+    }), undefined, (_authorization, res) => reply(res, 200, identity)), (server) => server.close());
+    const seen: Array<[string, string]> = [];
+    const runtime = keep(createChannelRuntime({ config: config({ slack: slackConfig(slack.api) }), onMessage: (message) => { seen.push([message.text, message.accountId]); }, ...FAST, ledger: ledger() }), (opened) => opened.stop());
+    await runtime.start();
+    await until(() => slack.acks.length === events.length, `${label} : événements acquittés`);
+    await new Promise((r) => setTimeout(r, 50));
+    assert.deepEqual(seen, admitted.map((text) => [text, account]), label);
+    await runtime.stop();
+  }
+});
+
+test('dès l’appel de setCredentials ou removeCredentials, rien n’est compté ni libéré jusqu’au compte suivant', async (t) => {
+  const keep = closing(t);
+  const tg = keep(await fakeTelegram({
+    getUpdates: (res, call) => {
+      const offset = typeof call.body.offset === 'number' ? call.body.offset : 0;
+      const batch = call.token === TG_TOKEN && offset <= 940 ? [tgUpdate(940, TG_USER, 'A', ROOM_ONE)] : [];
+      setTimeout(() => reply(res, 200, { ok: true, result: batch }), batch.length ? 0 : 20);
+      return true;
+    },
+    send: (_call, res) => reply(res, 502, { ok: false, description: 'Bad Gateway' }),
+  }), (server) => server.close());
+  const { store, worker } = threadSetup(keep(openLocalStore(), (opened) => opened.close()));
+  keep(worker, (opened) => opened.close());
+  const runtime = keep(createChannelRuntime({ config: telegram(tg.url), onMessage: createThreadReplyHandler({ store, worker }), ...FAST, ledger: store.channels }), (opened) => opened.stop());
+  const a = { adapter: 'telegram' as const, accountId: '987654321', updateId: '940' };
+  const keyA = JSON.stringify(['telegram', '987654321', 'reply:940']);
+  const blockedA = () => [store.channels.outbox('telegram').get(keyA)?.state, store.channels.seen(a)];
+  const card = () => runtime.status()[0]!;
+  await runtime.start();
+  await until(() => card().unknownOutboxCount === 1 && store.channels.seen(a), 'envoi incertain du compte A');
+  const refA = card().accountRef;
+
+  const switching = runtime.setCredentials({ kind: 'telegram', token: OTHER_TOKEN });
+  assert.deepEqual([card().unknownOutboxCount, card().accountRef], [0, null], 'dès l’appel, la carte ne montre plus le compte A');
+  assert.equal(typeof refA, 'string');
+  assert.equal(runtime.releaseUnknown('telegram', refA!), null, 'avant même la file des opérations');
+  await Promise.resolve();
+  assert.equal(card().unknownOutboxCount, 0, 'après une micro-tâche');
+  const back = runtime.setCredentials({ kind: 'telegram', token: TG_TOKEN });
+  await switching;
+  assert.deepEqual([card().unknownOutboxCount, card().accountRef], [0, null], 'un second changement attendu garde la carte vide');
+  assert.equal(runtime.releaseUnknown('telegram', refA!), null);
+  assert.deepEqual(blockedA(), ['unknown', true], 'rien n’est libéré pendant les changements');
+  await back;
+  await until(() => card().unknownOutboxCount === 1, 'compte A identifié de nouveau');
+  const refAgain = card().accountRef!;
+  assert.notEqual(refAgain, refA, 'chaque changement de jetons invalide la référence');
+
+  await runtime.stopChannel('telegram');
+  assert.equal(card().accountRef, refAgain, 'un arrêt volontaire garde le compte connu');
+  const removing = runtime.removeCredentials('telegram');
+  assert.deepEqual([card().unknownOutboxCount, card().accountRef], [0, null]);
+  assert.equal(runtime.releaseUnknown('telegram', refAgain), null);
+  await removing;
+  assert.deepEqual(blockedA(), ['unknown', true]);
+
+  await runtime.setCredentials({ kind: 'telegram', token: TG_TOKEN });
+  await until(() => card().unknownOutboxCount === 1, 'compte A identifié une troisième fois');
+  await runtime.stopChannel('telegram');
+  assert.ok(runtime.releaseUnknown('telegram', card().accountRef!), 'le même compte arrêté normalement reste libérable');
+  assert.deepEqual(blockedA(), [undefined, false]);
+});
+
+test('un échec tardif du compte A n’écrase pas l’état du compte B et n’apparaît dans aucun journal', async (t) => {
+  const keep = closing(t);
+  const MARKER = 'MARQUEUR-SYNTHETIQUE-COMPTE-A';
+  const tg = keep(await fakeTelegram({
+    getUpdates: (res, call) => {
+      const offset = typeof call.body.offset === 'number' ? call.body.offset : 0;
+      const batch = call.token === TG_TOKEN && offset <= 700 ? [tgUpdate(700, TG_USER, 'A', ROOM_ONE)] : [];
+      setTimeout(() => reply(res, 200, { ok: true, result: batch }), batch.length ? 0 : 20);
+      return true;
+    },
+  }), (server) => server.close());
+  let fail: ((error: Error) => void) | null = null;
+  const log: Record<string, unknown>[] = [];
+  const runtime = keep(createChannelRuntime({
+    config: telegram(tg.url), ledger: ledger(), log: (entry) => log.push(entry), ...FAST,
+    onMessage: () => new Promise<void>((_resolve, reject) => { fail = reject; }),
+  }), (opened) => opened.stop());
+  await runtime.start();
+  await until(() => fail !== null, 'travail du compte A en cours');
+  await runtime.setCredentials({ kind: 'telegram', token: OTHER_TOKEN });
+  await until(() => tg.calls.some((call) => call.token === OTHER_TOKEN && call.method === 'getUpdates'), 'compte B en marche');
+  fail!(new Error(`Échec tardif ${MARKER}`));
+  await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual([runtime.status()[0]?.state, runtime.status()[0]?.lastError], ['running', null], 'l’état du compte B reste le sien');
+  assert.ok(!JSON.stringify(log).includes(MARKER), 'aucune donnée du compte A dans le journal');
+});
+
+test('release-unknown : la carte du compte A ne libère rien du compte B, et la carte relue libère B seul', async (t) => {
+  const keep = closing(t);
+  const byToken: Record<string, unknown> = { [TG_TOKEN]: tgUpdate(41, TG_USER, 'demande A', ROOM_ONE), [OTHER_TOKEN]: tgUpdate(42, TG_USER, 'demande B', ROOM_TWO) };
+  const tg = keep(await fakeTelegram({
+    getUpdates: (res, call) => {
+      const update = byToken[call.token] as { update_id: number } | undefined;
+      const offset = typeof call.body.offset === 'number' ? call.body.offset : 0;
+      const batch = update && offset <= update.update_id ? [update] : [];
+      setTimeout(() => reply(res, 200, { ok: true, result: batch }), batch.length ? 0 : 20);
+      return true;
+    },
+    send: (_call, res) => reply(res, 502, { ok: false, description: 'issue synthétique inconnue' }),
+  }), (server) => server.close());
+  const { store, worker } = threadSetup(keep(openLocalStore(), (opened) => opened.close()));
+  keep(worker, (opened) => opened.close());
+  const runtime = keep(createChannelRuntime({ config: telegram(tg.url), onMessage: createThreadReplyHandler({ store, worker }), ...FAST, ledger: store.channels }), (opened) => opened.stop());
+  const http = keep(await httpWith(runtime), (opened) => opened.close());
+  const local = { origin: http.base, 'x-mino-csrf': CSRF, 'content-type': 'application/json' };
+  const readCard = async () => ChannelsReplySchema.parse(await (await fetch(`${http.base}/api/channels`, { headers: { 'x-mino-csrf': CSRF } })).json()).channels[0]!;
+  const releaseFrom = (body: unknown) => fetch(`${http.base}/api/channels/telegram/release-unknown`, { method: 'POST', headers: local, body: JSON.stringify(body) });
+  const snapshot = (accountId: string, updateId: string) => ({
+    state: store.channels.outbox('telegram').get(JSON.stringify(['telegram', accountId, `reply:${updateId}`]))?.state ?? null,
+    receipt: store.channels.seen({ adapter: 'telegram', accountId, updateId }),
+  });
+  const both = () => ({ A: snapshot('987654321', '41'), B: snapshot('123456780', '42') });
+  await runtime.start();
+  await until(() => both().A.receipt && runtime.status()[0]?.unknownOutboxCount === 1, 'envoi incertain du compte A');
+  const cardA = await readCard();
+  await runtime.setCredentials({ kind: 'telegram', token: OTHER_TOKEN });
+  await until(() => both().B.receipt && runtime.status()[0]?.unknownOutboxCount === 1, 'envoi incertain du compte B');
+  const before = both();
+  assert.deepEqual(before, { A: { state: 'unknown', receipt: true }, B: { state: 'unknown', receipt: true } });
+
+  const stale = await releaseFrom({ accountRef: cardA.accountRef });
+  assert.equal(stale.status, 409, 'la carte du compte A est périmée');
+  assert.match(((await stale.json()) as { message: string }).message, /compte/);
+  assert.deepEqual(both(), before, 'rien n’est libéré');
+  assert.equal((await releaseFrom({})).status, 400, 'sans référence, rien n’est libéré');
+  assert.deepEqual(both(), before);
+
+  const cardB = await readCard();
+  assert.ok(cardB.accountRef && cardB.accountRef !== cardA.accountRef, 'la carte relue désigne le compte B');
+  assert.equal((await releaseFrom({ accountRef: cardB.accountRef })).status, 200);
+  assert.deepEqual(both(), { A: before.A, B: { state: null, receipt: false } }, 'seul le compte B est libéré');
+});
+
+test('GET /api/channels : pendant l’identification, la carte n’a ni compte ni envoi compté, puis montre ceux du compte identifié', async (t) => {
+  const keep = closing(t);
+  let heldMe: ServerResponse | null = null;
+  const tg = keep(await fakeTelegram({ getMe: (_call, res) => { heldMe = res; return true; } }), (server) => server.close());
+  const store = keep(openLocalStore(), (opened) => opened.close());
+  store.channels.outbox('telegram').set(JSON.stringify(['telegram', '987654321', 'reply:41']), { state: 'unknown', reason: 'issue synthétique inconnue' });
+  const runtime = keep(createChannelRuntime({ config: telegram(tg.url), ledger: store.channels, onMessage: () => {}, ...FAST }), (opened) => opened.stop());
+  const http = keep(await httpWith(runtime), (opened) => opened.close());
+  const readCard = async () => ChannelsReplySchema.parse(await (await fetch(`${http.base}/api/channels`, { headers: { 'x-mino-csrf': CSRF } })).json()).channels[0]!;
+  await runtime.start();
+  await until(() => heldMe !== null, 'identification en attente');
+  const identifying = await readCard();
+  assert.deepEqual([identifying.running, identifying.accountRef, identifying.unknownOutboxCount], [true, null, 0]);
+  reply(heldMe!, 200, { ok: true, result: { id: 987654321, is_bot: true, first_name: 'A' } });
+  await until(() => tg.calls.some(({ method }) => method === 'getUpdates'), 'identification terminée');
+  const identified = await readCard();
+  assert.equal(typeof identified.accountRef, 'string');
+  assert.equal(identified.unknownOutboxCount, 1);
 });

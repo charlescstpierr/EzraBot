@@ -25,19 +25,53 @@ process.on("exit", () => {
   rmSync(qaLoginFile(port), { force: true });
 });
 
+const TOKEN_A = "123456789:QA-synthetic-token";
+const TOKEN_B = "987654321:QA-synthetic-token-b";
+const ACCOUNTS = ["123456789", "987654321"];
+const blockedKey = (account) => JSON.stringify(["telegram", account, "reply:1"]);
+let holdIdentity = false;
+const heldIdentities = [];
+// Test controls, on the fake Bot API only: hold the next identification, let it answer, switch to account B, read
+// both blocked sends. Each account starts with one send whose outcome is uncertain.
+const controls = {
+  "/qa/hold": async () => {
+    holdIdentity = true;
+    for (const account of ACCOUNTS)
+      store.channels.outbox("telegram").set(blockedKey(account), { state: "unknown", reason: "issue synthétique" });
+    await channels.stopChannel("slack");
+    await channels.setCredentials({ kind: "telegram", token: TOKEN_A });
+  },
+  "/qa/identify": () => {
+    holdIdentity = false;
+    for (const answer of heldIdentities.splice(0)) answer();
+  },
+  "/qa/switch": () => channels.setCredentials({ kind: "telegram", token: TOKEN_B }),
+  "/qa/outbox": () => Object.fromEntries(
+    ACCOUNTS.map((account) => [account, store.channels.outbox("telegram").get(blockedKey(account))?.state ?? null]),
+  ),
+};
+
 // Empty batches, a little late, as a long poll would answer.
 const fakeTelegram = createServer((req, res) => {
   req.resume();
-  req.on("end", () => {
+  req.on("end", async () => {
     const answer = (result) => {
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ ok: true, result }));
     };
-    if (req.url?.endsWith("/getMe")) return answer({ id: 123456789, is_bot: true, first_name: "QA" });
+    const control = controls[req.url ?? ""];
+    if (control) return answer((await control()) ?? null);
+    const getMe = /^\/bot([^/]+)\/getMe$/.exec(req.url ?? "");
+    if (getMe) {
+      const identify = () => answer({ id: Number(decodeURIComponent(getMe[1]).split(":")[0]), is_bot: true, first_name: "QA" });
+      return holdIdentity ? heldIdentities.push(identify) : identify();
+    }
     setTimeout(() => answer([]), 200);
   });
 });
-await new Promise((done) => fakeTelegram.listen(0, "127.0.0.1", done));
+await new Promise((done) =>
+  fakeTelegram.listen(Number(process.env.MINO_QA_TELEGRAM_PORT ?? 4374), "127.0.0.1", done),
+);
 
 const engine = {
   status: () => ({ state: "unavailable", message: "Désactivé." }),
@@ -72,7 +106,7 @@ const agents = createAgentRoutes({
 });
 const channels = createChannelRuntime({
   config: takeChannelConfig({
-    EZRABOT_TELEGRAM_TOKEN: "123456789:QA-synthetic-token",
+    EZRABOT_TELEGRAM_TOKEN: TOKEN_A,
     EZRABOT_TELEGRAM_ALLOWLIST: "user:123456789 chat:-1001234567890",
     EZRABOT_TELEGRAM_API_BASE: `http://127.0.0.1:${fakeTelegram.address().port}`,
     EZRABOT_SLACK_APP_TOKEN: "xapp-1-QA-synthetic",
