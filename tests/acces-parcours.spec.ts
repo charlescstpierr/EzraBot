@@ -66,6 +66,8 @@ const channel = (
   botId: null,
   unknownOutboxCount: 0,
   accountRef: null,
+  personalCount: 0,
+  maskedPersonal: [],
   ...change,
 });
 

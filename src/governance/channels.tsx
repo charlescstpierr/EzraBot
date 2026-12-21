@@ -9,6 +9,7 @@ import type {
 import {
   ChannelRequestRefused,
   configureChannel,
+  designateChannelSenders,
   fetchChannels,
   releaseUnknownSends,
   setChannelRunning,
@@ -21,6 +22,7 @@ import {
   field,
   takeSecret,
 } from "./config-kit";
+import { PersonalContext } from "./channel-personal";
 import { fetchIntegrationsConfig } from "./integrations-api";
 
 const LABELS: Record<ChannelStatus["kind"], string> = {
@@ -62,9 +64,9 @@ function channelActionError(kind: ChannelStatus["kind"], action: ChannelAction, 
 
 /**
  * Telegram and Slack, read from `/api/channels`. The page never receives a token or a full identifier: it can save or
- * remove the tokens, replace the whole allowlist, aim the channel at a character, and release the sends whose outcome
- * is uncertain. A token field is emptied as soon as it is sent. While a running channel identifies its account, the
- * channels are read again until it is known.
+ * remove the tokens, replace the whole allowlist, designate who uses the personal context, aim the channel at a
+ * character, and release the sends whose outcome is uncertain. A token field is emptied as soon as it is sent. While a
+ * running channel identifies its account, the channels are read again until it is known.
  */
 export function Channels({
   bots,
@@ -191,12 +193,20 @@ export function Channels({
         réaffichés. Une valeur fixée sur le serveur reste prioritaire.
       </p>
       <p className="ez-gov-lead">
+        Être autorisé à écrire au Bot ne donne pas accès à votre contexte
+        personnel. Seules les personnes que vous désignez sur un compte du Bot
+        l’utilisent, et seulement en conversation privée avec ce compte. Toute
+        autre conversation privée a son propre fil, comme un salon, sans votre
+        profil, ses consignes, sa mémoire, vos documents ni vos services.
+      </p>
+      <p className="ez-gov-lead">
         Chaque groupe ou salon a son propre fil. Le Bot y voit seulement les
         échanges de ce salon : jamais votre profil, ses consignes, sa mémoire,
         vos documents, vos fichiers ni vos services connectés. Tout le salon
-        peut lire ses réponses. Une conversation privée avec le Bot rejoint son
-        fil principal, comme avant. Sur le PC et le téléphone, le fil d’un salon
-        reste en lecture seule : rien ne part de l’application vers le salon.
+        peut lire ses réponses. Une conversation privée avec une personne
+        désignée rejoint le fil principal du Bot. Sur le PC et le téléphone, le
+        fil d’un salon ou d’une conversation privée à part reste en lecture
+        seule : rien ne part de l’application vers le canal.
       </p>
       {notice && (
         <p className="notice" role="alert">
@@ -273,6 +283,15 @@ export function Channels({
                   </button>
                 </div>
               )}
+              <PersonalContext
+                channel={channel}
+                busy={busy !== null}
+                onDesignate={(accountRef, senderIds) =>
+                  void act(channel.kind, "account", () =>
+                    designateChannelSenders(channel.kind, accountRef, senderIds),
+                  )
+                }
+              />
               <label className="ez-gov-hint ez-gov-field">
                 Bot qui répond{" "}
                 <select

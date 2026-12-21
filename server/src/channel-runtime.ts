@@ -12,6 +12,7 @@ import {
   type ChannelSendResult,
 } from './channel-adapter.js';
 import { channelReplyKey, type ChannelLedger } from './channel-ledger.js';
+import { channelEntry, maskChannelId } from './channel-personal.js';
 import type { ChannelState, ChannelStatus } from './channel-protocol.js';
 import { createSlackAdapter, createSlackIdentity } from './channel-slack.js';
 import { createTelegramAdapter, createTelegramIdentity, runTelegramPollingLoop } from './channel-telegram.js';
@@ -101,11 +102,6 @@ export function takeChannelConfig(env: NodeJS.ProcessEnv): ChannelEnvConfig {
   };
 }
 
-/** Keeps the prefix, the first two and the last two characters. Short identifiers keep only their prefix. */
-export function maskChannelId(prefix: 'chat' | 'user', id: string): string {
-  return id.length <= 4 ? `${prefix}:••••` : `${prefix}:${id.slice(0, 2)}••••${id.slice(-2)}`;
-}
-
 const secretsOf = (config: ChannelConfig) => (config.kind === 'telegram' ? [config.token] : [config.appToken, config.botToken]);
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -152,6 +148,8 @@ export type ChannelRuntime = {
   configure(kind: ChannelKind, change: { allowlist?: ChannelAllowlist; botId?: string | null }): Promise<ChannelStatus | null>;
   /** The operator action: each `unknown` send of the shown account may be tried once more. Null, releasing nothing, for another `accountRef`. */
   releaseUnknown(kind: ChannelKind, accountRef: string): ChannelStatus | null;
+  /** Replaces the senders whose private chats reach the personal context, on the card's account. Null, changing nothing, for another `accountRef`. */
+  designate(kind: ChannelKind, accountRef: string, senderIds: readonly string[]): ChannelStatus | null;
   /**
    * Replaces the tokens saved from the PC: stops the running adapter, then starts it again with the new tokens when the
    * channel is enabled and its allowlist is not empty. The allowlist stays the saved one, else the environment's.
@@ -220,6 +218,7 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
     const settings = settingsOf(kind);
     const allowlist = configOf(kind)?.allowlist ?? settings.allowlist ?? { chatIds: [], userIds: [] };
     const state: ChannelState = !slot.config ? 'unconfigured' : slot.running ? 'running' : reason ? 'disabled' : slot.failed ? 'error' : 'stopped';
+    const personal = account === null ? [] : ledger.designations(kind, account.id).map((id) => maskChannelId('user', id));
     return {
       kind,
       configured: slot.config !== null,
@@ -233,6 +232,7 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
       botId: settings.botId,
       unknownOutboxCount: account === null ? 0 : ledger.unknownCount(kind, account.id),
       accountRef: account?.ref ?? null,
+      personalCount: personal.length, maskedPersonal: personal,
     };
   }
 
@@ -349,6 +349,13 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
     return statusOf(kind);
   }
 
+  const onCard = (kind: ChannelKind, accountRef: string, act: (accountId: string) => void): ChannelStatus | null => {
+    const account = shownAccount(kind);
+    if (!account || account.ref !== accountRef) return null;
+    act(account.id);
+    return statusOf(kind);
+  };
+
   /** The PC's start and stop are remembered: a channel stopped from the PC stays stopped after a restart. */
   const want = (kind: ChannelKind, enabled: boolean) => ledger.saveSettings(kind, { ...settingsOf(kind), enabled });
 
@@ -372,12 +379,8 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
       if (slots[kind].running) await stopNow(kind);
       return settingsOf(kind).enabled ? startNow(kind) : statusOf(kind);
     }),
-    releaseUnknown(kind, accountRef) {
-      const account = shownAccount(kind);
-      if (!account || account.ref !== accountRef) return null;
-      ledger.releaseUnknown(kind, account.id);
-      return statusOf(kind);
-    },
+    releaseUnknown: (kind, accountRef) => onCard(kind, accountRef, (accountId) => ledger.releaseUnknown(kind, accountId)),
+    designate: (kind, accountRef, senderIds) => onCard(kind, accountRef, (accountId) => ledger.designate(kind, accountId, senderIds)),
     setCredentials: (credentials) => queueCredentialChange(credentials.kind, (slot) => {
       const { kind } = credentials;
       const base = slot.config ?? options.config.defaults?.[kind] ?? { allowlist: { chatIds: [], userIds: [] } };
@@ -393,6 +396,7 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
 
 type ReplyStore = {
   view(): StoreView;
+  channels: Pick<ChannelLedger, 'designated'>;
   /** `channelKind` marks the request's origin, so its reply never renders visuals. */
   dispatch(input: unknown, context?: DispatchContext): DispatchOutcome;
   commandResult(requestId: string): CommandResult | null;
@@ -405,14 +409,10 @@ const FINISHED = new Set(['done', 'failed', 'cancelled', 'review']);
 export const channelRequestId = (message: Pick<ChannelInboundMessage, 'adapter' | 'accountId' | 'updateId'>) =>
   `ch-${createHash('sha256').update(JSON.stringify([message.adapter, message.accountId, message.updateId])).digest('hex').slice(0, 40)}`;
 
-const channelOrigin = (message: ChannelInboundMessage) =>
-  JSON.stringify([message.adapter, message.accountId, message.chatId, message.threadKey, message.senderId, message.messageId, message.conversation]);
-
-const roomKey = (m: ChannelInboundMessage) => createHash('sha256').update(JSON.stringify([m.adapter, m.accountId, m.chatId])).digest('hex');
-
 const LEGACY_ACCOUNT = 'default';
 
 const STALE_RECEIPT = 'Message refusé : ce numéro a déjà été reçu il y a plus de 24 h. Aucune réponse ni nouveau tour.';
+const WITHHELD = 'Réponse retenue : cette personne n’est plus désignée pour le contexte personnel. Rien n’a été envoyé.';
 
 const REFUSALS: Partial<Record<string, string>> = {
   request_conflict: 'Rejeu refusé : cette demande a déjà été reçue avec une autre origine ou un autre contenu, ou avant la séparation des salons.',
@@ -421,11 +421,11 @@ const REFUSALS: Partial<Record<string, string>> = {
 const refusalOf = (code: string) => `${REFUSALS[code] ?? 'Message refusé : le Bot ne peut pas prendre cette demande.'} Aucune réponse ni nouveau tour.`;
 
 /**
- * The EzraBot side of a channel: a private chat enters the character's first conversation, a room its own, as an ordinary chat
- * request, then the finished reply goes back once. A replayed command starts no new turn. Its reply goes through the
- * outbox guard again, which keeps the first result of a sent key and blocks an `unknown` one: only a key the operator
- * released sends the reply already written. A replay whose origin or content differs, or whose first receipt names no
- * account, is refused: it throws, so the channel shows why, and nothing is sent.
+ * The EzraBot side of a channel: each message enters where `channelEntry` says, as an ordinary chat request. The finished
+ * reply goes back once, a personal one only while its sender stays designated. A replayed command starts no new turn. Its
+ * reply goes through the outbox guard again, which keeps the first result of a sent key and blocks an `unknown` one: only a
+ * key the operator released sends the reply already written. A replay whose origin or content differs, or whose first
+ * receipt names no account, is refused: it throws, so the channel shows why, and nothing is sent. So is a withheld reply.
  */
 export function createThreadReplyHandler(options: {
   store: ReplyStore;
@@ -450,18 +450,18 @@ export function createThreadReplyHandler(options: {
     if (!botId) return;
     const label = message.adapter === 'telegram' ? 'Telegram' : 'Slack';
     const prefix = `[${label}${message.senderName ? ` · ${message.senderName.slice(0, 60)}` : ''}] `;
-    const conversation = message.conversation === 'direct' ? { kind: 'direct' as const }
-      : { kind: 'room' as const, key: roomKey(message), title: `Salon ${label} ${maskChannelId('chat', message.chatId).slice('chat:'.length)}` };
+    const { conversation, transport } = channelEntry(message, options.store.channels.designated(message));
     const outcome = options.store.dispatch({
       type: 'message.send', requestId, botId,
       text: (prefix + message.text).slice(0, LIMITS.messageChars), attachments: [],
-    }, { activeWorkIds: [], channelKind: message.adapter, channelConversation: conversation, entry: 'channel', transport: channelOrigin(message) });
+    }, { activeWorkIds: [], channelKind: message.adapter, channelConversation: conversation, entry: 'channel', transport });
     if (!outcome.ok) throw new Error(refusalOf(outcome.code));
     if (outcome.result.kind !== 'message') return;
     if (outcome.replayed) options.log?.({ event: 'channel-message', kind: message.adapter, ok: true, replayed: true });
     else options.worker.sync();
     const text = await waitForReply(options.store, outcome.result.workId, signal, timeoutMs);
     if (text === null) return;
+    if (conversation.kind === 'direct' && !options.store.channels.designated(message)) throw new Error(WITHHELD);
     const sent = await reply(text);
     options.log?.({ event: 'channel-reply', kind: message.adapter, ok: sent.ok, ...(sent.ok ? {} : { outcome: sent.outcome }) });
   };

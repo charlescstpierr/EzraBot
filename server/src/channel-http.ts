@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { ChannelConfigError } from './channel-adapter.js';
-import { ChannelConfigBodySchema, ChannelReleaseBodySchema } from './channel-protocol.js';
+import { parseChannelSenders } from './channel-personal.js';
+import { ChannelConfigBodySchema, ChannelPersonalBodySchema, ChannelReleaseBodySchema } from './channel-protocol.js';
 import { CHANNEL_KINDS, parseChannelAllowlist, type ChannelRuntime } from './channel-runtime.js';
 
 export type ChannelRouteOptions = {
@@ -17,12 +18,12 @@ export type ChannelRouteOptions = {
   readJson(req: IncomingMessage): Promise<unknown>;
 };
 
-const ACTION = /^\/api\/channels\/([a-z]{1,20})\/(start|stop|config|release-unknown)$/;
+const ACTION = /^\/api\/channels\/([a-z]{1,20})\/(start|stop|config|release-unknown|personal)$/;
 
 /**
- * `GET /api/channels`, then `POST /api/channels/:channel/` `start`, `stop`, `config` (allowlist and character) and
- * `release-unknown` (each uncertain send of the account named by the card's `accountRef` may be tried once more), for
- * the PC only.
+ * `GET /api/channels`, then `POST /api/channels/:channel/` `start`, `stop`, `config` (allowlist and character),
+ * `release-unknown` (each uncertain send of the account named by the card's `accountRef` may be tried once more) and
+ * `personal` (the senders of that account whose private chats reach the personal context), for the PC only.
  * Returns `false` for any other path. Statuses carry no token and no full identifier.
  */
 export async function handleChannelRoute(options: ChannelRouteOptions): Promise<boolean> {
@@ -48,6 +49,19 @@ export async function handleChannelRoute(options: ChannelRouteOptions): Promise<
     if (!body.success) return refuse(options, 400, 'Référence du compte manquante. Rien n’a été libéré.');
     if (!runtime.releaseUnknown(kind, body.data.accountRef)) {
       return refuse(options, 409, 'Le compte du canal a changé depuis l’affichage de la carte. Rien n’a été libéré : vérifiez la carte relue.');
+    }
+  } else if (match[2] === 'personal') {
+    const body = ChannelPersonalBodySchema.safeParse(await options.readJson(req));
+    if (!body.success) return refuse(options, 400, 'Désignations invalides. Rien n’a changé.');
+    let senderIds;
+    try {
+      senderIds = parseChannelSenders(kind, body.data.senderIds);
+    } catch (error) {
+      if (error instanceof ChannelConfigError) return refuse(options, 400, `${error.message} Rien n’a changé.`);
+      throw error;
+    }
+    if (!runtime.designate(kind, body.data.accountRef, senderIds)) {
+      return refuse(options, 409, 'Le compte du canal a changé depuis l’affichage de la carte. Rien n’a changé : vérifiez la carte relue.');
     }
   } else {
     const body = ChannelConfigBodySchema.safeParse(await options.readJson(req));

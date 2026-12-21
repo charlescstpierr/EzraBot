@@ -132,6 +132,36 @@ test("la Gouvernance remplace la liste autorisée et choisit le Bot, sans renvoy
     expect(html).not.toContain(secret);
 });
 
+test("la Gouvernance désigne sur le compte vérifié qui utilise le contexte personnel, refuse un nom et retire tout", async ({
+  page,
+}) => {
+  await openChannels(page);
+
+  const telegram = page.getByRole("article", { name: "Canal Telegram" });
+  const personal = telegram.getByRole("region", { name: "Contexte personnel" });
+  await expect(telegram.getByText("En marche")).toBeVisible();
+  await expect(personal.getByText("0 personne désignée pour votre contexte personnel")).toBeVisible();
+  const field = personal.getByLabel(/Personnes désignées sur ce compte du Bot/);
+  const replace = personal.getByRole("button", { name: "Remplacer les personnes désignées" });
+
+  await field.fill("@ada");
+  await replace.click();
+  await expect(page.getByRole("alert")).toContainText("sans @ ni préfixe");
+  await expect(personal.getByText("0 personne désignée pour votre contexte personnel")).toBeVisible();
+
+  await field.fill("123456789");
+  await replace.click();
+  await expect(personal.getByText("1 personne désignée pour votre contexte personnel")).toBeVisible();
+  await expect(personal.getByRole("list", { name: "Personnes désignées" })).toContainText("user:12••••89");
+  await expect(field).toHaveValue("");
+  const html = await page.content();
+  for (const secret of TOKENS) expect(html).not.toContain(secret);
+
+  await replace.click();
+  await expect(personal.getByText("0 personne désignée pour votre contexte personnel")).toBeVisible();
+  await expect(personal.getByRole("list", { name: "Personnes désignées" })).toHaveCount(0);
+});
+
 async function control(path: string): Promise<unknown> {
   const response = await fetch(TELEGRAM + path, { method: "POST" });
   expect(response.status).toBe(200);

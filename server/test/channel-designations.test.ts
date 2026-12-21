@@ -1,22 +1,31 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
+import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { DEFAULT_POLICY, withApiCapabilities } from '../src/admission.js';
 import { createApiEngine } from '../src/api-engine.js';
 import type { ChannelInboundMessage, ChannelKind } from '../src/channel-adapter.js';
-import { createThreadReplyHandler } from '../src/channel-runtime.js';
+import { createChannelRuntime, createThreadReplyHandler, takeChannelConfig, type ChannelEnvConfig, type ChannelRuntime } from '../src/channel-runtime.js';
 import { loadMascots } from '../src/domain.js';
+import { ChannelsReplySchema } from '../src/channel-protocol.js';
 import { createEngineRouter } from '../src/engine-pool.js';
+import { createHttpServer } from '../src/http.js';
 import { MobileSnapshotSchema } from '../src/mobile-protocol.js';
 import type { Command, DispatchOutcome } from '../src/protocol.js';
-import { openStore, type DispatchContext, type Store } from '../src/store.js';
+import { openStore, type Store } from '../src/store.js';
 import { createWorker } from '../src/worker.js';
-import { sse, startFakeProvider } from './fixtures/fake-provider.js';
+import { closeServer, fakeSlack, fakeTelegram, listen, until } from './fixtures/channel-fakes.js';
+import { sse, startFakeProvider, type Scripted } from './fixtures/fake-provider.js';
+import { pcSession, sessionFetch } from './fixtures/pc-session.js';
 import { mkdtempSync } from './fixtures/temp.js';
+import { UNDO_V34 } from './fixtures/undo-v34.js';
 
 const mascots = loadMascots(new URL('../../assets/mascots.json', import.meta.url));
+const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const BOT = 'nova';
 const IDS = {
   telegram: { accounts: ['987654321', '123456789'], owner: '424242', peer: '515151', room: '-1000711', direct: (sender: string) => sender },
@@ -39,9 +48,13 @@ const personalIn = (value: unknown) => markersIn(value).filter(key => PERSONAL.i
 type ModelBody = { messages?: unknown; tools?: unknown[] };
 type Model = Awaited<ReturnType<typeof startFakeProvider>>;
 
-/** Answers each turn with the markers it received, so a reply shows what reached the model. */
-const echoModel = (requests: () => Model['requests']) =>
+/** Answers each turn with the markers it received, so a reply shows what reached the model. A gated marker waits for `gate`. */
+const echoModel = (requests: () => Model['requests'], gated?: { marker: Marker; gate: Promise<void> }): Scripted[] =>
   Array.from({ length: 40 }, () => ({
+    get pauseBefore() {
+      return gated && markersIn((requests().at(-1)?.body as ModelBody).messages).includes(gated.marker) ? 0 : -1;
+    },
+    gate: gated?.gate ?? Promise.resolve(),
     get events() {
       const seen = markersIn((requests().at(-1)?.body as ModelBody).messages);
       const reply = { reply: `ÉCHO ${seen.map(key => MARK[key]).join(' ')}`, deliverable: null };
@@ -59,7 +72,7 @@ function ok(outcome: DispatchOutcome) {
 }
 const command = (store: Store, value: Command) => ok(store.dispatch(value));
 
-type Space = { store: Store; worker: ReturnType<typeof createWorker>; close(): Promise<void> };
+type Space = { store: Store; worker: ReturnType<typeof createWorker>; router: ReturnType<typeof createEngineRouter>; close(): Promise<void> };
 
 function openSpace(t: TestContext, path: string, model: Model): Space {
   const router = createEngineRouter({
@@ -80,7 +93,7 @@ function openSpace(t: TestContext, path: string, model: Model): Space {
     store.close();
   };
   t.after(close);
-  return { store, worker, close };
+  return { store, worker, router, close };
 }
 
 /** The owner's own data: a profile, instructions, a memory and an answered PC exchange in the main thread. */
@@ -105,21 +118,24 @@ function inbound(adapter: ChannelKind, account: 0 | 1, sender: 'owner' | 'peer',
   };
 }
 
+const handlerOf = (space: Space) => createThreadReplyHandler({ store: space.store, worker: space.worker, botFor: () => BOT, replyTimeoutMs: 8_000 });
+const recorder = () => {
+  const sent: string[] = [];
+  return { sent, reply: (text: string) => (sent.push(text), Promise.resolve({ ok: true as const, remoteMessageIds: ['1'] })) };
+};
+
 /** Sends one message through the channel handler and returns what the model received and what went back. */
 async function exchange(space: Space, model: Model, message: ChannelInboundMessage) {
-  const handler = createThreadReplyHandler({ store: space.store, worker: space.worker, botFor: () => BOT, replyTimeoutMs: 8_000 });
   const asked = model.requests.length;
-  const sent: string[] = [];
-  await handler(message, text => (sent.push(text), Promise.resolve({ ok: true as const, remoteMessageIds: ['1'] })), new AbortController().signal);
+  const { sent, reply } = recorder();
+  await handlerOf(space)(message, reply, new AbortController().signal);
   await space.worker.idle();
   const received = model.requests.slice(asked).map(request => markersIn((request.body as ModelBody).messages));
   return { received, sent: sent.map(markersIn), thread: threadOf(space.store, message.text) };
 }
 
-const threadOf = (store: Store, marker: string) => {
-  const message = store.view().messages.find(candidate => candidate.role === 'user' && candidate.text.includes(marker));
-  return message?.threadId ?? null;
-};
+const threadOf = (store: Store, marker: string) =>
+  store.view().messages.find(candidate => candidate.role === 'user' && candidate.text.includes(marker))?.threadId;
 
 for (const adapter of ['telegram', 'slack'] as const) {
   test(`${adapter} : sans désignation, chaque correspondant privé garde ses échanges à part, sans contexte personnel`, async (t) => {
@@ -139,7 +155,7 @@ for (const adapter of ['telegram', 'slack'] as const) {
       assert.deepEqual(turn.sent, [[...expected]], `${step}: the reply carries nothing personal`);
     }
     const threads = [owner.thread, peer.thread, foreign.thread];
-    assert.ok(threads.every(thread => thread !== null && thread !== BOT), 'no undesignated private chat enters the main thread');
+    assert.ok(threads.every(thread => thread !== BOT), 'no undesignated private chat enters the main thread');
     assert.equal(new Set(threads).size, 3, 'one thread per account and sender');
     assert.equal(peerAgain.thread, peer.thread, 'a correspondent keeps its own thread');
     const phone = MobileSnapshotSchema.parse({ ...space.store.view(), engine: { state: 'starting' }, schemaVersion: 1 });
@@ -148,15 +164,273 @@ for (const adapter of ['telegram', 'slack'] as const) {
   });
 }
 
-test('une demande privée sans compte ni expéditeur vérifiés est refusée', async (t) => {
+const designate = (store: Store, adapter: ChannelKind, account: 0 | 1, senders: ('owner' | 'peer')[]) =>
+  store.channels.designate(adapter, IDS[adapter].accounts[account], senders.map(sender => IDS[adapter][sender]));
+const freshPath = () => join(mkdtempSync(join(tmpdir(), 'mino-designation-')), 'mino.sqlite');
+
+for (const adapter of ['telegram', 'slack'] as const) {
+  test(`${adapter} : une désignation ne vaut que pour son expéditeur sur son compte, survit au redémarrage, et son retrait sépare la suite`, async (t) => {
+    const model = await startFakeProvider(echoModel(() => model.requests));
+    t.after(model.close);
+    const path = freshPath();
+    let space = openSpace(t, path, model);
+    await personalSide(space);
+    designate(space.store, adapter, 0, ['owner']);
+
+    const owner = await exchange(space, model, inbound(adapter, 0, 'owner', MARK.owner));
+    const peer = await exchange(space, model, inbound(adapter, 0, 'peer', MARK.peer));
+    const group = await exchange(space, model, inbound(adapter, 0, 'owner', MARK.group, 'room'));
+    const foreign = await exchange(space, model, inbound(adapter, 1, 'owner', MARK.foreign));
+    await space.close();
+    space = openSpace(t, path, model);
+    const owner2 = await exchange(space, model, inbound(adapter, 0, 'owner', MARK.owner2));
+    const peer2 = await exchange(space, model, inbound(adapter, 0, 'peer', MARK.peer2));
+    designate(space.store, adapter, 0, []);
+    const revoked = await exchange(space, model, inbound(adapter, 0, 'owner', MARK.revoked));
+    const after = await exchange(space, model, inbound(adapter, 0, 'owner', MARK.after));
+    designate(space.store, adapter, 0, ['owner']);
+    const back = await exchange(space, model, inbound(adapter, 0, 'owner', MARK.back));
+
+    const steps = [
+      ['designated', owner, [...PERSONAL, 'owner']], ['peer', peer, ['peer']], ['group', group, ['group']], ['other account', foreign, ['foreign']],
+      ['after restart', owner2, [...PERSONAL, 'owner', 'owner2']], ['peer after restart', peer2, ['peer', 'peer2']],
+      ['revoked', revoked, ['revoked']], ['still revoked', after, ['revoked', 'after']], ['designated again', back, [...PERSONAL, 'owner', 'owner2', 'back']],
+    ] as const;
+    for (const [step, turn, expected] of steps) {
+      const order = (keys: readonly Marker[]) => [...keys].sort();
+      assert.deepEqual(turn.received.map(order), [order(expected)], `${step}: what the model received`);
+      assert.deepEqual(turn.sent.map(order), [order(expected)], `${step}: what went back`);
+    }
+    assert.ok([owner, owner2, back].every(turn => turn.thread === BOT), 'a designated sender writes in the main thread');
+    const apart = [peer, group, foreign, revoked];
+    assert.ok(apart.every(turn => turn.thread !== BOT), 'everything else has its own thread');
+    assert.equal(new Set(apart.map(turn => turn.thread)).size, 4);
+    assert.deepEqual([peer2.thread, after.thread], [peer.thread, revoked.thread], 'each kept-apart chat continues in its thread');
+    assert.ok(space.store.view().messages.some(message => message.text.includes(MARK.revoked)), 'the local history stays');
+  });
+
+  test(`${adapter} : une redélivrance qui change la désignation est refusée sans rien envoyer`, async (t) => {
+    const model = await startFakeProvider(echoModel(() => model.requests));
+    t.after(model.close);
+    const space = openSpace(t, freshPath(), model);
+    await personalSide(space);
+    const signal = new AbortController().signal;
+    for (const [first, then] of [[['owner'], []], [[], ['owner']]] as const) {
+      designate(space.store, adapter, 0, [...first]);
+      const message = inbound(adapter, 0, 'owner', first.length ? MARK.owner : MARK.peer);
+      const { sent, reply } = recorder();
+      await handlerOf(space)(message, reply, signal);
+      await space.worker.idle();
+      assert.equal(sent.length, 1, 'the first delivery is answered');
+      designate(space.store, adapter, 0, [...then]);
+      await assert.rejects(Promise.resolve(handlerOf(space)(message, reply, signal)), /Rejeu refusé/);
+      assert.equal(sent.length, 1, 'the reply already written never goes out again');
+    }
+  });
+
+  test(`${adapter} : un retrait pendant l’attente ou pendant le tour retient la réponse, et la demande en file ne voit rien de personnel`, async (t) => {
+    let open = () => {};
+    const gate = new Promise<void>(resolve => { open = resolve; });
+    const model = await startFakeProvider(echoModel(() => model.requests, { marker: 'flight', gate }));
+    t.after(model.close);
+    const space = openSpace(t, freshPath(), model);
+    await personalSide(space);
+    designate(space.store, adapter, 0, ['owner']);
+    const signal = new AbortController().signal;
+
+    const queued = recorder();
+    const idle = createThreadReplyHandler({ store: space.store, worker: { sync() {} }, botFor: () => BOT, replyTimeoutMs: 8_000 });
+    const waiting = Promise.resolve(idle(inbound(adapter, 0, 'owner', MARK.queued), queued.reply, signal));
+    await until(() => space.store.view().messages.some(message => message.text.includes(MARK.queued)), 'demande en file');
+    designate(space.store, adapter, 0, []);
+    const asked = model.requests.length;
+    space.worker.kick();
+    await assert.rejects(waiting, /Réponse retenue/);
+    assert.deepEqual(model.requests.slice(asked).map(request => markersIn((request.body as ModelBody).messages)), [['queued']],
+      'a request still queued at the withdrawal runs without the personal context');
+    assert.deepEqual(queued.sent, []);
+
+    designate(space.store, adapter, 0, ['owner']);
+    const flight = recorder();
+    const running = Promise.resolve(handlerOf(space)(inbound(adapter, 0, 'owner', MARK.flight), flight.reply, signal));
+    await until(() => model.requests.some(request => markersIn((request.body as ModelBody).messages).includes('flight')), 'tour en cours');
+    designate(space.store, adapter, 0, []);
+    open();
+    await assert.rejects(running, /Réponse retenue/);
+    await space.worker.idle();
+    assert.deepEqual(flight.sent, [], 'a reply written with the personal context never reaches a sender withdrawn meanwhile');
+  });
+}
+
+test('le magasin refuse une demande privée dont l’expéditeur n’est pas désigné sur ce compte', (t) => {
+  const store = openStore({ path: freshPath(), mascots });
+  t.after(() => store.close());
+  const ask = (accountId: string, senderId: string) => store.dispatch(
+    { type: 'message.send', requestId: randomUUID(), botId: BOT, text: `[Telegram] ${MARK.owner}`, attachments: [] },
+    { activeWorkIds: [], channelKind: 'telegram', channelConversation: { kind: 'direct', accountId, senderId }, entry: 'channel', transport: randomUUID() },
+  );
+  designate(store, 'telegram', 0, ['owner']);
+  const { accounts, owner, peer } = IDS.telegram;
+  assert.deepEqual([ask(accounts[0], peer), ask(accounts[1], owner)].map(outcome => outcome.ok ? 'ok' : outcome.code), ['invalid_transition', 'invalid_transition']);
+  assert.equal(ask(accounts[0], owner).ok, true);
+  assert.equal(store.view().messages.length, 1, 'only the designated sender’s request was admitted');
+});
+
+test('après la migration 34, personne n’est désigné : une ancienne demande privée en file ne voit rien de personnel et son rejeu est refusé', async (t) => {
   const model = await startFakeProvider(echoModel(() => model.requests));
   t.after(model.close);
-  const space = openSpace(t, join(mkdtempSync(join(tmpdir(), 'mino-designation-')), 'mino.sqlite'), model);
-  await personalSide(space);
-  const anonymous = { kind: 'direct' } as NonNullable<DispatchContext['channelConversation']>;
-  const outcome = space.store.dispatch(
-    { type: 'message.send', requestId: randomUUID(), botId: BOT, text: `[Telegram] ${MARK.owner}`, attachments: [] },
-    { activeWorkIds: [], channelKind: 'telegram', channelConversation: anonymous, entry: 'channel', transport: randomUUID() },
-  );
-  assert.equal(outcome.ok, false, 'a private request names the verified account and sender it came from');
+  const path = freshPath();
+  const old = openSpace(t, path, model);
+  await personalSide(old);
+  designate(old.store, 'telegram', 0, ['owner']);
+  const message = inbound('telegram', 0, 'owner', MARK.queued);
+  const idle = createThreadReplyHandler({ store: old.store, worker: { sync() {} }, botFor: () => BOT, replyTimeoutMs: 50 });
+  await idle(message, recorder().reply, new AbortController().signal);
+  await old.close();
+  const raw = new DatabaseSync(path);
+  raw.exec(`${UNDO_V34} PRAGMA user_version = 33;`);
+  raw.close();
+
+  const space = openSpace(t, path, model);
+  assert.deepEqual(space.store.channels.designations('telegram', IDS.telegram.accounts[0]), [], 'the migration designates nobody');
+  const asked = model.requests.length;
+  space.worker.kick();
+  await space.worker.idle();
+  assert.deepEqual(model.requests.slice(asked).map(request => markersIn((request.body as ModelBody).messages)), [['queued']]);
+  const { sent, reply } = recorder();
+  await assert.rejects(Promise.resolve(handlerOf(space)(message, reply, new AbortController().signal)), /Rejeu refusé/);
+  assert.deepEqual(sent, []);
+  assert.ok(space.store.view().messages.some(m => m.text.includes(MARK.queued) && m.threadId === BOT), 'the old request stays where it was');
+  await space.close();
+  const db = new DatabaseSync(path, { readOnly: true });
+  assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 34);
+  db.close();
+});
+
+const FAST = { backoffMs: { initial: 10, max: 20 }, pollTimeoutSeconds: 0 };
+const TG_TOKEN = `${IDS.telegram.accounts[0]}:DESIGNATION-secret_token`;
+
+async function platformOf(adapter: ChannelKind) {
+  const { owner, peer } = IDS[adapter];
+  const allowlist = `user:${owner} user:${peer}`;
+  const env: ChannelEnvConfig = { telegram: null, slack: null, allowInsecureLoopbackForTest: true };
+  let n = 0;
+  if (adapter === 'telegram') {
+    const updates: unknown[] = [];
+    const fake = await fakeTelegram({ updates });
+    const tg = takeChannelConfig({ EZRABOT_TELEGRAM_TOKEN: TG_TOKEN, EZRABOT_TELEGRAM_ALLOWLIST: allowlist, EZRABOT_TELEGRAM_API_BASE: fake.url }).telegram;
+    return {
+      config: { ...env, telegram: tg },
+      fire: (sender: string, text: string) => void updates.push({
+        update_id: ++n, message: { message_id: n, from: { id: Number(sender), is_bot: false, first_name: 'Synthétique' }, chat: { id: Number(sender), type: 'private' }, text },
+      }),
+      listening: () => fake.calls.some(call => call.method === 'getUpdates'),
+      deliveries: () => fake.sends().map(call => ({ chat: String(call.body.chat_id), text: String(call.body.text) })),
+      close: fake.close,
+    };
+  }
+  const fake = await fakeSlack(() => {});
+  const slack = takeChannelConfig({ EZRABOT_SLACK_APP_TOKEN: 'xapp-1-A0DESIGN-secret', EZRABOT_SLACK_BOT_TOKEN: 'xoxb-1-design-secret', EZRABOT_SLACK_ALLOWLIST: allowlist, EZRABOT_SLACK_API_BASE: fake.api }).slack;
+  return {
+    config: { ...env, slack },
+    fire: (sender: string, text: string) => {
+      n += 1;
+      const event = { type: 'message', channel: IDS.slack.direct(sender), channel_type: 'im', user: sender, text, ts: `1700000000.00020${n}` };
+      fake.push({ envelope_id: `env-${n}`, type: 'events_api', payload: { type: 'event_callback', event_id: `EvD${n}`, event } });
+    },
+    listening: () => fake.opened() > 0,
+    deliveries: () => fake.posts.map(post => ({ chat: String(post.channel), text: String(post.text) })),
+    close: fake.close,
+  };
+}
+
+for (const adapter of ['telegram', 'slack'] as const) {
+  test(`${adapter} : de bout en bout, la personne désignée depuis la carte du PC reçoit son contexte et l’autre correspondant le sien seulement`, async (t) => {
+    const platform = await platformOf(adapter);
+    t.after(platform.close);
+    const model = await startFakeProvider(echoModel(() => model.requests));
+    t.after(model.close);
+    const space = openSpace(t, freshPath(), model);
+    await personalSide(space);
+    const runtime: ChannelRuntime = createChannelRuntime({ config: platform.config, ledger: space.store.channels, ...FAST, onMessage: handlerOf(space) });
+    try {
+      await runtime.start();
+      await designateAndAsk(runtime, space, model, platform, adapter);
+    } finally {
+      await runtime.stop();
+    }
+  });
+}
+
+/** Designates the owner from the card of the verified account, then sends one private message from each sender. */
+async function designateAndAsk(runtime: ChannelRuntime, space: Space, model: Model, platform: Awaited<ReturnType<typeof platformOf>>, adapter: ChannelKind) {
+  const card = () => runtime.status().find(status => status.kind === adapter);
+  await until(() => card()?.accountRef != null && platform.listening(), 'compte vérifié et connexion ouverte');
+  assert.equal(runtime.designate(adapter, 'carte-perimee', [IDS[adapter].owner]), null, 'a stale card designates nobody');
+  assert.deepEqual(runtime.designate(adapter, card()?.accountRef ?? '', [IDS[adapter].owner])?.personalCount, 1);
+  assert.ok(!JSON.stringify(card()).includes(IDS[adapter].owner), 'the card never shows the full identifier');
+
+  for (const [sender, marker, expected] of [['owner', 'owner', [...PERSONAL, 'owner']], ['peer', 'peer', ['peer']]] as const) {
+    const before = platform.deliveries().length;
+    const asked = model.requests.length;
+    platform.fire(IDS[adapter][sender], MARK[marker]);
+    await until(() => platform.deliveries().length > before, `réponse ${marker}`, 8_000);
+    await space.worker.idle();
+    const order = (keys: readonly Marker[]) => [...keys].sort();
+    assert.deepEqual(model.requests.slice(asked).map(request => order(markersIn((request.body as ModelBody).messages))), [order(expected)]);
+    const delivered = platform.deliveries().slice(before);
+    assert.deepEqual(delivered.map(delivery => [delivery.chat, order(markersIn(delivery.text))]), [[IDS[adapter].direct(IDS[adapter][sender]), order(expected)]]);
+  }
+}
+
+test('/api/channels/:channel/personal désigne sur le compte vérifié de la carte, refuse noms et cartes périmées, et ne suit pas un autre compte', async (t) => {
+  const fake = await fakeTelegram();
+  t.after(fake.close);
+  const model = await startFakeProvider(echoModel(() => model.requests));
+  t.after(model.close);
+  const space = openSpace(t, freshPath(), model);
+  const env = takeChannelConfig({ EZRABOT_TELEGRAM_TOKEN: TG_TOKEN, EZRABOT_TELEGRAM_ALLOWLIST: `user:${IDS.telegram.owner}`, EZRABOT_TELEGRAM_API_BASE: fake.url });
+  const runtime = createChannelRuntime({ config: { telegram: env.telegram, slack: null, allowInsecureLoopbackForTest: true }, ledger: space.store.channels, ...FAST, onMessage: () => {} });
+  const probe = createServer();
+  const port = Number(new URL(await listen(probe)).port);
+  await closeServer(probe);
+  const csrf = 'd'.repeat(64);
+  const server = createHttpServer({ sessions: pcSession(port).sessions, store: space.store, worker: space.worker, engine: space.router, port, root: ROOT, csrfToken: csrf, channels: runtime });
+  await new Promise<void>(resolve => server.listen(port, '127.0.0.1', resolve));
+  try {
+    await runtime.start();
+    const card = () => runtime.status()[0];
+    const identified = (ref?: string | null) => until(() => (card()?.accountRef ?? ref) !== ref && fake.calls.some(call => call.method === 'getUpdates'), 'compte vérifié');
+    await identified(null);
+    const post = (body: unknown) => sessionFetch(`http://127.0.0.1:${port}/api/channels/telegram/personal`, {
+      method: 'POST', headers: { origin: `http://127.0.0.1:${port}`, 'x-mino-csrf': csrf, 'content-type': 'application/json' }, body: JSON.stringify(body),
+    });
+    const first = card()?.accountRef;
+    for (const senderIds of [['@ada'], ['ada'], [`user:${IDS.telegram.owner}`], [IDS.telegram.room], ['U0OWNER']]) {
+      assert.equal((await post({ accountRef: first, senderIds })).status, 400, JSON.stringify(senderIds));
+    }
+    assert.equal((await post({ accountRef: 'carte-perimee', senderIds: [IDS.telegram.owner] })).status, 409);
+    assert.equal((await post({ senderIds: [IDS.telegram.owner] })).status, 400, 'no card, no designation');
+    assert.deepEqual(space.store.channels.designations('telegram', IDS.telegram.accounts[0]), [], 'every refusal left nothing behind');
+
+    const saved = await post({ accountRef: first, senderIds: [IDS.telegram.owner, IDS.telegram.owner] });
+    const text = await saved.text();
+    assert.equal(saved.status, 200);
+    assert.ok(!text.includes(IDS.telegram.owner) && !text.includes(TG_TOKEN), 'the reply holds neither the identifier nor the token');
+    assert.deepEqual(ChannelsReplySchema.parse(JSON.parse(text)).channels.map(channel => [channel.kind, channel.personalCount, channel.maskedPersonal]),
+      [['telegram', 1, ['user:42••••42']], ['slack', 0, []]]);
+
+    await runtime.setCredentials({ kind: 'telegram', token: `${IDS.telegram.accounts[1]}:AUTRE-secret_token` });
+    await identified(first);
+    assert.equal(card()?.personalCount, 0, 'another bot account has no designation');
+    assert.equal((await post({ accountRef: first, senderIds: [] })).status, 409, 'the card of the former account changes nothing');
+    await runtime.setCredentials({ kind: 'telegram', token: TG_TOKEN });
+    await identified(card()?.accountRef ?? null);
+    assert.equal(card()?.personalCount, 1, 'the account keeps its designation when it comes back');
+    assert.equal((await post({ accountRef: card()?.accountRef, senderIds: [] })).status, 200);
+    assert.deepEqual(space.store.channels.designations('telegram', IDS.telegram.accounts[0]), [], 'an empty list removes every designation');
+  } finally {
+    await runtime.stop();
+    await closeServer(server);
+  }
 });

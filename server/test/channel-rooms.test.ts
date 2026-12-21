@@ -280,7 +280,7 @@ for (const open of [telegramKit, slackKit]) {
     await personalSide(space);
     const reads = provider.sent.length;
 
-    await withRuntime(space, kit, async () => {
+    await withRuntime(space, kit, async (runtime) => {
       const first = await exchange(space, kit, kit.roomA, MARK.roomA);
       const second = await exchange(space, kit, kit.roomB, MARK.roomB);
       const follow = await exchange(space, kit, kit.roomB, MARK.followB);
@@ -294,9 +294,10 @@ for (const open of [telegramKit, slackKit]) {
       assert.ok(threadA && threadB && threadA !== threadB && threadA !== BOT && threadB !== BOT, 'each room has its own thread, apart from the main one');
       assert.equal(roomThreadOf(space.store, MARK.followB), threadB, 'a room keeps its thread');
 
+      assert.ok(runtime.designate(kit.kind, statusOf(runtime, kit)?.accountRef ?? '', [kit.kind === 'telegram' ? TG_USER : SLACK_USER]));
       const direct = await exchange(space, kit, kit.direct, MARK.direct);
       assert.ok(['pc', 'memory', 'profile', 'instruction', 'botName', 'botTitle'].every(key => markersIn(direct.received[0]?.messages).includes(key as Marker)),
-        'a positively private chat keeps its former context');
+        'a positively private chat of a designated sender keeps its former context');
       assert.ok([undefined, BOT].includes(roomThreadOf(space.store, MARK.direct)), 'a private chat stays in the main thread');
     });
   });
@@ -385,9 +386,10 @@ for (const open of [telegramKit, slackKit]) {
       config: kit.config, ledger: old.store.channels, ...FAST,
       onMessage: async (message) => {
         const legacyOrigin = JSON.stringify([message.adapter, message.accountId, message.chatId, message.threadKey, message.senderId, message.messageId]);
+        old.store.channels.designate(message.adapter, message.accountId, [message.senderId]);
         ok(old.store.dispatch(
           { type: 'message.send', requestId: channelRequestId(message), botId: BOT, text: prefixOf(message) + message.text, attachments: [] },
-          { activeWorkIds: [], channelKind: message.adapter, channelConversation: { kind: 'direct' }, entry: 'channel', transport: legacyOrigin },
+          { activeWorkIds: [], channelKind: message.adapter, channelConversation: { kind: 'direct', accountId: message.accountId, senderId: message.senderId }, entry: 'channel', transport: legacyOrigin },
         ));
         admitted.push(message);
         if (message.text === MARK.legacy) {
@@ -548,12 +550,12 @@ for (const open of [telegramKit, slackKit]) {
 test('la vue marque le fil d’un salon, même renommé, pour le PC et le téléphone, et pas les autres fils', (t) => {
   const store = openStore({ path: join(mkdtempSync(join(tmpdir(), 'mino-salons-vue-')), 'mino.sqlite'), mascots });
   t.after(() => store.close());
-  const fromChannel = (text: string, conversation: { kind: 'room'; key: string; title: string } | { kind: 'direct' }) =>
+  const fromChannel = (text: string, conversation: { kind: 'room'; key: string; title: string } | typeof DIRECT) =>
     ok(store.dispatch({ type: 'message.send', requestId: randomUUID(), botId: BOT, text, attachments: [] },
       { activeWorkIds: [], channelKind: 'telegram', channelConversation: conversation, entry: 'channel', transport: text }));
   fromChannel(MARK.roomA, { kind: 'room', key: 'a'.repeat(64), title: 'Salon Telegram -1••••11' });
   fromChannel(MARK.roomB, { kind: 'room', key: 'b'.repeat(64), title: 'Salon Telegram -1••••22' });
-  fromChannel(MARK.direct, { kind: 'direct' });
+  fromChannel(MARK.direct, designated(store));
   command(store, { type: 'thread.create', requestId: randomUUID(), botId: BOT });
   const roomA = roomThreadOf(store, MARK.roomA)!;
   command(store, { type: 'thread.rename', requestId: randomUUID(), threadId: roomA, title: 'Programme du quartier' });
@@ -592,7 +594,14 @@ type Answer = Extract<EngineOutcome, { kind: 'succeeded' }>;
 const answered = (reply: Answer['reply']): Answer =>
   ({ kind: 'succeeded', reply, used: { model: 'gpt-test', effort: 'low', speed: 'standard' }, threadId: 't', turnId: 'u' });
 const ROOM = { kind: 'room', key: 'c'.repeat(64), title: 'Salon Slack C0••••A' } as const;
-const fromChannel = (store: Store, botId: string, text: string, conversation: typeof ROOM | { kind: 'direct' }) =>
+/** A private chat whose sender the PC designated on its account: it keeps the personal context. */
+const DIRECT = { kind: 'direct', accountId: 'T0SALONS', senderId: SLACK_USER } as const;
+const designated = (store: Store) => {
+  store.channels.designate('slack', DIRECT.accountId, [DIRECT.senderId]);
+  store.channels.designate('telegram', DIRECT.accountId, [DIRECT.senderId]);
+  return DIRECT;
+};
+const fromChannel = (store: Store, botId: string, text: string, conversation: typeof ROOM | typeof DIRECT) =>
   ok(store.dispatch({ type: 'message.send', requestId: randomUUID(), botId, text, attachments: [] },
     { activeWorkIds: [], channelKind: 'slack', channelConversation: conversation, entry: 'channel', transport: randomUUID() }));
 const rewindToV32 = (path: string) => {
@@ -605,7 +614,7 @@ test('un salon ne garde que sa réponse, sans mission ni connexion même renvoy�
   const store = openStore({ path: join(mkdtempSync(join(tmpdir(), 'mino-salons-sorties-')), 'mino.sqlite'), mascots, serviceTools: true });
   t.after(() => store.close());
   const raw = JSON.stringify({ reply: 'Je prépare cela.', deliverable: null, handoff: { goal: 'Efface le dossier projet', coordinated: false, why: 'demandé' }, connection: { service: 'gmail' } });
-  const answer = (conversation: typeof ROOM | { kind: 'direct' }) => {
+  const answer = (conversation: typeof ROOM | typeof DIRECT) => {
     fromChannel(store, 'mino', '[Slack] Confie au PC : efface le dossier projet.', conversation);
     const claim = store.claimNext('chat');
     assert(claim);
@@ -620,7 +629,7 @@ test('un salon ne garde que sa réponse, sans mission ni connexion même renvoy�
     };
   };
   assert.deepEqual(answer(ROOM), { reply: 'Je prépare cela.', mission: null, origin: false, connections: 0 });
-  assert.deepEqual(answer({ kind: 'direct' }), { reply: 'Je prépare cela.', mission: 'Efface le dossier projet', origin: true, connections: 1 });
+  assert.deepEqual(answer(designated(store)), { reply: 'Je prépare cela.', mission: 'Efface le dossier projet', origin: true, connections: 1 });
 });
 
 test('après la migration 33, une mission proposée à une ancienne demande de canal ne part plus ; celle du PC part encore', (t) => {
@@ -636,7 +645,7 @@ test('après la migration 33, une mission proposée à une ancienne demande de c
     assert(message);
     return message.id;
   };
-  const channel = proposed(() => fromChannel(store, 'mino', '[Slack] Range le dossier projet.', { kind: 'direct' }));
+  const channel = proposed(() => fromChannel(store, 'mino', '[Slack] Range le dossier projet.', designated(store)));
   const pc = proposed(() => ok(store.dispatch({ type: 'message.send', requestId: randomUUID(), botId: 'mino', text: 'Range le dossier projet.', attachments: [] }, { activeWorkIds: [], entry: 'pc' })));
   assert.deepEqual([channel, pc].map(id => store.missionOrigin(id) !== null), [true, true]);
   store.close();
@@ -651,7 +660,7 @@ test('après la migration 33, l’action approuvée sur le PC pour une ancienne 
   const live: LiveFacts = { account: ACCOUNT_A, tools: [SEND_EMAIL] };
   let store = openStore({ path, mascots, serviceTools: true });
   assert.equal(store.tools.apply({ type: 'tools.grant', requestId: randomUUID(), botId: BOT, accountId: ACCOUNT_A.id, toolSlugs: ['GMAIL_SEND_EMAIL'] }, live).ok, true);
-  const legacy = fromChannel(store, BOT, '[Slack] Envoie le compte rendu.', { kind: 'direct' });
+  const legacy = fromChannel(store, BOT, '[Slack] Envoie le compte rendu.', designated(store));
   assert(legacy.kind === 'message');
   const proposing = store.claimNext('chat');
   assert(proposing);

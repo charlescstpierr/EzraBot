@@ -562,6 +562,15 @@ export const releaseUnknownSends = (
   accountRef: string,
 ) => channelsFetch(`/api/channels/${kind}/release-unknown`, { accountRef });
 /**
+ * Replaces the people whose private chats reach the personal context, on the account the card shows. An empty list
+ * removes them all. The server refuses it, and changes nothing, once the channel has another account.
+ */
+export const designateChannelSenders = (
+  kind: ChannelStatus["kind"],
+  accountRef: string,
+  senderIds: string[],
+) => channelsFetch(`/api/channels/${kind}/personal`, { accountRef, senderIds });
+/**
  * The AI providers configured on this PC. A key leaves only in the body of a save request:
  * nothing here keeps it, and no answer ever contains it.
  */

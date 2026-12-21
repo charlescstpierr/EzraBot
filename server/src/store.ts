@@ -102,7 +102,7 @@ import { createMemoryLedger, type Candidate, type MemoryLedger, type RecallOutco
 import { MEMORY_MIGRATION, MEMORY_PURGE_ORDER } from './memory-schema.js';
 import { ROUTINE_MIGRATION, ROUTINE_PURGE_ORDER, ROUTINE_REPEAT_MIGRATION, createRoutines, type MissionOrigin } from './routines.js';
 import { CHECKIN_MIGRATION, createCheckins } from './checkins.js';
-import { CHANNEL_MIGRATION, createChannelLedger, type ChannelLedger } from './channel-ledger.js';
+import { CHANNEL_DESIGNATIONS_TABLE, CHANNEL_MIGRATION, createChannelLedger, type ChannelLedger } from './channel-ledger.js';
 import { EVENT_MIGRATION, EVENT_POLL_MIGRATION, EVENT_READ_TOOLS, EVENT_ROTATION_MIGRATION, EventCommandSchema, createEvents, type PollCommit, type PolledPage, type ReceiveOutcome } from './events.js';
 import type { VerifiedDelivery } from './event-ingress.js';
 import type { DesktopModeTicket, LiveConversation } from './desktop-mode.js';
@@ -160,10 +160,11 @@ export type DispatchContext = {
   /** For `message.send`: the external channel the request arrived through. Recorded on its origin; its reply never renders visuals. */
   channelKind?: ChannelKind;
   /**
-   * For a channel's `message.send`: `direct` for a chat the platform marks private, else the room it came from. A room
-   * request enters that room's own thread and its turn sees that thread only. Absent: the request is never treated as direct.
+   * For a channel's `message.send`: `direct` for a private chat whose sender the PC designated on the verified account that
+   * received it, else the room it enters. A room request enters that room's own thread and its turn sees that thread only.
+   * Absent: the request is never treated as direct.
    */
-  channelConversation?: { kind: 'direct' } | { kind: 'room'; key: string; title: string };
+  channelConversation?: { kind: 'direct'; accountId: string; senderId: string } | { kind: 'room'; key: string; title: string };
   /**
    * For `message.send`: the route the request came in through, set by that route and never read from the body. Recorded on
    * its origin. Absent: unknown, and the request never reaches a « Navigateur des Bots » session.
@@ -644,6 +645,18 @@ ALTER TABLE threads ADD COLUMN channel_room TEXT CHECK(channel_room IS NULL OR (
 CREATE UNIQUE INDEX threads_by_channel_room ON threads(bot_id, channel_room) WHERE channel_room IS NOT NULL;
 `;
 
+/**
+ * A private channel request names the verified account and the sender it came from. Its turn reaches the personal context
+ * only while that sender stays designated on that account: a request admitted before this migration names neither.
+ */
+const CHANNEL_DESIGNATIONS_MIGRATION = `${CHANNEL_DESIGNATIONS_TABLE}
+ALTER TABLE origins ADD COLUMN channel_account TEXT CHECK(channel_account IS NULL OR channel_conversation = 'direct');
+ALTER TABLE origins ADD COLUMN channel_sender TEXT CHECK((channel_sender IS NULL) = (channel_account IS NULL));
+CREATE TRIGGER origins_channel_principal BEFORE INSERT ON origins
+  WHEN NEW.channel_conversation = 'direct' AND (NEW.channel_account IS NULL OR NEW.channel_sender IS NULL)
+  BEGIN SELECT RAISE(ABORT, 'a private channel request names its account and sender'); END;
+`;
+
 /** Migration backups Mino writes next to the database. Each holds the whole space at that time. */
 const MANAGED_BACKUPS = ['.pre-v2'] as const;
 
@@ -968,6 +981,7 @@ CREATE TRIGGER works_admitted BEFORE INSERT ON works
   { sql: GESTURE_RECEIPTS_MIGRATION },
   { sql: INPUT_MIGRATION },
   { sql: CHANNEL_ROOMS_MIGRATION },
+  { sql: CHANNEL_DESIGNATIONS_MIGRATION },
 ];
 export const SQLITE_COMPANIONS = ['', '-wal', '-shm', '-journal'] as const;
 export const managedBackupPaths = (path: string): string[] =>
@@ -1249,7 +1263,7 @@ export function openStore(options: StoreOptions): Store {
     (budget, utcDay) => (budget in RATES ? usageLedger.usdMicrosOnUtcDay(budget as PricedEngineKind, utcDay) : null),
   );
   const gestures = createGestureReceipts({ get, run, transaction, now, newId }, admission);
-  const channels = createChannelLedger({ get, all, run, now });
+  const channels = createChannelLedger({ get, all, run, now, transaction });
   const engineSettings = options.engines ?? { default: 'codex', configured: ['codex'], tools: ['codex'] };
   const listOf = (list: readonly EngineKind[] | (() => readonly EngineKind[])) => (typeof list === 'function' ? list() : list);
   const engines = {
@@ -1910,6 +1924,10 @@ export function openStore(options: StoreOptions): Store {
     const uploads = request.files ?? [];
     if (request.attachments.length + uploads.length > LIMITS.attachments) throw new Refusal('invalid_command', `Une demande porte au plus ${LIMITS.attachments} fichiers.`);
     const room = channelKind !== undefined && channelConversation?.kind === 'room' ? channelConversation : null;
+    if (channelKind !== undefined && channelConversation?.kind === 'direct' && !channels.designated({ adapter: channelKind, ...channelConversation })) {
+      throw new Refusal('invalid_transition',
+        'Cet expéditeur n’est pas désigné sur ce compte : sa conversation privée reste à part. Rien n’a été envoyé.');
+    }
     if (room && request.threadId !== undefined) throw new Refusal('invalid_command', 'Un message de salon entre seulement dans le fil de son salon.');
     const chosenThread = request.threadId === undefined || request.threadId === request.botId ? null : request.threadId;
     const chatThreadId = room ? roomThread(request.botId, room) : chosenThread;
@@ -1927,9 +1945,12 @@ export function openStore(options: StoreOptions): Store {
     run(`INSERT INTO messages(id, bot_id, role, text, attempt_id, created_at, chat_thread_id) VALUES (?, ?, 'user', ?, NULL, ?, ?)`,
       messageId, request.botId, request.text, at, chatThreadId);
     const conversation = channelKind === undefined ? null : channelConversation?.kind ?? 'room';
-    run(`INSERT INTO origins(message_id, bot_id, kind, occurrence, fingerprint, created_at, channel_kind, entry, desktop_mode, input, channel_conversation)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      messageId, request.botId, origin.kind, occurrence, print, at, channelKind ?? null, entry ?? null, desktopMode ?? null, input ?? null, conversation);
+    const principal = channelKind !== undefined && channelConversation?.kind === 'direct' ? channelConversation : null;
+    run(`INSERT INTO origins(message_id, bot_id, kind, occurrence, fingerprint, created_at, channel_kind, entry, desktop_mode, input, channel_conversation,
+        channel_account, channel_sender)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      messageId, request.botId, origin.kind, occurrence, print, at, channelKind ?? null, entry ?? null, desktopMode ?? null, input ?? null, conversation,
+      principal?.accountId ?? null, principal?.senderId ?? null);
     const personal = channelKind === undefined || conversation === 'direct';
     if (origin.kind === 'human' && personal) memory.observe({ id: messageId, threadBotId: request.botId });
     for (const file of request.attachments) {
@@ -2307,8 +2328,12 @@ export function openStore(options: StoreOptions): Store {
   const pcWork = (workId: string): boolean =>
     get(`SELECT 1 AS x FROM works w JOIN origins o ON o.message_id = w.request_message_id WHERE w.id = ? AND ${PC_WORK}`, workId) !== undefined;
 
+  /** A channel request whose turn stays outside the personal context: a room, or a private chat whose sender is no longer designated. */
   const roomRequest = (messageId: string): boolean =>
-    get(`SELECT 1 AS x FROM origins WHERE message_id = ? AND channel_kind IS NOT NULL AND channel_conversation IS NOT 'direct'`, messageId) !== undefined;
+    get(`SELECT 1 AS x FROM origins o WHERE o.message_id = ? AND o.channel_kind IS NOT NULL AND NOT (o.channel_conversation IS 'direct'
+      AND EXISTS(SELECT 1 FROM channel_designations d
+        WHERE d.adapter = o.channel_kind AND d.account_id = o.channel_account AND d.sender_id = o.channel_sender))`,
+    messageId) !== undefined;
   const inRoomThread = (messageId: string): boolean =>
     get('SELECT 1 AS x FROM messages m JOIN threads t ON t.id = m.chat_thread_id WHERE m.id = ? AND t.channel_room IS NOT NULL', messageId) !== undefined;
 

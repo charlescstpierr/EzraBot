@@ -325,6 +325,7 @@
       },
       "values": {
         "ChannelConfigBodySchema": "[zod ChannelConfigBodySchema]",
+        "ChannelPersonalBodySchema": "[zod ChannelPersonalBodySchema]",
         "ChannelReleaseBodySchema": "[zod ChannelReleaseBodySchema]",
         "ChannelStatusSchema": "[zod ChannelStatusSchema]",
         "ChannelsReplySchema": "[zod ChannelsReplySchema]"
@@ -1744,6 +1745,8 @@
         ".channels[].kind": "string",
         ".channels[].lastError": "null",
         ".channels[].maskedAllowlist": "array",
+        ".channels[].maskedPersonal": "array",
+        ".channels[].personalCount": "number",
         ".channels[].reason": "string",
         ".channels[].running": "boolean",
         ".channels[].state": "string",
@@ -1751,6 +1754,15 @@
         ".ok": "boolean true"
       },
       "status": 200
+    },
+    "POST /api/channels/telegram/personal": {
+      "items": {},
+      "shape": {
+        ".": "object",
+        ".message": "string",
+        ".ok": "boolean false"
+      },
+      "status": 409
     },
     "POST /api/channels/telegram/release-unknown": {
       "items": {},
@@ -1778,6 +1790,8 @@
         ".channels[].kind": "string",
         ".channels[].lastError": "null",
         ".channels[].maskedAllowlist": "array",
+        ".channels[].maskedPersonal": "array",
+        ".channels[].personalCount": "number",
         ".channels[].reason": "string",
         ".channels[].running": "boolean",
         ".channels[].state": "string",
@@ -5477,6 +5491,88 @@
         "session-inconnue": "401"
       }
     },
+    "/api/channels/slack/personal": {
+      "DELETE": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "GET": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "PATCH": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "POST": {
+        "anonyme": "403 « Origine refusée. »",
+        "autre-site": "403 « Origine refusée. »",
+        "cadre": "403 « Origine refusée. »",
+        "cadre-autre-site": "403 « Origine refusée. »",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "403 « Origine refusée. »",
+        "jeton-sans-origine": "403 « Origine refusée. »",
+        "navigation": "403 « Origine refusée. »",
+        "page": "400",
+        "page-localhost": "400",
+        "page-texte": "415",
+        "sans-jeton": "403 « Session expirée. Rechargez la page. »",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "PUT": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      }
+    },
     "/api/channels/slack/release-unknown": {
       "DELETE": {
         "anonyme": "405",
@@ -5724,6 +5820,88 @@
       }
     },
     "/api/channels/telegram/config": {
+      "DELETE": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "GET": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "PATCH": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "POST": {
+        "anonyme": "403 « Origine refusée. »",
+        "autre-site": "403 « Origine refusée. »",
+        "cadre": "403 « Origine refusée. »",
+        "cadre-autre-site": "403 « Origine refusée. »",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "403 « Origine refusée. »",
+        "jeton-sans-origine": "403 « Origine refusée. »",
+        "navigation": "403 « Origine refusée. »",
+        "page": "400",
+        "page-localhost": "400",
+        "page-texte": "415",
+        "sans-jeton": "403 « Session expirée. Rechargez la page. »",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "PUT": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      }
+    },
+    "/api/channels/telegram/personal": {
       "DELETE": {
         "anonyme": "405",
         "autre-site": "405",
@@ -15411,6 +15589,30 @@
       },
       "type": "object"
     },
+    "ChannelPersonalBodySchema": {
+      "additionalProperties": false,
+      "properties": {
+        "accountRef": {
+          "maxLength": 100,
+          "minLength": 1,
+          "type": "string"
+        },
+        "senderIds": {
+          "items": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 100,
+          "type": "array"
+        }
+      },
+      "required": [
+        "accountRef",
+        "senderIds"
+      ],
+      "type": "object"
+    },
     "ChannelReleaseBodySchema": {
       "additionalProperties": false,
       "properties": {
@@ -15486,6 +15688,18 @@
           },
           "type": "array"
         },
+        "maskedPersonal": {
+          "items": {
+            "maxLength": 80,
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "personalCount": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
         "reason": {
           "anyOf": [
             {
@@ -15525,6 +15739,8 @@
         "kind",
         "lastError",
         "maskedAllowlist",
+        "maskedPersonal",
+        "personalCount",
         "reason",
         "running",
         "state",
@@ -25378,6 +25594,8 @@
         ".channels[].kind": "string",
         ".channels[].lastError": "null",
         ".channels[].maskedAllowlist": "array",
+        ".channels[].maskedPersonal": "array",
+        ".channels[].personalCount": "number",
         ".channels[].reason": "string",
         ".channels[].running": "boolean",
         ".channels[].state": "string",
