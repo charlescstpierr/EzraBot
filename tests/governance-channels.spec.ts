@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { expect } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import { qaReady, qaServerTest, qaStorageWith } from "./fixtures/pc-login";
 
 // The real compiled store, HTTP server and channel runtime, started by tests/fixtures/channels-server.mjs.
@@ -46,13 +46,17 @@ async function stopQaServer(): Promise<void> {
   clearTimeout(timer);
 }
 
-test("la Gouvernance montre Telegram et Slack sans secret, et arrête puis redémarre Telegram", async ({
-  page,
-}) => {
+async function openChannels(page: Page) {
   await page.goto(QA);
   await page.getByRole("button", { name: /^Préférences/ }).click();
   await page.getByRole("button", { name: /^Gouvernance/ }).click();
   await page.getByRole("tab", { name: "Canaux" }).click();
+}
+
+test("la Gouvernance montre Telegram et Slack sans secret, et arrête puis redémarre Telegram", async ({
+  page,
+}) => {
+  await openChannels(page);
 
   const telegram = page.getByRole("article", { name: "Canal Telegram" });
   const slack = page.getByRole("article", { name: "Canal Slack" });
@@ -80,10 +84,7 @@ test("la Gouvernance montre Telegram et Slack sans secret, et arrête puis redé
 test("la Gouvernance remplace la liste autorisée et choisit le Bot, sans renvoyer d’identifiant complet", async ({
   page,
 }) => {
-  await page.goto(QA);
-  await page.getByRole("button", { name: /^Préférences/ }).click();
-  await page.getByRole("button", { name: /^Gouvernance/ }).click();
-  await page.getByRole("tab", { name: "Canaux" }).click();
+  await openChannels(page);
 
   const slack = page.getByRole("article", { name: "Canal Slack" });
   const field = slack.getByLabel(
@@ -141,10 +142,7 @@ test("la carte suit l’identification du compte, puis refuse l’autorisation d
   page,
 }) => {
   await control("/qa/hold");
-  await page.goto(QA);
-  await page.getByRole("button", { name: /^Préférences/ }).click();
-  await page.getByRole("button", { name: /^Gouvernance/ }).click();
-  await page.getByRole("tab", { name: "Canaux" }).click();
+  await openChannels(page);
 
   const telegram = page.getByRole("article", { name: "Canal Telegram" });
   const blocked = telegram.getByText(/réponse bloquée/);
@@ -200,14 +198,74 @@ test("la carte retrouve la réponse bloquée après une panne pendant l’identi
       json: { ok: false, message: "Canal temporairement indisponible." },
     });
   });
-  await page.goto(QA);
-  await page.getByRole("button", { name: /^Préférences/ }).click();
-  await page.getByRole("button", { name: /^Gouvernance/ }).click();
-  await page.getByRole("tab", { name: "Canaux" }).click();
+  await openChannels(page);
   const telegram = page.getByRole("article", { name: "Canal Telegram" });
   await expect(telegram.getByText("En marche")).toBeVisible();
   await control("/qa/identify");
   await expect(telegram.getByText(/réponse bloquée/)).toBeVisible();
   await expect(page.getByRole("alert")).toHaveText(otherError);
   expect(reads).toBeGreaterThanOrEqual(3);
+});
+
+test("la première lecture des canaux reprend après une coupure", async ({ page }) => {
+  await control("/qa/hold");
+  let reads = 0;
+  await page.route("**/api/channels", (route) =>
+    ++reads === 1
+      ? route.fulfill({ status: 503, body: "indisponible" })
+      : route.continue(),
+  );
+  await openChannels(page);
+  await control("/qa/identify");
+  const telegram = page.getByRole("article", { name: "Canal Telegram" });
+  await expect(telegram.getByText(/réponse bloquée/)).toBeVisible();
+  await expect(page.getByText(/Nouvelle tentative en cours/)).toHaveCount(0);
+});
+
+test("la carte affiche le refus du PC même si le coffre est indisponible", async ({ page }) => {
+  await control("/qa/hold");
+  const expired = "Session PC expirée.";
+  const vault = "Coffre indisponible.";
+  await page.route("**/api/integrations/config", (route) =>
+    route.fulfill({ status: 503, json: { ok: false, message: vault } }),
+  );
+  let reads = 0;
+  await page.route("**/api/channels", (route) =>
+    ++reads === 1
+      ? route.continue()
+      : route.fulfill({ status: 403, json: { ok: false, message: expired } }),
+  );
+  await openChannels(page);
+  const alert = page.getByRole("alert");
+  await expect(alert).toContainText(expired);
+  await expect(alert).toContainText(vault);
+  await expect(alert).not.toContainText("Nouvelle tentative en cours");
+  await control("/qa/identify");
+});
+
+test("la carte oublie la panne de lecture quand le canal redémarre", async ({ page }) => {
+  await control("/qa/hold");
+  let reads = 0;
+  await page.route("**/api/channels", (route) =>
+    ++reads === 1
+      ? route.continue()
+      : route.fulfill({ status: 503, body: "indisponible" }),
+  );
+  const interruption = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === "/api/channels" &&
+      response.status() === 503,
+  );
+  await openChannels(page);
+  const telegram = page.getByRole("article", { name: "Canal Telegram" });
+  const retry = page.getByText(/Nouvelle tentative en cours/);
+  await (await interruption).finished();
+  await telegram.getByRole("button", { name: "Arrêter" }).click();
+  await expect(telegram.getByText("Arrêté")).toBeVisible();
+  await expect(retry).toHaveCount(0);
+  await page.unroute("**/api/channels");
+  await telegram.getByRole("button", { name: "Démarrer" }).click();
+  await expect(telegram.getByText("En marche")).toBeVisible();
+  expect(await retry.count()).toBe(0);
+  await control("/qa/identify");
 });
