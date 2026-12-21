@@ -21,7 +21,7 @@ export function createModeStops(options: {
   widget: Omit<ModeWidgetDeps, 'stop' | 'restore' | 'leave' | 'log'>;
   onEntered(session: ModeSession): void;
   onEnded(generation: number, reason: ModeEnd): void;
-  log(event: Record<string, unknown>): void;
+  log: (event: Record<string, unknown>) => void;
 }): ModeStops {
   const { log } = options;
   const stops = createDesktopStops({ log });
