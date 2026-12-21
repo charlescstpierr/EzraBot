@@ -1117,9 +1117,14 @@ for (const source of ['queued step', 'automatic wake after a step'] as const) {
     const id = isStep ? stepId : rootId;
     try {
       const n = Number(db.prepare('SELECT MAX(n) AS n FROM attempts WHERE mission_id=?').get(id)?.n) + 1;
+      if (!isStep) {
+        db.prepare(`INSERT INTO attempts(id, mission_id, n, kind, goal_rev, state, sandbox, thread_id, turn_id, created_at, started_at, ended_at)
+          VALUES ('att_old_step', ?, ?, 'continue', 1, 'completed', 'workspace-write', 'thread-step', 'turn-2', ?, ?, ?)`)
+          .run(stepId, step.n + 1, FIXED(), FIXED(), FIXED());
+      }
       db.prepare(`INSERT INTO attempts(id, mission_id, n, kind, goal_rev, state, sandbox, created_at, trigger)
         VALUES ('att_old_child', ?, ?, ?, 1, 'queued', ?, ?, ?)`)
-        .run(id, n, isStep ? 'continue' : 'lead', isStep ? 'workspace-write' : 'read-only', FIXED(), isStep ? null : `child:${step.id}`);
+        .run(id, n, isStep ? 'continue' : 'lead', isStep ? 'workspace-write' : 'read-only', FIXED(), isStep ? null : 'child:att_old_step');
     } finally { db.close(); }
     for (let restart = 0; restart < 2; restart += 1) {
       const again = openMissions({ path: join(b.dataDir, 'm.sqlite'), minoRoot: b.minoRoot, dataDir: b.dataDir, home: b.home, admission: admissionIn(b.dataDir), now: FIXED });
