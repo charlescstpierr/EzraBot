@@ -284,14 +284,20 @@ function phoneOn(c: ReturnType<typeof cache>, fetcher: (path: string) => Respons
 
 test('a revocation or a space switch whose cleanup fails once is ended by the next recovery and the next start, without the old drafts', async () => {
   for (const reply of [unpaired, switched]) {
-    for (const failed of [draftsScope(session), scope(session)]) {
+    for (const failed of [draftsScope(session), scope(session), 'instruction and drafts']) {
       const label = `${reply.name} ${failed}`;
       const c = pairedDisk();
-      const remove = c.remove;
+      const { remove, write } = c;
       let failOnce = true;
+      let failInstruction = failed === 'instruction and drafts';
+      const failedKey = failInstruction ? draftsScope(session) : failed;
       c.remove = async key => {
-        if (key === failed && failOnce) { failOnce = false; throw Error('EIO'); }
+        if (key === failedKey && failOnce) { failOnce = false; throw Error('EIO'); }
         await remove(key);
+      };
+      c.write = async (key, value) => {
+        if (key === identityKey && value.includes('"erase"') && failInstruction) { failInstruction = false; throw Error('QuotaExceededError'); }
+        await write(key, value);
       };
       const { phone } = phoneOn(c, reply);
       await assert.rejects(phone.boot(), { message: storageMessage }, label);
@@ -364,30 +370,37 @@ test('a storage that refuses every read gives the same storage message at start 
   assert.deepEqual(calls, []);
 });
 
-test('after a refused sign-out that had to read the pairing again, a refresh finds the pairing and the data of the same space', async () => {
-  const c = pairedDisk();
-  const calls: string[] = [];
-  let first = true;
-  const { phone, access } = phoneOn(c, path => {
-    calls.push(path);
-    if (path === '/m/browser/session') {
-      if (first) { first = false; return unavailable(); }
-      return response();
+test('after a refused sign-out that had to read the pairing again, a refresh reads it again only after a transient failure, then finds the data of the same space', async () => {
+  const revoked = () => Response.json({ code: 'unauthorized', message: 'Cookie refusé.' }, { status: 401 });
+  for (const followUp of ['read', 'transient failure', 'refusal'] as const) {
+    const c = pairedDisk();
+    const calls: string[] = [];
+    const sessions = [unavailable, response, ...followUp === 'read' ? [] : [followUp === 'refusal' ? revoked : unavailable]];
+    const { phone, access } = phoneOn(c, path => {
+      calls.push(path);
+      if (path === '/m/browser/session') return (sessions.shift() ?? response)();
+      return unavailable();
+    }, async (_s, path) => {
+      calls.push(path);
+      if (path === '/m/pair/status') return { state: 'active', deviceId: session.deviceId, spaceId: session.spaceId, confirmCode: '271828' };
+      assert.match(path, /^\/m\/view/);
+      return cachedView;
+    });
+    await assert.rejects(phone.boot(), /Panne transitoire/);
+    await assert.rejects(phone.disconnectBrowser(access.forget), /Panne transitoire/);
+    await phone.refresh();
+    const signOut = ['/m/browser/session', '/m/browser/session', '/m/browser/logout', '/m/browser/session'];
+    if (followUp === 'refusal') {
+      assert.notEqual(phone.connection.kind, 'online');
+      assert.equal(phone.local.snapshot, null);
+      assert.deepEqual(calls, signOut);
+      continue;
     }
-    return unavailable();
-  }, async (_s, path) => {
-    calls.push(path);
-    if (path === '/m/pair/status') return { state: 'active', deviceId: session.deviceId, spaceId: session.spaceId, confirmCode: '271828' };
-    assert.match(path, /^\/m\/view/);
-    return cachedView;
-  });
-  await assert.rejects(phone.boot(), /Panne transitoire/);
-  await assert.rejects(phone.disconnectBrowser(access.forget), /Panne transitoire/);
-  await phone.refresh();
-  assert.equal(phone.connection.kind, 'online');
-  assert.equal(phone.local.snapshot?.rev, 1);
-  assert.equal(phone.local.drafts.mino?.text, 'Brouillon fictif');
-  assert.deepEqual(calls, ['/m/browser/session', '/m/browser/session', '/m/browser/logout', '/m/browser/session', '/m/pair/status', '/m/view?after=1']);
+    assert.equal(phone.connection.kind, 'online', followUp);
+    assert.equal(phone.local.snapshot?.rev, 1, followUp);
+    assert.equal(phone.local.drafts.mino?.text, 'Brouillon fictif', followUp);
+    assert.deepEqual(calls, [...signOut, ...followUp === 'read' ? [] : ['/m/browser/session'], '/m/pair/status', '/m/view?after=1'], followUp);
+  }
 });
 
 test('a command sent before a sign-out gets the decision of the PC, and no other command leaves while the sign-out runs', async () => {
@@ -455,9 +468,11 @@ test('a sign-out ends an erase already decided before it asks the PC, even when 
   await phone.boot();
   await phone.refresh();
   assert.equal(phone.connection.kind, 'revoked');
+  assert.match(JSON.stringify(phone.connection), /interrompu/);
   online = false;
   await assert.rejects(phone.disconnectBrowser(access.forget), /PC injoignable/);
   assert.deepEqual([...c.values.keys()], []);
+  assert.deepEqual(phone.connection, { kind: 'revoked', message: 'Association révoquée ou expirée.' });
 });
 
 test('a request for access and a sign-out started together never leave a new pairing that the other one erases', async () => {
@@ -488,4 +503,179 @@ test('a request for access and a sign-out started together never leave a new pai
     assert.equal(phone.connection.kind, first === 'sign-out' ? 'revoked' : 'pairing', first);
     assert.equal(c.values.has(identityKey), first === 'access', first);
   }
+});
+
+const activeStatus = { state: 'active', deviceId: session.deviceId, spaceId: session.spaceId, confirmCode: '271828' };
+const say = (requestId: string) => ({ type: 'message.say' as const, requestId, botId: 'mino', text: 'Bonjour', attachments: [] });
+
+test('once a sign-out starts, no view, status or command request leaves, and a command stopped before it left keeps its state', async () => {
+  for (const point of ['late status', 'poll ended by a new command', 'queue save', 'queue emit'] as const) {
+    const c = pairedDisk();
+    if (point === 'late status') {
+      const command = say('request-0001');
+      c.values.set(scope(session), JSON.stringify({ drafts: {}, selected: 'mino', queue: [{ command, bytes: JSON.stringify(command), state: 'unknown' }], snapshot: cachedView, lastSeen: 1 }));
+    }
+    const logoutStarted = Promise.withResolvers<void>();
+    const logoutReply = Promise.withResolvers<Response>();
+    const held = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let holding: 'status' | 'poll' | 'save' | null = point === 'late status' ? 'status' : null;
+    let signingOut = false;
+    const late: string[] = [];
+    const posts: string[] = [];
+    const write = c.write;
+    c.write = async (key, value) => {
+      if (holding === 'save' && key === scope(session) && JSON.parse(value).queue[0]?.state === 'unknown') {
+        holding = null;
+        held.resolve();
+        await release.promise;
+      }
+      await write(key, value);
+    };
+    const { phone, access } = phoneOn(c, path => {
+      if (path === '/m/browser/session') return response();
+      logoutStarted.resolve();
+      return logoutReply.promise;
+    }, async (_s, path, body, signal) => {
+      if (signingOut) late.push(path);
+      if (path === '/m/pair/status') {
+        if (holding !== 'status') return activeStatus;
+        holding = null;
+        held.resolve();
+        await release.promise;
+        return activeStatus;
+      }
+      if (body) {
+        posts.push(JSON.parse(body).requestId);
+        return { ok: true, replayed: false, result: { kind: 'message', messageId: 'm', workId: 'w' }, view: cachedView };
+      }
+      if (holding === 'poll' && path === '/m/view?after=1') {
+        holding = null;
+        held.resolve();
+        return new Promise((_resolve, reject) => signal?.addEventListener('abort', () => reject(Error('aborted')), { once: true }));
+      }
+      return cachedView;
+    });
+    let signOut: Promise<void> | undefined;
+    const startSignOut = () => {
+      signingOut = true;
+      signOut = assert.rejects(phone.disconnectBrowser(access.forget), /Panne transitoire/);
+    };
+    await phone.boot();
+    if (point !== 'late status') {
+      await phone.refresh();
+      if (point !== 'poll ended by a new command') await phone.enqueue(say('request-0001'));
+      holding = point === 'poll ended by a new command' ? 'poll' : point === 'queue save' ? 'save' : null;
+    }
+    const stop = phone.subscribe(() => {
+      if (point === 'queue emit' && !signOut && phone.local.queue[0]?.state === 'unknown') startSignOut();
+    });
+    const updating = phone.refresh();
+    if (point !== 'queue emit') {
+      await held.promise;
+      startSignOut();
+    }
+    if (point === 'queue save') release.resolve();
+    await logoutStarted.promise;
+    if (point === 'poll ended by a new command') await phone.enqueue(say('request-0001'));
+    release.resolve();
+    await updating;
+    stop();
+    assert.deepEqual(late, [], point);
+    const expected = point === 'late status' ? 'unknown' : 'queued';
+    assert.deepEqual(phone.local.queue.map(p => p.state), [expected], point);
+    assert.deepEqual(JSON.parse(c.values.get(scope(session)) ?? 'null').queue.map((p: { state: string }) => p.state), [expected], point);
+    logoutReply.resolve(unavailable());
+    await signOut;
+    signingOut = false;
+    await phone.refresh();
+    assert.deepEqual(posts, ['request-0001'], point);
+    assert.deepEqual(phone.local.queue, [], point);
+  }
+});
+
+test('an answer read by another tab after an erase began never brings back the old pairing or its local data', async () => {
+  for (const late of ['session', 'network error', 'pair status'] as const) {
+    const c = pairedDisk();
+    const command = say('request-0001');
+    c.values.set(scope(session), JSON.stringify({ drafts: {}, selected: 'mino', queue: [{ command, bytes: JSON.stringify(command), state: 'queued' }], snapshot: cachedView, lastSeen: 1 }));
+    const oldIdentity = c.values.get(identityKey);
+    const remove = c.remove;
+    let failDrafts = false;
+    c.remove = async key => {
+      if (key === draftsScope(session) && failDrafts) { failDrafts = false; throw Error('EIO'); }
+      await remove(key);
+    };
+    const opened = phoneOn(c, path => path === '/m/browser/session' ? response() : Response.json({ ok: true }));
+    await opened.phone.boot();
+    const asked = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<void>();
+    const hold = async () => { asked.resolve(); await answer.promise; };
+    const other = phoneOn(c, async path => {
+      if (late === 'pair status') return response();
+      await hold();
+      return late === 'session' ? response() : down();
+    }, async (_s, path) => {
+      if (path !== '/m/pair/status') throw Error('offline');
+      await hold();
+      return activeStatus;
+    });
+    const reading = late === 'pair status' ? other.phone.boot().then(() => other.phone.refresh()) : other.phone.boot();
+    await asked.promise;
+    failDrafts = true;
+    await assert.rejects(opened.phone.disconnectBrowser(opened.access.forget), { message: storageMessage }, late);
+    assert.deepEqual(JSON.parse(c.values.get(identityKey) ?? 'null'), { erase: { spaceId: session.spaceId, deviceId: session.deviceId } }, late);
+    answer.resolve();
+    await reading;
+    assert.notEqual(c.values.get(identityKey), oldIdentity, late);
+    if (late !== 'pair status') {
+      assert.equal(other.phone.connection.kind, 'revoked', late);
+      assert.deepEqual(other.phone.local.drafts, {}, late);
+      assert.deepEqual(other.phone.local.queue, [], late);
+    }
+    const restarted = phoneOn(c, () => down()).phone;
+    await restarted.boot().catch(() => {});
+    assert.notEqual(restarted.connection.kind, 'pairing', late);
+    assert.deepEqual(restarted.local.drafts, {}, late);
+    assert.deepEqual(restarted.local.queue, [], late);
+    assert.deepEqual(oldKeys(c), [], late);
+  }
+});
+
+test('after a start stopped while erasing an old pairing, a request for access reads the pairing of the PC again before it claims', async () => {
+  for (const reply of [switched, unpaired]) {
+    const c = pairedDisk();
+    const remove = c.remove;
+    let failOnce = true;
+    c.remove = async key => {
+      if (key === draftsScope(session) && failOnce) { failOnce = false; throw Error('EIO'); }
+      await remove(key);
+    };
+    const calls: string[] = [];
+    const { phone, access } = phoneOn(c, path => {
+      calls.push(path);
+      return path === '/m/browser/session' ? reply() : response('pending');
+    });
+    await assert.rejects(phone.boot(), { message: storageMessage }, reply.name);
+    assert.deepEqual(calls, ['/m/browser/session'], reply.name);
+    await requestAccess(phone, access);
+    assert.deepEqual(calls, ['/m/browser/session', '/m/browser/session', ...reply === unpaired ? ['/m/browser/claim'] : []], reply.name);
+    assert.equal(phone.connection.kind, 'pairing', reply.name);
+    assert.deepEqual(oldKeys(c), [], reply.name);
+  }
+});
+
+test('a pairing saved for another origin is erased, even offline, and nothing is sent to it', async () => {
+  const c = pairedDisk();
+  c.values.set(identityKey, JSON.stringify({ session: { ...session, url: 'https://autre.example' }, claim: null }));
+  const sent: string[] = [];
+  const { phone } = phoneOn(c, () => down(), async (s, path) => {
+    sent.push(`${s.url}${path}`);
+    throw Error('offline');
+  });
+  await phone.boot().catch(() => {});
+  await phone.refresh();
+  assert.deepEqual(sent, []);
+  assert.notEqual(phone.connection.kind, 'pairing');
+  assert.deepEqual([...c.values.keys()], []);
 });

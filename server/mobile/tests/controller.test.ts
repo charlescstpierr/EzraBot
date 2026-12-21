@@ -1880,3 +1880,44 @@ test("an erase instruction names only a space and a device: it erases their two 
     );
   }
 });
+
+test("a saved pairing whose address the phone refuses erases the conversation and the drafts of its own space only", async () => {
+  const f = fixture();
+  const other = `mino:autre:${deviceId}`;
+  for (const key of [cacheKey, draftsKey, other]) f.data.set(key, "{}");
+  await f.storage.writeSecret(JSON.stringify({ session: { ...session, url: "https://example.com/ancien" }, claim: null }));
+  const phone = new Controller(f.storage, async () => {
+    throw Error("Aucune requête attendue");
+  });
+  await phone.boot();
+  assert.equal(phone.connection.kind, "revoked");
+  assert.equal(f.getSecret(), null);
+  assert.deepEqual([...f.data.keys()], [other]);
+});
+
+test("an erase instruction read from the disk is never written again nor removed before both keys, even when a retry runs in the same process", async () => {
+  const f = fixture();
+  const instruction = JSON.stringify({ erase: { spaceId: "space", deviceId } });
+  await f.storage.writeSecret(instruction);
+  f.data.set(cacheKey, "{}");
+  f.data.set(draftsKey, "{}");
+  const writeSecret = f.storage.writeSecret;
+  f.storage.writeSecret = async (value) => {
+    if (value !== null) throw Error("EIO");
+    return writeSecret(value);
+  };
+  failOnce(f.storage, "remove", draftsKey);
+  const phone = new Controller(f.storage, async () => {
+    throw Error("Aucune requête attendue");
+  });
+  await assert.rejects(phone.boot(), /données locales/);
+  assert.equal(f.getSecret(), instruction);
+  failOnce(f.storage, "remove", cacheKey);
+  await assert.rejects(phone.recover(), /données locales/);
+  assert.equal(f.getSecret(), instruction);
+  assert.deepEqual([...f.data.keys()], [cacheKey]);
+  await phone.recover();
+  assert.equal(f.getSecret(), null);
+  assert.deepEqual([...f.data.keys()], []);
+  assert.equal(phone.connection.kind, "revoked");
+});
