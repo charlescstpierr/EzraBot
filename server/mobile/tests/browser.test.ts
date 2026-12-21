@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createBrowserAccess } from '../src/browser';
-import { Controller, draftsScope, scope } from '../src/controller';
+import { Controller, RemoteError, draftsScope, scope } from '../src/controller';
 
 const session = { kind: 'cookie' as const, url: 'https://pc.example:4319', spaceId: 'space', deviceId: '9d6ec9ba-f35f-4b3b-b9f1-a0ae9e517004' };
 function cache() {
@@ -925,4 +925,71 @@ for (const [reason, reply, expected] of [
   await assert.rejects(phone.boot(), expected);
   assert.deepEqual(phone.local.drafts, {});
   assert.deepEqual([...c.values], before);
+});
+
+test('a failed erase never announces completion until the last local key is gone', async () => {
+  const c = pairedDisk();
+  c.values.set(identityKey, JSON.stringify({ erase: { spaceId: session.spaceId, deviceId: session.deviceId } }));
+  const remove = c.remove;
+  let failing = true;
+  c.remove = async key => {
+    if (failing && key === draftsScope(session)) throw Error('EIO');
+    await remove(key);
+  };
+  const { phone } = phoneOn(c, down);
+  const messages: string[] = [];
+  phone.subscribe(() => {
+    if (phone.connection.kind === 'revoked' && c.values.size) messages.push(phone.connection.message);
+  });
+  await assert.rejects(phone.boot(), /données locales/);
+  await assert.rejects(phone.recover(), /données locales/);
+  assert.equal(c.values.size, 3);
+  assert.deepEqual(phone.connection, { kind: 'revoked', message: storageMessage });
+  assert.doesNotMatch(messages.join(' '), /terminée/);
+  failing = false;
+  await phone.forget();
+  assert.equal(c.values.size, 0);
+  assert.match(JSON.stringify(phone.connection), /Déconnexion terminée/);
+});
+
+test('after a 401, recovery finishes the erase offline and reads only a replacement stored locally', async () => {
+  for (const replaced of [false, true]) {
+    const c = pairedDisk();
+    const remove = c.remove;
+    let failing = true;
+    c.remove = async key => {
+      if (failing && key === draftsScope(session)) throw Error('EIO');
+      await remove(key);
+    };
+    const calls: string[] = [];
+    const { phone } = phoneOn(c, path => {
+      calls.push(path);
+      return calls.length === 1 ? response() : down();
+    }, async () => { throw new RemoteError(401, 'revoked', 'Révoqué'); });
+    await phone.boot();
+    await phone.refresh();
+    assert.equal(phone.connection.kind, 'revoked');
+    assert.equal(oldKeys(c).length, 2);
+    failing = false;
+    if (replaced) {
+      c.values.set(identityKey, JSON.stringify({ session: otherSession, claim: null }));
+      c.values.set(draftsScope(otherSession), JSON.stringify({ mino: { text: 'Autre espace', mentions: [] } }));
+    }
+    await phone.recover();
+    assert.deepEqual(calls, ['/m/browser/session']);
+    assert.deepEqual(oldKeys(c), []);
+    assert.equal(phone.local.drafts.mino?.text, replaced ? 'Autre espace' : undefined);
+    assert.equal(c.values.has(identityKey), replaced);
+  }
+});
+
+test('browser bootstrap reports an HTTP outage consistently for HTML and empty error bodies', async () => {
+  for (const [status, body] of [[502, '<html>Erreur</html>'], [503, '']] as const) {
+    const c = pairedDisk();
+    const before = [...c.values];
+    const { phone } = phoneOn(c, () => new Response(body, { status }));
+    await assert.rejects(phone.boot(), error => error instanceof RemoteError && error.status === status && error.code === 'browser_error');
+    assert.deepEqual([...c.values], before);
+    assert.deepEqual(phone.local.drafts, {});
+  }
 });

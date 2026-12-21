@@ -2075,3 +2075,29 @@ for (const client of ["QR", "browser"]) test(`a failed first ${client} pairing w
   assert.equal(f.getSecret(), null);
   assert.deepEqual(phone.connection, { kind: "unpaired" });
 });
+
+test("an approval is still queued if its pre-send write fails before any POST", async () => {
+  const f = fixture();
+  const sent: string[] = [];
+  const phone = new Controller(f.storage, async (_s, _path, body) => {
+    if (!body) return f.snapshot;
+    sent.push(body);
+    return { ok: false, code: "stale_base", message: "La version a changé.", view: f.snapshot };
+  });
+  await phone.boot();
+  await phone.refresh();
+  await phone.enqueue({
+    type: "publication.approve", requestId: "approve-1234", proposalId: "proposal",
+    action: "publish", destination: "carnet", versionId: "v", payloadSha256: "a".repeat(64),
+  });
+  const bytes = phone.local.queue[0]!.bytes;
+  failOnce(f.storage, "write", cacheKey);
+  await phone.refresh();
+  assert.deepEqual(sent, []);
+  assert.equal((await reload(f.storage)).queue[0]?.state, "queued");
+  assert.equal(phone.local.queue[0]?.state, "queued");
+  await phone.refresh();
+  await phone.refresh();
+  assert.deepEqual(sent, [bytes]);
+  assert.equal((await reload(f.storage)).queue[0]?.state, "refused");
+});
