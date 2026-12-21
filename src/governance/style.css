@@ -340,6 +340,15 @@
   font-size: var(--ez-text-caption);
   overflow-wrap: anywhere;
 }
+.ez-desktop .ez-gov-check:has(.ez-desktop-hint) {
+  flex-wrap: wrap;
+}
+.ez-desktop-hint {
+  flex-basis: 100%;
+  padding-left: 24px;
+  color: var(--ez-muted-foreground);
+  line-height: 1.4;
+}
 .ez-desktop-status {
   font-size: var(--ez-text-caption);
   color: var(--ez-muted-foreground);
