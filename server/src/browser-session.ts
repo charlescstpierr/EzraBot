@@ -1377,8 +1377,45 @@ const mix = (mode, behind, source) => {
   return out && [...out.map(v => v * 255), source[3]];
 };
 const blends = memo((el, up) => getComputedStyle(el).mixBlendMode !== 'normal' || up(el.parentElement), false);
-/** True when an isolation: isolate group stands between the element and the ground under it: a blend there meets transparency. */
-const isolated = memo((el, up) => !paintsGround(el) && (getComputedStyle(el).isolation === 'isolate' || up(el.parentElement)), false);
+const NOT_NONE = value => value !== 'none';
+/** The properties whose will-change makes a stacking context in Chromium. */
+const WILL_STACK = new Set(['position', 'opacity', 'mix-blend-mode', 'isolation', 'transform', 'translate', 'rotate', 'scale', 'perspective',
+  'transform-style', 'filter', 'backdrop-filter', 'clip-path', 'mask', 'mask-image', 'mask-box-image-source', 'box-reflect', 'contain',
+  'view-transition-name']);
+/**
+ * [property, test of its computed value]: each way an element makes a stacking context, kept when Chromium's pixels show that it
+ * isolates a blend. Not there because they do not isolate: container-type, contain: size, offset-path, will-change: z-index.
+ */
+const STACKING = [
+  ['position', value => value === 'fixed' || value === 'sticky'],
+  ['opacity', value => Number(value) < 1],
+  ['mix-blend-mode', value => value !== 'normal'],
+  ['isolation', value => value === 'isolate'],
+  ...['transform', 'translate', 'rotate', 'scale', 'perspective', 'filter', 'backdrop-filter', 'clip-path', 'mask-image', '-webkit-mask-image',
+    '-webkit-mask-box-image-source', '-webkit-box-reflect', 'view-transition-name'].map(name => [name, NOT_NONE]),
+  ['transform-style', value => value === 'preserve-3d'],
+  ['contain', value => /layout|paint|strict|content/.test(value)],
+  ['content-visibility', value => value === 'auto'],
+  ['will-change', value => value.split(', ').some(name => WILL_STACK.has(name.replace(/^-webkit-/, '')))],
+];
+/** True when the element makes a stacking context: the root, a z-index on a positioned element or a flex or grid item, or a STACKING row. */
+const stacks = el => {
+  const style = getComputedStyle(el);
+  const parent = el.parentElement;
+  if (el === document.documentElement) return true;
+  if (style.zIndex !== 'auto' && (style.position !== 'static' || (parent && /flex|grid/.test(getComputedStyle(parent).display)))) return true;
+  // An unknown property reads '': it makes no stacking context.
+  return STACKING.some(([name, test]) => {
+    const value = style.getPropertyValue(name);
+    return value !== '' && test(value);
+  });
+};
+/**
+ * True when a stacking context that paints no ground stands between the element and the ground under it. A blend only meets what
+ * its stacking context painted: here it meets transparency and changes nothing. The root element is one: the browser's base
+ * colour under a page with no ground is no backdrop.
+ */
+const isolated = memo((el, up) => !paintsGround(el) && (stacks(el) || up(el.parentElement)), false);
 /**
  * [glyph, ground]: the colour the glyphs show and the colour right behind them, after each mix-blend-mode from the text's element
  * up. Each is [red, green, blue, alpha], or null when unknown (an image or a gradient). A blending element blends what it painted
