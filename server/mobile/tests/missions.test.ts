@@ -229,12 +229,14 @@ test('a refused proposal stops being the inline message once a step moved after 
   const refused: DecisionView = { id: 'd', n: 2, attemptId: 'a', attemptN: 2, goalRev: 1, kind: 'finish', decision: null, raw: '{}', outcome: 'refused', refusal: 'preuve absente', childId: null, createdAt: '2026-12-21T10:00:00.000Z' };
   const lead = attempt({ id: 'a', n: 2, kind: 'lead' });
   const step = (status: MissionDetail['status'], updatedAt: string) => ({ ...mission({ id: 'msn_step', status, parentId: 'msn_1' }), updatedAt });
-  const current = coordinated({ attempts: [lead], decisions: [refused], children: [step('review', '2026-12-21T09:00:00.000Z')], waiting: 'Décision du responsable refusée : preuve absente' });
-  assert.match(minoCoordinationSays(current), /résultat proposé/, 'the refusal is current');
-  for (const status of ['interrupted', 'failed', 'stopped', 'review'] as const) {
-    const waiting = status === 'interrupted' ? '« Étape » s’est arrêtée sans résultat confirmé. Vérifiez ce que Mino a constaté dans le dossier, puis reprenez-la.' : 'Une étape a changé après la décision.';
-    const later = coordinated({ attempts: [lead], decisions: [refused], children: [step(status, '2026-12-21T10:05:00.000Z')], waiting });
-    assert.equal(minoCoordinationSays(later), waiting, `a ${status} step after the refusal keeps the PC’s reason`);
+  for (const when of ['2026-12-21T09:00:00.000Z', refused.createdAt, '2026-12-21T10:05:00.000Z']) {
+    const current = coordinated({ attempts: [lead], decisions: [refused], children: [step('review', when)], waiting: 'Décision du responsable refusée : preuve absente' });
+    assert.match(minoCoordinationSays(current), /résultat proposé/, 'the refusal is current');
+    for (const status of ['interrupted', 'failed', 'stopped', 'review'] as const) {
+      const waiting = status === 'interrupted' ? '« Étape » s’est arrêtée sans résultat confirmé. Vérifiez ce que Mino a constaté dans le dossier, puis reprenez-la.' : 'Une étape a changé après la décision.';
+      const later = coordinated({ attempts: [lead], decisions: [refused], children: [step(status, when)], waiting });
+      assert.equal(minoCoordinationSays(later), waiting, `a ${status} step with date ${when} keeps the PC’s reason`);
+    }
   }
 });
 
