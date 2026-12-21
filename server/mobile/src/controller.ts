@@ -75,8 +75,7 @@ const LocalSchema = z.object({
   lastSeen: z.number().nullable(),
 });
 type Local = z.infer<typeof LocalSchema>;
-/** Drafts and checked queue of this pairing, kept out of view until a view of its space gives the purges. */
-type Held = Pick<Local, "drafts" | "queue">;
+type HeldUntilSpaceView = Pick<Local, "drafts" | "queue">;
 const SecretSchema = z.object({
   session: z.union([DeviceSessionSchema, BrowserSessionSchema]),
   claim: PairClaimSchema.nullable(),
@@ -300,13 +299,12 @@ function readJson(raw: string): unknown {
     return undefined;
   }
 }
-/** A valid drafts record lists the drafts; a damaged entry falls back to its copy in the main cache. */
-function restoreDrafts(main: unknown, typed: Record<string, unknown> | undefined) {
-  const old = isRecord(main) ? main : {};
-  const ids = Object.keys(typed ?? old);
+function restoreDrafts(mainCacheDrafts: unknown, draftsRecord: Record<string, unknown> | undefined) {
+  const fallback = isRecord(mainCacheDrafts) ? mainCacheDrafts : {};
+  const ids = Object.keys(draftsRecord ?? fallback);
   return Object.fromEntries(
     ids.flatMap((id) => {
-      const draft = DraftSchema.safeParse(typed?.[id]).data ?? DraftSchema.safeParse(old[id]).data;
+      const draft = DraftSchema.safeParse(draftsRecord?.[id]).data ?? DraftSchema.safeParse(fallback[id]).data;
       return draft ? [[id, draft]] : [];
     }),
   );
@@ -314,7 +312,7 @@ function restoreDrafts(main: unknown, typed: Record<string, unknown> | undefined
 type Restored =
   | { kind: "reset" }
   | { kind: "ready"; local: Local; dropDrafts: boolean; purgedOnDisk: string[] }
-  | { kind: "held"; held: Held; dropDrafts: boolean };
+  | { kind: "held"; held: HeldUntilSpaceView; dropDrafts: boolean };
 function restoreLocal(spaceId: string, cached: string | null, typed: string | null): Restored {
   const main = cached === null ? blank() : readJson(cached);
   const record = typed === null ? undefined : readJson(typed);
@@ -356,7 +354,7 @@ export class Controller {
   newMessageIds = new Set<string>();
   connection: Connection = { kind: "unpaired" };
   local = blank();
-  private held: Held | null = null;
+  private held: HeldUntilSpaceView | null = null;
   private unsavedView = false;
   private secret: Secret | null = null;
   private listeners = new Set<() => void>();
