@@ -1150,3 +1150,46 @@ for (const fault of ['session', 'cache']) {
     assert.deepEqual(phone.local.drafts, {});
   });
 }
+
+for (const previous of ['mino:effacement-a-terminer', JSON.stringify({ snapshot: cachedView })]) {
+  test('access after an outage rechecks a pairing whose cache was erased because of ' +
+    (previous.startsWith('mino:') ? 'an unfinished erase' : 'another space'), async () => {
+    const c = pairedDisk();
+    c.values.set(scope(otherSession), previous);
+    c.values.set(draftsScope(otherSession), JSON.stringify({ mino: { text: 'Ancien', mentions: [] } }));
+    const calls: string[] = [];
+    const { phone, access } = phoneOn(c, path => {
+      calls.push(path);
+      if (path === '/m/browser/claim') return new Response('{}', { status: 429 });
+      if (calls.length === 1) return response();
+      if (calls.length === 2) return unavailable();
+      return switched();
+    }, async () => { throw new RemoteError(401, 'revoked', 'Révoqué'); });
+    await phone.boot();
+    await phone.refresh();
+    await assert.rejects(requestAccess(phone, access), /Panne transitoire/);
+    await requestAccess(phone, access);
+    assert.deepEqual(calls, Array(4).fill('/m/browser/session'));
+    assert.equal(phone.connection.kind, 'pairing');
+    assert.equal(JSON.parse(c.values.get(identityKey)!).session.spaceId, otherSession.spaceId);
+    assert.equal(c.values.has(draftsScope(otherSession)), false);
+    assert.deepEqual(phone.local.drafts, {});
+  });
+}
+
+test('a second refused cache ends recovery without a claim or a third session check', async () => {
+  const c = pairedDisk();
+  const calls: string[] = [];
+  const { phone, access } = phoneOn(c, path => {
+    calls.push(path);
+    if (calls.length === 1) return response();
+    c.values.set(scope(otherSession), JSON.stringify({ snapshot: cachedView }));
+    return switched();
+  }, async () => { throw new RemoteError(401, 'revoked', 'Révoqué'); });
+  await phone.boot();
+  await phone.refresh();
+  await assert.rejects(requestAccess(phone, access), /Données locales invalides/);
+  assert.deepEqual(calls, Array(3).fill('/m/browser/session'));
+  assert.equal(phone.connection.kind, 'revoked');
+  assert.equal(c.values.size, 0);
+});
