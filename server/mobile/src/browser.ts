@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { BrowserSessionSchema, BrowserSessionStatusSchema } from './generated/mobile-protocol';
-import { RemoteError, draftsScope, safeBase, scope, type Storage } from './controller';
+import { RemoteError, erasePairing, safeBase, scope, type Storage } from './controller';
 
 const key = 'mino-browser-identity-v1';
 const savedSchema = z.strictObject({ session: BrowserSessionSchema, claim: z.null() });
@@ -49,18 +49,9 @@ export function createBrowserAccess(cache: Cache, origin: string, fetcher: typeo
         throw new RemoteError(0, 'offline', 'PC injoignable. Vérifie le réseau, puis réessaie.');
       }
       const status = checked(value);
-      if (status.state === 'unpaired') {
-        if (prior) {
-          await cache.remove(scope(prior.session));
-          await cache.remove(draftsScope(prior.session));
-        }
-        await cache.remove(key);
-        return null;
-      }
-      if (prior && scope(prior.session) !== scope(status.session)) {
-        await cache.remove(scope(prior.session));
-        await cache.remove(draftsScope(prior.session));
-      }
+      if (prior && (status.state === 'unpaired' || scope(prior.session) !== scope(status.session)))
+        await erasePairing(cache, scope(prior.session), () => cache.remove(key));
+      if (status.state === 'unpaired') return null;
       const raw = JSON.stringify({ session: status.session, claim: null });
       await cache.write(key, raw);
       return raw;

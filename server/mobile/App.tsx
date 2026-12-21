@@ -615,11 +615,8 @@ function Main() {
                   title="Déconnecter cet appareil"
                   onPress={() => {
                     void (async () => {
-                      if (browserAccess) {
-                        await controller.recover();
-                        await browserAccess.forget();
-                      }
-                      await controller.forget(browserAccess ? 'Cet appareil est déconnecté.' : undefined);
+                      if (browserAccess) await controller.disconnectBrowser(browserAccess.forget);
+                      else await controller.forget();
                       setError("");
                       goToChat();
                     })().catch((e: unknown) => setError(readableError(e)));

@@ -155,6 +155,24 @@ const blank = (): Local => ({
 const UNREADABLE = "Accès aux données locales impossible. Relancez l’application.";
 const INVALID = "Données locales invalides. Associez à nouveau.";
 const PENDING_WIPE_MARKER = "mino:effacement-a-terminer";
+
+export async function erasePairing(
+  cache: Pick<Storage, "write" | "remove">,
+  old: string | null,
+  eraseIdentity: () => Promise<void>,
+) {
+  try {
+    await eraseIdentity();
+  } catch (error) {
+    if (old) await cache.write(old, PENDING_WIPE_MARKER).catch(() => {});
+    throw error;
+  }
+  if (old) {
+    await cache.remove(draftsOf(old));
+    await cache.remove(old);
+  }
+}
+
 export const scope = (s: Session) => `mino:${s.spaceId}:${s.deviceId}`;
 const draftsOf = (key: string) => `${key}:drafts`;
 export const draftsScope = (s: Session) => draftsOf(scope(s));
@@ -324,8 +342,6 @@ type Restored =
   | { kind: "ready"; local: Local; dropDrafts: boolean; purgedOnDisk: string[] }
   | { kind: "held"; held: HeldUntilSpaceView; dropDrafts: boolean };
 function restoreLocal(spaceId: string, cached: string | null, typed: string | null): Restored {
-  if (cached === PENDING_WIPE_MARKER)
-    return { kind: "reset", message: "Déconnexion terminée. Associez à nouveau cet appareil." };
   const main = cached === null ? blank() : readJson(cached);
   const typedDrafts = draftsRecord(typed);
   const dropDrafts = typed !== null && !typedDrafts;
@@ -375,6 +391,7 @@ export class Controller {
   private listeners = new Set<() => void>();
   private writer: Promise<unknown> = Promise.resolve();
   private refreshFlight: RefreshFlight | null = null;
+  private signingOut: Promise<void> | null = null;
   /** Memory only: the bytes never reach the local cache. */
   private photo: { sha256: string; url: string | null; abort: AbortController } | null = null;
   constructor(
@@ -476,17 +493,7 @@ export class Controller {
   }
   private async finishWipe() {
     if (!this.wipe) return;
-    const old = this.wipe.scope;
-    try {
-      await this.storage.writeSecret(null);
-    } catch (error) {
-      if (old) await this.storage.write(old, PENDING_WIPE_MARKER).catch(() => {});
-      throw error;
-    }
-    if (old) {
-      await this.storage.remove(draftsOf(old));
-      await this.storage.remove(old);
-    }
+    await erasePairing(this.storage, this.wipe.scope, () => this.storage.writeSecret(null));
     this.wipe = null;
   }
   private async resetAfterRevocation(message: string) {
@@ -551,7 +558,9 @@ export class Controller {
     let restored: Restored;
     try {
       const cached = await this.storage.read(scope(session));
-      restored = restoreLocal(session.spaceId, cached, await this.storage.read(draftsScope(session)));
+      restored = cached === PENDING_WIPE_MARKER
+        ? { kind: "reset", message: "Déconnexion terminée. Associez à nouveau cet appareil." }
+        : restoreLocal(session.spaceId, cached, await this.storage.read(draftsScope(session)));
       if (restored.kind !== "reset") {
         this.local = restored.kind === "ready" ? restored.local : blank();
         this.held = restored.kind === "held" ? restored.held : null;
@@ -625,6 +634,20 @@ export class Controller {
       };
       this.emit();
     }
+  }
+  disconnectBrowser(logout: () => Promise<void>) {
+    if (this.signingOut) return this.signingOut;
+    this.refreshFlight?.controller.abort();
+    this.signingOut = this.serial(async () => {
+      if (this.bootFailure?.kind !== "secret") return;
+      const raw = await this.storage.readSecret();
+      const prior = raw ? SecretSchema.parse(JSON.parse(raw)) : null;
+      this.bootFailure = prior ? { kind: "cache", scope: scope(prior.session) } : null;
+    })
+      .then(logout)
+      .then(() => this.forget("Cet appareil est déconnecté."))
+      .finally(() => { this.signingOut = null; });
+    return this.signingOut;
   }
   async forget(message = "Appareil déconnecté. Révoquez aussi cet appareil sur le PC.") {
     return this.serial(() => {
@@ -730,7 +753,7 @@ export class Controller {
   }
   async refresh(signal?: AbortSignal) {
     const flight = await this.serial(async () => {
-      if (!this.secret || signal?.aborted) return null;
+      if (this.signingOut || !this.secret || signal?.aborted) return null;
       if (this.refreshFlight && this.current(this.refreshFlight))
         return this.refreshFlight;
       const next: RefreshFlight = {
@@ -954,13 +977,15 @@ export class Controller {
       );
       const accepted = await this.serial(async () => {
         if (!this.current(flight)) return false;
-        if (response.view) await this.apply(response.view);
+        if (response.view && response.view.spaceId !== flight.secret.session.spaceId)
+          throw new RemoteError(409, "space_mismatch", "Base différente");
         if (response.ok)
           this.local.queue = this.local.queue.filter((p) => p !== item);
         else if (this.local.queue.includes(item)) {
           item.state = "refused";
           item.message = response.message;
         }
+        if (response.view) await this.apply(response.view);
         await this.save();
         this.emit();
         return response.ok;

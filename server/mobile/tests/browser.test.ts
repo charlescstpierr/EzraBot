@@ -87,9 +87,7 @@ async function requestAccess(controller: Controller, access: Access) {
     await controller.connectBrowser(await access.claim('Téléphone fictif'));
 }
 async function disconnect(controller: Controller, access: Access) {
-  await controller.recover();
-  await access.forget();
-  await controller.forget('Cet appareil est déconnecté.');
+  await controller.disconnectBrowser(access.forget);
 }
 function webPhone(answers: Record<string, (() => Response)[]>) {
   const c = cache();
