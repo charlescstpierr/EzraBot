@@ -76,11 +76,11 @@ const reservations = (path: string) => {
 };
 
 /** The real agent worker and engine over the fake App Server, with every request it receives written to a file. */
-function realWorker(box: Box, missions: Missions) {
+function realWorker(box: Box, missions: Missions, scenario = 'edit', onFatal?: () => void) {
   const probe = join(box.dataDir, 'rpc.log');
   process.env.MINO_TEST_RPC_PROBE = probe;
-  const engine = createAgentEngine({ command: process.execPath, args: [fixture, 'edit'], tmpDir: join(box.dataDir, 'agent-tmp'), clientVersion: 'test', interruptGraceMs: 300 });
-  const worker = createAgentWorker({ missions, engine });
+  const engine = createAgentEngine({ command: process.execPath, args: [fixture, scenario], tmpDir: join(box.dataDir, 'agent-tmp'), clientVersion: 'test', interruptGraceMs: 300 });
+  const worker = createAgentWorker({ missions, engine, ...(onFatal ? { onFatal } : {}) });
   return {
     worker,
     received: (method: string) => (existsSync(probe) ? readFileSync(probe, 'utf8').split('\n').filter(line => line === method).length : 0),
@@ -301,10 +301,22 @@ test('a missions registry restored from before a departure cannot start that att
   assert.equal(codexCalls(open.store), 1, 'the chat store knows its permit was used: unknown');
   assert.equal(open.missions.claimNext(), null);
   const attempt = lastAttempt(open.missions, missionId);
-  assert.equal(attempt.state, 'failed');
-  assert.match(attempt.errorMessage ?? '', /Tentative non démarrée : Cet appel est déjà parti une fois\. Son permis ne se redonne pas/);
+  assert.equal(attempt.state, 'interrupted', 'an attempt that may have left has an unknown result');
+  assert.equal(attempt.errorCode, 'unknown_result');
+  assert.doesNotMatch(attempt.errorMessage ?? '', /non démarrée/);
+  assert.match(attempt.errorMessage ?? '', /déjà parti/);
+  assert.deepEqual(open.missions.unobserved(), [attempt.id], 'Mino observes the folder after it');
+  assert.equal(open.missions.detail(missionId)?.status, 'interrupted');
   open.close();
-  assert.deepEqual(reservations(box.chatDb).map(row => row.state), ['unknown']);
+  open = registries(box);
+  assert.equal(open.missions.claimNext(), null, 'a second opening starts nothing');
+  assert.equal(lastAttempt(open.missions, missionId).state, 'interrupted');
+  assert.equal(open.missions.dispatch({ type: 'mission.resume', requestId: rid(), missionId }).ok, true, 'the person resumes explicitly');
+  const resumed = claimed(open.missions);
+  assert.equal(resumed.kind, 'resume');
+  assert.deepEqual(open.missions.depart(resumed), { ok: true });
+  open.close();
+  assert.deepEqual(reservations(box.chatDb).map(row => row.state), ['unknown', 'started']);
   rmSync(box.base, { recursive: true, force: true });
 });
 
@@ -323,5 +335,62 @@ test('a turn that completes is settled when it ends and keeps its slot through M
     close();
   }
   assert.deepEqual(reservations(box.chatDb).map(row => [row.capability, row.state]), [['codex.mission', 'settled']]);
+  rmSync(box.base, { recursive: true, force: true });
+});
+
+for (const scenario of ['hang', 'deaf'] as const) {
+  test(`closing Mino during a turn ${scenario === 'hang' ? 'that Codex confirms stopped records the stop and settles its permit' : 'that Codex never confirms leaves it unknown'}; nothing restarts`, async () => {
+    const box = sandbox();
+    let open = registries(box);
+    const real = realWorker(box, open.missions, scenario);
+    const missionId = created(open.missions, box);
+    try {
+      real.worker.kick();
+      for (let i = 0; i < 500 && lastAttempt(open.missions, missionId).turnId === null; i += 1) await pause(10);
+      assert.notEqual(lastAttempt(open.missions, missionId).turnId, null, 'the turn left');
+      await real.close();
+      assert.equal(lastAttempt(open.missions, missionId).state, scenario === 'hang' ? 'stopped' : 'running', 'what was confirmed before the close is written');
+    } finally {
+      await real.close();
+      open.close();
+    }
+    const expected = scenario === 'hang' ? { state: 'stopped', permit: 'settled' } : { state: 'interrupted', permit: 'unknown' };
+    assert.deepEqual(reservations(box.chatDb).map(row => row.state), [scenario === 'hang' ? 'settled' : 'started']);
+    for (let restart = 0; restart < 2; restart += 1) {
+      open = registries(box);
+      assert.equal(lastAttempt(open.missions, missionId).state, expected.state);
+      assert.equal(open.missions.claimNext(), null);
+      open.close();
+      assert.deepEqual(reservations(box.chatDb).map(row => row.state), [expected.permit]);
+    }
+    assert.equal(real.received('turn/start'), 1, 'the turn is never sent again');
+    rmSync(box.base, { recursive: true, force: true });
+  });
+}
+
+test('after a fatal registry write, the worker writes nothing more and the departed turn stays unknown', async () => {
+  const box = sandbox();
+  let open = registries(box);
+  let fatal = 0;
+  const failing: Missions = { ...open.missions, recordEvent() { throw new Error('Écriture refusée (simulée).'); } };
+  const real = realWorker(box, failing, 'edit', () => { fatal += 1; });
+  const missionId = created(open.missions, box);
+  try {
+    real.worker.kick();
+    for (let i = 0; i < 500 && fatal === 0; i += 1) await pause(10);
+    await real.worker.idle();
+    assert.equal(fatal, 1);
+    for (let i = 0; i < 50; i += 1) await pause(10);
+    assert.equal(lastAttempt(open.missions, missionId).state, 'running', 'the end is not written after the fatal error');
+  } finally {
+    await real.close();
+    open.close();
+  }
+  open = registries(box);
+  assert.equal(lastAttempt(open.missions, missionId).state, 'interrupted');
+  assert.equal(open.missions.claimNext(), null);
+  open.close();
+  assert.deepEqual(reservations(box.chatDb).map(row => row.state), ['unknown']);
+  assert.equal(real.received('turn/start'), 1);
   rmSync(box.base, { recursive: true, force: true });
 });

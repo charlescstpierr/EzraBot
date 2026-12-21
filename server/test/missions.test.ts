@@ -232,7 +232,8 @@ test('a resume that Codex answers on another thread is refused before the turn, 
   try {
     assert.ok(swapped.say({ type: 'mission.resume', missionId }).ok);
     const refused = await swapped.settle(missionId, ended);
-    assert.equal(refused?.status, 'failed');
+    assert.equal(refused?.status, 'interrupted', 'a resume refused before its turn leaves the earlier unknown result standing');
+    assert.equal(refused?.attempts[1]?.state, 'failed');
     assert.equal(refused?.attempts[1]?.errorCode, 'thread_refused');
     assert.match(refused?.attempts[1]?.errorMessage ?? '', /Aucune action/);
     assert.equal(refused?.attempts[1]?.threadId, null);
@@ -283,7 +284,8 @@ for (const threadId of ['', '   ']) test(`a mission thread stored empty or blank
   try {
     assert.ok(h.say({ type: 'mission.resume', missionId }).ok);
     const refused = await h.settle(missionId, ended);
-    assert.equal(refused?.status, 'failed');
+    assert.equal(refused?.status, 'interrupted', 'a resume refused before its turn leaves the earlier unknown result standing');
+    assert.equal(refused?.attempts[1]?.state, 'failed');
     assert.equal(refused?.attempts[1]?.errorCode, 'thread_refused');
     assert.equal(refused?.threadId, threadId);
     assert.equal(codexCalls(box.dataDir), calls);
