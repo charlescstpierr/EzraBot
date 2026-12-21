@@ -1079,3 +1079,74 @@ test('a second erase failure keeps both the revocation and the storage warning',
   await assert.rejects(phone.recover(), /données locales/);
   assert.deepEqual(phone.connection, warning);
 });
+
+test('a browser cleanup followed by a local replacement checks that pairing before restoring its drafts', async () => {
+  for (const decision of [switched, response, unpaired]) {
+    const c = pairedDisk();
+    const remove = c.remove;
+    let fail = true;
+    c.remove = async key => {
+      if (fail && key === draftsScope(session)) throw Error('EIO');
+      await remove(key);
+    };
+    const calls: string[] = [];
+    const { phone, access } = phoneOn(c, path => {
+      calls.push(path);
+      if (calls.length === 1) return unpaired();
+      return path === '/m/browser/claim' ? response('pending') : decision();
+    });
+    await assert.rejects(phone.boot(), { message: storageMessage });
+    fail = false;
+    c.values.set(identityKey, JSON.stringify({ session: otherSession, claim: null }));
+    c.values.set(draftsScope(otherSession), JSON.stringify({ mino: { text: 'Espace B', mentions: [] } }));
+    await requestAccess(phone, access);
+    assert.deepEqual(calls, ['/m/browser/session', '/m/browser/session', ...(decision === unpaired ? ['/m/browser/claim'] : [])]);
+    assert.equal(phone.local.drafts.mino?.text, decision === switched ? 'Espace B' : undefined);
+    assert.deepEqual(oldKeys(c), []);
+  }
+});
+
+test('a retry after the session service was unavailable uses its first unpaired reply', async () => {
+  const calls: string[] = [];
+  const { phone, access } = phoneOn(pairedDisk(), path => {
+    calls.push(path);
+    if (calls.length === 1) return response();
+    if (calls.length === 3) return unpaired();
+    return path === '/m/browser/claim' ? response('pending') : unavailable();
+  }, async () => { throw new RemoteError(401, 'revoked', 'Révoqué'); });
+  await phone.boot();
+  await phone.refresh();
+  await assert.rejects(requestAccess(phone, access), /Panne transitoire/);
+  await requestAccess(phone, access);
+  assert.deepEqual(calls, ['/m/browser/session', '/m/browser/session', '/m/browser/session', '/m/browser/claim']);
+  assert.equal(phone.connection.kind, 'pairing');
+});
+
+for (const fault of ['session', 'cache']) {
+  test('recovery retries the PC after an access failure at the ' + fault, async () => {
+    const c = pairedDisk();
+    c.values.set(draftsScope(otherSession), JSON.stringify({ mino: { text: 'Espace B', mentions: [] } }));
+    const read = c.read;
+    let requests = 0;
+    let failRead = true;
+    c.read = async key => {
+      if (failRead && key === scope(otherSession)) {
+        failRead = false;
+        throw Error('EIO');
+      }
+      return read(key);
+    };
+    const { phone, access } = phoneOn(c, () => {
+      if (++requests === 1) return response();
+      if (requests === 2) return fault === 'session' ? unavailable() : switched();
+      return fault === 'session' ? response() : unpaired();
+    }, async () => { throw new RemoteError(401, 'revoked', 'Révoqué'); });
+    await phone.boot();
+    await phone.refresh();
+    await assert.rejects(requestAccess(phone, access), fault === 'session' ? /Panne transitoire/ : /données locales/);
+    await phone.recover();
+    assert.equal(requests, 3);
+    assert.equal(phone.connection.kind, fault === 'session' ? 'pairing' : 'revoked');
+    assert.deepEqual(phone.local.drafts, {});
+  });
+}
