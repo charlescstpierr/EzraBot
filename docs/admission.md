@@ -24,9 +24,11 @@ Le compteur est remis à zéro à minuit UTC.
 | `codex` | `codex.chat`, `codex.document`, `codex.mission` | 1000 appels | indisponible : l'abonnement ChatGPT n'annonce aucun prix |
 | `composio` | `composio.action`, `mcp.read` | 200 appels | indisponible : Composio et un serveur MCP n'annoncent aucun prix |
 | `web` | `web.search` | 100 recherches | indisponible : le moteur de recherche n'annonce aucun prix au serveur |
-| `browser` | `browser.read` | 50 pages | indisponible : le navigateur tourne sur ce PC |
+| `browser` | `browser.read`, `browser.act` | 50 appels (pages lues et gestes) | indisponible : le navigateur tourne sur ce PC |
 
 Le moteur de chat Claude (`MINO_CHAT_ENGINE=claude`) prend aussi la capacité `codex.chat` sur le budget `codex`.
+
+`browser.act` est le droit d’agir d’un geste du « Navigateur des Bots » (clic, saisie, défilement). Il partage le budget `browser` avec `browser.read`. Il est réservé seulement après l’accord du PC, et il part avec le reçu du geste (voir `docs/browser-session.md`, « Reçu du geste »). Un geste arrêté avant son départ libère sa place.
 
 Les budgets `web` et `browser` existent seulement quand leur outil est configuré. `MINO_BUDGETS` peut changer leur plafond, comme celui des autres budgets.
 

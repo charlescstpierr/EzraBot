@@ -15,8 +15,8 @@ Chaque changement dans la machine à états (prise de main humaine, approbation 
 - **Outil** : TLC `tla2tools` `1.7.4` (SHA-256 `936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`) sur Java `temurin-25` (via `mise`, ou variables `TLA2TOOLS` et `JAVA`).
 - **Modèle** : `.agents/skills/verify-browser-session-formal/spec/BrowserSession.tla`
 - **Configurations** :
-  - `spec/BrowserSession.cfg` : les **15 invariants** complets (`TypeOK` + 14 invariants métier) + `NoDeadlock`. Tous passent depuis la correction des constats #1 à #7.
-  - `spec/BrowserSessionCore.cfg` : les **15 invariants déjà satisfaits** (les mêmes que `BrowserSession.cfg`) + `NoDeadlock`, utile comme garde-fou anti-régression. Un futur invariant encore rouge va seulement dans `BrowserSession.cfg`.
+  - `spec/BrowserSession.cfg` : les **18 invariants** complets (`TypeOK` + 17 invariants métier) + `NoDeadlock`. Tous passent depuis la correction des constats #1 à #7 et le reçu du geste (#272).
+  - `spec/BrowserSessionCore.cfg` : les **18 invariants déjà satisfaits** (les mêmes que `BrowserSession.cfg`) + `NoDeadlock`, utile comme garde-fou anti-régression. Un futur invariant encore rouge va seulement dans `BrowserSession.cfg`.
 - **Vue lisible pour `/statechart`** : `spec/BrowserSession.view.mjs`
 
 ### Correspondance code ↔ modèle (`server/src/browser-session.ts`)
@@ -34,7 +34,8 @@ Chaque changement dans la machine à états (prise de main humaine, approbation 
 | Saisie humaine | `dispatchInput` (805-818) | `HumanInputStart`, `HumanInputSerialBegin`, `HumanInputFinish` |
 | Spectateurs | `addViewer` (943-952), `removeViewer` (953-959) | `AddViewer`, `ViewerResume*`, `RemoveViewer` |
 | Abonnés `onChange` / SSE | `server/src/browser-session-http.ts` (lecture de `registry.info()` lors de `changed()`) | Impulsion `lastPublished` dans `TransitionPublishing` pour la publication synchrone. Les tests serveur et interface vérifient le regroupement des signaux PC vides et la relecture de la liste par le chat. |
-| Pont outils chat et bureau | `server/src/browser-session-tools.ts` : `propose` (265-), `pick` (301-331) et `confirmAgentPause` (494-) ; `server/src/tool-desk.ts` : `inspection` (653-673) et la garde finale de `callSession` (680-), qui passe à `prepare` les outils du tour (`held`). Un refus de `browser_session_click_target` qui n’a atteint ni la page ni le PC (`untouched`) laisse le tour naviguer ; un refus de la mise en vue après un défilement effectif la bloque | `deskValid` (garde du bureau) et `DeskInvalidates` ; le permis d'inspection et l'audit restent hors modèle |
+| Pont outils chat et bureau | `server/src/browser-session-tools.ts` : `propose` (195-), `approve` (206-), `pick` (229-) et `confirmAgentPause` (423-) ; `server/src/tool-desk.ts` : `inspection` (657-), `gesture` et sa garde finale (700-), `callSession` (747-), qui passe à `prepare` les outils du tour (`held`). Un refus de `browser_session_click_target` qui n’a atteint ni la page ni le PC (`untouched`) laisse le tour naviguer ; un refus de la mise en vue après un défilement effectif la bloque | `deskValid` (garde du bureau) et `DeskInvalidates` ; le permis d'inspection et l'audit restent hors modèle |
+| Reçu du geste (#272) | `server/src/gesture-receipts.ts` : `depart` (133-, une transaction SQLite : verrou, permis `browser.act` à usage unique, reçu `sent`), `end` (154-), `recover` (166-) ; `clear` via `POST /api/browser-sessions/:id/unlock`. La garde finale de `gesture()` dans `tool-desk.ts` appelle `depart` dans le même tour JS que l'envoi de la commande (`go` de `perform`, 527-) | `Locked` dans `PerformGo`, `GoWithReceipt`, `FinishWithReceipt`, `FinishLost`, `RestartRecovers`, `PcClears` |
 
 Les numéros de ligne datent de la seconde correction de #348. Relisez-les avec `grep -n` après tout changement de ces fichiers.
 
@@ -64,11 +65,11 @@ node .agents/skills/verify-browser-session-formal/scripts/check.mjs --mode core
 
 ### 3. Lire les résultats avec `/statechart`
 
-Pour toute analyse visuelle ou contre-exemple lisible sans connaître TLA+, invoquez la compétence `/statechart` sur `.agents/skills/verify-browser-session-formal/spec/BrowserSession.tla` avec la config choisie (`BrowserSession.cfg` ou `BrowserSessionCore.cfg`) et le module de vue `.agents/skills/verify-browser-session-formal/spec/BrowserSession.view.mjs`, en dirigeant la sortie vers un dossier temporaire hors du dépôt (par exemple `/tmp/browser-session-statechart`). `/statechart` produit le plus court chemin de chaque violation en français clair ainsi qu'un graphe Mermaid. Le modèle compte désormais `1 418 762` états distincts, au-delà de 100 000 : la preuve reste `check.mjs`, et `/statechart` sert à lire un contre-exemple.
+Pour toute analyse visuelle ou contre-exemple lisible sans connaître TLA+, invoquez la compétence `/statechart` sur `.agents/skills/verify-browser-session-formal/spec/BrowserSession.tla` avec la config choisie (`BrowserSession.cfg` ou `BrowserSessionCore.cfg`) et le module de vue `.agents/skills/verify-browser-session-formal/spec/BrowserSession.view.mjs`, en dirigeant la sortie vers un dossier temporaire hors du dépôt (par exemple `/tmp/browser-session-statechart`). `/statechart` produit le plus court chemin de chaque violation en français clair ainsi qu'un graphe Mermaid. Le modèle compte désormais `5 120 626` états distincts, au-delà de 100 000 : la preuve reste `check.mjs`, et `/statechart` sert à lire un contre-exemple.
 
 ## Propriétés vérifiées
 
-Explore **1 418 762 états distincts** (8 117 474 générés, profondeur 36, `generation` de 1 jusqu'à `MaxGen = 4`, au plus `MaxSuspends = 2` tentatives de gel et `MaxDocuments = 1` changement de page, 2 contrôleurs symétriques `{c1, c2}`). Les deux configurations finissent en quelques minutes.
+Explore **5 120 626 états distincts** (30 850 734 générés, profondeur 43, `generation` de 1 jusqu'à `MaxGen = 4`, au plus `MaxSuspends = 2` tentatives de gel et `MaxDocuments = 1` changement de page, 2 contrôleurs symétriques `{c1, c2}`). Les deux configurations finissent en quelques minutes.
 
 | Invariant | Promesse | Risque si cassé | État |
 | --- | --- | --- | --- |
@@ -87,6 +88,9 @@ Explore **1 418 762 états distincts** (8 117 474 générés, profondeur 36, `ge
 | `NoStaleGesture` | Un geste n'atteint la page que si le mode est `observing`, le conteneur en marche, la garde du bureau vraie et l'empreinte (`generation`, `claims`, `suspends`, `documents`) égale à celle de l'inspection. Assertion indépendante de la garde `Fresh`. | Le Bot clique sur un autre élément, une autre page ou après une prise de main, avec une approbation donnée pour autre chose. | **Passe (constat #7 corrigé, #271)** |
 | `GestureOncePerToken` | Un jeton d'approbation envoie au plus un geste. | Une approbation rejouée envoie deux clics ou deux saisies. | **Passe (#271)** |
 | `StaleNeverThaws` | `perform()` ne dégèle jamais le conteneur : seule l'inspection peut réveiller une session gelée. | Une approbation périmée réveille un conteneur gelé avant d'être refusée. | **Passe (#271)** |
+| `SendHasReceipt` | Un geste sur la page a toujours son reçu : le départ est écrit dans SQLite avant que la commande parte, dans le même tour JS. | Un arrêt brutal après l'envoi ne laisse aucune trace, et le geste peut repartir. | **Passe (#272)** |
+| `NoGestureWhileLocked` | Aucun geste du travail ne part tant qu'un de ses reçus est `sent` ou `unknown` sans déblocage du PC. Assertion indépendante du verrou `Locked`. | Un nouvel appel du même travail refait un paiement dont la réponse s'est perdue. | **Passe (#272)** |
+| `UnknownStaysUnknown` | Un reçu `unknown` ne devient jamais un résultat : une réponse tardive ne le change pas. | Une réponse tardive fait croire qu'un geste incertain a réussi. | **Passe (#272)** |
 
 ## Défauts corrigés et vérifiés
 
@@ -129,4 +133,5 @@ Les deux configurations vérifient les sept corrections. Conserver ces invariant
   - effets tardifs dans le pilote : une commande `Runtime.callFunctionOn` partie avant un délai dépassé est notée `uncertain`, sans modèle de son effet ;
   - identité du nœud (DOM, AX, contexte d'exécution) et cadres enfants : le pilote ne suit que le document principal, ce que les tests en direct sur Chromium couvrent ;
   - le clic synthétique (`this.click()`) a `isTrusted` à `false` ; certaines pages peuvent l'ignorer ;
-  - permis `browser.read` de l'inspection, budget de lectures et audit du bureau (`tool-desk.ts`) : seule la garde finale est modélisée (`deskValid`).
+  - permis `browser.read` de l'inspection, budget de lectures et audit du bureau (`tool-desk.ts`) : seule la garde finale est modélisée (`deskValid`) ;
+  - reçu du geste (#272) : un seul travail et une seule session. Le verrou par travail, le refus avant l'inspection, la réservation de `browser.act` après l'accord et sa libération avant le départ sont couverts par `server/test/browser-session-tools.test.ts` et `server/test/gesture-receipts.test.ts`. `RestartRecovers` laisse la session continuer après le redémarrage, ce qui ajoute seulement des comportements. Deux mutants vérifiés à la main : sans `~Locked` dans `PerformGo`, `NoGestureWhileLocked` casse ; avec une fin qui change un reçu `unknown`, `UnknownStaysUnknown` casse.

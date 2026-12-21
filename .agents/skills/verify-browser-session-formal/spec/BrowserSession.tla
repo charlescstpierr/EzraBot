@@ -64,9 +64,14 @@ VARIABLES
   closedReopened,     \* TRUE if mode ever leaves "closed"
   lastPublished,      \* Single-step pulse: "ok" | "approval_in_takeover" | "approval_in_closed"
   staleGesture,       \* TRUE if a gesture leaves for a node whose stamp, mode or desk no longer holds
-  tokenSends          \* Gestures sent for the current approval token
+  tokenSends,         \* Gestures sent for the current approval token
 
-vars == <<
+  \* --- The SQLite gesture receipt of the work on this session (#272, server/src/gesture-receipts.ts) ---
+  receipt,            \* "none" | "sent" | "ended" | "unknown" | "cleared": the last receipt; sent or unknown locks
+  lockedSend,         \* Ghost: TRUE if a gesture leaves while a receipt of its work locks the session
+  lateResolve         \* Ghost: TRUE if an unknown receipt ever turns into a result
+
+sessionVars == <<
   mode, generation, container, hasViewer, inFlight, claim, claimGen, leaseGen,
   approval, claims, suspends, documents, deskValid,
   queue, serialActive, gesturePc, gestureBusy, stamp, agentActPc, suspendPc, viewerPc,
@@ -74,6 +79,9 @@ vars == <<
   releaseReadPc, badAgentDispatch, badInputDispatch, closedReopened, lastPublished,
   staleGesture, tokenSends
 >>
+
+receiptVars == <<receipt, lockedSend, lateResolve>>
+vars == <<sessionVars, receiptVars>>
 
 \* The variables only the gesture window adds: actions that never touch them leave them as they are.
 gestureVars == <<claims, suspends, documents, deskValid, gestureBusy, staleGesture, tokenSends>>
@@ -182,6 +190,9 @@ Init ==
   /\ lastPublished = "ok"
   /\ staleGesture = FALSE
   /\ tokenSends = 0
+  /\ receipt = "none"
+  /\ lockedSend = FALSE
+  /\ lateResolve = FALSE
 
 (* -------------------------------------------------------------------------- *)
 (* 1. The agent gesture: inspect() -> ask() -> decideApproval() -> perform()  *)
@@ -356,13 +367,18 @@ PerformSerialBegin ==
   /\ GestureFrameButDispatch
   /\ UNCHANGED <<mode, generation, approval, staleGesture, tokenSends, closedReopened>>
 
+\* A receipt with no reliable end locks the gestures of its work on the session until the PC clears it.
+Locked == receipt \in {"sent", "unknown"}
+
 \* After its last wait the driver calls go() once: the turn, staleness(bound) and the desk's guard.
-\* The command then leaves in the same JS turn. A false guard, or a node gone, sends nothing.
+\* The desk's guard ends in one synchronous SQLite transaction: the lock, the one-use permit and the
+\* receipt "sent" (GoWithReceipt). The command then leaves in the same JS turn. A false guard, a lock,
+\* or a node gone, sends nothing and writes no receipt.
 PerformGo ==
   /\ serialActive = Tok("perform")
   /\ gesturePc = "checking"
   /\ ClearPulse
-  /\ IF Fresh /\ deskValid
+  /\ IF Fresh /\ deskValid /\ ~Locked
      THEN /\ gesturePc' = "on_page"
           /\ tokenSends' = tokenSends + 1
           \* Independent assertion: never reuses Fresh, so a weaker Fresh is caught.
@@ -398,6 +414,43 @@ PerformFinish ==
   /\ ClearPulse
   /\ GestureFrame
   /\ UNCHANGED <<mode, generation, approval, queue, staleGesture, tokenSends, closedReopened>>
+
+(* The gesture receipt (#272): the desk writes it with the departure and ends it with the answer. *)
+
+\* The departure and the send are one JS turn: the receipt is "sent" before the command leaves.
+\* Independent assertion: a send while the session was locked is recorded from the raw receipt.
+GoWithReceipt ==
+  /\ PerformGo
+  /\ receipt' = IF gesturePc' = "on_page" THEN "sent" ELSE receipt
+  /\ lockedSend' = (lockedSend \/ (gesturePc' = "on_page" /\ receipt \in {"sent", "unknown"}))
+  /\ UNCHANGED lateResolve
+
+\* gestures.end() only moves a receipt still "sent": an answer, a page refusal or a reread failure
+\* ends it; an answer that came too late finds it unknown and leaves it so.
+FinishWithReceipt ==
+  /\ PerformFinish
+  /\ receipt' = IF receipt = "sent" THEN "ended" ELSE receipt
+  /\ lateResolve' = (lateResolve \/ (receipt = "unknown" /\ receipt' \notin {"unknown", "cleared"}))
+  /\ UNCHANGED lockedSend
+
+\* No reliable answer in time (DevTools timeout or failure after the send): the receipt stays unknown.
+FinishLost ==
+  /\ PerformFinish
+  /\ receipt' = IF receipt = "sent" THEN "unknown" ELSE receipt
+  /\ UNCHANGED <<lockedSend, lateResolve>>
+
+\* A restart, at any time: recover() turns each receipt still "sent" into "unknown", which keeps its lock.
+\* The session goes on in the model, which only adds behaviours.
+RestartRecovers ==
+  /\ receipt = "sent"
+  /\ receipt' = "unknown"
+  /\ UNCHANGED <<sessionVars, lockedSend, lateResolve>>
+
+\* The person checked the page on the PC and unlocks: an unknown receipt is cleared once.
+PcClears ==
+  /\ receipt = "unknown"
+  /\ receipt' = "cleared"
+  /\ UNCHANGED <<sessionVars, lockedSend, lateResolve>>
 
 (* Environment of the gesture window *)
 
@@ -1008,7 +1061,7 @@ Done ==
   /\ Len(queue) = 0
   /\ UNCHANGED vars
 
-Next ==
+SessionNext ==
   \/ InspectStart
   \/ InspectSerialBegin
   \/ InspectUnpauseOk
@@ -1020,9 +1073,7 @@ Next ==
   \/ GestureAbandon
   \/ PerformStart
   \/ PerformSerialBegin
-  \/ PerformGo
   \/ PerformNodeGone
-  \/ PerformFinish
   \/ PageMoves
   \/ DeskInvalidates
   \/ ActStart
@@ -1063,6 +1114,14 @@ Next ==
   \/ CloseContainer
   \/ Done
 
+Next ==
+  \/ SessionNext /\ UNCHANGED receiptVars
+  \/ GoWithReceipt
+  \/ FinishWithReceipt
+  \/ FinishLost
+  \/ RestartRecovers
+  \/ PcClears
+
 Spec == Init /\ [][Next]_vars
 
 StateConstraint == generation <= MaxGen /\ suspends <= MaxSuspends
@@ -1088,6 +1147,8 @@ TypeOK ==
   /\ stamp = <<>> \/ (stamp \in Nat \X Nat \X Nat \X Nat)
   /\ (approval <=> gesturePc = "asking")
   /\ tokenSends \in Nat
+  /\ receipt \in {"none", "sent", "ended", "unknown", "cleared"}
+  /\ lockedSend \in BOOLEAN /\ lateResolve \in BOOLEAN
 
 \* 1. claim and lease always agree with mode and generation (lines 109, 225-229, 531-533)
 ModeClaimConsistency ==
@@ -1156,5 +1217,17 @@ GestureOncePerToken ==
 \* 14. perform() never thaws the container: a stale approval cannot wake a frozen session.
 StaleNeverThaws ==
   (serialActive = Tok("perform")) => (mode # "paused" /\ container # "frozen")
+
+\* 15. A gesture on the page always has its receipt: it never leaves before its departure is written (#272).
+SendHasReceipt ==
+  (gesturePc = "on_page") => (receipt \notin {"none", "ended"})
+
+\* 16. No gesture of the work leaves while one of its receipts has no reliable end and the PC has not cleared it (#272).
+NoGestureWhileLocked ==
+  ~lockedSend
+
+\* 17. An unknown receipt never turns into a result: a late answer or a reread changes nothing (#272).
+UnknownStaysUnknown ==
+  ~lateResolve
 
 =============================================================================
