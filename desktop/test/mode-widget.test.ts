@@ -189,3 +189,21 @@ test('the widget stays reachable: kept on its screen, brought back from an unplu
   assert.equal(h.widget.reveal(), true);
   assert.deepEqual([h.last().revealed, h.widget.state()?.view], [1, 'bar'], 'the tray or Ctrl+Alt+W brings the bar back');
 });
+
+test('a widget window that cannot open fails the widget and ends the mode, with no uncaught error', () => {
+  const left: number[] = [];
+  const logged: Record<string, unknown>[] = [];
+  const widget = createModeWidget({
+    open: () => { throw new Error('ENOENT: symbols.svg'); },
+    share: { kind: () => 'idle', start: () => undefined, stop: () => undefined },
+    shareAvailable: () => true,
+    leave: generation => left.push(generation),
+    openThread: () => undefined,
+    log: event => logged.push(event),
+    readyMs: 60_000,
+    defer: run => run(),
+  });
+  assert.doesNotThrow(() => widget.entered(session(4)));
+  assert.deepEqual(left, [4]);
+  assert.ok(logged.some(event => event.event === 'widget-ended' && event.reason === 'widget-failed'));
+});

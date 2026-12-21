@@ -45,13 +45,28 @@ test('reduced to an icon while a window is shared, the widget keeps both stops i
   assert.equal(page.stopInside, true);
 });
 
-test('keyboard: Tab reaches the Bot, Entrée opens the panel at once, Échap stops the mode', async () => {
+test('keyboard: Tab reaches the Bot, Entrée opens the panel at once, Échap closes the panel, then stops the mode', async () => {
   const seen = await widget('keys');
-  const { first, afterEnter } = seen.page as { first: string; afterEnter: Page };
+  const { first, afterEnter, afterEscape } = seen.page as { first: string; afterEnter: Page; afterEscape: Page };
   assert.equal(first, 'face');
   assert.equal(afterEnter.view, 'panel', 'the panel opens before main answers');
   assert.ok(afterEnter.buttons.includes('open-thread'));
-  assert.deepEqual(seen.commands, ['view:panel', 'stop']);
+  assert.equal(afterEscape.view, 'bar', 'a first Échap folds the panel and keeps the mode');
+  assert.deepEqual(seen.commands, ['view:panel', 'view:bar', 'stop']);
+});
+
+test('a long thread title is cut, never the activity: « Réfléchit… » stays whole', async () => {
+  const page = (await widget('long-title')).page as { status: string; activityWhole: boolean };
+  assert.equal(page.status, 'Préparer la réunion de lundi avec toute l’équipe · Réfléchit…');
+  assert.equal(page.activityWhole, true);
+});
+
+test('the application menu’s shortcuts do nothing in the widget', async () => {
+  assert.deepEqual((await widget('menu')).page, { clicks: [] });
+});
+
+test('« Afficher le widget » before its page listens shows nothing: no stop on screen that cannot stop', async () => {
+  assert.deepEqual((await widget('reveal-early')).page, { visibleBeforeReady: false });
 });
 
 test('only real input from the widget’s own page is heard', async () => {

@@ -1,6 +1,6 @@
 // Runs under Electron for widget-window.test.ts: opens the real widget window, acts on it as the scenario says
 // and prints one JSON line with what main received and what the page shows.
-import { app, BrowserWindow, type WebContents } from 'electron';
+import { app, BrowserWindow, Menu, type WebContents } from 'electron';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { WidgetCommand, WidgetState } from '../src/mode-widget';
@@ -42,7 +42,7 @@ const PAGE = `(() => {
   };
 })()`;
 
-async function key(contents: WebContents, keyCode: string, modifiers: ('control')[] = []): Promise<void> {
+async function key(contents: WebContents, keyCode: string, modifiers: ('control' | 'alt')[] = []): Promise<void> {
   contents.sendInputEvent({ type: 'keyDown', keyCode, modifiers });
   // Chromium activates a button on Entrée through its character, as a real keyboard sends it.
   if (keyCode.length === 1 || keyCode === 'Return') contents.sendInputEvent({ type: 'char', keyCode: keyCode === 'Return' ? '\r' : keyCode, modifiers });
@@ -78,12 +78,39 @@ async function run(): Promise<void> {
     await sleep(100);
     return report();
   }
+  if (scenario === 'reveal-early') {
+    widget.reveal();
+    const visibleBeforeReady = window.isVisible();
+    await until(() => seen.ready > 0);
+    seen.page = { visibleBeforeReady };
+    return report();
+  }
   await until(() => seen.ready > 0);
-  widget.show(state(scenario === 'icon-sharing' ? { view: 'icon', share: 'previewing' } : {}));
+  const shown: Partial<WidgetState> = scenario === 'icon-sharing' ? { view: 'icon', share: 'previewing' }
+    : scenario === 'long-title' ? { threadTitle: 'Préparer la réunion de lundi avec toute l’équipe' } : {};
+  widget.show(state(shown));
   await sleep(200);
 
   if (scenario === 'draw' || scenario === 'icon-sharing') {
     seen.page = await read(contents, PAGE);
+  } else if (scenario === 'long-title') {
+    seen.page = await read(contents, `(() => {
+      const activity = document.getElementById('activity');
+      const copy = document.querySelector('.copy').getBoundingClientRect();
+      const box = activity?.getBoundingClientRect();
+      return {
+        status: document.getElementById('status').textContent,
+        activityWhole: !!activity && box.width > 0 && activity.scrollWidth <= activity.clientWidth && box.right <= copy.right + 0.5,
+      };
+    })()`);
+  } else if (scenario === 'menu') {
+    const clicks: string[] = [];
+    Menu.setApplicationMenu(Menu.buildFromTemplate([
+      { label: 'Partage', submenu: [{ label: 'Partager', accelerator: 'Ctrl+Alt+P', click: () => clicks.push('share-start') }] },
+    ]));
+    contents.focus();
+    await key(contents, 'P', ['control', 'alt']);
+    seen.page = { clicks };
   } else if (scenario === 'keys') {
     contents.focus();
     await key(contents, 'Tab');
@@ -91,7 +118,9 @@ async function run(): Promise<void> {
     await key(contents, 'Return');
     const afterEnter = await read(contents, PAGE);
     await key(contents, 'Escape');
-    seen.page = { first, afterEnter };
+    const afterEscape = await read(contents, PAGE);
+    await key(contents, 'Escape');
+    seen.page = { first, afterEnter, afterEscape };
   } else if (scenario === 'untrusted') {
     await read(contents, "document.getElementById('stop').click(); document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))");
     await sleep(200);
