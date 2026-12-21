@@ -153,6 +153,9 @@ const blank = (): Local => ({
   lastSeen: null,
 });
 const UNREADABLE = "Accès aux données locales impossible. Relancez l’application.";
+const INVALID = "Données locales invalides. Associez à nouveau.";
+/** Replaces the main cache when the credential could not be erased: the next start only finishes the erase. */
+const UNFINISHED_ERASE = "mino:effacement-a-terminer";
 export const scope = (s: Session) => `mino:${s.spaceId}:${s.deviceId}`;
 const draftsOf = (key: string) => `${key}:drafts`;
 export const draftsScope = (s: Session) => draftsOf(scope(s));
@@ -318,10 +321,12 @@ function restoreDrafts(mainCacheDrafts: unknown, draftsRecord: Record<string, un
   );
 }
 type Restored =
-  | { kind: "reset" }
+  | { kind: "reset"; message: string }
   | { kind: "ready"; local: Local; dropDrafts: boolean; purgedOnDisk: string[] }
   | { kind: "held"; held: HeldUntilSpaceView; dropDrafts: boolean };
 function restoreLocal(spaceId: string, cached: string | null, typed: string | null): Restored {
+  if (cached === UNFINISHED_ERASE)
+    return { kind: "reset", message: "Déconnexion terminée. Associez à nouveau cet appareil." };
   const main = cached === null ? blank() : readJson(cached);
   const typedDrafts = draftsRecord(typed);
   const dropDrafts = typed !== null && !typedDrafts;
@@ -334,9 +339,9 @@ function restoreLocal(spaceId: string, cached: string | null, typed: string | nu
   const { snapshot } = main;
   const view = isRecord(snapshot) ? snapshot : undefined;
   const space = snapshot === null ? spaceId : view?.spaceId;
-  if (typeof space === "string" && space !== spaceId) return { kind: "reset" };
+  if (typeof space === "string" && space !== spaceId) return { kind: "reset", message: INVALID };
   const queue = LocalSchema.shape.queue.default([]).safeParse(main.queue);
-  if (!queue.success) return { kind: "reset" };
+  if (!queue.success) return { kind: "reset", message: INVALID };
   if (space !== spaceId) return unverified();
   const local: Local = {
     drafts: restoreDrafts(main.drafts, typedDrafts),
@@ -472,26 +477,40 @@ export class Controller {
   }
   private async finishWipe() {
     if (!this.wipe) return;
-    await this.storage.writeSecret(null);
     const old = this.wipe.scope;
+    try {
+      await this.storage.writeSecret(null);
+    } catch (error) {
+      if (old) await this.storage.write(old, UNFINISHED_ERASE).catch(() => {});
+      throw error;
+    }
     if (old) {
-      await this.storage.remove(old);
       await this.storage.remove(draftsOf(old));
+      await this.storage.remove(old);
     }
     this.wipe = null;
+  }
+  /** A revocation found while refreshing: an erase that fails stays pending and is reported, not thrown. */
+  private async revoke(message: string) {
+    try {
+      await this.reset(message);
+    } catch {
+      this.connection = { kind: "revoked", message: `${message} L’effacement des données locales a été interrompu. Relancez l’application.` };
+      this.emit();
+    }
   }
   private refuseUnreadableSecret() {
     if (this.bootFailure?.kind === "secret") throw Error(UNREADABLE);
   }
   private async fail(error: unknown) {
     if (error instanceof RemoteError && this.secret?.claim && error.status >= 400 && error.status < 500 && error.status !== 429) {
-      await this.reset(error.message); return;
+      await this.revoke(error.message); return;
     }
     if (
       error instanceof RemoteError &&
       (error.status === 401 || error.code === "space_mismatch")
     ) {
-      await this.reset(
+      await this.revoke(
         error.code === "space_mismatch"
           ? "Base PC différente. Associez à nouveau cet appareil."
           : "Association révoquée ou expirée.",
@@ -504,56 +523,59 @@ export class Controller {
     };
     this.emit();
   }
-  async boot() {
+  boot() {
+    return this.serial(() => this.load());
+  }
+  /** Reads the local state again only after a failed start or erase, in the same turn as that check. */
+  recover() {
     return this.serial(async () => {
-      await this.finishWipe();
-      this.bootFailure = null;
-      let raw: string | null;
-      try {
-        raw = await this.storage.readSecret();
-      } catch (error) {
-        this.bootFailure = { kind: "secret" };
-        throw error instanceof RemoteError ? error : Error(UNREADABLE);
-      }
-      if (!raw) return;
-      const invalid = "Données locales invalides. Associez à nouveau.";
-      try {
-        this.secret = SecretSchema.parse(JSON.parse(raw));
-        safeBase(this.secret.session.url, this.allowDevWeb);
-      } catch {
-        await this.reset(invalid);
-        return;
-      }
-      const { session } = this.secret;
-      let restored: Restored;
-      try {
-        const cached = await this.storage.read(scope(session));
-        restored = restoreLocal(session.spaceId, cached, await this.storage.read(draftsScope(session)));
-        if (restored.kind !== "reset") {
-          this.local = restored.kind === "ready" ? restored.local : blank();
-          this.held = restored.kind === "held" ? restored.held : null;
-          if (restored.dropDrafts) await this.storage.remove(draftsScope(session));
-          if (restored.kind === "ready") await this.saveDrafts(restored.purgedOnDisk);
-        }
-      } catch {
-        this.bootFailure = { kind: "cache", scope: scope(session) };
-        this.secret = null;
-        this.local = blank();
-        this.held = null;
-        throw Error(UNREADABLE);
-      }
-      if (restored.kind === "reset") {
-        await this.reset(invalid);
-        return;
-      }
-      this.connection = this.secret.claim || 'kind' in session
-        ? { kind: "pairing", confirmCode: "" }
-        : { kind: "offline", message: "Connexion au PC…" };
-      this.emit();
+      if (this.bootFailure || this.wipe) await this.load();
     });
   }
-  async recover() {
-    if (await this.serial(async () => this.bootFailure !== null || this.wipe !== null)) await this.boot();
+  private async load() {
+    await this.finishWipe();
+    this.bootFailure = null;
+    let raw: string | null;
+    try {
+      raw = await this.storage.readSecret();
+    } catch (error) {
+      this.bootFailure = { kind: "secret" };
+      throw error instanceof RemoteError ? error : Error(UNREADABLE);
+    }
+    if (!raw) return;
+    try {
+      this.secret = SecretSchema.parse(JSON.parse(raw));
+      safeBase(this.secret.session.url, this.allowDevWeb);
+    } catch {
+      await this.reset(INVALID);
+      return;
+    }
+    const { session } = this.secret;
+    let restored: Restored;
+    try {
+      const cached = await this.storage.read(scope(session));
+      restored = restoreLocal(session.spaceId, cached, await this.storage.read(draftsScope(session)));
+      if (restored.kind !== "reset") {
+        this.local = restored.kind === "ready" ? restored.local : blank();
+        this.held = restored.kind === "held" ? restored.held : null;
+        if (restored.dropDrafts) await this.storage.remove(draftsScope(session));
+        if (restored.kind === "ready") await this.saveDrafts(restored.purgedOnDisk);
+      }
+    } catch {
+      this.bootFailure = { kind: "cache", scope: scope(session) };
+      this.secret = null;
+      this.local = blank();
+      this.held = null;
+      throw Error(UNREADABLE);
+    }
+    if (restored.kind === "reset") {
+      await this.reset(restored.message);
+      return;
+    }
+    this.connection = this.secret.claim || 'kind' in session
+      ? { kind: "pairing", confirmCode: "" }
+      : { kind: "offline", message: "Connexion au PC…" };
+    this.emit();
   }
   async pair(
     grant: PairGrant,
@@ -638,9 +660,9 @@ export class Controller {
       throw new RemoteError(409, "space_mismatch", "Base différente");
     if (this.held) {
       const latest = draftsRecord(await this.storage.read(draftsScope(secret.session)));
-      const drafts = restoreDrafts(this.held.drafts, latest);
+      const drafts = restoreDrafts({ ...this.held.drafts, ...this.local.drafts }, latest);
       for (const [id, draft] of Object.entries(this.local.drafts))
-        if (!this.savedDrafts.has(draft) || !DraftSchema.safeParse(latest?.[id]).success) drafts[id] = draft;
+        if (!this.savedDrafts.has(draft)) drafts[id] = draft;
       this.local = {
         ...this.local,
         drafts,
@@ -773,7 +795,7 @@ export class Controller {
           )
             throw new RemoteError(409, "space_mismatch", "Association différente");
           if (status.state === "revoked" || status.state === "expired") {
-            await this.reset("Association révoquée ou expirée.");
+            await this.revoke("Association révoquée ou expirée.");
             return false;
           }
           if (status.state !== "active") {
