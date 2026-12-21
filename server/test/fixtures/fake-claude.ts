@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
 
 // Test-only stand-in for the `claude` CLI, driven by a scenario name.
 // Mino spawns it as `node fake-claude.js <scenario> -p --output-format stream-json …` or `… <scenario> auth status --json`.
@@ -32,16 +32,23 @@ async function readStdin(): Promise<string> {
  */
 function hold(): void {
   if (scenario === 'stubborn') process.on('SIGTERM', () => {});
-  const deaf = scenario === 'orphan' || scenario === 'auth-held' ? 'process.on("SIGTERM", () => {});' : '';
-  const announce = 'require("node:fs").writeFileSync(process.env.MINO_TEST_CLAUDE_HELPER, String(process.pid))';
-  const ready = `if (process.env.MINO_TEST_CLAUDE_HELPER) setTimeout(() => ${announce}, Number(process.env.MINO_TEST_CLAUDE_HELPER_DELAY_MS ?? 0));`;
-  spawn(process.execPath, ['-e', `${deaf} ${ready} setInterval(() => {}, 1000)`], {
+  spawn(process.execPath, [process.argv[1]!, 'helper', scenario], {
     stdio: ['ignore', scenario === 'auth-held' ? 'inherit' : 'ignore', 'ignore'],
   });
   setInterval(() => {}, 1000);
 }
 
+async function helper(): Promise<void> {
+  if (args[0] === 'orphan' || args[0] === 'auth-held') process.on('SIGTERM', () => {});
+  const file = process.env.MINO_TEST_CLAUDE_HELPER;
+  setInterval(() => { if (file && !existsSync(file)) process.exit(0); }, 50);
+  if (!file) return;
+  await pause(Number(process.env.MINO_TEST_CLAUDE_HELPER_DELAY_MS ?? 0));
+  writeFileSync(file, String(process.pid), { flag: 'r+' });
+}
+
 async function main(): Promise<void> {
+  if (scenario === 'helper') return helper();
   if (args[0] === 'auth') {
     if (scenario === 'auth-held') return hold();
     if (scenario === 'slow-auth') await pause(1000);
