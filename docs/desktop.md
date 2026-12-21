@@ -239,7 +239,7 @@ Fonctionnement :
 
 Le mode ouvre aussi le [widget du mode bureau](#widget-du-mode-bureau). Fermer le widget ferme le mode.
 
-Le mode se ferme quand la personne le quitte, après 30 minutes sans message, quand le fil est archivé ou le Bot supprimé, quand le moteur du Bot change, quand un autre fil ou un panneau superposé (Recherche, Préférences) s’ouvre, quand la fenêtre se cache, se ferme, change de page ou plante, quand l’écran se verrouille ou que l’ordinateur se met en veille, et quand le serveur s’arrête. Rien ne le rouvre seul : après un redémarrage, l’ancienne référence est refusée. Le journal note `desktop-mode-entered` et `desktop-mode-ended` avec la raison, jamais la référence.
+Le mode se ferme quand la personne le quitte, après 30 minutes sans message, quand le fil est archivé ou le Bot supprimé, quand le moteur du Bot change, quand un autre fil ou un panneau superposé (Recherche, Préférences) s’ouvre, quand la fenêtre se cache, se ferme, change de page ou plante, quand l’écran se verrouille ou que l’ordinateur se met en veille, et quand le serveur s’arrête. Chaque fin vaut un arrêt `quit` (voir [Arrêt et reprise de la main](#arrêt-et-reprise-de-la-main)). Rien ne le rouvre seul : après un redémarrage, l’ancienne référence est refusée. Le journal note `desktop-mode-entered` et `desktop-mode-ended` avec la raison, jamais la référence.
 
 ## Widget du mode bureau
 
@@ -291,22 +291,25 @@ La personne garde le dernier mot sur tout ce que le Bot fait au PC. Quatre arrê
 | `mute` couper le micro | fermé | continue | continuent | gardée | ouvert | à venir avec la dictée (#286) |
 | `interrupt` interrompre | — | arrêté | révoqués | gardée | ouvert | **Interrompre la réponse** |
 | `takeover` reprendre la main | — | arrêté | révoqués, bloqués | terminée | ouvert | **Reprendre la main**, puis **Rendre la main au Bot** |
-| `quit` quitter | fermé | arrêté | révoqués | terminée | fermé | carré rouge, Échap, menu, fermeture du widget |
+| `quit` quitter | fermé | arrêté | révoqués | terminée | fermé | carré rouge, Échap, menu, fermeture du widget ; toute autre fin du mode bureau |
 
 Un arrêt ne ferme pas la session web de la personne : les sessions Chromium de « Navigateur des Bots » restent ouvertes, seul le droit d’y agir est retiré.
+
+**Fin du mode bureau.** Toute fin du mode bureau vaut `quit` pour l’autorité, une seule fois : verrouillage, veille, sortie depuis le chat, page rechargée ou fenêtre cachée, fin décidée par le serveur (`expired`, `replaced`, `conversation`, `engine`), perte ou redémarrage du serveur. Les pilotes sont révoqués tout de suite, l’autorisation de la tâche se termine (`epoch` monte) et la main revient au Bot : le widget suivant montre **Reprendre la main**, et les pilotes peuvent de nouveau agir. Un `quit` déjà demandé par le widget couvre la fin de son mode : aucun second arrêt. Quand l’application ferme elle-même le mode, l’arrêt part vers le serveur avant la sortie, pour que le serveur arrête encore le tour du mode. `mode-stops.ts` relie le mode, le widget et l’autorité sans Electron.
 
 **Contrat des pilotes.** Un pilote est ce qui envoie une entrée réelle : le pilote Chromium du serveur (`browser`) et le pilote du bureau GNOME (`desktop`, #392). Tous suivent `driver-lease.ts`, un seul fichier copié à l’identique dans `server/src` et `desktop/src` (un test vérifie l’égalité).
 
 - L’autorité est le point d’arrêt de la personne, dans le processus principal de l’application. Elle tient `{ generation, epoch, granted }`. `generation` monte à chaque arrêt qui touche les pilotes et à chaque restitution. `epoch` monte quand l’autorisation de la tâche se termine (`takeover`, `quit`) : une tâche (#312) qui a vu une autre époque doit redemander l’accord de la personne. `granted` vaut `false` tant que la personne a la main.
 - Chaque pilote a son propre bail, d’au plus 500 ms (`LEASE_MS`). Il le renouvelle par un défi à usage unique (`nonce`). Le bail court depuis l’émission locale du défi, en temps monotone, jamais depuis l’arrivée de la réponse. Une réponse en retard, une réponse d’une génération plus ancienne ou un défi inconnu ne renouvelle rien. Au plus 8 défis sont en vol.
-- Juste avant chaque entrée, le pilote vérifie son bail de façon synchrone (`depart`). Aucune entrée ne part après une révocation reçue, ni après l’échéance locale, même si la boucle du pilote a été bloquée ou si le canal est coupé.
+- Juste avant chaque entrée, le pilote vérifie son bail de façon synchrone (`depart`). Aucune entrée ne part après une révocation reçue, ni après l’échéance locale, même si la boucle du pilote a été bloquée ou si le canal est coupé. Si le bail tient, `depart` laisse partir l’entrée dans le même tour et ne note son départ que si elle part vraiment : un refus plus loin dans la garde ou un envoi impossible ne compte pas.
+- Une révocation, ou une réponse de la même génération qui dit que la personne a la main, prévient tout de suite les écouteurs du bail (`onRevoked`).
 - Une révocation s’applique tout de suite. Le pilote répond par une confirmation avec l’heure de sa dernière entrée partie (`lastDepartureAt`).
 - `createInputGate` entoure les entrées réelles : un clic ou une touche simple part en un seul tour de boucle (`tap`). Une pression maintenue (`press`) n’est permise que si le pilote sait la relâcher sans effet (`neutralize`). Une révocation, la fin du bail ou la fermeture relâche tout ce qui est tenu ; un chien de garde vérifie le bail toutes les 100 ms tant qu’une touche est tenue.
 - Rien ne survit à un redémarrage : un nouveau bail commence sans droit, en génération 0, jusqu’à la première réponse de l’autorité. Aucun arrêt n’est rejoué.
 
 **« Arrêt demandé ».** Le widget l’affiche dès le clic, avant toute réponse du processus principal. Le processus principal ferme le droit local dans le même tour, envoie la révocation aux pilotes, puis garde « Arrêt demandé » jusqu’à ce que chaque pilote ait confirmé, ou que son dernier renouvellement accordé ait expiré (au plus 500 ms). Un pilote qui ne répond pas ne bloque donc pas l’arrêt plus de 500 ms. Un nouvel arrêt couvre les précédents.
 
-**Pilote Chromium.** Le serveur ne renouvelle le bail que pendant qu’un geste mutant de « Navigateur des Bots » le tient, toutes les 150 ms. Un serveur au repos n’envoie rien. Un geste attend au plus 1 s le premier renouvellement. Sans réponse, il est refusé sans rien lire de la page ; si la personne a la main, il est refusé avec « la personne a repris la main sur le PC ». La garde finale du geste lié (`tool-desk.ts`) vérifie le bail en premier, de façon synchrone, juste avant la commande CDP. Un arrêt `interrupt`, `takeover` ou `quit` annule aussi les travaux en cours de la conversation du mode bureau.
+**Pilote Chromium.** Le serveur ne renouvelle le bail que pendant qu’un geste mutant de « Navigateur des Bots » le tient, toutes les 150 ms. Un serveur au repos n’envoie rien. Un geste attend au plus 1 s le premier renouvellement. Sans réponse, il est refusé sans rien lire de la page ; si la personne a la main, il est refusé avec « la personne a repris la main sur le PC ». La garde finale du geste lié (`tool-desk.ts`) vérifie le bail en premier, de façon synchrone, juste avant la commande CDP. Un arrêt `interrupt`, `takeover` ou `quit` annule aussi les travaux en cours de la conversation du mode bureau, « Fil principal » compris.
 
 **Pilote du bureau GNOME.** Le pilote d’« Agir sur mon bureau » (`desktop-pilot.ts`) vit dans le processus principal, à côté de l’autorité. Il n’a donc aucun message sur le canal privé : son bail se renouvelle dans le même tour, par `stops.authority.answer('desktop', lease.challenge())`.
 
@@ -338,7 +341,8 @@ Le serveur valide chaque message avec un schéma strict. L’application n’acc
 - `quit` ne coupe pas le partage de fenêtre : **Arrêter le partage de fenêtre** reste un geste à part.
 - Le micro n’est pas encore livré : `mute` existe dans le contrat seulement.
 - Dans un geste déjà remis à l’auxiliaire du bureau GNOME, les entrées continuent jusqu’à ce que l’auxiliaire voie l’arrêt, entre deux pas du geste : environ 30 ms au p95, mesuré dans #392. Le pilote confirme la révocation dès qu’aucune nouvelle commande ne peut partir, sans attendre cette coupure.
-- Les arrêts propres au pilote du bureau (main sur la souris, Ctrl+Alt+B, indicateur de GNOME, bouton **Arrêter**, verrouillage, veille) arrêtent la session GNOME seulement. Ils ne passent pas par l’autorité : ils n’arrêtent pas le tour du Bot et ne retirent pas la main. En faire des arrêts de l’autorité reste un choix pour #393.
+- Les arrêts propres au pilote du bureau (main sur la souris, Ctrl+Alt+B, indicateur de GNOME, bouton **Arrêter**) arrêtent la session GNOME seulement. Ils ne passent pas par l’autorité : ils n’arrêtent pas le tour du Bot et ne retirent pas la main. En faire des arrêts de l’autorité reste un choix pour #393. Le verrouillage et la veille ferment aussi le mode bureau ouvert : cette fin vaut `quit` (voir **Fin du mode bureau**).
+- Quand le serveur a déjà fermé le mode (`expired`, `replaced`, `conversation`, `engine`, redémarrage), le `quit` qui suit révoque les pilotes et rend la main, mais n’annule pas le tour : le serveur ne reconnaît plus ce mode.
 
 ## Architecture
 
@@ -368,7 +372,8 @@ desktop/src/share-preview.ts   fenêtre d'aperçu isolée
 desktop/src/share-preview-preload.ts  dessine l'image, envoie Arrêter sur un vrai clic
 desktop/src/desktop-share.ts   menu Partage, veille, verrouillage et messages de fin
 desktop/src/mode-widget.ts     état, commandes et position du widget du mode bureau, sans Electron
-desktop/src/desktop-widget.ts  mode bureau, widget et barre de menus (Partage, Mode bureau avec le pilote)
+desktop/src/mode-stops.ts      mode bureau, widget et autorité des arrêts reliés sans Electron ; toute fin du mode vaut quit
+desktop/src/desktop-widget.ts  fenêtre du widget et barre de menus (Partage, Mode bureau avec le pilote)
 desktop/src/widget-window.ts   fenêtre isolée du widget
 desktop/src/widget-preload.ts  dessine le widget, envoie une commande sur une vraie entrée
 desktop/helper/window-share.py auxiliaire Gio et GStreamer : portail ScreenCast et flux PipeWire
