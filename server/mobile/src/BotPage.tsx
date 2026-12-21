@@ -86,7 +86,7 @@ export function BotPage({ bot, snapshot, send, pinnedCatalog, online, browser, o
     return (
       <View>
         <View style={styles.bar}><RoundButton icon="back" label={`Revenir à la page de ${bot.name}`} onPress={() => setEditing(false)} /></View>
-        <Profile bot={bot} snapshot={snapshot} send={send} pinnedCatalog={pinnedCatalog} />
+        <Profile bot={bot} snapshot={snapshot} online={online} send={send} pinnedCatalog={pinnedCatalog} />
       </View>
     );
   const status = phoneBotStatus(snapshot, bot.id, online);

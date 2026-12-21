@@ -731,7 +731,8 @@ export class Controller {
     const secret = this.secret;
     const current = () => {
       if (signal?.aborted) throw Error("Requête annulée.");
-      if (!secret || this.secret !== secret || this.local.snapshot?.bots.find((bot) => bot.id === botId)?.engine !== engine)
+      if (!secret || this.secret !== secret) throw Error("L’association a changé.");
+      if (this.local.snapshot?.bots.find((bot) => bot.id === botId)?.engine !== engine)
         throw Error("Le moteur de ce Bot a changé. Rouvrez ses réglages.");
       return secret;
     };

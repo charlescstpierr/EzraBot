@@ -973,7 +973,7 @@ test("a pinned catalog that answers after another pin, a sign-out or a cancel is
   abort.abort();
   answer(opus);
   await assert.rejects(cancelled, /annulée/);
-  await assert.rejects(late(() => c.forget()), /moteur de ce Bot a changé/, "a sign-out");
+  await assert.rejects(late(() => c.forget()), /association a changé/, "a sign-out");
 });
 
 test("a view at the same revision gives the pins an older cache did not keep, without replacing the conversation", async () => {

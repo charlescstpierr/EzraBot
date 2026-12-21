@@ -55,12 +55,13 @@ test('the model settings of a Bot offer the default catalog only when it follows
   const opus = ready('opus-test');
   const view = { ...snapshot, engine: codex };
   const mino = view.bots[0]!;
-  assert.equal(settingsEngine(view, mino, null), codex, 'a PC that sends no pin');
-  assert.equal(settingsEngine(view, { ...mino, engine: null }, null), codex);
+  assert.equal(settingsEngine(view, mino, null, true), codex, 'a PC that sends no pin');
+  assert.equal(settingsEngine(view, { ...mino, engine: null }, null, true), codex);
   const claude = { ...mino, engine: 'claude' as const };
   const read = { spaceId: 's', botId: 'mino', engine: 'claude' as const, catalog: opus };
-  assert.equal(settingsEngine(view, claude, read), opus);
+  assert.equal(settingsEngine(view, claude, read, true), opus);
+  assert.equal(settingsEngine(view, claude, read, false).state, 'unavailable', 'a disconnected phone cannot reuse an earlier read');
   for (const other of [null, { ...read, engine: 'codex' as const }, { ...read, botId: 'nova' }, { ...read, spaceId: 'autre' }]) {
-    assert.deepEqual(settingsEngine(view, claude, other), { state: 'starting' }, JSON.stringify(other));
+    assert.deepEqual(settingsEngine(view, claude, other, true), { state: 'starting' }, JSON.stringify(other));
   }
 });

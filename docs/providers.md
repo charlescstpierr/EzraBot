@@ -313,7 +313,7 @@ Au démarrage, l’application à jour relit l’état du moteur dans `apiEngine
 
 Le panneau « Modèle sur le PC » utilise le moteur choisi sur le PC. Dans la vue du téléphone, le champ `engine` de chaque Bot indique son moteur épinglé. La valeur `null` désigne le moteur par défaut. Seul le profil de Mino offre le crayon pour ouvrir ce panneau.
 
-Quand Mino suit le moteur par défaut, le panneau utilise le catalogue de la vue. Pour un moteur épinglé, il demande `GET /m/catalog/pinned?botId=mino&engine=claude` en remplaçant `claude` par le moteur indiqué. Le téléphone écarte une réponse tardive si la personne ferme le panneau, change de moteur ou se déconnecte. Un changement de moteur efface la liste précédente. Le choix du modèle envoie `bot.configure` sans modifier l’épinglage. Le PC vérifie à nouveau le modèle, l’effort et la vitesse.
+Quand Mino suit le moteur par défaut, le panneau utilise le catalogue de la vue. Pour un moteur épinglé, il demande `GET /m/catalog/pinned?botId=mino&engine=claude` en remplaçant `claude` par le moteur indiqué. Le téléphone écarte une réponse tardive si la personne ferme le panneau, change de moteur ou se déconnecte. Un changement de moteur efface la liste précédente. Une coupure du réseau rend la liste du moteur épinglé indisponible. Si le panneau reste ouvert, le téléphone la redemande à la reconnexion. Si le PC répond que le moteur est indisponible, fermez puis rouvrez le panneau pour réessayer. Le choix du modèle envoie `bot.configure` sans modifier l’épinglage. Le PC vérifie à nouveau le modèle, l’effort et la vitesse.
 
 La lecture exige une association active et renvoie le même type de catalogue que la vue. Le PC contrôle encore l’accès, l’épinglage et le moteur après la lecture.
 

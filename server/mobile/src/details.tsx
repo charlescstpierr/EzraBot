@@ -35,13 +35,13 @@ type CommandInput = Command extends infer C
   : never;
 export type Dispatch = (input: CommandInput) => Promise<void>;
 export type LoadPinnedCatalog = (botId: string, engine: EngineKind, signal: AbortSignal) => Promise<MobileEngine>;
-function useSettingsEngine(snapshot: MobileSnapshot, bot: MobileBot, load: LoadPinnedCatalog): MobileEngine {
+function useSettingsEngine(snapshot: MobileSnapshot, bot: MobileBot, online: boolean, load: LoadPinnedCatalog): MobileEngine {
   const [read, setRead] = useState<PinnedRead | null>(null);
   const { spaceId } = snapshot;
   const { id: botId, engine } = bot;
   useEffect(() => {
     setRead(null);
-    if (!engine) return;
+    if (!engine || !online) return;
     const abort = new AbortController();
     const done = (catalog: MobileEngine) => {
       if (!abort.signal.aborted) setRead({ spaceId, botId, engine, catalog });
@@ -50,21 +50,23 @@ function useSettingsEngine(snapshot: MobileSnapshot, bot: MobileBot, load: LoadP
       done({ state: "unavailable", message: error instanceof RemoteError ? error.message : "Catalogue indisponible." }),
     );
     return () => abort.abort();
-  }, [spaceId, botId, engine, load]);
-  return settingsEngine(snapshot, bot, read);
+  }, [spaceId, botId, engine, online, load]);
+  return settingsEngine(snapshot, bot, read, online);
 }
 export function Profile({
   bot,
   snapshot,
   send,
+  online,
   pinnedCatalog,
 }: {
   bot: MobileBot;
   snapshot: MobileSnapshot;
   send: Dispatch;
+  online: boolean;
   pinnedCatalog: LoadPinnedCatalog;
 }) {
-  const engine = useSettingsEngine(snapshot, bot, pinnedCatalog);
+  const engine = useSettingsEngine(snapshot, bot, online, pinnedCatalog);
   const [name, setName] = useState(bot.name);
   const [title, setTitle] = useState(bot.title);
   const [instructions, setInstructions] = useState(bot.instructions);

@@ -175,8 +175,9 @@ export function shortDate(iso: string, now = new Date()): string {
 
 export type PinnedRead = { spaceId: string; botId: string; engine: NonNullable<MobileBot['engine']>; catalog: MobileEngine };
 
-export function settingsEngine(snapshot: MobileSnapshot, bot: MobileBot, read: PinnedRead | null): MobileEngine {
+export function settingsEngine(snapshot: MobileSnapshot, bot: MobileBot, read: PinnedRead | null, online: boolean): MobileEngine {
   if (!bot.engine) return snapshot.engine;
+  if (!online) return { state: 'unavailable', message: 'Catalogue indisponible.' };
   const same = read?.spaceId === snapshot.spaceId && read.botId === bot.id && read.engine === bot.engine;
   return same ? read.catalog : { state: 'starting' };
 }
