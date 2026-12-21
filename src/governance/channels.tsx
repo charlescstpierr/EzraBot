@@ -59,13 +59,13 @@ export function Channels({
     useState<IntegrationsConfigView | null>(null);
   const [configError, setConfigError] = useState("");
   const [actionError, setActionError] = useState<{
-    kind: ChannelStatus["kind"];
+    target: ChannelStatus["kind"] | "configuration";
     message: string;
   } | null>(null);
   const [readError, setReadError] = useState("");
   const credentialsRevision = useRef({ telegram: 0, slack: 0 });
-  const [busy, setBusy] = useState<ChannelStatus["kind"] | "outdated" | null>(null);
-  const pauseReading = busy !== null && busy !== "outdated";
+  const [busy, setBusy] = useState<"sending" | "credentialsChanged" | null>(null);
+  const pauseReading = busy === "sending";
   useEffect(() => {
     const controller = new AbortController();
     const failed = (failure: unknown) => {
@@ -113,30 +113,36 @@ export function Channels({
   function credentialsSaved(kind: ChannelStatus["kind"], view: IntegrationsConfigView) {
     const previous = credentialsRevision.current;
     credentialsRevision.current = { ...previous, [kind]: previous[kind] + 1 };
-    setBusy((current) => current === kind ? "outdated" : current);
+    setBusy((current) => current === null ? null : "credentialsChanged");
     setIntegrations(view);
-    setActionError((error) => error?.kind === kind ? null : error);
+    setActionError((error) => error?.target === kind ? null : error);
     setReadError("");
     setRead((current) => ({ ...current, mode: "now" }));
   }
   async function act(
-    kind: ChannelStatus["kind"],
+    target: ChannelStatus["kind"] | "configuration",
     request: () => Promise<ChannelStatus[]>,
   ): Promise<void> {
     const revision = credentialsRevision.current;
-    setBusy(kind);
+    const refresh = () => setRead((current) =>
+      current.mode === "refused" && revision !== credentialsRevision.current
+        ? current
+        : { ...current, mode: "now" },
+    );
+    setBusy("sending");
     if (read.mode !== "refused") setReadError("");
     setActionError(null);
     try {
       const channels = await request();
       if (revision === credentialsRevision.current) showChannels(channels);
+      else refresh();
     } catch (failure) {
-      if (revision[kind] !== credentialsRevision.current[kind]) return;
-      setActionError({ kind, message: failure instanceof Error ? failure.message : "Échec." });
-      if (revision !== credentialsRevision.current) return;
+      if (target === "configuration" || revision[target] === credentialsRevision.current[target]) {
+        setActionError({ target, message: failure instanceof Error ? failure.message : "Échec." });
+      }
       if (!(failure instanceof ChannelRequestRefused) || failure.status === 409) {
-        setRead((current) => ({ ...current, mode: "now" }));
-      } else if (failure.status === 401 || failure.status === 403) {
+        refresh();
+      } else if (revision === credentialsRevision.current && (failure.status === 401 || failure.status === 403)) {
         setRead((current) => ({ ...current, mode: "refused" }));
       }
     } finally {
@@ -156,7 +162,7 @@ export function Channels({
     const allowlist = field.value.split(/[\s,]+/).filter(Boolean);
     // Cleared even on a refusal: a token pasted by mistake must not stay in the page.
     form.reset();
-    await act(kind, () => configureChannel(kind, { allowlist }));
+    await act("configuration", () => configureChannel(kind, { allowlist }));
   }
   return (
     <>
@@ -246,7 +252,7 @@ export function Channels({
                   value={channel.botId ?? ""}
                   disabled={busy !== null}
                   onChange={(event) =>
-                    void act(channel.kind, () =>
+                    void act("configuration", () =>
                       configureChannel(channel.kind, {
                         botId: event.target.value || null,
                       }),
