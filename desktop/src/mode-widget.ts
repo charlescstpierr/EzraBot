@@ -121,11 +121,17 @@ export type WidgetWindowEvents = {
   closed(): void;
   /** The person edited the dictation's draft with the keyboard. */
   draft(text: string): void;
+  /** The page drew this question, whole, in a visible window. */
+  questionShown(id: string): void;
+  /** The person pressed « Confirmer » or « Refuser » of this question. */
+  decide(id: string, confirm: boolean): void;
 };
 
 export type WidgetWindow = {
   /** Draws the state. The first call after `ready` shows the window, without taking the focus. */
   show(state: WidgetState): void;
+  /** A question waits: the window shows above the others where the desktop allows it, without taking the focus. */
+  raise(): void;
   /**
    * The person asked for the widget: it shows, takes the focus and goes back to the corner of the primary screen when
    * the desktop allows it. Before the first state, it does nothing: the stop would not listen yet.
@@ -150,8 +156,8 @@ export type ModeWidgetDeps = {
   openThread(): void;
   /** The dictation of the open mode. `mute` reaches it through `stop`. */
   dictation: Pick<Dictation, 'view' | 'dictate' | 'edit' | 'clear' | 'send'>;
-  /** The desktop pilot: the widget shows its session and ends it, never starts one. */
-  pilot: Pick<DesktopPilot, 'kind' | 'stop'>;
+  /** The desktop pilot: the widget shows its session, ends it and answers its question, never starts one. */
+  pilot: Pick<DesktopPilot, 'kind' | 'stop' | 'question'>;
   log(event: Record<string, unknown>): void;
   readyMs?: number;
   /** Runs the window's creation later, so the answer to the page goes first. Default: `setImmediate`. */
@@ -162,7 +168,7 @@ export type ModeWidget = {
   entered(session: { generation: number } & Record<'botName' | 'botShape' | 'botColor' | 'threadTitle', unknown>): void;
   ended(generation: number): void;
   report(raw: unknown): void;
-  /** The window share or the desktop pilot changed. */
+  /** The window share, the desktop pilot or its question changed. */
   toolsChanged(): void;
   dictationChanged(): void;
   /** Shows the open widget again at the corner. False when no mode is open. */
@@ -177,7 +183,7 @@ export const WIDGET_READY_MS = 5_000;
 function firstState(face: WidgetFace, generation: number, deps: ModeWidgetDeps): WidgetState {
   return {
     ...face, generation, activity: 'idle', reply: '', share: deps.share.kind(), shareAvailable: deps.shareAvailable(), view: 'bar',
-    stopping: false, held: false, dictation: deps.dictation.view(), pilot: deps.pilot.kind(),
+    stopping: false, held: false, dictation: deps.dictation.view(), pilot: deps.pilot.kind(), question: deps.pilot.question.view(),
   };
 }
 
@@ -297,6 +303,8 @@ function windowEvents(deps: ModeWidgetDeps, control: WidgetControl, stopNow: (ki
     failed: () => control.end(generation, 'widget-failed'),
     closed: () => control.end(generation, 'widget-closed'),
     draft: text => { if (mine()?.ready) deps.dictation.edit(text); },
+    questionShown: id => { if (mine()?.ready) deps.pilot.question.shown(id); },
+    decide: (id, confirm) => { if (mine()?.ready) deps.pilot.question.decide(id, confirm); },
   };
 }
 
@@ -307,8 +315,11 @@ export function createModeWidget(deps: ModeWidgetDeps): ModeWidget {
 
   const update = (patch: Partial<WidgetState>) => {
     if (!current) return;
+    const asked = current.state.question?.id;
     current.state = { ...current.state, ...patch };
-    if (current.ready) current.window?.show(current.state);
+    if (!current.ready) return;
+    current.window?.show(current.state);
+    if (current.state.question && current.state.question.id !== asked) current.window?.raise();
   };
   const end = (generation: number, reason: WidgetEnd) => {
     if (current?.state.generation !== generation) return;
@@ -351,7 +362,7 @@ export function createModeWidget(deps: ModeWidgetDeps): ModeWidget {
       if (!current || report?.generation !== current.state.generation) return;
       if (report.activity !== current.state.activity || report.reply !== current.state.reply) update({ activity: report.activity, reply: report.reply });
     },
-    toolsChanged: () => update({ share: deps.share.kind(), pilot: deps.pilot.kind() }),
+    toolsChanged: () => update({ share: deps.share.kind(), pilot: deps.pilot.kind(), question: deps.pilot.question.view() }),
     dictationChanged: () => update({ dictation: deps.dictation.view() }),
     reveal() {
       if (!current) return false;

@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { DictationView } from '../src/dictation';
 import type { WidgetCommand, WidgetState } from '../src/mode-widget';
+import type { QuestionView } from '../src/pilot-confirm';
 import { openWidgetWindow } from '../src/widget-window';
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -13,7 +14,11 @@ const symbols = readFileSync(resolve(__dirname, '../../../server/assets/symbols.
 const face = { botName: 'Mino', botShape: 'sprout', botColor: '#8de343', threadTitle: 'Escapade à Québec' };
 const state = (patch: Partial<WidgetState> = {}): WidgetState => ({
   ...face, generation: 1, activity: 'thinking', reply: 'Vérifie d’abord l’heure du dernier retour.', share: 'idle', shareAvailable: true, view: 'bar',
-  stopping: false, held: false, dictation: dictation(), pilot: 'idle', ...patch,
+  stopping: false, held: false, dictation: dictation(), pilot: 'idle', question: null, ...patch,
+});
+const question = (patch: Partial<QuestionView> = {}): QuestionView => ({
+  id: 'q1', effect: 'send', summary: 'Envoyer le courriel « Souper de samedi » à Léa', shortcut: true, stage: { kind: 'settling' },
+  gesture: { kind: 'click', x: 40, y: 50, button: 'left', count: 1 }, ...patch,
 });
 const dictation = (patch: Partial<DictationView> = {}): DictationView => ({
   listening: false, closing: false, busy: false, pending: false, draft: '', editable: true, sending: false, canDictate: true, canMute: false, canSend: false, canClear: false, notice: '',
@@ -22,7 +27,7 @@ const dictation = (patch: Partial<DictationView> = {}): DictationView => ({
 
 const seen = {
   ready: 0, failed: 0, closed: 0, drafts: [] as string[], commands: [] as WidgetCommand[], pressed: [] as (number | undefined)[], shown: [] as (string | null)[],
-  windows: 0, page: null as unknown, strangerHeard: -1,
+  windows: 0, page: null as unknown, strangerHeard: -1, questions: [] as string[], decisions: [] as [string, boolean][],
 };
 
 async function until(test: () => boolean, ms = 10_000): Promise<void> {
@@ -89,6 +94,8 @@ async function run(): Promise<void> {
       failed: () => { seen.failed++; },
       closed: () => { seen.closed++; },
       draft: text => { seen.drafts.push(text); },
+      questionShown: id => { seen.questions.push(id); },
+      decide: (id, confirm) => { seen.decisions.push([id, confirm]); },
     },
   });
   const window = BrowserWindow.getAllWindows().find(w => w !== stranger)!;
@@ -174,14 +181,21 @@ async function run(): Promise<void> {
     const afterEscape = await read(contents, PAGE);
     await key(contents, 'Escape');
     seen.page = { first, afterEnter, afterEscape };
+  } else if (scenario === 'question') {
+    seen.page = await answerQuestion(contents, widget);
+  } else if (scenario === 'question-keys') {
+    seen.page = await questionByKeyboard(contents, widget);
   } else if (scenario === 'untrusted') {
-    await read(contents, "document.getElementById('stop').click(); document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))");
+    widget.show(state({ pilot: 'acting', question: question({ stage: { kind: 'open' } }) }));
+    await sleep(200);
+    await read(contents, "document.getElementById('confirm').click(); document.getElementById('stop').click(); document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))");
     await sleep(200);
   } else if (scenario === 'stranger' && stranger) {
     await stranger.webContents.executeJavaScript(
-      "const { ipcRenderer } = require('electron'); ipcRenderer.send('widget:command', 'stop'); ipcRenderer.send('widget:ready'); ipcRenderer.send('widget:size', 900, 900)");
+      "const { ipcRenderer } = require('electron'); ipcRenderer.send('widget:command', 'stop'); ipcRenderer.send('widget:ready'); ipcRenderer.send('widget:size', 900, 900);"
+      + " ipcRenderer.send('widget:question', 'q1'); ipcRenderer.send('widget:decision', 'q1', true)");
     await sleep(200);
-    seen.strangerHeard = seen.commands.length + seen.ready - 1;
+    seen.strangerHeard = seen.commands.length + seen.ready - 1 + seen.questions.length + seen.decisions.length;
     seen.page = { width: window.getBounds().width };
   } else if (scenario === 'crash') {
     contents.forcefullyCrashRenderer();
@@ -214,6 +228,65 @@ async function run(): Promise<void> {
     seen.page = { zoom: contents.getZoomFactor(), grew: after.width > before.width && after.height > before.height, ...(await read(contents, PAGE) as object) };
   }
   return report();
+
+  function asking(stage: QuestionView['stage'], patch: Partial<WidgetState> = {}): void {
+    widget.show(state({ view: 'panel', activity: 'acting', pilot: 'acting', question: question({ stage }), ...patch }));
+  }
+
+  /** The mouse on « Confirmer »: too early, begun too early, then for real, twice. */
+  async function answerQuestion(contents: WebContents, widget: ReturnType<typeof openWidgetWindow>): Promise<unknown> {
+    asking({ kind: 'settling' });
+    await until(() => seen.questions.length > 0, 2000);
+    const card = await read(contents, `(() => {
+      const card = document.getElementById('question');
+      const muted = getComputedStyle(document.getElementById('question-gesture')).color;
+      return { ...${PAGE}, text: card.innerText, role: card.getAttribute('role'), label: document.getElementById(card.getAttribute('aria-labelledby')).textContent,
+        disabled: [...card.querySelectorAll('button')].map(b => b.disabled), animation: getComputedStyle(card).animationName,
+        muted: muted !== getComputedStyle(document.getElementById('question-summary')).color };
+    })()`);
+    await click(contents, 'confirm');
+    await sleep(150);
+    const [x, y] = await read(contents, "(() => { const r = document.getElementById('confirm').getBoundingClientRect(); return [Math.round(r.x + 20), Math.round(r.y + 20)]; })()") as [number, number];
+    contents.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
+    asking({ kind: 'open' });
+    await sleep(200);
+    contents.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
+    await sleep(200);
+    const early = seen.decisions.length;
+    const focused = await read(contents, 'document.activeElement.id');
+    await click(contents, 'confirm');
+    await click(contents, 'confirm');
+    await click(contents, 'refuse');
+    await until(() => seen.decisions.length > 0, 2000);
+    asking({ kind: 'closed', verdict: 'approved' });
+    await sleep(200);
+    const closed = await read(contents, PAGE);
+    await emulate(contents, [{ name: 'prefers-contrast', value: 'more' }]);
+    const contrast = await read(contents, "getComputedStyle(document.getElementById('question-gesture')).color === getComputedStyle(document.getElementById('question-summary')).color");
+    widget.show(state({ view: 'panel', pilot: 'acting' }));
+    await sleep(200);
+    return { card, early, focused, closed, contrast, after: await read(contents, PAGE) };
+  }
+
+  /** From the icon: the focus the person had stays theirs, Tab goes to « Refuser » first, and Échap refuses. */
+  async function questionByKeyboard(contents: WebContents, widget: ReturnType<typeof openWidgetWindow>): Promise<unknown> {
+    const focus = () => read(contents, 'document.activeElement.id');
+    widget.show(state({ view: 'icon', activity: 'acting', pilot: 'acting' }));
+    await sleep(200);
+    contents.focus();
+    await key(contents, 'Tab');
+    asking({ kind: 'open' }, { view: 'icon' });
+    await sleep(200);
+    const kept = await focus();
+    const page = await read(contents, PAGE);
+    const order: unknown[] = [];
+    for (let i = 0; i < 6 && order.at(-1) !== 'confirm'; i++) {
+      await key(contents, 'Tab');
+      order.push(await focus());
+    }
+    await key(contents, 'Escape');
+    return { kept, page, order };
+  }
 
   /** The person corrects the dictated name with the keyboard, while main echoes the draft; then Échap and Ctrl+Entrée. */
   async function typeInDraft(contents: WebContents, widget: ReturnType<typeof openWidgetWindow>): Promise<unknown> {

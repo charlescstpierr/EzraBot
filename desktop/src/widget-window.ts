@@ -17,6 +17,8 @@ const READY_CHANNEL = 'widget:ready';
 const COMMAND_CHANNEL = 'widget:command';
 const SIZE_CHANNEL = 'widget:size';
 const DRAFT_CHANNEL = 'widget:draft';
+const QUESTION_CHANNEL = 'widget:question';
+const DECISION_CHANNEL = 'widget:decision';
 const FIRST_SIZE = { width: 320, height: 64 };
 const SIZE_LIMIT = { min: 24, max: 1200 };
 
@@ -74,7 +76,7 @@ svg { display: block; flex: none; }
 [hidden] { display: none !important; }
 #widget { display: inline-block; vertical-align: top; margin: 4px; background: var(--surface); border: 1px solid var(--line);
   border-radius: 28px; box-shadow: var(--shadow); }
-#widget[data-view="panel"] { width: 336px; border-radius: 24px; }
+#widget[data-view="panel"], #widget[data-asking] { width: 336px; border-radius: 24px; }
 .toolbar { display: flex; align-items: center; gap: 4px; padding: 6px; -webkit-app-region: drag; }
 button { -webkit-app-region: no-drag; display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 40px;
   padding: 0 12px; border: 0; border-radius: 999px; background: none; color: inherit; font: inherit; font-size: 13px; cursor: pointer; }
@@ -105,7 +107,7 @@ button:focus-visible { outline: 3px solid var(--ring); outline-offset: 2px; }
 #share-stop, #stop-pilot { color: var(--danger); }
 #mute { background: var(--primary); color: var(--on-primary); }
 #widget[data-view="icon"] .copy, #widget[data-view="icon"] #more, #widget[data-view="icon"] #interrupt, #widget[data-view="icon"] #dictate { display: none; }
-#widget:not([data-view="panel"]) section { display: none; }
+#widget:not([data-view="panel"]) #panel, #widget[data-asking] #panel { display: none; }
 section { border-top: 1px solid var(--line); margin: 0 12px; padding: 10px 2px 12px; }
 .reply { margin: 2px 0 10px; font-size: 15px; max-height: 7.2em; overflow: auto; user-select: text; white-space: pre-wrap; }
 .reply.empty { color: var(--muted); font-size: 13px; }
@@ -123,6 +125,14 @@ textarea[readonly] { color: var(--muted); }
 .draft-actions button { min-height: 36px; background: var(--soft); }
 .draft-actions .primary { background: var(--primary); color: var(--on-primary); font-weight: 600; }
 .draft-actions button:disabled { opacity: .45; cursor: default; }
+.question h2 { margin: 2px 0 6px; font-size: 13px; font-weight: 600; color: var(--danger-text); }
+.question .summary { margin: 0 0 6px; font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
+.question .gesture, .question .hint { margin: 0 0 8px; font-size: 12px; color: var(--muted); }
+.answers { display: flex; gap: 8px; }
+.answers button { flex: 1; min-height: 44px; font-size: 14px; font-weight: 600; background: var(--soft); border: 1px solid var(--line); }
+.answers button:hover { background: var(--hover); }
+.answers #confirm { background: var(--primary); color: var(--on-primary); border-color: var(--primary); }
+.answers button:disabled { opacity: .45; cursor: default; }
 .actions { display: flex; flex-direction: column; gap: 4px; }
 .actions button { width: 100%; justify-content: flex-start; background: var(--soft); }
 .actions button:hover { background: var(--hover); }
@@ -152,6 +162,14 @@ hidden>${SHARE_STOP_ICON}</button>
 <button id="more" class="control" type="button" aria-controls="panel">${CHEVRON}</button>
 <button id="stop" class="control stop" type="button" aria-label="Arrêter le mode bureau" title="Arrêter le mode bureau">${STOP_ICON}</button>
 </div>
+<section id="question" class="question" role="group" aria-labelledby="question-title" hidden>
+<h2 id="question-title"></h2>
+<p id="question-summary" class="summary"></p>
+<p id="question-gesture" class="gesture"></p>
+<p id="question-hint" class="hint"></p>
+<div class="answers"><button id="refuse" type="button" disabled>Refuser</button>
+<button id="confirm" type="button" disabled>Confirmer</button></div>
+</section>
 <section id="panel" aria-label="Détails du mode bureau">
 <p id="reply" class="reply"></p>
 <div class="draft">
@@ -209,6 +227,34 @@ function workAreas(): Rect[] {
   return [primary, ...screen.getAllDisplays().filter(display => display.id !== primary.id)].map(display => display.workArea);
 }
 
+/** Hears the widget's page, and only it, until the returned function stops listening. */
+function servePage(window: BrowserWindow, live: () => boolean, events: WidgetWindowEvents): () => void {
+  const fromWidget = (event: IpcMainEvent) => {
+    const frame = event.senderFrame;
+    return live() && event.sender === window.webContents && frame !== null && frame.parent === null && frame.url.startsWith('data:');
+  };
+  const listeners: [string, (event: IpcMainEvent, ...args: unknown[]) => void][] = [
+    [READY_CHANNEL, event => { if (fromWidget(event)) events.ready(); }],
+    [COMMAND_CHANNEL, (event, command, at, shown) => {
+      if (fromWidget(event) && isWidgetCommand(command)) events.command(command, pressedNow(at), draftInput(shown, DRAFT_MAX) ?? undefined);
+    }],
+    [SIZE_CHANNEL, (event, width, height) => {
+      const size = fromWidget(event) ? sizeOf(width, height) : null;
+      if (size) window.setBounds(resized(window.getBounds(), size, workAreas()));
+    }],
+    [DRAFT_CHANNEL, (event, raw) => {
+      const text = fromWidget(event) ? draftInput(raw, DRAFT_MAX) : null;
+      if (text !== null) events.draft(text);
+    }],
+    [QUESTION_CHANNEL, (event, id) => { if (fromWidget(event) && typeof id === 'string') events.questionShown(id); }],
+    [DECISION_CHANNEL, (event, id, confirm) => {
+      if (fromWidget(event) && typeof id === 'string' && typeof confirm === 'boolean') events.decide(id, confirm);
+    }],
+  ];
+  for (const [channel, listener] of listeners) ipcMain.on(channel, listener);
+  return () => { for (const [channel, listener] of listeners) ipcMain.removeListener(channel, listener); };
+}
+
 /**
  * Opens the widget: its own in-memory session with every permission and request refused, no navigation, no new
  * window, a page without script. Only its preload talks to main, and main checks the sender of each message.
@@ -238,32 +284,14 @@ export function openWidgetWindow(options: {
   let closing = false;
   let shown = false;
   const live = () => !closing && !window.isDestroyed() && !contents.isDestroyed();
-  const fromWidget = (event: IpcMainEvent) => {
-    const frame = event.senderFrame;
-    return live() && event.sender === contents && frame !== null && frame.parent === null && frame.url.startsWith('data:');
-  };
   const keepOnScreen = () => { if (live()) window.setBounds(fitOnScreen(window.getBounds(), workAreas())); };
-  const listeners: [string, (event: IpcMainEvent, ...args: unknown[]) => void][] = [
-    [READY_CHANNEL, event => { if (fromWidget(event)) events.ready(); }],
-    [COMMAND_CHANNEL, (event, command, at, shown) => {
-      if (fromWidget(event) && isWidgetCommand(command)) events.command(command, pressedNow(at), draftInput(shown, DRAFT_MAX) ?? undefined);
-    }],
-    [SIZE_CHANNEL, (event, width, height) => {
-      const size = fromWidget(event) ? sizeOf(width, height) : null;
-      if (size) window.setBounds(resized(window.getBounds(), size, workAreas()));
-    }],
-    [DRAFT_CHANNEL, (event, raw) => {
-      const text = fromWidget(event) ? draftInput(raw, DRAFT_MAX) : null;
-      if (text !== null) events.draft(text);
-    }],
-  ];
-  for (const [channel, listener] of listeners) ipcMain.on(channel, listener);
+  const stopServing = servePage(window, live, events);
   const displays = ['display-added', 'display-removed', 'display-metrics-changed'] as const;
   for (const name of displays) screen.on(name as 'display-added', keepOnScreen);
   const fail = () => { if (live()) events.failed(); };
   guard(window, fail);
   window.on('closed', () => {
-    for (const [channel, listener] of listeners) ipcMain.removeListener(channel, listener);
+    stopServing();
     for (const name of displays) screen.removeListener(name as 'display-added', keepOnScreen);
     if (!closing) events.closed();
   });
@@ -276,6 +304,12 @@ export function openWidgetWindow(options: {
       if (shown) return;
       shown = true;
       window.showInactive();
+    },
+    raise() {
+      if (!live() || !shown) return;
+      if (window.isMinimized()) window.restore();
+      window.showInactive();
+      window.moveTop();
     },
     reveal() {
       // Before its page listens, the stop would do nothing: the widget shows only from its first state.

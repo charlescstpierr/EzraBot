@@ -12,7 +12,7 @@ type Page = {
 };
 type Seen = {
   ready: number; failed: number; closed: number; drafts: string[]; commands: string[]; pressed: (number | null)[]; shown: (string | null)[]; windows: number;
-  page: unknown; strangerHeard: number;
+  page: unknown; strangerHeard: number; questions: string[]; decisions: [string, boolean][];
 };
 
 async function widget(scenario: string): Promise<Seen> {
@@ -74,9 +74,10 @@ test('« Afficher le widget » before its page listens shows nothing: no stop on
 });
 
 test('only real input from the widget’s own page is heard', async () => {
-  assert.deepEqual((await widget('untrusted')).commands, [], 'a script click or key in the page sends nothing');
+  const script = await widget('untrusted');
+  assert.deepEqual([script.commands, script.decisions], [[], []], 'a script click or key in the page sends nothing');
   const stranger = await widget('stranger');
-  assert.equal(stranger.strangerHeard, 0, 'another window cannot stop, show or resize the widget');
+  assert.equal(stranger.strangerHeard, 0, 'another window cannot stop, show or resize the widget, nor confirm a gesture');
   assert.ok((stranger.page as { width: number }).width < 900);
 });
 
@@ -164,4 +165,37 @@ test('the draft is the keyboard: real keys edit it and reach main, main’s echo
   assert.equal(afterEscape.focused, 'face', 'Échap in the field leaves it');
   assert.deepEqual(seen.commands, ['send-draft'], 'Échap in the field never stops the mode; Ctrl+Entrée is « Envoyer »');
   assert.deepEqual(seen.shown, ['Bonjour Zoé'], 'with the text the person typed and sees');
+});
+
+test('the pilot’s question says what the Bot wants, with « Refuser » and « Confirmer »; a press before they open, or begun before, confirms nothing', async () => {
+  const seen = await widget('question');
+  const { card, early, focused, closed, contrast, after } = seen.page as {
+    card: Page & { text: string; role: string; label: string; disabled: boolean[]; animation: string; muted: boolean };
+    early: number; focused: string; closed: Page; contrast: boolean; after: Page;
+  };
+  assert.deepEqual(seen.questions, ['q1'], 'the page tells main once that the person can see the question');
+  assert.deepEqual([card.role, card.label], ['group', 'Le Bot demande votre accord : Envoyer']);
+  assert.match(card.text, /Envoyer le courriel « Souper de samedi » à Léa\s+Clic gauche\s+Ctrl\+Alt\+O confirme aussi\. Sans réponse, le geste est refusé\.\s+Refuser\s+Confirmer/);
+  assert.ok(card.live.startsWith('Le Bot demande votre accord : Envoyer. Envoyer le courriel « Souper de samedi » à Léa.'), card.live);
+  assert.equal(card.status, 'Escapade à Québec · Attend votre accord');
+  assert.ok(card.buttons.includes('stop') && card.buttons.includes('stop-pilot') && card.stopInside, 'both stops stay in view');
+  assert.ok(!card.buttons.includes('open-thread'), 'the panel makes room for the question');
+  assert.deepEqual([card.unnamed, card.disabled, card.animation, card.muted], [[], [true, true], 'none', true]);
+  assert.equal(early, 0, 'a click while they are closed, and one that began then, decide nothing');
+  assert.notEqual(focused, 'confirm');
+  assert.deepEqual(seen.decisions, [['q1', true]], 'one answer, however many clicks');
+  assert.ok(!closed.buttons.includes('confirm') && !closed.buttons.includes('refuse'));
+  assert.equal(closed.live, 'Confirmé. Lâchez la souris : le Bot continue quand elle est immobile.');
+  assert.equal(contrast, true, 'more contrast darkens the small text');
+  assert.ok(after.buttons.includes('open-thread'), 'the panel comes back');
+  assert.deepEqual(seen.commands, []);
+});
+
+test('keyboard: a question leaves the focus where it was, « Refuser » comes before « Confirmer », and Échap refuses without stopping the mode', async () => {
+  const seen = await widget('question-keys');
+  const { kept, page, order } = seen.page as { kept: string; page: Page; order: string[] };
+  assert.equal(kept, 'face');
+  assert.ok(page.buttons.includes('refuse') && page.buttons.includes('confirm'), 'the question shows even when the widget is an icon');
+  assert.deepEqual(order.slice(-2), ['refuse', 'confirm']);
+  assert.deepEqual([seen.decisions, seen.commands], [[['q1', false]], []]);
 });

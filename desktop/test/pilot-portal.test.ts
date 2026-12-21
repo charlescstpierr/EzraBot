@@ -8,7 +8,10 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { createPilotReader, type DesktopGesture, type PilotHelperMessage } from '../src/pilot-helper';
+import { createDesktopPilot, type IndicatorEvents, type PilotStop } from '../src/desktop-pilot';
+import { createStopAuthority } from '../src/driver-lease';
+import { SETTLE_MS } from '../src/pilot-confirm';
+import { createPilotReader, spawnPilotHelper, type DesktopGesture, type PilotHelperMessage } from '../src/pilot-helper';
 import { helperEnvironment, isJpeg } from '../src/share-helper';
 
 type Call = { t: number; call?: string; action?: string[]; args?: unknown[]; options?: Record<string, unknown>; live?: boolean; held?: string[]; closed?: string[]; path?: string };
@@ -538,6 +541,51 @@ for (const [label, stop, reason] of [
     assert.equal(notifies(desktop!.calls()).length, 1);
   });
 }
+
+test('the whole question on a desktop: the person moves and confirms with their mouse, one gesture lands, then their next move ends the session', async t => {
+  if (skip) return t.skip(skip);
+  await desktop!.pilotPortal('accept');
+  let ended: PilotStop | null = null;
+  let indicator: IndicatorEvents | null = null;
+  const pilot = createDesktopPilot({
+    authority: createStopAuthority(), unsupported: () => null, onChange: () => {}, onQuestion: () => {}, keyboardHere: () => false, log: () => {},
+    openIndicator: events => { indicator = events; return { acting: () => {}, asking: () => {}, close: () => {} }; },
+    spawnHelper: callbacks => spawnPilotHelper({ file: '/usr/bin/python3', args: ['-I', HELPER] }, desktop!.env, callbacks),
+    onEnded: reason => { ended = reason; },
+  });
+  const until = async (what: string, test: () => boolean) => {
+    for (const limit = now() + 10; !test(); await sleep(20)) assert.ok(now() < limit, what);
+  };
+  pilot.start();
+  indicator!.ready();
+  await until('the session', () => pilot.session() !== null);
+  const { instance } = pilot.session()!;
+  await pilot.gesture(instance, { kind: 'move', x: 600, y: 300 });
+  await sleep(150);
+  const send = { kind: 'click', x: 200, y: 60, button: 'left', count: 1 } as const;
+  const answer = pilot.confirm(instance, { id: 'q1', gesture: send, effect: 'send', summary: 'Envoyer le courriel fictif' });
+  await until('the question', () => pilot.question.view() !== null);
+  pilot.question.shown('q1');
+  const opens = now() + SETTLE_MS / 1000;
+  for (let x = 100; now() < opens + 0.2; x += 10) {
+    desktop!.act(`human ${x} 40`);
+    assert.equal((await pilot.gesture(instance, send, 'q1')).reason, 'confirming');
+    await sleep(60);
+  }
+  desktop!.act('human 700 400');
+  pilot.question.decide('q1', true);
+  assert.equal((await answer).outcome, 'approved');
+  assert.equal(notifies(desktop!.calls()).length, 1, 'only the move before the question');
+  const image = await pilot.frame(instance);
+  assert.deepEqual(image.ok && image.pointer, { x: 700, y: 400 }, 'a fresh image between the approval and the gesture');
+  assert.deepEqual(await pilot.gesture(instance, send, 'q1'), { outcome: 'done', reason: 'sent' });
+  assert.deepEqual(await pilot.gesture(instance, send, 'q1'), { outcome: 'refused', reason: 'approval' });
+  await sleep(150);
+  assert.equal(notifies(desktop!.calls()).filter(c => c.call === 'RemoteDesktop.NotifyPointerButton' && c.args?.[1] === 1).length, 1, 'one press');
+  desktop!.act('human 300 40');
+  await until('the end', () => ended !== null);
+  assert.equal(ended, 'human');
+});
 
 test('every helper is gone after the tests: no process keeps the private desktop', async t => {
   if (skip) return t.skip(skip);

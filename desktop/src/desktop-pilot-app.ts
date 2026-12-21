@@ -1,4 +1,4 @@
-import { dialog, powerMonitor, type MenuItemConstructorOptions } from 'electron';
+import { BrowserWindow, dialog, powerMonitor, type MenuItemConstructorOptions } from 'electron';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { createDesktopPilot, pilotEndedMessage, pilotUnsupported, type DesktopPilot, type PilotKind, type PilotSession } from './desktop-pilot';
@@ -24,6 +24,8 @@ export type DesktopToolsOptions = {
   authority: StopAuthority;
   /** The share or the pilot changed: the tray and the window's menu bar show it. */
   onChange: () => void;
+  /** The pilot's question to the person changed: the widget shows it. */
+  onQuestion: () => void;
 };
 
 /** Window sharing and « Agir sur mon bureau », with the pilot's link to the server. */
@@ -53,6 +55,8 @@ function createDesktopPilotApp(options: DesktopToolsOptions, onChange: (kind: Pi
     openIndicator: events => openPilotIndicator(options.icon, events),
     spawnHelper: callbacks => spawnPilotHelper({ file: PYTHON, args: ['-I', SCRIPT] }, options.env, callbacks),
     onChange,
+    onQuestion: options.onQuestion,
+    keyboardHere: () => BrowserWindow.getFocusedWindow() !== null,
     onEnded: reason => {
       const message = pilotEndedMessage(reason);
       if (message) void dialog.showMessageBox({ type: 'info', title: 'EzraBot', message: 'Le Bot a cessé d’agir sur le bureau', detail: message });

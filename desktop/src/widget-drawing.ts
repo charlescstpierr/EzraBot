@@ -5,8 +5,9 @@
  */
 import type { PilotKind } from './desktop-pilot';
 import type { DictationView } from './dictation';
+import type { QuestionView } from './pilot-confirm';
 import { DICTATION_COMMANDS, dictationAllowed, draftDrawing, isDictationCommand, micDetail, type DraftDrawing } from './widget-dictation';
-import { actDetail, pilotStoppable } from './widget-pilot';
+import { actDetail, pilotStoppable, questionDrawing, type QuestionDrawing } from './widget-pilot';
 import type { ShareKind } from './window-share';
 
 export const WIDGET_VIEWS = ['icon', 'bar', 'panel'] as const;
@@ -44,6 +45,8 @@ export type WidgetState = WidgetFace & {
   dictation: DictationView;
   /** The desktop pilot's session (desktop-pilot.ts), as main holds it. */
   pilot: PilotKind;
+  /** The pilot's question to the person, while it waits for the answer or for the mouse to rest after it. */
+  question: QuestionView | null;
 };
 
 export const WIDGET_COMMANDS = [
@@ -67,11 +70,11 @@ export function commandAllowed(state: WidgetState, command: WidgetCommand): bool
 }
 
 /** The panel's lines: what each right, the screen, the microphone and the data do now. */
-export function widgetDetails(state: Pick<WidgetState, 'botName' | 'share' | 'held' | 'dictation' | 'pilot'>): { label: string; value: string }[] {
+export function widgetDetails(state: Pick<WidgetState, 'botName' | 'share' | 'held' | 'dictation' | 'pilot' | 'question'>): { label: string; value: string }[] {
   return [
     { label: 'Observer', value: 'Fermé' },
     { label: 'Guider', value: 'Fermé' },
-    { label: 'Agir', value: actDetail(state.pilot, state.held) },
+    { label: 'Agir', value: actDetail(state.pilot, state.held, state.question !== null) },
     { label: 'Fenêtre', value: SHARE_LABELS[state.share] },
     { label: 'Micro', value: micDetail(state.dictation) },
     { label: 'Envois', value: `Vos messages vont à ${state.botName} quand vous les envoyez. Aucune image ni aucun son ne part.` },
@@ -104,14 +107,16 @@ export type WidgetDrawing = {
   /** Shown by the page itself on a stop, before main answers: the person sees the stop at once. */
   stoppingLabel: string;
   draft: DraftDrawing;
+  question: QuestionDrawing | null;
 };
 
-/** What the widget says before the activity: a stop in progress, then the hand the person holds. */
-export const STOP_LABELS = { stopping: 'Arrêt demandé', held: 'Vous avez la main' } as const;
+/** What the widget says before the activity: a stop in progress, the hand the person holds, then a question that waits for them. */
+export const STOP_LABELS = { stopping: 'Arrêt demandé', held: 'Vous avez la main', asking: 'Attend votre accord' } as const;
 
 function statusOf(state: WidgetState): string {
   if (state.stopping) return STOP_LABELS.stopping;
   if (state.held) return STOP_LABELS.held;
+  if (state.question) return STOP_LABELS.asking;
   return ACTIVITY_LABELS[activityOf(state)];
 }
 
@@ -139,5 +144,6 @@ export function widgetDrawing(state: WidgetState): WidgetDrawing {
     stopping: state.stopping,
     stoppingLabel: STOP_LABELS.stopping,
     draft: draftDrawing(state.dictation),
+    question: questionDrawing(state.question),
   };
 }

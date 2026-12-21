@@ -68,7 +68,15 @@ export function createModeAndWidget(options: {
     widget: {
       open: (face, events) => openWidgetWindow({ icon: options.icon, symbols: symbols(), face, events }),
       share: { kind: () => tools()?.share.kind() ?? 'idle', start: () => tools()?.share.start(), stop: reason => tools()?.share.stop(reason) },
-      pilot: { kind: () => tools()?.pilot.kind() ?? 'idle', stop: reason => tools()?.pilot.stop(reason) },
+      pilot: {
+        kind: () => tools()?.pilot.kind() ?? 'idle',
+        stop: reason => tools()?.pilot.stop(reason),
+        question: {
+          view: () => tools()?.pilot.question.view() ?? null,
+          shown: id => tools()?.pilot.question.shown(id),
+          decide: (id, confirm) => tools()?.pilot.question.decide(id, confirm),
+        },
+      },
       shareAvailable: () => shareUnavailable(options.headless, options.env) === null,
       openThread: () => options.showWindow('widget'),
     },
