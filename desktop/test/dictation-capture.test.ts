@@ -1,7 +1,7 @@
 // The real helper/dictation-capture.py with its test source: a file of synthetic sound read at the pace of real time.
 // It never opens a microphone and never touches the PipeWire of the session.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -57,7 +57,7 @@ test('the helper opens nothing until asked, sends 20 ms blocks while open, and n
   await sleep(100);
   h.capture.stop();
   for (let i = 0; i < 100 && !h.exit(); i++) await sleep(20);
-  assert.deepEqual(h.events().slice(-1), ['ended'], 'a stop ends the helper');
+  assert.notEqual(h.exit(), null, 'a stop ends the helper');
 });
 
 test('a missing source is a refused microphone, an empty one sends nothing, and the end of the source is a lost microphone', async t => {
@@ -87,13 +87,37 @@ test('a missing source is a refused microphone, an empty one sends nothing, and 
 test('the helper ends with the end of its input: closing EzraBot’s side closes the microphone', async t => {
   const file = join(tempDir(t), 'long.raw');
   writeFileSync(file, rawBytes(sound([{ silence: 5_000 }]).blocks));
-  const h = helper(t, file);
-  h.capture.open();
-  await h.until('opened');
-  h.capture.stop();
-  await h.until('ended');
-  for (let i = 0; i < 100 && !h.exit(); i++) await sleep(20);
-  assert.notEqual(h.exit(), null, 'the process is gone');
+  const { file: python, args } = captureCommand(desktopDir, file);
+  const child = spawn(python, args, { stdio: ['pipe', 'pipe', 'ignore'] });
+  t.after(() => child.kill('SIGKILL'));
+  const messages: CaptureMessage[] = [];
+  const read = createCaptureReader(message => messages.push(message));
+  child.stdout.on('data', (chunk: Buffer) => read(chunk));
+  const exited = new Promise<number | null>(done => child.once('exit', code => done(code)));
+  child.stdin.write('{"op":"open"}\n');
+  for (let i = 0; i < 250 && !messages.some(message => message.event === 'opened'); i++) await sleep(20);
+  child.stdin.end();
+  assert.equal(await exited, 0, 'the process is gone');
+  assert.deepEqual(messages.filter(message => message.event !== 'block').map(message => message.event), ['idle', 'opened', 'closed', 'ended']);
+});
+
+test('SIGTERM ends the helper even while its output is full: the signal never waits for a write', async t => {
+  const file = join(tempDir(t), 'long.raw');
+  writeFileSync(file, rawBytes(sound([{ silence: 30_000 }]).blocks));
+  const { file: python, args } = captureCommand(desktopDir, file);
+  // Nobody reads its output. Node buffers 64 KiB of it, then the pipe takes 64 KiB more, 2 s of blocks: after that the
+  // capture thread waits inside a write.
+  const child = spawn(python, args, { stdio: ['pipe', 'pipe', 'ignore'] });
+  t.after(() => child.kill('SIGKILL'));
+  const exited = new Promise<void>(done => child.once('exit', () => done()));
+  child.stdin.write('{"op":"open"}\n');
+  for (let i = 0; i < 1_000 && child.stdout.readableLength < 65_536; i++) await sleep(10);
+  await sleep(3_000);
+  assert.equal(child.exitCode, null, 'still open, output full');
+  const askedAt = performance.now();
+  child.kill('SIGTERM');
+  const ended = await Promise.race([exited.then(() => performance.now() - askedAt), sleep(2_000).then(() => null)]);
+  assert.notEqual(ended, null, 'the helper is gone within 2 s of SIGTERM');
 });
 
 test('the reader refuses a block of another size, a block before the microphone opened, and an unknown event', () => {

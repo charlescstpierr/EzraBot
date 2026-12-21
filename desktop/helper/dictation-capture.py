@@ -4,7 +4,8 @@
 The Electron main process starts this helper while the person's consent is on and the desktop mode is open. Starting
 it opens nothing: the microphone opens on {"op": "open"}, sent only when the person chose « Dicter », and closes on
 {"op": "close"}. Commands come on standard input, one JSON object per line: open, close, stop. The end of standard
-input, SIGTERM, the death of EzraBot or anything malformed stops the helper, and the microphone with it.
+input, SIGTERM, the death of EzraBot or anything malformed stops the helper, and the microphone with it. SIGTERM and
+SIGINT end the process at once, without a last event: a signal never waits for a write or a lock.
 
 Standard output is a stream of messages framed as a 4-byte big-endian length, a kind byte, then the payload:
 
@@ -14,7 +15,7 @@ Standard output is a stream of messages framed as a 4-byte big-endian length, a 
        {"event": "closed", "blocks": n}      the microphone is closed; n blocks were sent, none comes after
        {"event": "lost"}                     the microphone went away while open; "closed" follows
        {"event": "refused"}                  the microphone could not open; nothing was captured
-       {"event": "ended", "reason"}          always the last event
+       {"event": "ended", "reason"}          the last event, unless a signal ended the helper
   P  one block of sound: 20 ms, 320 samples of 16 kHz mono signed 16-bit little-endian
 
 Capture runs in GStreamer, in this process: pipewiresrc, then conversion to 16 kHz mono. Closing sets the pipeline to
@@ -224,9 +225,9 @@ class Capture:
 
 
 def watch_parent():
-    """The kernel stops this helper when EzraBot dies, even by SIGKILL."""
+    """The kernel kills this helper when EzraBot dies, even by SIGKILL, whatever the helper is waiting for."""
     try:
-        ctypes.CDLL('libc.so.6', use_errno=True).prctl(PR_SET_PDEATHSIG, signal.SIGTERM)
+        ctypes.CDLL('libc.so.6', use_errno=True).prctl(PR_SET_PDEATHSIG, signal.SIGKILL)
     except OSError:
         pass
     if os.getppid() == 1:
@@ -259,13 +260,18 @@ def main():
         return
     capture = Capture(factory)
 
-    def finish(*_):
+    def finish():
         capture.close()
         event('ended', reason='stopped')
         os._exit(0)
 
-    signal.signal(signal.SIGTERM, finish)
-    signal.signal(signal.SIGINT, finish)
+    def signalled(*_):
+        # The handler runs on the main thread, which may hold the write lock, or wait for a lock a blocked write holds:
+        # it writes nothing and takes no lock. The end of the process closes the microphone.
+        os._exit(0)
+
+    signal.signal(signal.SIGTERM, signalled)
+    signal.signal(signal.SIGINT, signalled)
     event('idle')
     for raw in sys.stdin.buffer:
         if len(raw) > MAX_LINE:
