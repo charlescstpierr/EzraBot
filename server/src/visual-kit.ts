@@ -42,6 +42,7 @@ export const VISUAL_KIT_CSS = [
   ':where(.ez-card){gap:.3rem;padding:.75rem .875rem;border:1px solid var(--ez-border);border-radius:10px;background:var(--ez-surface);box-shadow:0 1px 2px light-dark(rgba(0,0,0,.03),rgba(0,0,0,.18))}',
   ':where(.ez-layer--accent,.ez-card--accent){border-color:color-mix(in srgb,var(--ez-accent) 42%,var(--ez-border));background:color-mix(in srgb,var(--ez-accent) 10%,var(--ez-surface))}',
   ':where(.ez-layer.ez-tone-blue,.ez-layer.ez-tone-green,.ez-layer.ez-tone-amber,.ez-layer.ez-tone-purple,.ez-card.ez-tone-blue,.ez-card.ez-tone-green,.ez-card.ez-tone-amber,.ez-card.ez-tone-purple){border-color:color-mix(in srgb,var(--ez-tone) 34%,var(--ez-border));background:color-mix(in srgb,var(--ez-tone) 9%,var(--ez-surface))}',
+  ':where(.ez-scene){position:relative;overflow:hidden}',
   ':where(.ez-node){display:inline-flex;align-items:center;gap:.375rem;max-width:100%;padding:.35rem .7rem;border:1px solid var(--ez-border-strong);border-radius:999px;background:var(--ez-surface);font-size:.875em}',
   ':where(.ez-arrow){display:flex;align-items:center;justify-content:center;gap:.375rem;min-height:1.6rem;color:var(--ez-ink-soft);font-size:.8125em;line-height:1.3;text-align:center}',
   ':where(.ez-arrow)::before{content:"\\2193";font-size:1.125em;line-height:1;color:var(--ez-ink-soft)}',
