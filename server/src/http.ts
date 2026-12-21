@@ -29,7 +29,7 @@ import { matchesEtag } from './etag.js';
 import { BROWSER_SESSIONS_PATH, type BrowserSessionReceipt } from './browser-session-protocol.js';
 import type { ProviderDesk, XaiOAuthDesk } from './provider-config-protocol.js';
 import type { DesktopPilotGateway } from './desktop-pilot.js';
-import { PILOT_BUSY, decisionCommand, decisionRoute } from './pc-decisions.js';
+import { PILOT_BUSY, PILOT_BUSY_CODE, decisionBody, decisionCommand, decisionRoute } from './pc-decisions.js';
 import { DesktopSettingsPatchSchema, type IntegrationsDesk } from './integrations-config-protocol.js';
 import { DesktopBridgeError, type DesktopBridge } from './desktop-bridge.js';
 import { inlineVisuals } from './lazy-visuals.js';
@@ -182,7 +182,8 @@ export function storeViewSoon(store: Store, schedule: 'immediate' | 'microtask' 
 }
 
 class HttpRefusal extends Error {
-  constructor(readonly status: number, message: string) {
+  /** `code` reaches only the « Navigateur des Bots » panel, which reads codes. */
+  constructor(readonly status: number, message: string, readonly code?: typeof PILOT_BUSY_CODE) {
     super(message);
   }
 }
@@ -363,7 +364,7 @@ export function createHttpServer(options: HttpOptions): Server {
 
   /** #443: a decision waits while the desktop pilot may click on this desktop. Nothing is kept to replay. */
   function refuseWhilePilot(decision: boolean): void {
-    if (decision && options.desktopPilot?.busy()) throw new HttpRefusal(409, PILOT_BUSY);
+    if (decision && options.desktopPilot?.busy()) throw new HttpRefusal(409, PILOT_BUSY, PILOT_BUSY_CODE);
   }
 
   /** A same-origin GET carries no `Origin`, so the page proves itself with the token; a foreign `Origin` is refused. */
@@ -452,6 +453,7 @@ export function createHttpServer(options: HttpOptions): Server {
   async function command(req: IncomingMessage, res: ServerResponse): Promise<void> {
     requireLocalPost(req);
     const input = await readJson(req);
+    refuseWhilePilot(decisionBody(input));
     let checkedEngine: EngineKind | null | undefined;
     if (input !== null && typeof input === 'object' && 'type' in input && input.type === 'bot.configure') {
       const checked = await checkConfigure(input);
@@ -462,7 +464,6 @@ export function createHttpServer(options: HttpOptions): Server {
       checkedEngine = checked.engine;
     }
     const parsed = CommandSchema.safeParse(input);
-    refuseWhilePilot(parsed.success && decisionCommand(parsed.data.type));
     const desktop = desktopTicket(req, parsed.success ? parsed.data : null);
     const outcome = store.dispatch(input, {
       activeWorkIds: worker.activeWorkIds, entry: 'pc',
@@ -684,7 +685,7 @@ export function createHttpServer(options: HttpOptions): Server {
         throw new HttpRefusal(403, 'Session expirée. Rechargez la page.');
       }
       const body = req.method === 'POST' ? await readJson(req) : null;
-      refuseWhilePilot(path === '/api/tools/commands' && typeof body === 'object' && body !== null && 'type' in body && decisionCommand(body.type));
+      refuseWhilePilot(path === '/api/tools/commands' && decisionBody(body));
       const reply = await options.actions?.route({ method: req.method, route: path.slice('/api/tools/'.length), query: url.searchParams, body });
       if (!reply) throw new HttpRefusal(404, 'Introuvable.');
       if ('page' in reply) return send(res, reply.status, 'text/html; charset=utf-8', reply.page, { 'content-security-policy': "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" });
