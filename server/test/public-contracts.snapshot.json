@@ -20033,6 +20033,10 @@
             "null"
           ]
         },
+        "grantWithdrawn": {
+          "const": true,
+          "type": "boolean"
+        },
         "id": {
           "type": "string"
         },
@@ -20051,10 +20055,6 @@
             "failed",
             "suppressed"
           ],
-          "type": "string"
-        },
-        "reportBlocked": {
-          "const": "grant_withdrawn",
           "type": "string"
         },
         "state": {

@@ -84,7 +84,7 @@ Retirer un droit, ou choisir une autre sélection d’outils, arrête aussi ce q
 - Le serveur vérifie le droit avant chaque demande au fournisseur : compte, session, catalogue, puis lecture.
 - Si la lecture est déjà partie, son reçu reste sur la carte. Le personnage lit seulement que le droit a été retiré.
 - Avec un moteur HTTP, le serveur vérifie le droit avant chaque requête du tour. Un résultat déjà transmis ne repart pas dans la suivante.
-- Un compte rendu en file, en échec ou pas encore parti est fermé. La carte en donne la raison et ne propose plus de relance.
+- Un compte rendu en file, en échec ou pas encore parti est fermé. La carte indique le retrait du droit dès sa confirmation, même si une demande attend encore une clé. Le retrait ne dit pas si le Bot avait déjà reçu le résultat. Mino ne propose plus de relance.
 
 Donner de nouveau le même droit ne rouvre pas ces envois. Seules les nouvelles demandes l’utilisent.
 

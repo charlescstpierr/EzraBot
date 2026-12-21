@@ -355,7 +355,7 @@ function assertReportClosed(lab: Lab, workId: string, transmitted = 0) {
   assert.equal(lab.model.requests.filter(request => request.includes(MARK)).length, transmitted, 'the result went out no more');
   assertReceiptKept(lab, workId);
   const execution = executionOf(lab.store, workId);
-  assert.partialDeepStrictEqual(execution, { report: 'suppressed', reportBlocked: 'grant_withdrawn' }, 'the PC knows why no report comes');
+  assert.partialDeepStrictEqual(execution, { report: 'suppressed', grantWithdrawn: true }, 'the PC can tell that this grant was withdrawn');
   assert.equal(workState(lab.store, workId), 'done', 'the answered work keeps its state');
   const retry = lab.store.tools.apply({ type: 'tools.report.retry', requestId: randomUUID(), executionId: execution.id }, null);
   assert(!retry.ok);
@@ -480,7 +480,7 @@ for (const [moment, sql] of [
     lab.worker.kick();
     await settled(lab);
     assert.deepEqual(lab.model.requests, [], 'nothing leaves at the restart');
-    assert.partialDeepStrictEqual(executionOf(lab.store, workId), { state: 'completed', report: 'suppressed', reportBlocked: 'grant_withdrawn' });
+    assert.partialDeepStrictEqual(executionOf(lab.store, workId), { state: 'completed', report: 'suppressed', grantWithdrawn: true });
     await assertNextTurnRuns(lab);
   });
 }

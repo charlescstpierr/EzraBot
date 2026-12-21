@@ -1442,7 +1442,7 @@ export function createToolLedger(kit: LedgerKit, receipts: {
       const execution: ExecutionView | null = row.execution_id === null ? null : {
         id: str(row, 'execution_id'), state: oneOf(row, 'execution_state', EXECUTION_STATES), category: strOrNull(row, 'category'),
         logId: strOrNull(row, 'log_id'), summary: strOrNull(row, 'summary'), report: oneOf(row, 'report', REPORT_STATES), updatedAt: str(row, 'execution_updated_at'),
-        ...(row.report === 'suppressed' && row.grant_revoked_at !== null ? { reportBlocked: 'grant_withdrawn' as const } : {}),
+        ...(row.grant_revoked_at !== null ? { grantWithdrawn: true as const } : {}),
       };
       return {
         id: str(row, 'id'), botId: str(row, 'bot_id'), threadBotId: str(row, 'thread_bot_id'), threadId: str(row, 'thread_id'), workId: str(row, 'work_id'),
