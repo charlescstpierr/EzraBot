@@ -20,7 +20,9 @@ export type Provider = {
    * Sends one approved action once. It never retries and never falls back to another execution path.
    * `requireReadOnly`: a rule approved it as a read, so the session that executes must still describe a read.
    */
-  send(pin: Pin, args: Record<string, unknown>, options?: { requireReadOnly?: boolean; signal?: AbortSignal }): Promise<SendResult>;
+  send(pin: Pin, args: Record<string, unknown>, options?: {
+    requireReadOnly?: boolean; signal?: AbortSignal; canSend?: () => boolean;
+  }): Promise<SendResult>;
 };
 
 /** A provider built at its first call, so a server that has no key never loads the provider's SDK. */

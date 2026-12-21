@@ -30,7 +30,7 @@ export function maskChannelId(prefix: 'chat' | 'user', id: string): string {
 type Entered = 'personal' | 'private' | 'room';
 
 const WITHHELD_REPLY = 'Réponse retenue : cette personne n’est plus désignée pour le contexte personnel. Rien n’a été envoyé.';
-const CUT_REPLY = 'Réponse interrompue : cette personne n’est plus désignée pour le contexte personnel. La suite n’a pas été envoyée. '
+const CUT_REPLY = 'Réponse interrompue : cette personne n’est plus désignée pour le contexte personnel. La livraison reste incertaine. '
   + 'Ce qui est déjà parti ne peut pas être repris.';
 
 export function channelEntry(message: ChannelInboundMessage, ledger: Pick<ChannelLedger, 'currentDesignationId'>): {

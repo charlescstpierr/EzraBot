@@ -2060,7 +2060,8 @@ function showSearch(): void {
         const msg = target.kind === 'message' ? view?.messages.find(m => m.id === target.messageId) : undefined;
         const source = msg && channelLabel(msg);
         const where = target.kind === 'version' ? `livrable · version ${target.n}`
-          : source || (target.role === 'user' ? 'vous' : 'réponse');
+          : target.role === 'user' ? source || 'vous'
+          : source ? `réponse · ${source}` : 'réponse';
         const head = make('small', '', `${botName(hit.botId)} · ${where} · ${formatDate(hit.createdAt)}`);
         const snippet = make('span');
         snippet.append(hit.snippet.before, make('mark', '', hit.snippet.match), hit.snippet.after);

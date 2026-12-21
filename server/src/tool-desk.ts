@@ -552,7 +552,9 @@ export function createActionDesk(options: {
         log({ event: 'tools', action: 'dispatch.inline', ok: false, code: 'not_sent' });
         return { success: false, text: 'Lecture refusée : la clé du fournisseur a été retirée. Rien n’a été envoyé.' };
       }
-      const result = await port.send(permit.pin, permit.arguments, { requireReadOnly: true, signal }).catch((): SendResult => ({ kind: 'unknown', category: 'transport' }));
+      const result = await port.send(permit.pin, permit.arguments, {
+        requireReadOnly: true, signal, canSend: () => channelAllowed(claim),
+      }).catch((): SendResult => ({ kind: 'unknown', category: 'transport' }));
       if (closed) return { success: false, text: 'Lecture sans réponse fiable : Mino s’arrête. Ne la relance pas toi-même.' };
       ledger.settle(permit, result, true);
       log({ event: 'tools', action: 'dispatch.inline', ok: result.kind === 'completed', code: result.kind });
@@ -575,7 +577,9 @@ export function createActionDesk(options: {
    * An MCP read takes one admission permit of its own before anything is sent, and leaves one audit row, written before the call leaves.
    * A permit never used is released; one used is settled, or stays unknown when no trustworthy answer came back.
    */
-  async function readMcp(source: ReadSource, tool: McpTool, call: ToolCall, signal: AbortSignal | undefined, hub: Pick<McpHub, 'call'>): Promise<ToolReply> {
+  async function readMcp(
+    source: ReadSource, tool: McpTool, call: ToolCall, signal: AbortSignal, hub: Pick<McpHub, 'call'>, claim: Claim,
+  ): Promise<ToolReply> {
     const audit = (decision: 'approved_rule' | 'blocked_policy', actionClass: McpTool['actionClass'], reason: string) =>
       ledger.recordMcpAudit({ serverId: tool.serverId, toolName: tool.toolName, decision, actionClass, reason, sourceKind: source.kind });
     const target = { kind: 'service', id: `mcp_${randomUUID()}`, revision: tool.schemaSha256 } as const;
@@ -587,6 +591,7 @@ export function createActionDesk(options: {
     return tracked(async () => {
       // The audit row is written as the permit departs, before tools/call leaves: a call cut off later still has it.
       const outcome = await hub.call(call.tool, call.arguments, signal, () => {
+        if (!channelAllowed(claim)) return { ok: false, reason: withdrawn.text };
         const departure = store.admission.depart(MCP_READ, target);
         if (departure.ok) audit('approved_rule', 'read', 'Lecture MCP vérifiée, envoyée dans son tour.');
         return departure;
@@ -906,7 +911,7 @@ export function createActionDesk(options: {
             ledger.recordMcpAudit({ serverId: mcpTool.serverId, toolName: mcpTool.toolName, decision: 'blocked_policy', actionClass: mcpTool.actionClass, reason: capped.text, sourceKind: source.kind });
             return capped;
           }
-          return readMcp(source, mcpTool, call, signal, options.mcp);
+          return readMcp(source, mcpTool, call, signal, options.mcp, claim);
         }
         if (untrusted) return { success: false, text: 'Action refusée : un événement ne peut faire que les lectures publiques activées sur son abonnement. Rien n’a été enregistré.' };
         if (provider && !stopping && ledger.inlineRule(claim, call)) return takeRead() ? readByRule(claim, call, provider, providerEpoch, providerAbort.signal) : capped;

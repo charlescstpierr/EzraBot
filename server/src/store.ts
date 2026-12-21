@@ -1935,7 +1935,8 @@ export function openStore(options: StoreOptions): Store {
       if (str(thread, 'bot_id') !== request.botId) throw new Refusal('invalid_command', 'Ce fil appartient à un autre Bot.');
       if (strOrNull(thread, 'archived_at') !== null) throw new Refusal('invalid_transition', 'Ce fil est archivé. Rouvrez-le pour y écrire.');
       if (strOrNull(thread, 'channel_room') !== (room?.key ?? null)) {
-        throw new Refusal('invalid_transition', 'Ce fil reçoit seulement les messages de son salon Telegram ou Slack. Rien n’a été envoyé.');
+        const source = int(thread, 'channel_private') === 1 ? 'de sa conversation privée' : 'de son salon';
+        throw new Refusal('invalid_transition', `Ce fil reçoit seulement les messages ${source} Telegram ou Slack. Rien n’a été envoyé.`);
       }
     }
     const messageId = newId('m');
@@ -2735,9 +2736,10 @@ export function openStore(options: StoreOptions): Store {
     return claim;
   }
 
-  function departureRefusal(claim: Claim): Departure | null {
+  function departureRefusal(claim: Claim, phase: 'start' | 'continue'): Departure | null {
     if (claim.channelDesignationId && !channels.hasDesignation(claim.channelDesignationId)) {
-      return { ok: false, reason: 'La désignation pour le contexte personnel a été retirée. Cet appel n’est pas parti.' };
+      const unsent = phase === 'start' ? 'Cet appel n’est pas parti.' : 'La demande suivante n’est pas partie.';
+      return { ok: false, reason: `La désignation pour le contexte personnel a été retirée. ${unsent}` };
     }
     const moved = holdOf(claim.attemptId);
     return moved ? { ok: false, reason: ENGINE_ERRORS[moved] } : null;
@@ -2745,7 +2747,7 @@ export function openStore(options: StoreOptions): Store {
 
   function depart(claim: Claim): Departure {
     return transaction((): Departure => {
-      const refused = departureRefusal(claim);
+      const refused = departureRefusal(claim, 'start');
       if (refused) return refused;
       const row = get(`SELECT a.state, w.state AS work_state, t.revision FROM attempts a JOIN works w ON w.id = a.work_id
         LEFT JOIN tasks t ON t.id = w.task_id WHERE a.id = ?`, claim.attemptId);
@@ -2761,7 +2763,7 @@ export function openStore(options: StoreOptions): Store {
   function departContinuation(claim: Claim, round: number): Departure {
     return transaction((): Departure => {
       if (claim.lane !== 'chat') return { ok: false, reason: 'Seul un appel de chat continue son tour après un outil.' };
-      const refused = departureRefusal(claim);
+      const refused = departureRefusal(claim, 'continue');
       if (refused) return refused;
       const row = get(`SELECT a.state, w.state AS work_state, w.request_message_id, o.kind AS origin_kind FROM attempts a JOIN works w ON w.id = a.work_id
         JOIN origins o ON o.message_id = w.request_message_id WHERE a.id = ?`, claim.attemptId);

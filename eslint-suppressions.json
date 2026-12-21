@@ -1184,7 +1184,7 @@
   },
   "server/src/tool-desk.ts": {
     "max-len": {
-      "count": 18
+      "count": 17
     },
     "max-lines": {
       "count": 1
