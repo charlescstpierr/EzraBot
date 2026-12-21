@@ -7,7 +7,8 @@ import { createDesktopMode, serveModeWindow, type ModeEnd, type ModeLink } from 
 type Sent = { type: string; request: string; botId?: string; threadId?: string; ref?: string };
 const REF = (n: number) => String(n).padStart(43, 'r');
 const session = (generation: number, botId = 'pixel', threadId = 'pixel') => ({
-  ref: REF(generation), generation, spaceId: 'espace', botId, threadId, botName: 'Pixel', expiresAt: '2026-12-16T12:00:00.000Z',
+  ref: REF(generation), generation, spaceId: 'espace', botId, threadId, botName: 'Pixel', botShape: 'circle', botColor: '#171717', threadTitle: 'Agenda',
+  expiresAt: '2026-12-16T12:00:00.000Z',
   rights: { observe: 'off', guide: 'off', act: 'off' },
 });
 
@@ -35,7 +36,11 @@ function fakeServer(answer: ((open: Sent) => Record<string, unknown> | null) | n
 
 function mode(timeoutMs = 1000) {
   const ended: [number, ModeEnd][] = [];
-  return { ended, mode: createDesktopMode({ onEnded: (generation, reason) => ended.push([generation, reason]), timeoutMs }) };
+  const entered: number[] = [];
+  return {
+    ended, entered,
+    mode: createDesktopMode({ onEnded: (generation, reason) => ended.push([generation, reason]), onEntered: s => entered.push(s.generation), timeoutMs }),
+  };
 }
 
 test('the app opens one mode at a time, ends it on leave or on the server word, and never answers a vault or settings id', async () => {
@@ -45,6 +50,7 @@ test('the app opens one mode at a time, ends it on leave or on the server word, 
   const first = await m.mode.enter('pixel', 'pixel');
   assert(first.ok);
   assert.deepEqual(first.session, session(1));
+  assert.deepEqual(m.entered, [1], 'the widget hears the session the page gets');
   assert.deepEqual(Object.keys(server.sent[0]!), ['type', 'request', 'botId', 'threadId'], 'a mode request names `request`, never `id`');
 
   server.emit({ type: 'desktop:mode:ended', generation: 9, reason: 'expired' });
@@ -115,10 +121,17 @@ test('only the trusted main frame opens the mode; a lock, a sleep, a new or cras
   const m = mode();
   m.mode.attach(server.link);
   let trusted = false;
+  const reports: unknown[] = [];
   serveModeWindow(m.mode, {
-    ipcMain: { handle: (channel: string, handler: never) => { handlers.set(channel, handler); } } as never,
-    powerMonitor: power as never, window, trusted: () => trusted,
+    ipcMain: {
+      handle: (channel: string, handler: never) => { handlers.set(channel, handler); },
+      on: (channel: string, handler: never) => { handlers.set(channel, handler); },
+    } as never,
+    powerMonitor: power as never, window, trusted: () => trusted, report: raw => reports.push(raw),
   });
+  const report = (raw: unknown) => handlers.get('desktop:mode:report')!({} as IpcMainInvokeEvent, raw);
+  report({ generation: 1 });
+  assert.deepEqual(reports, [], 'a report from anywhere but the app’s main frame is dropped');
   const enter = (...args: unknown[]) => handlers.get('desktop:mode:enter')!({} as IpcMainInvokeEvent, ...args) as Promise<{ ok: boolean }>;
   const refused = { ok: false, message: 'Le mode bureau s’ouvre seulement depuis le chat de cette fenêtre.' };
   assert.deepEqual(await enter('pixel', 'pixel'), refused, 'an untrusted sender is refused');
@@ -127,6 +140,8 @@ test('only the trusted main frame opens the mode; a lock, a sleep, a new or cras
   assert.deepEqual(await enter('x'.repeat(201), 'pixel'), refused);
   assert.deepEqual(await enter('pixel', 't'.repeat(201)), refused);
   assert.equal(server.sent.length, 0, 'nothing reached the server');
+  report({ generation: 1 });
+  assert.deepEqual(reports, [{ generation: 1 }], 'the app’s page reports to the widget');
 
   const ends: [string, () => void][] = [
     ['lock-screen', () => power.emit('lock-screen')], ['suspend', () => power.emit('suspend')],
@@ -257,4 +272,13 @@ test('targeted leave never closes a newer session or another thread opening', as
   m.mode.leave({ botId: 'pixel', threadId: 'th_4' });
   assert.equal((await open4).ok, false, 'matching thread leave cancels pending open');
   m.mode.attach(null);
+});
+
+test('a session without the thread title or the Bot’s face opens no mode and no widget', async () => {
+  const { threadTitle: _title, ...faceless } = session(1);
+  const server = fakeServer(() => ({ ok: true, session: faceless }));
+  const m = mode();
+  m.mode.attach(server.link);
+  assert.equal((await m.mode.enter('pixel', 'pixel')).ok, false);
+  assert.deepEqual(m.entered, []);
 });

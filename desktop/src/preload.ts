@@ -10,6 +10,9 @@ const MODE_TOGGLE_EVENT = 'ez-desktop-mode-toggle';
 const MODE_ENTER = 'desktop:mode:enter';
 const MODE_LEAVE = 'desktop:mode:leave';
 const MODE_ENDED = 'desktop:mode:ended';
+const MODE_REPORT = 'desktop:mode:report';
+const MODE_SUMMON = 'desktop:mode:summon';
+const REPLY_MAX = 600;
 const MODE_REFUSED = Object.freeze({ ok: false, message: 'Ouvrez le mode bureau avec le bouton du chat.' });
 const MODE_REF = /^[A-Za-z0-9_-]{43}$/;
 let trustedModeGesture = false;
@@ -41,6 +44,13 @@ const mode = Object.freeze({
     return ipcRenderer.invoke(MODE_ENTER, botId, threadId);
   },
   leave: (target?: unknown): Promise<unknown> => ipcRenderer.invoke(MODE_LEAVE, cleanLeaveTarget(target)),
+  /** What the thread does now, for the widget. Main keeps it only for the open session of this window. */
+  report(raw: unknown): void {
+    if (!raw || typeof raw !== 'object') return;
+    const { generation, activity, reply } = raw as Record<string, unknown>;
+    if (typeof generation !== 'number' || !Number.isSafeInteger(generation) || typeof activity !== 'string' || typeof reply !== 'string') return;
+    ipcRenderer.send(MODE_REPORT, { generation, activity: activity.slice(0, 16), reply: reply.slice(0, REPLY_MAX) });
+  },
   onEnded(listener: (ended: unknown) => void): () => void {
     const relay = (_event: unknown, ended: unknown) => listener(ended);
     ipcRenderer.on(MODE_ENDED, relay);
@@ -93,6 +103,23 @@ function buildModeIcon(): SVGSVGElement {
   svg.append(rect, path1, path2, path3);
   return svg;
 }
+
+/**
+ * The tray or the keyboard shortcut asked for the widget while no mode is open: main alone sends this, so it
+ * counts as the person's gesture on the mode button of the thread shown now. Without a thread, nothing opens.
+ */
+function summonMode(): void {
+  const slot = modeHost;
+  if (!slot?.isConnected || document.getElementById(MODE_SLOT_ID) !== slot) return;
+  if (slot.dataset.active === '1' || slot.dataset.opening === '1') return;
+  trustedModeGesture = true;
+  try {
+    slot.dispatchEvent(new CustomEvent(MODE_TOGGLE_EVENT));
+  } finally {
+    trustedModeGesture = false;
+  }
+}
+ipcRenderer.on(MODE_SUMMON, summonMode);
 
 function attachMode(): void {
   const slot = document.getElementById(MODE_SLOT_ID);

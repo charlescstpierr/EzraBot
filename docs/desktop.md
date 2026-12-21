@@ -55,6 +55,7 @@ Fermer la fenêtre la cache : le serveur continue, les canaux et les missions au
 - l'état du serveur : `Serveur prêt (port 4318)`, `Démarrage…`, `Redémarrage…` ou `Serveur arrêté` ;
 - trois cases : **Rester en arrière-plan à la fermeture**, **Notifications système**, **Démarrer à la connexion** ;
 - **Partager une fenêtre avec Ezra** et **Arrêter le partage** (voir « Partage d'une fenêtre ») ;
+- **Afficher le widget** et **Arrêter le mode bureau** (voir « Widget du mode bureau ») ;
 - **Ouvrir le dossier des journaux** et **Quitter EzraBot**.
 
 Au lancement, la fenêtre s'affiche à son premier rendu ou, à défaut, à la fin du chargement de sa première page. Sous Wayland, une fenêtre cachée peut ne jamais faire de rendu : sans ce second signal, elle restait cachée jusqu'au lancement suivant (même symptôme que [Signal-Desktop#6740](https://github.com/signalapp/Signal-Desktop/issues/6740)). Un second lancement d'`ezrabot` ramène la fenêtre cachée. **Quitter EzraBot** pose la question du travail en cours, comme avant, et ramène la fenêtre pour la poser. `EZRABOT_DESKTOP_BACKGROUND=0` retire l'icône : fermer la fenêtre quitte. Sans affichage (`--ozone-platform=headless`), il n'y a pas d'icône non plus.
@@ -99,7 +100,7 @@ Un arrêt demandé pendant le choix de GNOME ferme aussi la demande en cours. L'
 
 Sous GNOME Wayland, après l'accord de la personne dans la fenêtre de GNOME, le pilote du bureau voit un écran et envoie de vrais gestes de souris et de clavier, dans toutes les applications. Il passe par les portails [RemoteDesktop](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.RemoteDesktop.html), [ScreenCast](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.ScreenCast.html) et [GlobalShortcuts](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.GlobalShortcuts.html). Ce ticket (#392) livre le pilote, ses arrêts et ses reçus. Le Bot ne le commande pas encore : l'outil « bureau » et la boucle « parler, puis agir » viennent avec #393.
 
-**Commencer.** Menu **Bureau** de la fenêtre EzraBot (Alt+U), puis **Agir sur mon bureau…**. Le même choix existe dans le menu de l'icône de notification.
+**Commencer.** Menu **Mode bureau** de la fenêtre EzraBot (Alt+M), puis **Agir sur mon bureau…**. Le même choix existe dans le menu de l'icône de notification.
 
 1. La fenêtre **Le Bot agit** s'ouvre d'abord, avec **Arrêter**. Son préchargement signale qu'il écoute le bouton. Sans ce signal en 5 s, rien d'autre ne démarre.
 2. L'auxiliaire vérifie, avant toute question, que GNOME Shell et le service ScreenCast de Mutter répondent (arrêt indépendant par l'indicateur de GNOME), que le portail RemoteDesktop est en version 2 au moins avec clavier et pointeur, et que ScreenCast offre un écran entier et la position du pointeur en métadonnées. Sinon : refus avec un message, aucune question.
@@ -234,7 +235,48 @@ Fonctionnement :
 - chaque message du mode porte la marque non secrète `desktopMode: true` dans la commande (seule conservée dans le carnet d’envoi, jamais la référence) et envoie la référence éphémère dans l’en-tête `x-mino-desktop-mode`. Le serveur l’accepte seulement de la session de la fenêtre de l’application, pour ce Bot et ce fil exacts, et ne renouvelle le délai d’inactivité que sur envoi valide ;
 - le travail garde dans `origins.desktop_mode` la marque de la session, jamais la référence. Une relance, même depuis le téléphone, reste sans outil. Le même `requestId` avec et sans le mode est un conflit ; une reprise après résultat incertain réconcilie le même `requestId` dès que le mode bureau est rouvert.
 
+Le mode ouvre aussi le [widget du mode bureau](#widget-du-mode-bureau). Fermer le widget ferme le mode.
+
 Le mode se ferme quand la personne le quitte, après 30 minutes sans message, quand le fil est archivé ou le Bot supprimé, quand le moteur du Bot change, quand un autre fil ou un panneau superposé (Recherche, Préférences) s’ouvre, quand la fenêtre se cache, se ferme, change de page ou plante, quand l’écran se verrouille ou que l’ordinateur se met en veille, et quand le serveur s’arrête. Rien ne le rouvre seul : après un redémarrage, l’ancienne référence est refusée. Le journal note `desktop-mode-entered` et `desktop-mode-ended` avec la raison, jamais la référence.
+
+## Widget du mode bureau
+
+Quand le mode bureau s’ouvre, un widget apparaît. EzraBot le place en bas à droite de l’écran principal quand le bureau le permet (voir les limites pour Wayland). Il montre la mascotte du Bot, son nom, le titre du fil et ce que fait le Bot : « Prêt », « Réfléchit… » ou « Répond… ». Un titre de fil trop long est coupé, jamais l’activité. La personne peut rester dans une autre application et voir quel Bot écoute et ce qui est partagé.
+
+**Ouvrir.** Le bouton du mode bureau dans le chat ouvre le mode et le widget. **Mode bureau → Afficher le widget** dans la barre de menus (Ctrl+Alt+W quand la fenêtre EzraBot a le focus) ou dans le menu de l’icône de notification affiche le widget et lui donne le focus quand le bureau le permet, pour que le clavier serve tout de suite. Sous Wayland, GNOME peut refuser le focus demandé depuis l’icône de notification ; la barre de menus d’EzraBot le donne. EzraBot demande aussi le coin de l’écran principal. Avant que la page du widget soit prête, ce choix n’affiche rien. Sans mode ouvert, ce choix montre la fenêtre et ouvre le mode sur le fil affiché. Sans fil affiché, rien ne s’ouvre.
+
+**Trois vues.**
+
+- Icône : la mascotte et le bouton d’arrêt.
+- Barre : la mascotte, le nom du Bot, le fil, l’activité, le bouton du panneau et l’arrêt.
+- Panneau : la barre, la dernière réponse du Bot, les détails, **Revenir au fil** et **Réduire en icône**.
+
+Un clic sur la mascotte passe de l’icône à la barre, puis de la barre au panneau. Les détails indiquent séparément Observer, Guider et Agir (tous fermés), la fenêtre partagée, le micro (coupé) et la destination des envois. Pendant un partage de fenêtre, **Arrêter le partage de fenêtre** reste visible dans les trois vues. **Partager une fenêtre** apparaît dans le panneau seulement si le partage est possible (GNOME sous Wayland).
+
+**Déplacer.** Faites glisser la barre par le nom du Bot. Un widget hors de tout écran (écran débranché, changement de résolution) revient dans le coin de l’écran principal.
+
+**Clavier.** Tab passe d’un bouton à l’autre. Entrée ou Espace active le bouton. Échap ferme le panneau ouvert ; depuis la barre ou l’icône, Échap arrête le mode. Les raccourcis de la barre de menus (Ctrl+Alt+P, Ctrl+Alt+W…) n’agissent pas depuis le widget. Ctrl+= et Ctrl+- agrandissent ou réduisent le widget, de 100 % à 200 %. Ctrl+0 revient à 100 %. La fenêtre suit la taille du widget.
+
+**Arrêter.** Chacun de ces gestes ferme le mode et le widget : le carré rouge, Échap depuis la barre ou l’icône, la fermeture de la fenêtre du widget, **Mode bureau → Arrêter le mode bureau**, et toute cause de fin du [mode bureau](#mode-bureau). Le mode s’arrête aussi si la page du widget ne se charge pas en 5 s, plante ou ne répond plus : aucun widget sans son bouton d’arrêt.
+
+**Accessibilité.** Chaque bouton a un nom. Une zone d’état annonce le Bot et son activité à chaque changement, pas à chaque mot de la réponse. Le mouvement réduit coupe l’animation de l’activité. Le contraste élevé fonce le texte secondaire. Les couleurs forcées du système sont respectées.
+
+**Limites.**
+
+- Sous Wayland, GNOME décide de la position et de l’empilement des fenêtres. EzraBot ne peut pas placer le widget dans le coin ni le ramener dans le coin ; il ne promet pas non plus un widget toujours au-dessus. À l’ouverture du mode, le widget s’affiche sans prendre le focus.
+- Sous X11, le widget n’apparaît pas dans Alt+Tab. Pour le clavier, utilisez **Mode bureau → Afficher le widget** dans la barre de menus, qui lui donne le focus.
+- La dictée (#286) et les gestes (#317) ne sont pas livrés. Le widget n’affiche jamais « Écoute… » ni « Agit… ». Le processus principal refuse ces états.
+- Le titre du fil et la mascotte sont lus à l’ouverture du mode. Un changement pendant le mode apparaît à l’ouverture suivante.
+- Sous Xvfb, sans compositeur, les coins transparents du widget sont noirs.
+
+**Fonctionnement.**
+
+- Le serveur ajoute à la session du mode le titre du fil, la forme et la couleur du Bot, lus dans le magasin.
+- Le processus principal ouvre une fenêtre sans cadre par session. Elle a sa propre session en mémoire (`ezrabot-widget`), sans permission ni requête réseau, sans navigation ni nouvelle fenêtre. Sa page n’a pas de script. La mascotte vient de `server/assets/symbols.svg`, lu par le processus principal. La forme doit être un nom en lettres minuscules et la couleur une couleur `#rrggbb`.
+- Le préchargement du widget dessine l’état reçu sur `widget:state`, en texte seulement. Il envoie `widget:ready` une fois ses boutons branchés, `widget:size` quand la taille du widget change, et `widget:command` seulement sur un vrai clic ou une vraie touche (`isTrusted`). Le processus principal vérifie l’émetteur de chaque message : la page du widget, cadre principal, adresse `data:`. Il refuse une commande dont le bouton est caché.
+- La page du chat envoie l’activité du fil et la dernière réponse, coupée à 600 caractères, par `window.ezrabotDesktop.mode.report` (`desktop:mode:report`). Le processus principal accepte seulement le cadre principal de la fenêtre, à l’origine du serveur, pour la session ouverte.
+- **Afficher le widget** sans mode ouvert envoie `desktop:mode:summon` à la page. Le préchargement le traite comme un clic sur le bouton du mode, une seule fois.
+- Le journal note `widget-shown` et `widget-ended` avec la raison (`stop`, `widget-closed`, `widget-failed`), jamais le texte du fil.
 
 ## Architecture
 
@@ -260,13 +302,17 @@ desktop/src/window-share.ts    seul propriétaire du partage de fenêtre (repos,
 desktop/src/share-helper.ts    lance l'auxiliaire et lit ses messages, sans Electron
 desktop/src/share-preview.ts   fenêtre d'aperçu isolée
 desktop/src/share-preview-preload.ts  dessine l'image, envoie Arrêter sur un vrai clic
-desktop/src/desktop-share.ts   menus Partage, veille, verrouillage et messages de fin
+desktop/src/desktop-share.ts   menu Partage, veille, verrouillage et messages de fin
+desktop/src/mode-widget.ts     état, commandes et position du widget du mode bureau, sans Electron
+desktop/src/desktop-widget.ts  mode bureau, widget et barre de menus (Partage, Mode bureau avec le pilote)
+desktop/src/widget-window.ts   fenêtre isolée du widget
+desktop/src/widget-preload.ts  dessine le widget, envoie une commande sur une vraie entrée
 desktop/helper/window-share.py auxiliaire Gio et GStreamer : portail ScreenCast et flux PipeWire
 desktop/src/desktop-pilot.ts   seul propriétaire d'Agir sur mon bureau (repos, accord, action, arrêt), sans Electron
 desktop/src/pilot-helper.ts    lance l'auxiliaire du pilote et lit ses messages, sans Electron
 desktop/src/pilot-link.ts      gestes et images demandés par le serveur sur le canal IPC privé
 desktop/src/pilot-indicator.ts fenêtre isolée « Le Bot agit » et son bouton Arrêter
-desktop/src/desktop-pilot-app.ts  menus Bureau, veille, verrouillage et messages de fin
+desktop/src/desktop-pilot-app.ts  choix du pilote dans les menus, veille, verrouillage et messages de fin
 desktop/helper/desktop-pilot.py   auxiliaire Gio et libpipewire : portails RemoteDesktop, ScreenCast et GlobalShortcuts, image et gestes
 server/src/desktop-pilot.ts    droit desktop.act, reçus des gestes et demandes d'image côté serveur
 ```
@@ -286,9 +332,10 @@ L'environnement du serveur est une liste fermée : `HOME`, langue, dossiers XDG,
 ## Frontière de sécurité
 
 - `contextIsolation`, `sandbox` et `webSecurity` actifs. `nodeIntegration` et `webviewTag` désactivés. `allowRunningInsecureContent` refusé.
-- Le rendu n'a ni `require`, ni `process`, ni IPC. Le préchargement expose un seul objet gelé : la version, la plateforme et les trois appels gelés du [mode bureau](#mode-bureau). Aucun autre appel ne passe.
+- Le rendu n'a ni `require`, ni `process`, ni IPC. Le préchargement expose un seul objet gelé : la version, la plateforme et les quatre appels gelés du [mode bureau](#mode-bureau) (`enter`, `leave`, `report`, `onEnded`). Aucun autre appel ne passe.
 - Le bouton de mise à jour vit dans le monde isolé du préchargement, dans une racine fantôme fermée de `#ez-desktop-update`. La page ne peut ni le lire ni le presser : seul un vrai clic ou une vraie touche (`isTrusted`) envoie `install`, `cancel` ou `restart` sur `desktop:update:action`. Le processus principal n'accepte ces messages que du cadre principal de la fenêtre, à l'origine du serveur.
 - L'aperçu du partage a sa propre session en mémoire (`ezrabot-share-preview`), sans permission ni requête réseau, sans navigation ni nouvelle fenêtre. Sa page n'a pas de script. Son préchargement n'expose rien. Il envoie `share:ready` une fois **Arrêter** branché, `share:painted` après chaque image dessinée, et `share:stop` seulement sur un vrai clic. Le processus principal vérifie l'émetteur de chaque message : la page de l'aperçu, cadre principal, adresse `data:`. La page principale ne gagne aucune permission de capture.
+- Le [widget du mode bureau](#widget-du-mode-bureau) a sa propre session en mémoire (`ezrabot-widget`), sans permission ni requête réseau. Sa page n'a pas de script. Son préchargement n'expose rien et n'envoie une commande que sur une vraie entrée. Le processus principal vérifie l'émetteur de chaque message.
 - La fenêtre **Le Bot agit** suit les mêmes règles que l'aperçu, avec sa propre session en mémoire (`ezrabot-pilot-indicator`). Son préchargement envoie `pilot:ready` une fois **Arrêter** branché et `pilot:stop` seulement sur un vrai clic. Le processus principal vérifie l'émetteur. La page ne peut ni lancer une session ni envoyer un geste.
 - `will-navigate` et `will-redirect` refusent toute origine autre que `http://127.0.0.1:<port>` exact.
 - `setWindowOpenHandler` refuse toute nouvelle fenêtre Electron. Un lien `https:` ou `http:` sans identifiants s'ouvre dans le navigateur du système. `file:`, `javascript:`, `data:` et les autres schémas sont refusés.
@@ -313,7 +360,7 @@ Journal : menu de l'icône → **Ouvrir le dossier des journaux**, ou `~/.local/
 
 ```sh
 npm run typecheck --prefix desktop
-npm test --prefix desktop          # politique, environnement, préchargement, vrai serveur sous Electron
+npm test --prefix desktop          # politique, environnement, préchargement, widget, vrai serveur sous Electron
 npm run smoke --prefix desktop     # vraie fenêtre sous xvfb-run : arrière-plan, reprise après panne, journal, capture /tmp/ezrabot-desktop-smoke.png
 npm run smoke:update --prefix desktop  # bouton de mise à jour sous xvfb-run, faux GitHub, petits vrais .deb, faux dpkg-query et xdg-open, touches XTest dans la question : captures et vidéo dans /tmp (ou -- --out <dossier>)
 npm run smoke:share --prefix desktop   # partage sous xvfb-run : vrais clics et touches XTest, vrai auxiliaire, faux portail, PipeWire privé, captures et vidéo dans /tmp (ou -- --out <dossier>, -- --trials 100)

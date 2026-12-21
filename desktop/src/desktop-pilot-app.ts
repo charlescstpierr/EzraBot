@@ -1,8 +1,8 @@
-import { dialog, Menu, powerMonitor, type MenuItemConstructorOptions } from 'electron';
+import { dialog, powerMonitor, type MenuItemConstructorOptions } from 'electron';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { createDesktopPilot, pilotEndedMessage, pilotUnsupported, type DesktopPilot, type PilotKind } from './desktop-pilot';
-import { createDesktopShare, shareMenuItems } from './desktop-share';
+import { createDesktopShare } from './desktop-share';
 import { spawnPilotHelper } from './pilot-helper';
 import { openPilotIndicator } from './pilot-indicator';
 import { pilotState, servePilotLink, type PilotLink } from './pilot-link';
@@ -19,11 +19,11 @@ export type DesktopToolsOptions = {
   log: (event: Record<string, unknown>) => void;
   /** The server's private channel, when it already runs. */
   link: PilotLink | null;
-  /** The share or the pilot changed: the tray shows it. */
+  /** The share or the pilot changed: the tray and the window's menu bar show it. */
   onChange: () => void;
 };
 
-/** Window sharing and « Agir sur mon bureau », with the window's menu bar and the pilot's link to the server. */
+/** Window sharing and « Agir sur mon bureau », with the pilot's link to the server. */
 export type DesktopTools = {
   share: WindowShare;
   pilot: DesktopPilot;
@@ -32,7 +32,7 @@ export type DesktopTools = {
   dispose(): Promise<void>;
 };
 
-/** In the window's menu bar and the tray. Starting always goes through GNOME's dialog. */
+/** Under « Mode bureau » in the window's menu bar and in the tray. Starting always goes through GNOME's dialog. */
 export function pilotMenuItems(kind: PilotKind, pilot: Pick<DesktopPilot, 'start' | 'stop'>): MenuItemConstructorOptions[] {
   return [
     { label: 'Agir sur &mon bureau…', enabled: kind === 'idle', click: () => pilot.start() },
@@ -66,21 +66,8 @@ function createDesktopPilotApp(options: DesktopToolsOptions, onChange: () => voi
 export function createDesktopTools(options: DesktopToolsOptions): DesktopTools {
   let link: PilotLink | null = null;
   let detach: (() => void) | null = null;
-  let share: WindowShare | null = null;
-  let pilot: DesktopPilot | null = null;
-  // Without AppIndicator, GNOME shows no tray icon: the window's menu bar always offers both.
-  const changed = () => {
-    if (share && pilot) {
-      Menu.setApplicationMenu(Menu.buildFromTemplate([
-        { label: '&Partage', submenu: shareMenuItems(share.kind(), share) },
-        { label: 'B&ureau', submenu: pilotMenuItems(pilot.kind(), pilot) },
-      ]));
-    }
-    options.onChange();
-  };
-  share = createDesktopShare({ ...options, onChange: changed });
-  pilot = createDesktopPilotApp(options, changed, () => link);
-  changed();
+  const share = createDesktopShare(options);
+  const pilot = createDesktopPilotApp(options, options.onChange, () => link);
   const tools: DesktopTools = {
     share, pilot,
     attach(next) {

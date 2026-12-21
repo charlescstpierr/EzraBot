@@ -1,0 +1,209 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import {
+  createModeWidget, fitOnScreen, parseReport, resized, widgetDrawing, widgetFace, WIDGET_MARGIN,
+  type WidgetState, type WidgetWindowEvents,
+} from '../src/mode-widget';
+import type { ShareKind } from '../src/window-share';
+
+const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+const session = (generation: number, face: Record<string, unknown> = {}) => ({
+  generation, botName: 'Mino', botShape: 'sprout', botColor: '#8de343', threadTitle: 'Escapade à Québec', ...face,
+});
+
+/** The widget with a fake window and a fake share: every call it makes is written down. */
+function harness(options: { shareAvailable?: boolean; readyMs?: number; defer?: (run: () => void) => void } = {}) {
+  const shown: WidgetState[] = [];
+  const left: number[] = [];
+  const calls: string[] = [];
+  const logged: Record<string, unknown>[] = [];
+  const windows: { face: unknown; events: WidgetWindowEvents; closed: boolean; revealed: number }[] = [];
+  let shareKind: ShareKind = 'idle';
+  const widget = createModeWidget({
+    open: (face, events) => {
+      const window = { face, events, closed: false, revealed: 0 };
+      windows.push(window);
+      return { show: state => shown.push(state), reveal: () => { window.revealed++; }, close: () => { window.closed = true; } };
+    },
+    share: { kind: () => shareKind, start: () => calls.push('share-start'), stop: reason => calls.push(`share-stop:${reason}`) },
+    shareAvailable: () => options.shareAvailable ?? true,
+    leave: generation => left.push(generation),
+    openThread: () => calls.push('open-thread'),
+    log: event => logged.push(event),
+    readyMs: options.readyMs ?? 1000,
+    defer: options.defer ?? (run => run()),
+  });
+  return {
+    widget, shown, left, calls, logged, windows,
+    last: () => windows.at(-1)!,
+    setShare: (kind: ShareKind) => { shareKind = kind; widget.shareChanged(); },
+  };
+}
+
+test('the widget opens with the session’s Bot and thread, shows once its page listens, and closes with the mode', () => {
+  const h = harness();
+  h.widget.entered(session(3));
+  assert.deepEqual(h.last().face, { botName: 'Mino', botShape: 'sprout', botColor: '#8de343', threadTitle: 'Escapade à Québec' });
+  assert.equal(h.shown.length, 0, 'nothing shows before the page says its stop button listens');
+  h.last().events.ready();
+  assert.equal(h.shown.length, 1);
+  assert.deepEqual(h.shown[0], {
+    botName: 'Mino', botShape: 'sprout', botColor: '#8de343', threadTitle: 'Escapade à Québec',
+    generation: 3, activity: 'idle', reply: '', share: 'idle', shareAvailable: true, view: 'bar',
+  });
+  h.widget.ended(2);
+  assert.equal(h.last().closed, false, 'the end of another generation leaves it open');
+  h.widget.ended(3);
+  assert.equal(h.last().closed, true);
+  assert.equal(h.widget.state(), null);
+  assert.equal(h.widget.reveal(), false, 'with no mode, there is nothing to reveal');
+});
+
+test('the window opens after the mode answers the page, and never for a mode that already ended', () => {
+  const queued: (() => void)[] = [];
+  const flush = () => { for (const run of queued.splice(0)) run(); };
+  const h = harness({ defer: run => queued.push(run) });
+  h.widget.entered(session(5));
+  assert.equal(h.windows.length, 0, 'no window is built while the page waits for its answer');
+  assert.equal(h.widget.state()?.generation, 5, 'the tray and the menus see the mode at once');
+  flush();
+  assert.equal(h.windows.length, 1);
+
+  h.widget.entered(session(6));
+  assert.equal(h.windows[0]!.closed, true, 'a new mode closes the old widget');
+  h.widget.ended(6);
+  flush();
+  assert.equal(h.windows.length, 1, 'a mode that ended before its window opened gets no window');
+  assert.deepEqual(h.left, []);
+  assert.equal(h.widget.state(), null);
+});
+
+test('the stop button, the person closing the window or a broken page end the mode', async () => {
+  const h = harness({ readyMs: 30 });
+  h.widget.entered(session(1));
+  h.last().events.ready();
+  h.last().events.command('stop');
+  assert.deepEqual(h.left, [1]);
+
+  h.widget.entered(session(2));
+  h.last().events.closed();
+  assert.deepEqual(h.left, [1, 2], 'Alt+F4 or the window’s close ends the mode, as the ticket asks');
+
+  h.widget.entered(session(3));
+  h.last().events.failed();
+  assert.deepEqual(h.left, [1, 2, 3], 'a renderer crash or a failed load ends the mode: no widget without its stop');
+
+  h.widget.entered(session(4));
+  await sleep(80);
+  assert.deepEqual(h.left, [1, 2, 3, 4], 'a page that never says it listens ends the mode after its delay');
+  assert.deepEqual(h.logged.filter(e => e.event === 'widget-ended').map(e => e.reason), ['stop', 'widget-closed', 'widget-failed', 'widget-failed']);
+});
+
+test('local commands act at once; a command before the page listens or from an older widget does nothing', () => {
+  const h = harness();
+  h.widget.entered(session(1));
+  const old = h.last().events;
+  old.command('stop');
+  assert.deepEqual(h.left, [], 'before ready, no command counts');
+  old.ready();
+  h.widget.entered(session(2));
+  old.command('stop');
+  old.command('view:panel');
+  assert.deepEqual(h.left, [], 'the replaced widget is not heard');
+  h.last().events.ready();
+  for (const command of ['view:panel', 'view:icon', 'view:bar'] as const) h.last().events.command(command);
+  assert.deepEqual(h.shown.filter(s => s.generation === 2).map(s => s.view), ['bar', 'panel', 'icon', 'bar']);
+  h.last().events.command('open-thread');
+  assert.deepEqual(h.calls, ['open-thread']);
+});
+
+test('share commands work only when their button shows, and the share stop stays in every view', () => {
+  const h = harness();
+  h.widget.entered(session(1));
+  h.last().events.ready();
+  h.last().events.command('share-stop');
+  assert.deepEqual(h.calls, [], 'nothing to stop while nothing is shared');
+  h.last().events.command('share-start');
+  assert.deepEqual(h.calls, ['share-start']);
+  h.setShare('selecting');
+  h.last().events.command('share-start');
+  assert.deepEqual(h.calls, ['share-start'], 'no second start while GNOME asks');
+  h.last().events.command('view:icon');
+  const icon = widgetDrawing(h.widget.state()!);
+  assert.deepEqual([icon.view, icon.shareStop, icon.shareStart], ['icon', true, false], 'the reduced view keeps the share stop');
+  assert.equal(icon.details.find(d => d.label === 'Fenêtre')?.value, 'Choix dans GNOME…');
+  h.last().events.command('share-stop');
+  assert.deepEqual(h.calls, ['share-start', 'share-stop:user']);
+
+  const unsupported = harness({ shareAvailable: false });
+  unsupported.widget.entered(session(1));
+  unsupported.last().events.ready();
+  unsupported.last().events.command('share-start');
+  assert.deepEqual(unsupported.calls, []);
+  assert.equal(widgetDrawing(unsupported.widget.state()!).shareStart, false, 'without GNOME Wayland the share button is hidden');
+});
+
+test('only the open session’s report counts, and only delivered activities: listening and acting are refused', () => {
+  const h = harness();
+  h.widget.entered(session(5));
+  h.last().events.ready();
+  h.widget.report({ generation: 4, activity: 'thinking', reply: '' });
+  h.widget.report({ generation: 5, activity: 'acting', reply: 'clic' });
+  h.widget.report({ generation: 5, activity: 'listening', reply: '' });
+  h.widget.report({ generation: 5, activity: 'thinking' });
+  h.widget.report('thinking');
+  assert.equal(h.shown.length, 1, 'a forged, stale or malformed report changes nothing');
+  h.widget.report({ generation: 5, activity: 'thinking', reply: '' });
+  h.widget.report({ generation: 5, activity: 'thinking', reply: '' });
+  h.widget.report({ generation: 5, activity: 'replying', reply: 'x'.repeat(5000) });
+  assert.deepEqual(h.shown.slice(1).map(s => [s.activity, s.reply.length]), [['thinking', 0], ['replying', 600]], 'the same report draws once; a reply is cut');
+  assert.equal(widgetDrawing(h.widget.state()!).status, 'Répond…');
+  assert.deepEqual(parseReport({ generation: 0, activity: 'idle', reply: '' }), null);
+});
+
+test('the face reaching the page is checked: a shape names a symbol, a colour stays a colour', () => {
+  assert.deepEqual(widgetFace({ botName: 'Mino', botShape: '../x', botColor: 'red;}', threadTitle: 'Fil' }),
+    { botName: 'Mino', botShape: 'sprout', botColor: '#8de343', threadTitle: 'Fil' });
+  assert.equal(widgetFace({ botName: 1, botShape: 'sprout', botColor: '#000000', threadTitle: 'Fil' }), null);
+  const h = harness();
+  h.widget.entered(session(9, { threadTitle: null }));
+  assert.deepEqual([h.windows.length, h.left], [0, [9]], 'a session without its face opens no widget and ends');
+});
+
+test('the widget stays reachable: kept on its screen, brought back from an unplugged one, anchored by its corner', () => {
+  const primary = { x: 0, y: 0, width: 1920, height: 1040 };
+  const right = { x: 1920, y: 0, width: 1280, height: 1024 };
+  const bar = { width: 320, height: 64 };
+  assert.deepEqual(fitOnScreen({ x: 100, y: 100, ...bar }, [primary]), { x: 100, y: 100, ...bar }, 'a widget on screen stays put');
+  assert.deepEqual(fitOnScreen({ x: 1800, y: 1000, ...bar }, [primary, right]), { x: 1600, y: 976, ...bar }, 'half out is pulled in');
+  assert.deepEqual(fitOnScreen({ x: 2500, y: 500, ...bar }, [primary]), {
+    x: 1920 - 320 - WIDGET_MARGIN, y: 1040 - 64 - WIDGET_MARGIN, ...bar,
+  }, 'on a screen now unplugged, it comes back to the corner of the primary one');
+  assert.deepEqual(fitOnScreen({ x: 2500, y: 500, ...bar }, [primary, right]), { x: 2500, y: 500, ...bar });
+  assert.deepEqual(resized({ x: 1584, y: 960, ...bar }, { width: 344, height: 420 }, [primary]),
+    { x: 1560, y: 604, width: 344, height: 420 }, 'the panel opens upward and leftward from the bar’s corner');
+  const h = harness();
+  h.widget.entered(session(1));
+  h.last().events.ready();
+  h.last().events.command('view:icon');
+  assert.equal(h.widget.reveal(), true);
+  assert.deepEqual([h.last().revealed, h.widget.state()?.view], [1, 'bar'], 'the tray or Ctrl+Alt+W brings the bar back');
+});
+
+test('a widget window that cannot open fails the widget and ends the mode, with no uncaught error', () => {
+  const left: number[] = [];
+  const logged: Record<string, unknown>[] = [];
+  const widget = createModeWidget({
+    open: () => { throw new Error('ENOENT: symbols.svg'); },
+    share: { kind: () => 'idle', start: () => undefined, stop: () => undefined },
+    shareAvailable: () => true,
+    leave: generation => left.push(generation),
+    openThread: () => undefined,
+    log: event => logged.push(event),
+    readyMs: 60_000,
+    defer: run => run(),
+  });
+  assert.doesNotThrow(() => widget.entered(session(4)));
+  assert.deepEqual(left, [4]);
+  assert.ok(logged.some(event => event.event === 'widget-ended' && event.reason === 'widget-failed'));
+});

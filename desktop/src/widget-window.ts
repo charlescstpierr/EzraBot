@@ -1,0 +1,240 @@
+// docs/desktop.md#widget-du-mode-bureau
+import { BrowserWindow, ipcMain, screen, session, type IpcMainEvent } from 'electron';
+import { join } from 'node:path';
+import {
+  cornerOf, fitOnScreen, isWidgetCommand, resized, widgetDrawing, type Rect, type WidgetFace, type WidgetWindow, type WidgetWindowEvents,
+} from './mode-widget';
+import { lockSession } from './window';
+
+/** No `persist:` prefix: the widget's session lives in memory only, apart from the application's. */
+const PARTITION = 'ezrabot-widget';
+/** Repeated in widget-preload.ts, which cannot load another file under the sandbox. */
+const STATE_CHANNEL = 'widget:state';
+const READY_CHANNEL = 'widget:ready';
+const COMMAND_CHANNEL = 'widget:command';
+const SIZE_CHANNEL = 'widget:size';
+const FIRST_SIZE = { width: 320, height: 64 };
+const SIZE_LIMIT = { min: 24, max: 1200 };
+
+/** The Bot's face from the application's own symbol sheet. The shape was checked against [a-z]. */
+export function faceMarkup(sheet: string, shape: string): string {
+  const symbol = (name: string) =>
+    new RegExp(`<symbol id="profile-${name}" viewBox="0 0 100 90">([\\s\\S]*?)</symbol>`).exec(sheet)?.[1];
+  return symbol(shape) ?? symbol('sprout') ?? '';
+}
+
+const ICON = (path: string, width = 2) =>
+  `<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="${width}" stroke-linecap="round"
+stroke-linejoin="round">${path}</svg>`;
+const STOP_ICON = '<svg viewBox="0 0 20 20" aria-hidden="true"><rect x="4" y="4" width="12" height="12" rx="3" fill="currentColor"/></svg>';
+const CHEVRON = ICON('<path d="m6 14 6-6 6 6"/>');
+const WINDOW_ICON = ICON('<rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="M3 9h18"/>', 1.75);
+const THREAD_ICON = ICON('<path d="M4 5h16v11H9l-5 4z"/>', 1.75);
+const SHARE_STOP_ICON = ICON('<rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="m9 10 6 6m0-6-6 6"/>', 1.9);
+
+const STYLE = `
+:root {
+  color-scheme: light dark;
+  --surface: #ffffff; --text: #111113; --muted: #57575e; --line: #e8e8ec; --hover: #f1f1f3; --soft: #f6f6f8;
+  --primary: #111113; --on-primary: #ffffff; --ring: #111113;
+  --danger: #ad241c; --danger-surface: #fdf1ef; --danger-text: #8a2525;
+  --shadow: 0 4px 22px #00000014, 0 1px 3px #0000001a;
+  font: 15px/1.35 Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --surface: #1c1c1f; --text: #f4f4f5; --muted: #a1a1aa; --line: #2c2c31; --hover: #26262a; --soft: #141415;
+    --primary: #f4f4f5; --on-primary: #111113; --ring: #f4f4f5;
+    --danger: #f28b7d; --danger-surface: #2e1b19; --danger-text: #f7b9ae;
+    --shadow: 0 1px 3px #000000a0;
+  }
+}
+@media (prefers-contrast: more) {
+  :root { --muted: var(--text); --line: var(--text); }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: transparent; overflow: hidden; }
+body { color: var(--text); -webkit-font-smoothing: antialiased; user-select: none; }
+svg { display: block; flex: none; }
+[hidden] { display: none !important; }
+#widget { display: inline-block; vertical-align: top; margin: 4px; background: var(--surface); border: 1px solid var(--line);
+  border-radius: 28px; box-shadow: var(--shadow); }
+#widget[data-view="panel"] { width: 336px; border-radius: 24px; }
+.toolbar { display: flex; align-items: center; gap: 4px; padding: 6px; -webkit-app-region: drag; }
+button { -webkit-app-region: no-drag; display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 40px;
+  padding: 0 12px; border: 0; border-radius: 999px; background: none; color: inherit; font: inherit; font-size: 13px; cursor: pointer; }
+button:hover { background: var(--hover); }
+button:focus-visible { outline: 3px solid var(--ring); outline-offset: 2px; }
+.face { width: 46px; height: 46px; min-height: 46px; padding: 2px; border-radius: 50%; background: var(--soft); position: relative; }
+.face svg { width: 40px; height: 36px; }
+.face::after { content: ""; position: absolute; inset: -3px; border-radius: 50%; border: 2px solid var(--primary); opacity: 0; }
+#widget[data-activity="thinking"] .face::after, #widget[data-activity="replying"] .face::after { opacity: 1; animation: ez-pulse 1.4s ease-in-out infinite; }
+@keyframes ez-pulse { 0%, 100% { opacity: .25; transform: scale(.96); } 50% { opacity: 1; transform: scale(1.04); } }
+@media (prefers-reduced-motion: reduce) {
+  #widget[data-activity] .face::after { animation: none; transform: none; }
+}
+.copy { min-width: 0; width: 156px; padding: 0 6px; cursor: grab; }
+.copy strong { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 15px; font-weight: 600; }
+.copy .status { display: flex; min-width: 0; font-size: 12px; color: var(--muted); white-space: nowrap; }
+#thread { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+#activity { flex: none; white-space: pre; }
+.control { width: 40px; padding: 0; }
+.control svg { width: 18px; height: 18px; }
+#more svg { transition: transform .15s ease-out; }
+#widget[data-view="panel"] #more svg { transform: rotate(180deg); }
+@media (prefers-reduced-motion: reduce) { #more svg { transition: none; } }
+.stop { background: var(--danger-surface); color: var(--danger); }
+.stop:hover { background: var(--danger-surface); color: var(--danger-text); }
+#share-stop { color: var(--danger); }
+#widget[data-view="icon"] .copy, #widget[data-view="icon"] #more { display: none; }
+#widget:not([data-view="panel"]) section { display: none; }
+section { border-top: 1px solid var(--line); margin: 0 12px; padding: 10px 2px 12px; }
+.reply { margin: 2px 0 10px; font-size: 15px; max-height: 7.2em; overflow: auto; user-select: text; white-space: pre-wrap; }
+.reply.empty { color: var(--muted); font-size: 13px; }
+dl { display: grid; grid-template-columns: auto 1fr; gap: 3px 10px; margin: 0 0 10px; font-size: 12px; }
+dt { color: var(--muted); }
+dd { margin: 0; }
+.actions { display: flex; flex-direction: column; gap: 4px; }
+.actions button { width: 100%; justify-content: flex-start; background: var(--soft); }
+.actions button:hover { background: var(--hover); }
+.actions svg { width: 16px; height: 16px; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+@media (forced-colors: active) {
+  #widget, button { border: 1px solid CanvasText; }
+  .face::after { border-color: Highlight; }
+}
+`;
+
+function page(face: string, color: string): string {
+  return `<!doctype html><html lang="fr"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<title>EzraBot — Mode bureau</title><style>
+${STYLE}</style></head><body>
+<div id="widget" data-view="bar" data-activity="idle">
+<div class="toolbar">
+<button id="face" class="face" type="button"><svg viewBox="0 0 100 90" aria-hidden="true" style="--bot-color:${color}">${face}</svg></button>
+<div class="copy"><strong id="name"></strong><span id="status" class="status"><span id="thread"></span><span id="activity"></span></span></div>
+<button id="share-stop" class="control" type="button" aria-label="Arrêter le partage de fenêtre" title="Arrêter le partage de fenêtre"
+hidden>${SHARE_STOP_ICON}</button>
+<button id="more" class="control" type="button" aria-controls="panel">${CHEVRON}</button>
+<button id="stop" class="control stop" type="button" aria-label="Arrêter le mode bureau" title="Arrêter le mode bureau">${STOP_ICON}</button>
+</div>
+<section id="panel" aria-label="Détails du mode bureau">
+<p id="reply" class="reply"></p>
+<dl id="details"></dl>
+<div class="actions">
+<button id="share-start" type="button" hidden>${WINDOW_ICON}Partager une fenêtre</button>
+<button id="open-thread" type="button">${THREAD_ICON}Revenir au fil</button>
+<button id="to-icon" type="button">Réduire en icône</button>
+</div>
+</section>
+<p id="live" class="sr" role="status"></p>
+</div>
+</body></html>`;
+}
+
+/** No navigation, no new window, no embedded page. A page that fails to load, crashes or hangs fails the widget. */
+function guard(window: BrowserWindow, fail: () => void): void {
+  const contents = window.webContents;
+  contents.on('did-fail-load', (_event, _code, _description, _url, isMainFrame) => { if (isMainFrame) fail(); });
+  contents.on('preload-error', fail);
+  contents.on('render-process-gone', fail);
+  window.on('unresponsive', fail);
+  contents.on('will-navigate', event => event.preventDefault());
+  contents.on('will-frame-navigate', event => { if (!event.isMainFrame) event.preventDefault(); });
+  contents.on('will-attach-webview', event => event.preventDefault());
+  contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  // On Linux the application menu reaches every window, so its shortcuts would act from the widget. Only
+  // Ctrl with a zoom key passes, for the page; Alt, Super and every other Ctrl shortcut stop here.
+  contents.on('before-input-event', (event, input) => {
+    const zoom = input.control && !input.alt && !input.meta && ['+', '=', '-', '0'].includes(input.key);
+    if ((input.control || input.alt || input.meta) && !zoom) event.preventDefault();
+  });
+}
+
+function workAreas(): Rect[] {
+  const primary = screen.getPrimaryDisplay();
+  return [primary, ...screen.getAllDisplays().filter(display => display.id !== primary.id)].map(display => display.workArea);
+}
+
+/**
+ * Opens the widget: its own in-memory session with every permission and request refused, no navigation, no new
+ * window, a page without script. Only its preload talks to main, and main checks the sender of each message.
+ * Its first show takes no focus, so the person stays in the application they use; only `reveal`, asked from a menu, takes it.
+ */
+export function openWidgetWindow(options: {
+  icon: string;
+  symbols: string;
+  face: WidgetFace;
+  events: WidgetWindowEvents;
+}): WidgetWindow {
+  const { face, events } = options;
+  const widgetSession = session.fromPartition(PARTITION);
+  lockSession(widgetSession);
+  widgetSession.webRequest.onBeforeRequest((details, callback) => callback({ cancel: !details.url.startsWith('data:') }));
+  const window = new BrowserWindow({
+    ...cornerOf(FIRST_SIZE, workAreas()[0] ?? { x: 0, y: 0, width: 1280, height: 800 }),
+    title: 'EzraBot — Mode bureau', icon: options.icon, show: false, frame: false, transparent: true, backgroundColor: '#00000000',
+    resizable: false, maximizable: false, fullscreenable: false, skipTaskbar: true, alwaysOnTop: true,
+    webPreferences: {
+      partition: PARTITION, preload: join(__dirname, 'widget-preload.js'), sandbox: true, contextIsolation: true,
+      nodeIntegration: false, webSecurity: true, webviewTag: false, spellcheck: false,
+    },
+  });
+  window.setMenu(null);
+  const contents = window.webContents;
+  let closing = false;
+  let shown = false;
+  const live = () => !closing && !window.isDestroyed() && !contents.isDestroyed();
+  const fromWidget = (event: IpcMainEvent) => {
+    const frame = event.senderFrame;
+    return live() && event.sender === contents && frame !== null && frame.parent === null && frame.url.startsWith('data:');
+  };
+  const keepOnScreen = () => { if (live()) window.setBounds(fitOnScreen(window.getBounds(), workAreas())); };
+  const listeners: [string, (event: IpcMainEvent, ...args: unknown[]) => void][] = [
+    [READY_CHANNEL, event => { if (fromWidget(event)) events.ready(); }],
+    [COMMAND_CHANNEL, (event, command) => { if (fromWidget(event) && isWidgetCommand(command)) events.command(command); }],
+    [SIZE_CHANNEL, (event, width, height) => {
+      if (!fromWidget(event) || typeof width !== 'number' || typeof height !== 'number') return;
+      const size = { width: Math.ceil(width), height: Math.ceil(height) };
+      if ([size.width, size.height].some(n => !Number.isFinite(n) || n < SIZE_LIMIT.min || n > SIZE_LIMIT.max)) return;
+      window.setBounds(resized(window.getBounds(), size, workAreas()));
+    }],
+  ];
+  for (const [channel, listener] of listeners) ipcMain.on(channel, listener);
+  const displays = ['display-added', 'display-removed', 'display-metrics-changed'] as const;
+  for (const name of displays) screen.on(name as 'display-added', keepOnScreen);
+  const fail = () => { if (live()) events.failed(); };
+  guard(window, fail);
+  window.on('closed', () => {
+    for (const [channel, listener] of listeners) ipcMain.removeListener(channel, listener);
+    for (const name of displays) screen.removeListener(name as 'display-added', keepOnScreen);
+    if (!closing) events.closed();
+  });
+  const html = page(faceMarkup(options.symbols, face.botShape), face.botColor);
+  void window.loadURL(`data:text/html;charset=utf-8;base64,${Buffer.from(html).toString('base64')}`).catch(fail);
+  return {
+    show(state) {
+      if (!live()) return;
+      contents.send(STATE_CHANNEL, widgetDrawing(state));
+      if (shown) return;
+      shown = true;
+      window.showInactive();
+    },
+    reveal() {
+      // Before its page listens, the stop would do nothing: the widget shows only from its first state.
+      if (!live() || !shown) return;
+      const primary = workAreas()[0];
+      if (primary) window.setBounds(cornerOf(window.getBounds(), primary));
+      // The person asked for it from the menu, so it takes the focus: Tab, Entrée and Échap work at once.
+      window.show();
+      window.moveTop();
+    },
+    close() {
+      if (closing) return;
+      closing = true;
+      if (!window.isDestroyed()) window.destroy();
+      void widgetSession.clearCache();
+    },
+  };
+}
