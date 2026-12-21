@@ -596,12 +596,14 @@ export class Controller {
       }
       if (!this.bootFailure && !this.wipe && this.connection.kind !== "revoked") return;
       await this.finishWipe();
-      if (this.bootFailure?.kind === "secret" || this.bootFailure?.localOnly) {
+      if (this.bootFailure?.localOnly) {
         const prior = await this.readStored("local");
         if (prior && prior.kind !== "identity") await this.resetStored(prior);
       }
-      if (await this.load() !== "erased") return;
-      if (await this.load() === "erased") throw Error(INVALID);
+      let result = await this.load();
+      if (result === "identityErased") result = await this.load();
+      if (result === "cacheErased") result = await this.load();
+      if (result !== "loaded" && result !== "unpaired") throw Error(INVALID);
     });
   }
   private async readStored(mode?: "local"): Promise<Stored | null> {
@@ -647,7 +649,7 @@ export class Controller {
   private resetStored(stored: Exclude<Stored, { kind: "identity" }>) {
     return stored.kind === "erase" ? this.reset(ERASED, stored.owner, true) : this.reset(INVALID, stored.owner);
   }
-  private async load(mode?: "local"): Promise<"unpaired" | "erased" | "loaded"> {
+  private async load(mode?: "local"): Promise<"unpaired" | "loaded" | "identityErased" | "cacheErased"> {
     const localOnly = this.wipe !== null || mode === "local";
     await this.finishWipe();
     this.bootFailure = null;
@@ -655,7 +657,7 @@ export class Controller {
     if (!stored) return "unpaired";
     if (stored.kind !== "identity") {
       await this.resetStored(stored);
-      return "erased";
+      return "identityErased";
     }
     this.secret = stored.secret;
     const { session } = this.secret;
@@ -680,7 +682,7 @@ export class Controller {
     }
     if (restored.kind === "reset") {
       await this.reset(restored.message);
-      return "erased";
+      return "cacheErased";
     }
     this.connection = this.secret.claim || 'kind' in session
       ? { kind: "pairing", confirmCode: "" }
