@@ -308,7 +308,7 @@ const SEAMS: [string, Record<string, unknown>][] = [
   ['/api/desktop/settings', { autostart: true }],
   ['/api/browser-sessions/s1/approval', { approvalId: 'a1', approve: true }],
   ['/api/browser-sessions/s1/takeover', {}],
-  ['/api/browser-sessions/s1/input', { leaseId: 'bail-fictif', kind: 'click', x: 1, y: 1 }],
+  ['/api/browser-sessions/s1/input', { kind: 'mouse', type: 'click', x: 1, y: 1, leaseId: 'bail-fictif', generation: 0 }],
   ['/api/commands', { type: 'bot.select', requestId: 'requete-1', botId: 'nova' }],
   ['/api/events/commands', {}],
 ];
