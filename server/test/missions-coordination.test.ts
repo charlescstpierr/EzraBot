@@ -946,13 +946,14 @@ test('a registry written before this fix: when a stop was asked during the check
   b.cleanup();
 });
 
-for (const request of ['revise', 'note', 'resume'] as const) {
+for (const request of ['revise', 'revise after a stop', 'note', 'resume'] as const) {
   test(`a ${request} asked after Mino’s final check ended unknown wakes the lead, even after two restarts with the same clock`, () => {
     const b = box();
     const first = registry(b, 'm.sqlite', FIXED);
     const { rootId, final } = toFinal(first);
+    if (request === 'revise after a stop') assert.ok(first.say({ type: 'mission.stop', missionId: rootId }).ok);
     assert.equal(first.missions.verified(final, { check: null, observed, end: 'unknown' }), 'interrupted');
-    const asked = request === 'revise' ? first.say({ type: 'mission.revise', missionId: rootId, goal: GOAL_V2, start: true })
+    const asked = request.startsWith('revise') ? first.say({ type: 'mission.revise', missionId: rootId, goal: GOAL_V2, start: true })
       : request === 'note' ? first.say({ type: 'mission.continue', missionId: rootId, note: 'Note après le contrôle.' })
       : first.say({ type: 'mission.resume', missionId: rootId });
     assert.ok(asked.ok, JSON.stringify(asked));
