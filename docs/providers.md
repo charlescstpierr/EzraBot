@@ -358,7 +358,15 @@ Un ancien PC ne transmet pas le champ `engine` du Bot. Dans ce cas, le télépho
 
 Une vue du PC à la même révision complète les épinglages absents d’un ancien cache sans remplacer la conversation. Mettez les deux applications à jour ensemble, en particulier si la liste des moteurs pris en charge change.
 
-Si un épinglage est illisible dans le cache du téléphone, l’application garde l’association, la conversation, les brouillons et la file d’envoi. Elle masque le catalogue par défaut jusqu’à la prochaine vue valide du PC. Un moteur inconnu dans une réponse du PC laisse le téléphone hors ligne, sans envoi. Les contrôles de l’espace et du contenu des commandes restent obligatoires.
+Si un épinglage ou le compte du moteur est illisible dans le cache du téléphone, l’application garde l’association, la conversation, les brouillons et la file d’envoi. Elle masque le catalogue par défaut jusqu’à la prochaine vue valide du PC, même à la même révision. Un moteur inconnu dans une réponse du PC laisse le téléphone hors ligne, sans envoi.
+
+Au démarrage, le téléphone lit son cache champ par champ :
+
+- Il lit d’abord l’espace et les purges de la vue. Un autre espace ou une commande altérée dans la file efface l’association, comme avant.
+- Si l’espace ou les purges sont illisibles, le téléphone garde l’association et n’affiche rien du cache. La clé des brouillons reste intacte sur le disque. La prochaine vue valide remplace le cache ; les brouillons reviennent au démarrage suivant.
+- Une vue mal formée est ignorée seule. Les brouillons et la file vérifiée du même espace restent.
+- Un brouillon abîmé est ignoré seul, dans l’une ou l’autre clé. Les autres brouillons gardent leur dernière version.
+- Si la lecture du stockage échoue, le démarrage s’arrête avec un message. Le téléphone n’écrit rien et n’envoie rien. Le démarrage suivant retrouve les données.
 
 ## Limites connues
 

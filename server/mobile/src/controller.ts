@@ -60,7 +60,8 @@ const CachedSnapshotSchema = MobileSnapshotSchema.extend({
   apiEngine ? { ...snapshot, engine: apiEngine } : snapshot,
 );
 const CachedBot = MobileSnapshotSchema.shape.bots.element;
-const CacheWithUnreadablePin = MobileSnapshotSchema.extend({
+const CacheWithUnreadableEngine = MobileSnapshotSchema.extend({
+  engine: z.unknown(),
   bots: CachedBot.extend({ engine: CachedBot.shape.engine.catch(undefined) }).array(),
 }).transform((snapshot): MobileSnapshot => ({
   ...snapshot,
@@ -70,11 +71,11 @@ const LocalSchema = z.object({
   drafts: z.record(z.string(), DraftSchema),
   selected: z.string(),
   queue: z.array(PendingSchema),
-  snapshot: CachedSnapshotSchema.or(CacheWithUnreadablePin).nullable(),
+  snapshot: CachedSnapshotSchema.or(CacheWithUnreadableEngine).nullable(),
   lastSeen: z.number().nullable(),
 });
 type Local = z.infer<typeof LocalSchema>;
-const DraftsSchema = LocalSchema.shape.drafts;
+const CachedIdentity = MobileSnapshotSchema.pick({ spaceId: true, purged: true });
 const SecretSchema = z.object({
   session: z.union([DeviceSessionSchema, BrowserSessionSchema]),
   claim: PairClaimSchema.nullable(),
@@ -291,6 +292,51 @@ function storedJson(stored: Local) {
       : JSON.stringify(item),
   );
 }
+function readJson(raw: string): unknown {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+}
+/** The valid drafts of a record, or `null` when the record itself is unreadable. */
+function readDrafts(value: unknown): Record<string, Draft> | null {
+  if (!isRecord(value)) return null;
+  return Object.fromEntries(
+    Object.entries(value).flatMap(([id, draft]) => {
+      const parsed = DraftSchema.safeParse(draft);
+      return parsed.success ? [[id, parsed.data]] : [];
+    }),
+  );
+}
+/**
+ * Reads the cache field by field. The space and the purges come first: another space or an altered
+ * command returns `null` and the pairing is reset. An unverifiable cache exposes nothing and keeps the
+ * drafts key on disk. Any other damaged field is dropped alone.
+ */
+function restoreLocal(spaceId: string, cached: string | null, typed: string | null) {
+  const local = blank();
+  let purged: readonly string[] = [];
+  if (cached) {
+    const main = readJson(cached);
+    const snapshot = isRecord(main) ? main.snapshot : undefined;
+    if (isRecord(snapshot) && typeof snapshot.spaceId === "string" && snapshot.spaceId !== spaceId) return null;
+    const identity = snapshot === null ? { purged: { botIds: [] } } : CachedIdentity.safeParse(snapshot).data;
+    if (!isRecord(main) || !identity) return { local, dropDrafts: false };
+    const queue = LocalSchema.shape.queue.safeParse(main.queue);
+    if (!queue.success) return null;
+    local.queue = queue.data.map((p) => ({ ...p, state: p.state === "refused" ? "refused" : "unknown" }));
+    local.snapshot = LocalSchema.shape.snapshot.catch(null).parse(snapshot);
+    local.selected = LocalSchema.shape.selected.catch("").parse(main.selected);
+    local.lastSeen = LocalSchema.shape.lastSeen.catch(null).parse(main.lastSeen);
+    local.drafts = readDrafts(main.drafts) ?? {};
+    purged = identity.purged.botIds;
+  }
+  const drafts = typed ? readDrafts(readJson(typed)) : {};
+  Object.assign(local.drafts, drafts);
+  for (const id of purged) delete local.drafts[id];
+  return { local, dropDrafts: drafts === null };
+}
 type RefreshFlight = {
   secret: Secret;
   controller: AbortController;
@@ -367,14 +413,7 @@ export class Controller {
     if (!this.secret || !changedBotIds.length) return;
     const key = draftsScope(this.secret.session);
     const raw = await this.storage.read(key);
-    let base: Record<string, Draft> | null = null;
-    if (raw) {
-      try {
-        base = DraftsSchema.parse(JSON.parse(raw));
-      } catch {
-        base = null;
-      }
-    }
+    const base = raw ? readDrafts(readJson(raw)) : null;
     const merged: Record<string, Draft> = base
       ? { ...base }
       : { ...this.local.drafts };
@@ -433,39 +472,35 @@ export class Controller {
     return this.serial(async () => {
       const raw = await this.storage.readSecret();
       if (!raw) return;
+      const invalid = "Données locales invalides. Associez à nouveau.";
       try {
         this.secret = SecretSchema.parse(JSON.parse(raw));
         safeBase(this.secret.session.url, this.allowDevWeb);
-        const cached = await this.storage.read(scope(this.secret.session));
-        if (cached) {
-          this.local = LocalSchema.parse(JSON.parse(cached));
-          if (
-            this.local.snapshot &&
-            this.local.snapshot.spaceId !== this.secret.session.spaceId
-          )
-            throw Error("Cache belongs to another space");
-          this.local.queue = this.local.queue.map((p) => ({
-            ...p,
-            state: p.state === "refused" ? "refused" : "unknown",
-          }));
-        }
-        const typed = await this.storage.read(draftsScope(this.secret.session));
-        if (typed) {
-          try {
-            this.local.drafts = DraftsSchema.parse(JSON.parse(typed));
-            for (const id of this.local.snapshot?.purged.botIds ?? [])
-              delete this.local.drafts[id];
-          } catch {
-            await this.storage.remove(draftsScope(this.secret.session));
-          }
-        }
-        this.connection = this.secret.claim || 'kind' in this.secret.session
-          ? { kind: "pairing", confirmCode: "" }
-          : { kind: "offline", message: "Connexion au PC…" };
-        this.emit();
       } catch {
-        await this.reset("Données locales invalides. Associez à nouveau.");
+        await this.reset(invalid);
+        return;
       }
+      const { session } = this.secret;
+      let cached: string | null;
+      let typed: string | null;
+      try {
+        cached = await this.storage.read(scope(session));
+        typed = await this.storage.read(draftsScope(session));
+      } catch {
+        this.secret = null;
+        throw Error("Lecture des données locales impossible. Relancez l’application.");
+      }
+      const restored = restoreLocal(session.spaceId, cached, typed);
+      if (!restored) {
+        await this.reset(invalid);
+        return;
+      }
+      this.local = restored.local;
+      this.connection = this.secret.claim || 'kind' in session
+        ? { kind: "pairing", confirmCode: "" }
+        : { kind: "offline", message: "Connexion au PC…" };
+      this.emit();
+      if (restored.dropDrafts) await this.storage.remove(draftsScope(session));
     });
   }
   async pair(
