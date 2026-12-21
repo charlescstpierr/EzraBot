@@ -55,5 +55,5 @@ export function channelEntry(message: ChannelInboundMessage, ledger: Pick<Channe
   const title = entered === 'private'
     ? `Privé ${label} ${maskChannelId('user', message.senderId).slice('user:'.length)}`
     : `Salon ${label} ${maskChannelId('chat', message.chatId).slice('chat:'.length)}`;
-  return { conversation: { kind: 'room', key, title }, transport, allowed };
+  return { conversation: { kind: entered, key, title }, transport, allowed };
 }

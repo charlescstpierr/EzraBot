@@ -7,7 +7,7 @@ import type { MissionsClient } from './missions/client';
 import { RemoteError } from './controller';
 import { Mascot, useMotion } from './ui';
 import { ChatIcon, ChatIconButton } from './chat';
-import { filterThreads, projectThreads, type ThreadRow, type ThreadFilter } from './threads';
+import { CHANNEL_THREADS, filterThreads, projectThreads, type ThreadRow, type ThreadFilter } from './threads';
 import { T } from './theme';
 
 const filters: { id: ThreadFilter; label: string }[] = [
@@ -64,7 +64,9 @@ export function ThreadList({ visible, focus, snapshot, online, client, choose, c
   const sections = [
     { title: 'Votre fil principal', rows: rows.filter(r => r.kind === 'conversation' && r.primary) },
     { title: 'Conversations des bots', rows: rows.filter(r => r.kind === 'conversation' && !r.primary) },
-    { title: 'Salons · lecture seule', rows: rows.filter(r => r.kind === 'room') },
+    ...(['room', 'private'] as const).map(channel => ({
+      title: CHANNEL_THREADS[channel].section, rows: rows.filter(r => r.kind === 'room' && r.channel === channel),
+    })),
     { title: 'Fils de projet · missions', rows: rows.filter(r => r.kind === 'mission') },
   ];
   const mino = snapshot.bots.find(b => b.id === 'mino');
@@ -102,22 +104,23 @@ export function ThreadList({ visible, focus, snapshot, online, client, choose, c
   </Modal>;
 }
 
-const OPEN = { conversation: 'la conversation', room: 'le salon', mission: 'la mission' } as const;
+const OPEN = { conversation: 'la conversation', mission: 'la mission' } as const;
 
 function ThreadCard({ row, choose }: { row: ThreadRow; choose(): void }) {
   const conversation = row.kind === 'conversation';
   const exchange = row.kind !== 'mission';
   const date = row.updatedAt && Number.isFinite(Date.parse(row.updatedAt))
     ? new Date(row.updatedAt).toLocaleDateString('fr', { day: 'numeric', month: 'short' }) : null;
-  return <Pressable accessibilityRole="button" accessibilityLabel={`Ouvrir ${OPEN[row.kind]} ${row.title}`} onPress={choose} style={({ pressed }) => [st.card, conversation && row.primary && st.mainCard, pressed && st.cardPressed]}>
+  const opened = row.kind === 'room' ? CHANNEL_THREADS[row.channel].open : OPEN[row.kind];
+  return <Pressable accessibilityRole="button" accessibilityLabel={`Ouvrir ${opened} ${row.title}`} onPress={choose} style={({ pressed }) => [st.card, conversation && row.primary && st.mainCard, pressed && st.cardPressed]}>
     <View style={st.face}>{exchange ? <Mascot shape={row.bot.shape} color={row.bot.color} size={43} /> : <ChatIcon name="document" color="#333" size={24} />}</View>
     <View style={st.cardBody}>
-      <View style={st.meta}><Text style={st.context} numberOfLines={1}>{conversation ? row.primary ? 'CONVERSATION PRINCIPALE' : 'CONVERSATION' : exchange ? 'SALON · LECTURE SEULE' : row.projectLabel}</Text>{date && <Text style={st.date}>{date}</Text>}</View>
+      <View style={st.meta}><Text style={st.context} numberOfLines={1}>{conversation ? row.primary ? 'CONVERSATION PRINCIPALE' : 'CONVERSATION' : exchange ? `${CHANNEL_THREADS[row.channel].name.toUpperCase()} · LECTURE SEULE` : row.projectLabel}</Text>{date && <Text style={st.date}>{date}</Text>}</View>
       <Text style={st.title} numberOfLines={2}>{row.title}</Text>
       {row.preview && <Text style={st.preview} numberOfLines={2}>{row.preview}</Text>}
       {!exchange && <Text style={st.preview}>Mission · objectif v{row.goalRev}</Text>}
       <View style={st.cardBottom}>
-        {exchange ? <Text style={st.participants} numberOfLines={1}>{conversation ? 'Vous' : 'Salon'}{row.participants.map(p => ` · ${p.name}`).join('')}</Text> : <Text style={st.participants}>Mission de projet</Text>}
+        {exchange ? <Text style={st.participants} numberOfLines={1}>{conversation ? 'Vous' : CHANNEL_THREADS[row.channel].name}{row.participants.map(p => ` · ${p.name}`).join('')}</Text> : <Text style={st.participants}>Mission de projet</Text>}
         <View style={st.state}><View style={[st.stateDot, { backgroundColor: row.status.group === 'attention' ? '#946b19' : row.status.group === 'working' ? '#25784c' : '#999' }]} /><Text style={st.stateText}>{row.status.label}</Text></View>
       </View>
     </View>

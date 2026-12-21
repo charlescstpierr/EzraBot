@@ -672,7 +672,7 @@
         "TaskStatus": "export type TaskStatus = (typeof TASK_STATUSES)[number];",
         "TaskStep": "export type TaskStep = (typeof TASK_STEPS)[number];",
         "TaskView": "export type TaskView = { id: string; requestMessageId: string; threadBotId: string; threadId?: string; authorBotId: string; reviewerBotId: string | null; plan: TaskPlan; revision: number; goal: string; continuations: number; maxCalls: number; status: TaskStatus; canContinue: boolean; authorWorkId: string; reviewWorkId: string | null; calls: TaskCallView[]; events: TaskEventView[]; handoffs: HandoffView[]; proposals: DocProposalView[]; progress: ProgressView | null; createdAt: string; updatedAt: string; };",
-        "ThreadView": "export type ThreadView = { id: string; botId: string; title: string; isDefault: boolean; createdAt: string; updatedAt: string; archivedAt: string | null; room?: true; };",
+        "ThreadView": "export type ThreadView = { id: string; botId: string; title: string; isDefault: boolean; createdAt: string; updatedAt: string; archivedAt: string | null; room?: true; privateChat?: true; };",
         "TokenCounts": "export type TokenCounts = z.infer<typeof TokenCountsSchema>;",
         "UsageSnapshot": "export type UsageSnapshot = z.infer<typeof UsageSnapshotSchema>;",
         "VersionView": "export type VersionView = { id: string; n: number; title: string; body: string; source: \"result\" | \"edit\" | \"restore\"; restoredFromN: number | null; createdAt: string; };",
@@ -21146,6 +21146,10 @@
                       "type": "string"
                     },
                     "isDefault": {
+                      "type": "boolean"
+                    },
+                    "privateChat": {
+                      "const": true,
                       "type": "boolean"
                     },
                     "room": {

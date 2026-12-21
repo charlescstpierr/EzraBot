@@ -161,10 +161,10 @@ export type DispatchContext = {
   channelKind?: ChannelKind;
   /**
    * For a channel's `message.send`: `direct` for a private chat whose sender the PC designated on the verified account that
-   * received it, else the room it enters. A room request enters that room's own thread and its turn sees that thread only.
-   * Absent: the request is never treated as direct.
+   * received it. Else `private` for any other private chat, `room` for a room: the request enters that chat's own thread
+   * and its turn sees that thread only. Absent: the request is never treated as direct.
    */
-  channelConversation?: { kind: 'direct'; accountId: string; senderId: string } | { kind: 'room'; key: string; title: string };
+  channelConversation?: { kind: 'direct'; accountId: string; senderId: string } | { kind: 'room' | 'private'; key: string; title: string };
   /**
    * For `message.send`: the route the request came in through, set by that route and never read from the body. Recorded on
    * its origin. Absent: unknown, and the request never reaches a « Navigateur des Bots » session.
@@ -651,6 +651,8 @@ CREATE UNIQUE INDEX threads_by_channel_room ON threads(bot_id, channel_room) WHE
  */
 const CHANNEL_DESIGNATIONS_MIGRATION = `${CHANNEL_DESIGNATIONS_TABLE}
 ALTER TABLE origins ADD COLUMN channel_designation TEXT CHECK(channel_designation IS NULL OR channel_conversation = 'direct');
+ALTER TABLE threads ADD COLUMN channel_private INTEGER NOT NULL DEFAULT 0
+  CHECK(channel_private IN (0, 1) AND (channel_private = 0 OR channel_room IS NOT NULL));
 CREATE TRIGGER origins_channel_designation BEFORE INSERT ON origins
   WHEN NEW.channel_conversation = 'direct' AND NEW.channel_designation IS NULL
   BEGIN SELECT RAISE(ABORT, 'a private channel request keeps its designation'); END;
@@ -1870,7 +1872,7 @@ export function openStore(options: StoreOptions): Store {
     entry?: RequestEntry; desktopMode?: string; input?: 'dictation';
   };
 
-  function roomThread(botId: string, room: { key: string; title: string }): string {
+  function roomThread(botId: string, room: { kind: 'room' | 'private'; key: string; title: string }): string {
     const known = get('SELECT id, archived_at, updated_at FROM threads WHERE bot_id = ? AND channel_room = ?', botId, room.key);
     if (known && strOrNull(known, 'archived_at') === null) return str(known, 'id');
     requireThreadRoom(botId);
@@ -1881,8 +1883,8 @@ export function openStore(options: StoreOptions): Store {
     }
     const threadId = newId('th');
     const at = now();
-    run('INSERT INTO threads(id, bot_id, title, is_default, created_at, updated_at, channel_room) VALUES (?, ?, ?, 0, ?, ?, ?)',
-      threadId, botId, room.title, at, at, room.key);
+    run('INSERT INTO threads(id, bot_id, title, is_default, created_at, updated_at, channel_room, channel_private) VALUES (?, ?, ?, 0, ?, ?, ?, ?)',
+      threadId, botId, room.title, at, at, room.key, room.kind === 'private' ? 1 : 0);
     return threadId;
   }
 
@@ -1922,7 +1924,7 @@ export function openStore(options: StoreOptions): Store {
     }
     const uploads = request.files ?? [];
     if (request.attachments.length + uploads.length > LIMITS.attachments) throw new Refusal('invalid_command', `Une demande porte au plus ${LIMITS.attachments} fichiers.`);
-    const room = channelKind !== undefined && channelConversation?.kind === 'room' ? channelConversation : null;
+    const room = channelKind !== undefined && channelConversation && channelConversation.kind !== 'direct' ? channelConversation : null;
     const direct = channelKind !== undefined && channelConversation?.kind === 'direct' ? { adapter: channelKind, ...channelConversation } : null;
     const designation = direct ? channels.designation(direct) : null;
     if (direct && designation === null) {
@@ -1945,7 +1947,8 @@ export function openStore(options: StoreOptions): Store {
     const at = now();
     run(`INSERT INTO messages(id, bot_id, role, text, attempt_id, created_at, chat_thread_id) VALUES (?, ?, 'user', ?, NULL, ?, ?)`,
       messageId, request.botId, request.text, at, chatThreadId);
-    const conversation = channelKind === undefined ? null : channelConversation?.kind ?? 'room';
+    let conversation: 'direct' | 'room' | null = null;
+    if (channelKind !== undefined) conversation = direct ? 'direct' : 'room';
     run(`INSERT INTO origins(message_id, bot_id, kind, occurrence, fingerprint, created_at, channel_kind, entry, desktop_mode, input, channel_conversation,
         channel_designation)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -3059,6 +3062,7 @@ export function openStore(options: StoreOptions): Store {
         id: str(row, 'id'), botId: str(row, 'bot_id'), title: str(row, 'title'), isDefault: int(row, 'is_default') === 1,
         createdAt: str(row, 'created_at'), updatedAt: str(row, 'updated_at'), archivedAt: strOrNull(row, 'archived_at'),
         ...(strOrNull(row, 'channel_room') === null ? {} : { room: true as const }),
+        ...(int(row, 'channel_private') === 1 ? { privateChat: true as const } : {}),
       });
       threadsByBot.set(str(row, 'bot_id'), list);
     }
@@ -3553,13 +3557,14 @@ export function openStore(options: StoreOptions): Store {
         ? [`Profil : ${person ?? 'Vous'}${photo ? ` · photo locale (${photo.mediaType}, SHA-256 ${photo.sha256.slice(0, 12)})` : ''}`, '']
         : [];
       const lines = ['# Fil Mino', '', ...profileHeader];
-      const rooms = new Set(all('SELECT id FROM threads WHERE channel_room IS NOT NULL').map(row => str(row, 'id')));
+      const channelThreads = new Map(all('SELECT id, channel_private FROM threads WHERE channel_room IS NOT NULL')
+        .map(row => [str(row, 'id'), int(row, 'channel_private') === 1 ? 'Conversation privée' : 'Salon']));
       const automatic = new Map(all(`SELECT message_id, kind FROM origins WHERE kind <> 'human'`).map(row => [str(row, 'message_id'), oneOf(row, 'kind', ORIGIN_KINDS)] as const));
       // The person wrote or dictated it; a routine, an event or a check-in keeps its own label.
       const author = (kind: Origin['kind']) => !person ? ORIGIN_LABELS[kind] : kind === 'human' ? person : kind === 'voice' ? `${person} (Voix)` : ORIGIN_LABELS[kind];
       for (const message of snapshot.messages.filter(m => !threadBotId || m.threadBotId === threadBotId)) {
         const bot = names.get(message.botId) ?? 'Bot';
-        const sender = message.threadId && rooms.has(message.threadId) ? 'Salon' : author(automatic.get(message.id) ?? 'human');
+        const sender = channelThreads.get(message.threadId ?? '') ?? author(automatic.get(message.id) ?? 'human');
         lines.push(message.role === 'user' ? `**${sender} → ${bot}${message.mentions.length ? ' (' + [...new Set(message.mentions.map(m => names.get(m.botId) ?? m.botId))].map(n => '@' + n).join(', ') + ')' : ''}** · ${message.createdAt}` : `**${bot}** · ${message.createdAt}`, '', message.text, '');
       }
       return { filename: 'fil-mino.md', content: lines.join('\n'), mediaType: 'text/markdown' };

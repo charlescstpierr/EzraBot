@@ -23,7 +23,8 @@ type Exchange = {
   participants: ThreadParticipant[];
 };
 export type ConversationRow = CommonRow & Exchange & { kind: 'conversation'; primary: boolean };
-export type RoomRow = CommonRow & Exchange & { kind: 'room'; threadId: string };
+export type ChannelThread = 'room' | 'private';
+export type RoomRow = CommonRow & Exchange & { kind: 'room'; threadId: string; channel: ChannelThread };
 export type MissionRow = CommonRow & {
   kind: 'mission';
   missionId: string;
@@ -68,6 +69,16 @@ const missionStatus: Record<MissionStatus, Omit<ThreadStatus, 'state'>> = {
 };
 const timestamp = (value: string | null) => value === null ? 0 : Date.parse(value) || 0;
 const normalized = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase('fr').trim();
+
+/** How the phone names a channel thread: by its mark, never by its title. */
+export const CHANNEL_THREADS = {
+  room: { name: 'Salon', section: 'Salons · lecture seule', open: 'le salon', source: 'd’un salon Telegram ou Slack', target: 'le salon' },
+  private: {
+    name: 'Conversation privée', section: 'Conversations privées · lecture seule', open: 'la conversation privée',
+    source: 'd’une conversation privée Telegram ou Slack', target: 'cette conversation',
+  },
+} as const satisfies Record<ChannelThread, Record<string, string>>;
+export const channelThreadOf = (thread: { privateChat?: true | undefined }): ChannelThread => (thread.privateChat ? 'private' : 'room');
 
 export function roomThreadIds(bots: readonly Pick<MobileBot, 'threads'>[]): ReadonlySet<string> {
   return new Set(bots.flatMap(bot => bot.threads?.filter(thread => thread.room).map(thread => thread.id) ?? []));
@@ -125,7 +136,7 @@ export function projectThreads(snapshot: ThreadSnapshot, agents: ThreadAgents | 
     ...exchange(bot, bot.id), kind: 'conversation', key: `conversation:${bot.id}`, title: bot.name, primary: bot.id === 'mino',
   }));
   const roomRows: RoomRow[] = snapshot.bots.flatMap(bot => (bot.threads ?? []).filter(thread => rooms.has(thread.id)).map(thread => ({
-    ...exchange(bot, roomKey(thread.id)), kind: 'room', key: roomKey(thread.id), threadId: thread.id, title: thread.title,
+    ...exchange(bot, roomKey(thread.id)), kind: 'room', key: roomKey(thread.id), threadId: thread.id, title: thread.title, channel: channelThreadOf(thread),
   })));
   const projects = new Map(agents?.projects.map(project => [project.id, project]) ?? []);
   const missions: MissionRow[] = agents?.missions.map(mission => {

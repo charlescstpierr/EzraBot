@@ -38,7 +38,7 @@ import { useChatViewport } from './src/chat-viewport';
 import { ChatMarkdown } from './src/ChatMarkdown';
 import { ThreadList } from './src/ThreadList';
 import { MenuButton, MenuContent, PushMenu, TabBar, type FocusRef, type Tab } from './src/navigation';
-import { inRoom, projectThreads, roomThreadIds } from './src/threads';
+import { CHANNEL_THREADS, channelThreadOf, inRoom, projectThreads, roomThreadIds, type ChannelThread } from './src/threads';
 import { createMissionsClient, missionDrafts } from './src/missions/client';
 import { MissionsSheet, useMissionsView } from './src/missions/Missions';
 import { HandoffCard, MissionChatCard } from './src/missions/HandoffCard';
@@ -271,6 +271,7 @@ function Main() {
   const detailBot = typeof panel === 'object' && panel?.kind === 'botThread' ? snapshot?.bots.find(b => b.id === panel.botId) : undefined;
   const roomBot = typeof panel === 'object' && panel?.kind === 'room' ? snapshot?.bots.find(b => b.id === panel.botId) : undefined;
   const room = typeof panel === 'object' && panel?.kind === 'room' ? roomBot?.threads?.find(t => t.id === panel.threadId && t.room) : undefined;
+  const roomChannel = room && channelThreadOf(room);
   const voice = { name: narrator?.name ?? 'Mino', shape: narrator?.shape ?? 'sprout', color: narrator?.color ?? '#8de343' };
   const proposalIds = new Set(snapshot?.messages.filter(m => m.handoff && m.botId === 'mino' && m.threadBotId === 'mino').map(m => m.id));
   const otherMissions = missionsView?.missions.filter(m => !m.parentId && (!m.originMessageId || !proposalIds.has(m.originMessageId))).slice(0, 3) ?? [];
@@ -637,9 +638,9 @@ function Main() {
         )}
       </KeyboardAvoidingView>
       </PushMenu>
-      {room && roomBot && snapshot && <Sheet opaque title={`Salon · ${room.title}`} close={closePanel}>
-        <Text style={s.muted}>{`Lecture seule : ce fil reçoit les messages d’un salon Telegram ou Slack et les réponses de ${roomBot.name}. Rien ne part d’ici vers le salon.`}</Text>
-        {snapshot.messages.filter(m => m.threadId === room.id).map(item => <Message key={item.id} enter={false} motion={false} room item={item} {...messageContext(snapshot, relatedWorks, item)} photo={controller.profilePhoto} openWork={openWork} />)}
+      {room && roomChannel && roomBot && snapshot && <Sheet opaque title={`${CHANNEL_THREADS[roomChannel].name} · ${room.title}`} close={closePanel}>
+        <Text style={s.muted}>{`Lecture seule : ce fil reçoit les messages ${CHANNEL_THREADS[roomChannel].source} et les réponses de ${roomBot.name}. Rien ne part d’ici vers ${CHANNEL_THREADS[roomChannel].target}.`}</Text>
+        {snapshot.messages.filter(m => m.threadId === room.id).map(item => <Message key={item.id} enter={false} motion={false} channel={roomChannel} item={item} {...messageContext(snapshot, relatedWorks, item)} photo={controller.profilePhoto} openWork={openWork} />)}
       </Sheet>}
     </SafeAreaView>
   );
@@ -773,7 +774,7 @@ type MessageProps = {
   enter: boolean;
   motion: boolean;
   item: ChatMessage;
-  room?: boolean;
+  channel?: ChannelThread;
   actor: MobileBot | undefined;
   profile: MobileSnapshot["profile"];
   related: MobileWork[];
@@ -825,7 +826,7 @@ const Message = memo(function Message({
   missions,
   enter,
   motion,
-  room,
+  channel,
 }: MessageProps) {
   const opacity = useRef(new Animated.Value(1)).current;
   const lift = useRef(new Animated.Value(0)).current;
@@ -845,7 +846,7 @@ const Message = memo(function Message({
     }
   }, [enter, motion, opacity, lift]);
   const user = item.role === 'user';
-  const author = user ? userMessageAuthor(item, profile, room) : null;
+  const author = user ? userMessageAuthor(item, profile, channel) : null;
   const labels = { pending: 'En attente', running: 'En cours', review: 'À valider', done: 'Terminé', failed: 'Échoué', cancelled: 'Annulé' };
   return (
     <Animated.View
