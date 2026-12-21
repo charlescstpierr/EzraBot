@@ -210,14 +210,18 @@ test('the preload exposes one frozen object and binds desktop mode opening stric
 
     // The draft of a mode that ended waits for the page, reaches the composer once, and main hears it was taken.
     sent.length = 0;
-    const draft = { id: 'd1', botId: 'pixel', threadId: 'th_2', text: 'Bonjour Zoé' };
+    const draft = { id: 'd1', botId: 'pixel', threadId: 'th_2', text: 'Bonjour Zoé', requestId: null };
     relays.get('desktop:mode:draft')?.({}, draft);
     relays.get('desktop:mode:draft')?.({}, draft);
     const kept: unknown[] = [];
     mode.onDraftReturned(value => kept.push(value));
     relays.get('desktop:mode:draft')?.({}, draft);
-    assert.deepEqual(kept, [{ botId: 'pixel', threadId: 'th_2', text: 'Bonjour Zoé' }], 'main sends it again until it hears; the page keeps it once');
+    assert.deepEqual(kept, [{ botId: 'pixel', threadId: 'th_2', text: 'Bonjour Zoé', requestId: null }], 'main sends it again until it hears; the page keeps it once');
     assert.deepEqual(sent, [['desktop:mode:draft:taken', 'd1']]);
+    // A draft that was on its way under a requestId carries it: the page waits for that send before it keeps the text.
+    relays.get('desktop:mode:draft')?.({}, { id: 'd2', botId: 'pixel', threadId: 'th_2', text: 'Note', requestId: 'r1' });
+    relays.get('desktop:mode:draft')?.({}, { id: 'd3', botId: 'pixel', threadId: 'th_2', text: 'Note', requestId: 7 });
+    assert.deepEqual(kept.slice(1), [{ botId: 'pixel', threadId: 'th_2', text: 'Note', requestId: 'r1' }]);
   } finally {
     for (const [k, v] of Object.entries(saved)) {
       if (v === undefined) delete globals[k];

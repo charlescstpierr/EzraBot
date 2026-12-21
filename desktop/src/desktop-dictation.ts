@@ -37,7 +37,7 @@ export function parseDictatedResult(raw: unknown): DictatedResult | null {
   return typeof message === 'string' ? { generation, requestId, outcome: known, message } : null;
 }
 
-type Returned = { id: string; botId: string; threadId: string; text: string; until: number };
+type Returned = { id: string; botId: string; threadId: string; text: string; requestId: string | null; until: number };
 
 /** What the dictation needs of Electron, and the page's two answers: the result of « Envoyer » and a draft it took. */
 export function dictationElectron(options: {
@@ -57,7 +57,7 @@ export function dictationElectron(options: {
     const now = Date.now();
     for (const draft of waiting.filter(returned => returned.until < now)) options.log({ event: 'dictation-draft-dropped', chars: draft.text.length });
     waiting.splice(0, waiting.length, ...waiting.filter(returned => returned.until >= now));
-    for (const { id, botId, threadId, text } of waiting) options.page()?.send(DICTATION_CHANNELS.draft, { id, botId, threadId, text });
+    for (const { id, botId, threadId, text, requestId } of waiting) options.page()?.send(DICTATION_CHANNELS.draft, { id, botId, threadId, text, requestId });
     if (waiting.length === 0 && timer) {
       clearInterval(timer);
       timer = null;
@@ -75,8 +75,8 @@ export function dictationElectron(options: {
         page.send(DICTATION_CHANNELS.dictated, send);
         return true;
       },
-      returnDraft(place, text) {
-        waiting.push({ id: randomUUID(), ...place, text, until: Date.now() + RETURN.forMs });
+      returnDraft(place, text, requestId) {
+        waiting.push({ id: randomUUID(), ...place, text, requestId, until: Date.now() + RETURN.forMs });
         resend();
         timer ??= setInterval(resend, RETURN.everyMs);
         timer.unref?.();

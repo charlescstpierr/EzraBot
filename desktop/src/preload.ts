@@ -90,7 +90,7 @@ function deliverDraft(draft: Record<string, unknown>): void {
     heldDrafts.push(draft);
     return;
   }
-  draftListener({ botId: draft.botId, threadId: draft.threadId, text: draft.text });
+  draftListener({ botId: draft.botId, threadId: draft.threadId, text: draft.text, requestId: draft.requestId });
   deliveredDrafts.add(String(draft.id));
   ipcRenderer.send(MODE_DRAFT_TAKEN, draft.id);
 }
@@ -98,10 +98,11 @@ function deliverDraft(draft: Record<string, unknown>): void {
 contextBridge.exposeInMainWorld('ezrabotDesktop', Object.freeze({ version, platform: process.platform, mode }));
 ipcRenderer.on(MODE_DRAFT, (_event, raw: unknown) => {
   if (!raw || typeof raw !== 'object') return;
-  const { id, botId, threadId, text } = raw as Record<string, unknown>;
+  const { id, botId, threadId, text, requestId } = raw as Record<string, unknown>;
   if (typeof id !== 'string' || typeof botId !== 'string' || typeof threadId !== 'string' || typeof text !== 'string') return;
+  if (requestId !== undefined && requestId !== null && typeof requestId !== 'string') return;
   if (deliveredDrafts.has(id) || heldDrafts.some(held => held.id === id)) return;
-  deliverDraft({ id, botId, threadId, text: text.slice(0, DRAFT_MAX) });
+  deliverDraft({ id, botId, threadId, text: text.slice(0, DRAFT_MAX), requestId: typeof requestId === 'string' ? requestId.slice(0, 120) : null });
 });
 
 const MODE_STYLE = `

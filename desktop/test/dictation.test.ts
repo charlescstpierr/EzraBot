@@ -71,7 +71,7 @@ function harness(t: TestContext, options: { consent?: boolean; engine?: Record<s
   const command: EngineCommand | null = options.engine === 'absent' ? null : engineCommand(fakeRuntime(root, options.engine ?? {}));
   const fake = fakeMic(options.mic);
   const sends: DictatedSend[] = [];
-  const returned: [string, string, string][] = [];
+  const returned: [string, string, string, string | null][] = [];
   const logs: Record<string, unknown>[] = [];
   const engines: { requests: number }[] = [];
   let consent = options.consent ?? true;
@@ -87,7 +87,7 @@ function harness(t: TestContext, options: { consent?: boolean; engine?: Record<s
     },
     startCapture: fake.start,
     send: send => { sends.push(send); return true; },
-    returnDraft: (place, text) => returned.push([place.botId, place.threadId, text]),
+    returnDraft: (place, text, requestId) => returned.push([place.botId, place.threadId, text, requestId]),
     onChange: () => {},
     log: event => logs.push(event),
   };
@@ -407,7 +407,7 @@ test('Envoyer hands one reviewed draft with a stable requestId; an edit is a new
 
   h.dictation.edit('Note pour demain');
   h.dictation.modeEnded(PLACE.generation);
-  assert.deepEqual(h.returned, [['pixel', 'fil-agenda', 'Note pour demain']], 'the text joins the thread’s composer; nothing is sent');
+  assert.deepEqual(h.returned, [['pixel', 'fil-agenda', 'Note pour demain', null]], 'the text joins the thread’s composer; nothing is sent');
   assert.equal(h.sends.length, 2);
 });
 
@@ -422,6 +422,29 @@ test('a lock or a sleep ends the mode: the microphone closes at once, the helper
   h.dictation.dictate();
   assert.equal(h.fake.mic.opens, 1, 'no mode, no microphone');
   for (let i = 0; i < 200 && !h.returned.length; i++) await sleep(25);
-  assert.deepEqual(h.returned, [['pixel', 'fil-agenda', 'bonjour Maëlle']], 'the last segment is transcribed, then joins the composer; nothing is sent');
+  assert.deepEqual(h.returned, [['pixel', 'fil-agenda', 'bonjour Maëlle', null]], 'the last segment is transcribed, then joins the composer; nothing is sent');
   assert.deepEqual(h.sends, []);
+});
+
+test('the mode ends while « Envoyer » waits for the page: the draft goes back with its requestId, and the page keeps it only if nothing left', async t => {
+  const h = harness(t);
+  h.dictation.modeOpened(PLACE);
+  h.dictation.edit('rappeler Zoé demain');
+  h.dictation.send('rappeler Zoé demain');
+  const [sent] = h.sends;
+  assert.ok(sent);
+  // The page reloads, or switches thread, before it handles the send: no result ever comes.
+  h.dictation.modeEnded(PLACE.generation);
+  assert.deepEqual(h.returned, [['pixel', 'fil-agenda', 'rappeler Zoé demain', sent.requestId]]);
+  h.dictation.sent({ ...sent, outcome: 'accepted', message: '' });
+  assert.equal(h.returned.length, 1, 'a late result changes nothing');
+
+  // An unknown result keeps the requestId: the page's send book still holds that send, and shows it in the thread.
+  const unknown = harness(t);
+  unknown.dictation.modeOpened(PLACE);
+  unknown.dictation.edit('Note');
+  unknown.dictation.send('Note');
+  unknown.dictation.sent({ ...unknown.sends[0]!, outcome: 'unknown', message: 'Résultat inconnu' });
+  unknown.dictation.modeEnded(PLACE.generation);
+  assert.deepEqual(unknown.returned, [['pixel', 'fil-agenda', 'Note', unknown.sends[0]!.requestId]]);
 });

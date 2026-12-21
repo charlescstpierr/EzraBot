@@ -145,6 +145,58 @@ test("« Envoyer » dans le widget passe par le carnet d’envoi : marque de dic
   await expect(input(page)).toHaveValue("");
 });
 
+test("un brouillon rendu pendant un envoi du widget attend son résultat : il revient seulement si rien n’est parti", async ({
+  page,
+}) => {
+  await desktopWindow(page);
+  await page.goto("/");
+  await expect(input(page)).toBeEnabled();
+  const view = (await (await page.request.get("/api/view")).json()) as {
+    activeBotId: string;
+  };
+  await page
+    .getByRole("button", { name: "Passer en mode bureau", exact: true })
+    .click();
+  await expect(
+    page.getByRole("status").filter({ hasText: "Mode bureau ·" }),
+  ).toBeVisible();
+  // The server answers only when the test lets it: the send is on its way when the mode returns the draft.
+  let answer: () => void = () => {};
+  const held = new Promise<void>((resolve) => {
+    answer = resolve;
+  });
+  await page.route("**/api/commands", async (route) => {
+    await held;
+    await route.continue();
+  });
+  await page.evaluate(() =>
+    (
+      window as unknown as {
+        probe: { dictate(id: string, text: string): void };
+      }
+    ).probe.dictate("widget-286-2", "rappeler Zoé demain"),
+  );
+  const giveBack = (requestId: string, text: string) =>
+    page.evaluate(
+      ({ botId, requestId, text }) =>
+        (
+          window as unknown as { probe: { returnDraft(d: unknown): void } }
+        ).probe.returnDraft({ botId, threadId: botId, text, requestId }),
+      { botId: view.activeBotId, requestId, text },
+    );
+  await giveBack("widget-286-2", "rappeler Zoé demain");
+  // A page that reloaded never took this one: its draft joins the composer at once.
+  await giveBack("widget-286-perdu", "Note :");
+  await expect(input(page)).toHaveValue("Note :");
+  await page.waitForTimeout(300);
+  await expect(input(page)).toHaveValue("Note :");
+  // The QA server refuses this mode: nothing left, so the draft comes back once.
+  answer();
+  await expect(input(page)).toHaveValue("Note : rappeler Zoé demain");
+  await page.waitForTimeout(300);
+  await expect(input(page)).toHaveValue("Note : rappeler Zoé demain");
+});
+
 test("le brouillon d’un mode fermé rejoint le champ de message de son fil, après le texte déjà là, sans rien envoyer", async ({
   page,
 }) => {

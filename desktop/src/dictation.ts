@@ -87,8 +87,11 @@ export type DictationDeps = {
   startCapture(callbacks: { onMessage(message: CaptureMessage): void; onExit(): void }): Capture;
   /** Hands the read draft to the chat page. False when no page can take it. */
   send(send: DictatedSend): boolean;
-  /** The mode ended with a draft: the page adds it to the composer of its thread. Nothing is sent. */
-  returnDraft(place: { botId: string; threadId: string }, text: string): void;
+  /**
+   * The mode ended with a draft: the page adds it to the composer of its thread. Nothing is sent. `requestId`: the draft
+   * was handed to the page under it, and the page keeps the text only if that send left nothing.
+   */
+  returnDraft(place: { botId: string; threadId: string }, text: string, requestId: string | null): void;
   onChange(): void;
   log(event: Record<string, unknown>): void;
   now?: () => number;
@@ -475,8 +478,10 @@ class DictationController implements Dictation {
     s.ended.engine?.close();
     s.ended.engine = null;
     if (s.draft.sending !== null) clearTimeout(s.draft.sending);
-    // A draft on its way to the page stays with the page's send book: returning it too would show it twice.
-    else if (s.draft.text.trim()) this.deps.returnDraft({ botId: s.place.botId, threadId: s.place.threadId }, s.draft.text.trim());
+    // Always returned, with the requestId of a send the page may hold: the page may never have taken it (a reload, a crash,
+    // another thread). The page keeps the text only if that send left nothing, so it never shows twice.
+    const text = s.draft.text.trim();
+    if (text) this.deps.returnDraft({ botId: s.place.botId, threadId: s.place.threadId }, text, s.draft.requestId);
     s.draft = EMPTY;
   }
 }

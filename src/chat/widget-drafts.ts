@@ -21,6 +21,35 @@ export type DictatedOutcome = "accepted" | "refused" | "unknown";
 const record = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null;
 
+/** The widget's sends this page handed to its send book, by requestId, for the life of the page. */
+const widgetSends = new Map<string, Promise<SendAttempt>>();
+
+/** Nothing left, and nothing waits to leave: the text is still only the person's. */
+const leftNothing = (attempt: SendAttempt) =>
+  attempt.kind === "blocked" || attempt.outcome.kind === "refused";
+
+/**
+ * Whether a draft the mode gave back stays out of the composer: its send is accepted, or the send book still holds it
+ * and shows it in its thread. A send this page started is waited for. One it never took, or that left nothing, gives
+ * its text back to the composer.
+ */
+async function sentElsewhere(
+  book: SendBook,
+  botId: string,
+  requestId: string,
+): Promise<boolean> {
+  const running = widgetSends.get(requestId);
+  if (running) return !leftNothing(await running);
+  return book
+    .snapshot(botId)
+    .some(
+      (entry) =>
+        entry.command.requestId === requestId &&
+        entry.durability.frozen &&
+        entry.fact.kind !== "refused",
+    );
+}
+
 function bridge(): WidgetBridge | null {
   const api = (window as { ezrabotDesktop?: { mode?: WidgetBridge } })
     .ezrabotDesktop;
@@ -75,7 +104,9 @@ export function useWidgetDrafts(options: {
       raw: { text, files: [] },
       draftNonce: `widget-${requestId}`,
     } as Parameters<SendBook["run"]>[0];
-    void book.run(frozen, { desktopModeRef: mode.ref }).then((attempt) =>
+    const attempt = book.run(frozen, { desktopModeRef: mode.ref });
+    widgetSends.set(requestId, attempt);
+    void attempt.then((attempt) =>
       api.dictatedResult?.({
         generation: raw.generation,
         requestId,
@@ -88,7 +119,12 @@ export function useWidgetDrafts(options: {
     if (typeof raw.botId !== "string" || typeof raw.threadId !== "string")
       return;
     const text = raw.text.trim();
-    if (text) keepDraft({ botId: raw.botId, threadId: raw.threadId }, text);
+    if (!text) return;
+    const place = { botId: raw.botId, threadId: raw.threadId };
+    if (typeof raw.requestId !== "string") return keepDraft(place, text);
+    void sentElsewhere(book, raw.botId, raw.requestId).then((held) => {
+      if (!held) keepDraft(place, text);
+    });
   });
   useEffect(() => {
     const api = bridge();
