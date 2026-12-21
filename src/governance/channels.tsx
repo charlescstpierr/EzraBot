@@ -54,6 +54,7 @@ export function Channels({
   const [integrations, setIntegrations] =
     useState<IntegrationsConfigView | null>(null);
   const [error, setError] = useState("");
+  const [readFailed, setReadFailed] = useState(false);
   const [busy, setBusy] = useState<ChannelStatus["kind"] | null>(null);
   useEffect(() => {
     const controller = new AbortController();
@@ -72,17 +73,29 @@ export function Channels({
   useEffect(() => {
     if (!identifying) return;
     const controller = new AbortController();
-    const timer = setTimeout(() => {
-      fetchChannels(controller.signal).then(setChannels, (failure: unknown) => {
-        if (!controller.signal.aborted)
-          setError(failure instanceof Error ? failure.message : "Échec.");
-      });
-    }, IDENTIFYING_READ_MS);
+    let timer = setTimeout(readAccount, IDENTIFYING_READ_MS);
+    async function readAccount() {
+      try {
+        const status = await fetchChannels(controller.signal);
+        if (controller.signal.aborted) return;
+        setReadFailed(false);
+        setChannels(status);
+      } catch {
+        if (controller.signal.aborted) return;
+        setReadFailed(true);
+        timer = setTimeout(readAccount, IDENTIFYING_READ_MS);
+      }
+    }
     return () => {
       clearTimeout(timer);
       controller.abort();
     };
   }, [identifying, channels]);
+  const notice =
+    error ||
+    (identifying && readFailed
+      ? "Lecture des canaux interrompue. Nouvelle tentative en cours."
+      : "");
   function readChannels() {
     fetchChannels().then(setChannels, (failure: unknown) =>
       setError(failure instanceof Error ? failure.message : "Échec."),
@@ -133,9 +146,9 @@ export function Channels({
         canal ne peut jamais approuver une action. Les jetons ne sont jamais
         réaffichés. Une valeur fixée sur le serveur reste prioritaire.
       </p>
-      {error && (
+      {notice && (
         <p className="notice" role="alert">
-          {error}
+          {notice}
         </p>
       )}
       {integrations && (

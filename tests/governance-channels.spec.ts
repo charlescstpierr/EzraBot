@@ -188,6 +188,10 @@ test("la carte retrouve la réponse bloquée après une panne pendant l’identi
   page,
 }) => {
   await control("/qa/hold");
+  const otherError = "Le coffre de test est indisponible.";
+  await page.route("**/api/integrations/config", (route) =>
+    route.fulfill({ status: 503, json: { ok: false, message: otherError } }),
+  );
   let reads = 0;
   await page.route("**/api/channels", (route) => {
     if (++reads !== 2) return route.continue();
@@ -204,6 +208,6 @@ test("la carte retrouve la réponse bloquée après une panne pendant l’identi
   await expect(telegram.getByText("En marche")).toBeVisible();
   await control("/qa/identify");
   await expect(telegram.getByText(/réponse bloquée/)).toBeVisible();
-  await expect(page.getByRole("alert")).toHaveCount(0);
+  await expect(page.getByRole("alert")).toHaveText(otherError);
   expect(reads).toBeGreaterThanOrEqual(3);
 });
