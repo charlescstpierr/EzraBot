@@ -3,21 +3,26 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_POLICY, withApiCapabilities } from '../src/admission.js';
 import { createApiEngine } from '../src/api-engine.js';
-import { createChannelRuntime, createThreadReplyHandler, takeChannelConfig, type ChannelEnvConfig } from '../src/channel-runtime.js';
+import type { ChannelInboundMessage } from '../src/channel-adapter.js';
+import {
+  channelRequestId, createChannelRuntime, createThreadReplyHandler, takeChannelConfig, type ChannelEnvConfig, type ChannelRuntime,
+} from '../src/channel-runtime.js';
 import { loadMascots } from '../src/domain.js';
 import { codexSlots, createEnginePool, createEngineRouter } from '../src/engine-pool.js';
-import type { Command, DispatchOutcome } from '../src/protocol.js';
+import { THREAD_LIMITS, type Command, type DispatchOutcome } from '../src/protocol.js';
 import { openStore, type Store } from '../src/store.js';
 import { createActionDesk, type ActionDesk } from '../src/tool-desk.js';
 import { createWorker } from '../src/worker.js';
-import { fakeSlack, fakeTelegram, tgUpdate, until } from './fixtures/channel-fakes.js';
+import { fakeSlack, fakeTelegram, reply, tgUpdate, until } from './fixtures/channel-fakes.js';
 import { createFakeProvider, type FakeProvider } from './fixtures/fake-composio.js';
 import { sse, startFakeProvider, type ProviderRequest, type Scripted } from './fixtures/fake-provider.js';
 import { mkdtempSync } from './fixtures/temp.js';
+import { UNDO_V32 } from './fixtures/undo-v32.js';
 
 const mascots = loadMascots(new URL('../../assets/mascots.json', import.meta.url));
 const appServer = fileURLToPath(new URL('./fixtures/fake-app-server.js', import.meta.url));
@@ -33,15 +38,15 @@ const SLACK_ROOM_B = 'C0SALONB';
 const SLACK_DIRECT = 'D0SALONS';
 const FAST = { backoffMs: { initial: 10, max: 20 }, pollTimeoutSeconds: 0 };
 
-/** One synthetic marker per kind of content. Personal ones must never reach a room; a room's must never reach another. */
 const MARK = {
   pc: 'QA_PC_52FM', file: 'QA_FICHIER_P9.txt', text: 'QA_FICHIER_CORPS_N7', memory: 'QA_MEM_32XS', profile: 'QAProfilXXZ',
   instruction: 'QA_CONSIGNE_52G', reply: 'QA_REPONSE_56X', title: 'QA_TITRE_F39', document: 'QA_DOCUMENT_48WH', tool: 'QA_OUTIL_Q81',
   roomA: 'QA_SALON_A_K52', roomB: 'QA_SALON_B_42H', followB: 'QA_SUIVI_B_28F', retryB: 'QA_RELANCE_B_93R', codexB: 'QA_CODEX_B_74C',
-  direct: 'QA_PRIVE_D61', legacy: 'QA_ANCIEN_L17',
+  direct: 'QA_PRIVE_D61', legacy: 'QA_ANCIEN_L17', queued: 'QA_EN_FILE_Q44', after: 'QA_APRES_MIG_A3',
+  botName: 'QABotNom27', botTitle: 'QA_TITRE_BOT_T5',
 } as const;
 type Marker = keyof typeof MARK;
-const PERSONAL: Marker[] = ['pc', 'file', 'text', 'memory', 'profile', 'instruction', 'reply', 'title', 'document', 'tool'];
+const PERSONAL: Marker[] = ['pc', 'file', 'text', 'memory', 'profile', 'instruction', 'reply', 'title', 'document', 'tool', 'botName', 'botTitle'];
 const markersIn = (value: unknown): Marker[] => {
   const text = JSON.stringify(value ?? '');
   return (Object.keys(MARK) as Marker[]).filter(key => text.includes(MARK[key]));
@@ -60,17 +65,12 @@ const toolCall = () => [
 
 type ModelBody = { messages?: unknown; tools?: { function: { name: string } }[] };
 
-/**
- * The model double: it answers each request by naming the markers it received, so a delivery shows what the turn saw.
- * The first PC request reads the granted tool once, then the PC turn writes a reply and a document. The first request
- * that carries the retry marker is refused, so its work fails and can be retried.
- */
 function echoModel(requests: () => ProviderRequest[]): Scripted[] {
-  let read = false;
-  let refused = false;
+  let firstPcReadTheTool = false;
+  let firstRetryRefused = false;
   const refuse = () => {
-    if (refused || !markersIn((requests().at(-1)?.body as ModelBody).messages).includes('retryB')) return 200;
-    refused = true;
+    if (firstRetryRefused || !markersIn((requests().at(-1)?.body as ModelBody).messages).includes('retryB')) return 200;
+    firstRetryRefused = true;
     return 400;
   };
   return Array.from({ length: 40 }, () => {
@@ -84,8 +84,8 @@ function echoModel(requests: () => ProviderRequest[]): Scripted[] {
       get events() {
         const body = requests().at(-1)?.body as ModelBody;
         const seen = markersIn(body.messages);
-        if (seen.includes('pc') && !read && body.tools?.some(tool => tool.function.name === GRANTED)) {
-          read = true;
+        if (seen.includes('pc') && !firstPcReadTheTool && body.tools?.some(tool => tool.function.name === GRANTED)) {
+          firstPcReadTheTool = true;
           return toolCall();
         }
         const echo = `ÉCHO ${seen.map(key => MARK[key]).join(' ')}`;
@@ -107,7 +107,6 @@ type Space = {
   model: Awaited<ReturnType<typeof startFakeProvider>>; codexProbe: string; close(): Promise<void>;
 };
 
-/** A real store, worker, action desk and engine router on one database file: the API engine talks to a local model double. */
 async function openSpace(t: TestContext, path: string, model: Space['model'], provider: FakeProvider): Promise<Space> {
   const dir = mkdtempSync(join(tmpdir(), 'mino-salons-engine-'));
   const codexProbe = join(dir, 'codex-turn.json');
@@ -152,15 +151,11 @@ async function deskPost(desk: ActionDesk, route: string, body: unknown) {
   return response as { status: number; body: { linkId?: string } };
 }
 
-/**
- * Fills the person's side with every kind of personal content: profile, custom instructions, a memory, a PC request
- * with a file, a service read approved in advance, and the reply with its document.
- */
 async function personalSide({ store, desk, worker, provider }: Space) {
   provider.outcome = () => ({ kind: 'completed', data: { valeur: MARK.tool }, error: null, logId: 'synthetique-01' });
   command(store, { type: 'bot.configure', requestId: randomUUID(), botId: BOT, model: null, effort: null, speed: 'standard', engine: 'openai' });
   command(store, { type: 'profile.update', requestId: randomUUID(), name: MARK.profile });
-  command(store, { type: 'bot.update', requestId: randomUUID(), botId: BOT, instructions: MARK.instruction });
+  command(store, { type: 'bot.update', requestId: randomUUID(), botId: BOT, instructions: MARK.instruction, name: MARK.botName, title: MARK.botTitle });
   command(store, { type: 'memory.create', requestId: randomUUID(), botId: BOT, text: MARK.memory });
   const link = await deskPost(desk, 'link', { serviceId: 'ac_synthetique_gmail', alias: 'Courriel synthétique' });
   await deskPost(desk, `links/${link.body.linkId}/check`, {});
@@ -187,19 +182,26 @@ const config = (overrides: Partial<ChannelEnvConfig> = {}): ChannelEnvConfig => 
 
 type ChannelKit = {
   kind: 'telegram' | 'slack'; roomA: string; roomB: string; direct: string;
-  config: ChannelEnvConfig; ready(): boolean; fire(room: string, text: string): void; deliveries(): { room: string; text: string }[]; close(): Promise<void>;
+  config: ChannelEnvConfig; ready(): boolean; fire(room: string, text: string): unknown; redeliver(raw: unknown): void;
+  deliveries(): { room: string; text: string }[]; close(): Promise<void>;
 };
 
 async function telegramKit(): Promise<ChannelKit> {
   const updates: unknown[] = [];
-  const fake = await fakeTelegram({ updates });
+  const again: unknown[] = [];
+  const fake = await fakeTelegram({ updates, getUpdates: res => again.length > 0 && (reply(res, 200, { ok: true, result: again.splice(0) }), true) });
   let n = 0;
   const allowlist = `chat:${TG_ROOM_A} chat:${TG_ROOM_B} chat:${TG_USER} user:${TG_USER}`;
   return {
     kind: 'telegram', roomA: TG_ROOM_A, roomB: TG_ROOM_B, direct: TG_USER,
     config: config({ telegram: takeChannelConfig({ EZRABOT_TELEGRAM_TOKEN: TG_TOKEN, EZRABOT_TELEGRAM_ALLOWLIST: allowlist, EZRABOT_TELEGRAM_API_BASE: fake.url }).telegram }),
     ready: () => true,
-    fire: (room, text) => void updates.push(tgUpdate(++n, TG_USER, text, room)),
+    fire: (room, text) => {
+      const update = tgUpdate(++n, TG_USER, text, room);
+      updates.push(update);
+      return update;
+    },
+    redeliver: raw => void again.push(raw),
     deliveries: () => fake.sends().map(call => ({ room: String(call.body.chat_id), text: String(call.body.text) })),
     close: fake.close,
   };
@@ -216,15 +218,17 @@ async function slackKit(): Promise<ChannelKit> {
     fire: (room, text) => {
       n += 1;
       const event = { type: 'message', channel: room, channel_type: room.startsWith('D') ? 'im' : 'channel', user: SLACK_USER, text, ts: `1700000000.00010${n}` };
-      fake.push({ envelope_id: `env-${n}`, type: 'events_api', payload: { type: 'event_callback', event_id: `Ev${n}`, event } });
+      const envelope = { envelope_id: `env-${n}`, type: 'events_api', payload: { type: 'event_callback', event_id: `Ev${n}`, event } };
+      fake.push(envelope);
+      return envelope;
     },
+    redeliver: raw => fake.push(raw),
     deliveries: () => fake.posts.map(post => ({ room: String(post.channel), text: String(post.text) })),
     close: fake.close,
   };
 }
 
-/** Runs the real channel runtime on the space, aimed at `nova`, until `body` returns. */
-async function withRuntime(space: Space, kit: ChannelKit, body: () => Promise<void>) {
+async function withRuntime(space: Space, kit: ChannelKit, body: (runtime: ChannelRuntime) => Promise<void>) {
   const runtime = createChannelRuntime({
     config: kit.config, ledger: space.store.channels, ...FAST,
     onMessage: createThreadReplyHandler({ store: space.store, worker: space.worker, botFor: () => BOT }),
@@ -233,13 +237,12 @@ async function withRuntime(space: Space, kit: ChannelKit, body: () => Promise<vo
     const statuses = await runtime.start();
     assert.equal(statuses.find(status => status.kind === kit.kind)?.state, 'running');
     await until(kit.ready, `connexion ${kit.kind}`);
-    await body();
+    await body(runtime);
   } finally {
     await runtime.stop();
   }
 }
 
-/** Sends one message from a room and waits for its single reply there. Returns that delivery and what the model received. */
 async function exchange(space: Space, kit: ChannelKit, room: string, text: string) {
   const before = kit.deliveries().length;
   const asked = space.model.requests.length;
@@ -253,6 +256,10 @@ async function exchange(space: Space, kit: ChannelKit, room: string, text: strin
 }
 
 const roomThreadOf = (store: Store, marker: string) => store.view().messages.find(message => message.role === 'user' && message.text.includes(marker))?.threadId;
+const workOf = (store: Store, marker: string) => {
+  const request = store.view().messages.find(message => message.role === 'user' && message.text.includes(marker));
+  return store.view().works.find(work => work.requestMessageId === request?.id);
+};
 
 for (const open of [telegramKit, slackKit]) {
   test(`${open.name.replace('Kit', '')} : chaque salon garde ses échanges, sans profil, consignes, mémoire, document, fichier, lecture ni outil personnels`, async (t) => {
@@ -281,7 +288,7 @@ for (const open of [telegramKit, slackKit]) {
       assert.equal(roomThreadOf(space.store, MARK.followB), threadB, 'a room keeps its thread');
 
       const direct = await exchange(space, kit, kit.direct, MARK.direct);
-      assert.ok(['pc', 'memory', 'profile', 'instruction'].every(key => markersIn(direct.received[0]?.messages).includes(key as Marker)),
+      assert.ok(['pc', 'memory', 'profile', 'instruction', 'botName', 'botTitle'].every(key => markersIn(direct.received[0]?.messages).includes(key as Marker)),
         'a positively private chat keeps its former context');
       assert.ok([undefined, BOT].includes(roomThreadOf(space.store, MARK.direct)), 'a private chat stays in the main thread');
     });
@@ -351,3 +358,161 @@ test('une demande de canal sans nature connue, comme celles d’une ancienne bas
   assert.deepEqual(received.map(body => body.tools ?? []), [[]]);
   assert.ok(PERSONAL.every(key => !space.store.view().messages.find(m => m.workId === sent.workId && m.role === 'assistant')?.text.includes(MARK[key])));
 });
+
+const prefixOf = (message: ChannelInboundMessage) =>
+  `[${message.adapter === 'telegram' ? 'Telegram' : 'Slack'}${message.senderName ? ` · ${message.senderName}` : ''}] `;
+const statusOf = (runtime: ChannelRuntime, kit: ChannelKit) => runtime.status().find(status => status.kind === kit.kind);
+
+for (const open of [telegramKit, slackKit]) {
+  test(`${open.name.replace('Kit', '')} : après la migration 32, une réponse de salon écrite par l’ancienne version ne repart pas, même libérée et redélivrée`, async (t) => {
+    const kit = await open();
+    t.after(kit.close);
+    const model = await startFakeProvider(echoModel(() => model.requests));
+    t.after(model.close);
+    const path = join(mkdtempSync(join(tmpdir(), 'mino-salons-')), 'mino.sqlite');
+    const provider = createFakeProvider();
+    const old = await openSpace(t, path, model, provider);
+    await personalSide(old);
+    const admitted: ChannelInboundMessage[] = [];
+    const runtime = createChannelRuntime({
+      config: kit.config, ledger: old.store.channels, ...FAST,
+      onMessage: async (message) => {
+        const legacyOrigin = JSON.stringify([message.adapter, message.accountId, message.chatId, message.threadKey, message.senderId, message.messageId]);
+        ok(old.store.dispatch(
+          { type: 'message.send', requestId: channelRequestId(message), botId: BOT, text: prefixOf(message) + message.text, attachments: [] },
+          { activeWorkIds: [], channelKind: message.adapter, channelConversation: { kind: 'direct' }, entry: 'channel', transport: legacyOrigin },
+        ));
+        admitted.push(message);
+        if (message.text === MARK.legacy) {
+          old.worker.kick();
+          await old.worker.idle();
+        }
+      },
+    });
+    let replayed: unknown;
+    try {
+      await runtime.start();
+      await until(kit.ready, `connexion ${kit.kind}`);
+      replayed = kit.fire(kit.roomA, MARK.legacy);
+      await until(() => admitted.length === 1 && old.store.channels.seen(admitted[0]!), 'demande de salon de l’ancienne version');
+      kit.fire(kit.roomA, MARK.queued);
+      await until(() => admitted.length === 2 && old.store.channels.seen(admitted[1]!), 'demande en file');
+    } finally {
+      await runtime.stop();
+    }
+    const [legacy] = admitted;
+    const oldReply = old.store.view().messages.findLast(message => message.role === 'assistant' && message.workId === workOf(old.store, MARK.legacy)?.id);
+    assert.ok(['pc', 'memory', 'profile'].every(key => markersIn(oldReply?.text).includes(key as Marker)), 'the old version wrote a reply with personal content');
+    assert.equal(workOf(old.store, MARK.queued)?.state, 'pending');
+    old.store.channels.outbox(kit.kind).set(JSON.stringify([kit.kind, legacy!.accountId, `reply:${legacy!.updateId}`]), { state: 'unknown', reason: 'envoi incertain' });
+    await old.close();
+    const raw = new DatabaseSync(path);
+    raw.exec(`${UNDO_V32} PRAGMA user_version = 31;`);
+    raw.close();
+
+    const space = await openSpace(t, path, model, provider);
+    const asked = model.requests.length;
+    space.worker.kick();
+    await space.worker.idle();
+    const queuedSaw = model.requests.slice(asked).map(request => markersIn((request.body as ModelBody).messages));
+    const deliveredBefore = kit.deliveries().length;
+    await withRuntime(space, kit, async (live) => {
+      await until(() => statusOf(live, kit)?.unknownOutboxCount === 1, 'envoi incertain compté');
+      assert.equal(live.releaseUnknown(kit.kind, statusOf(live, kit)?.accountRef ?? '')?.unknownOutboxCount, 0);
+      kit.redeliver(replayed);
+      const refused = () => /Rejeu refusé/.test(statusOf(live, kit)?.lastError ?? '');
+      await until(() => refused() || kit.deliveries().length > deliveredBefore, 'redélivrance de l’ancienne demande traitée', 8_000);
+      assert.deepEqual(kit.deliveries().slice(deliveredBefore).map(delivery => markersIn(delivery.text)), [], 'the old reply never goes out');
+      assert.ok(refused(), 'the replay is refused where the operator sees it');
+      const next = await exchange(space, kit, kit.roomA, MARK.after);
+      assert.deepEqual(next.received.map(body => markersIn(body.messages)), [['after']], 'a new message gets its own room thread and nothing old');
+      assert.deepEqual(markersIn(next.delivery.text), ['after']);
+    });
+    assert.deepEqual(kit.deliveries().slice(deliveredBefore).map(delivery => markersIn(delivery.text)), [['after']], 'only the new message is answered');
+    const db = new DatabaseSync(path, { readOnly: true });
+    const kept = db.prepare(`SELECT m.text, o.channel_conversation AS conversation FROM messages m LEFT JOIN origins o ON o.message_id = m.id ORDER BY m.seq`).all()
+      .map(row => ({ text: String(row.text), conversation: row.conversation }));
+    db.close();
+    assert.ok(kept.some(row => row.text === oldReply?.text), 'the old reply stays on disk');
+    assert.deepEqual(kept.filter(row => row.text.includes(MARK.legacy) && row.conversation !== null).map(row => row.conversation), ['legacy'],
+      'the old request is kept once, marked as admitted before rooms');
+    assert.deepEqual(kept.filter(row => row.text.endsWith(MARK.after) && row.conversation !== null).map(row => row.conversation), ['room']);
+    assert.deepEqual(queuedSaw, [['queued']], 'a request already queued by the old version runs without any personal content or main thread history');
+  });
+}
+
+for (const adapter of ['telegram', 'slack'] as const) {
+  test(`${adapter} : une redélivrance qui change la nature de la conversation est refusée`, async (t) => {
+    const model = await startFakeProvider(echoModel(() => model.requests));
+    t.after(model.close);
+    const path = join(mkdtempSync(join(tmpdir(), 'mino-salons-')), 'mino.sqlite');
+    const space = await openSpace(t, path, model, createFakeProvider());
+    command(space.store, { type: 'bot.configure', requestId: randomUUID(), botId: BOT, model: null, effort: null, speed: 'standard', engine: 'openai' });
+    const handler = createThreadReplyHandler({ store: space.store, worker: space.worker, botFor: () => BOT, replyTimeoutMs: 8_000 });
+    const signal = new AbortController().signal;
+    for (const [first, then, n] of [['direct', 'room', 1], ['room', 'direct', 2]] as const) {
+      const message: ChannelInboundMessage = {
+        adapter, accountId: adapter === 'telegram' ? '987654321' : 'T0SALONS', updateId: `${n}`, messageId: `${n}0`,
+        chatId: adapter === 'telegram' ? TG_USER : SLACK_DIRECT, threadKey: null, senderId: adapter === 'telegram' ? TG_USER : SLACK_USER,
+        senderName: null, text: MARK.direct, receivedAt: new Date(0).toISOString(), conversation: first, untrusted: true,
+      };
+      const sent: string[] = [];
+      const reply = (text: string) => (sent.push(text), Promise.resolve({ ok: true as const, remoteMessageIds: ['1'] }));
+      await handler(message, reply, signal);
+      assert.equal(sent.length, 1, `${first} answered`);
+      await assert.rejects(Promise.resolve(handler({ ...message, conversation: then }, reply, signal)), /Rejeu refusé/, `${first} then ${then}`);
+      assert.equal(sent.length, 1, 'the reply already written is not sent to the other kind of conversation');
+    }
+  });
+}
+
+for (const open of [telegramKit, slackKit]) {
+  test(`${open.name.replace('Kit', '')} : à la limite des fils, le salon voit un refus sans que le message entre dans un autre fil, et l’archivage ne la contourne pas`, async (t) => {
+    const kit = await open();
+    t.after(kit.close);
+    const model = await startFakeProvider(echoModel(() => model.requests));
+    t.after(model.close);
+    const path = join(mkdtempSync(join(tmpdir(), 'mino-salons-')), 'mino.sqlite');
+    const space = await openSpace(t, path, model, createFakeProvider());
+    await personalSide(space);
+    const threads = () => space.store.view().bots.find(bot => bot.id === BOT)?.threads ?? [];
+    const active = () => threads().filter(thread => thread.archivedAt === null);
+    const handler = createThreadReplyHandler({ store: space.store, worker: space.worker, botFor: () => BOT });
+    let settled = 0;
+    const runtime = createChannelRuntime({
+      config: kit.config, ledger: space.store.channels, ...FAST,
+      onMessage: async (message, reply, signal) => {
+        try {
+          await handler(message, reply, signal);
+        } finally {
+          settled += 1;
+        }
+      },
+    });
+    try {
+      await runtime.start();
+      await until(kit.ready, `connexion ${kit.kind}`);
+      await exchange(space, kit, kit.roomA, MARK.roomA);
+      const roomA = roomThreadOf(space.store, MARK.roomA)!;
+      command(space.store, { type: 'thread.archive', requestId: randomUUID(), threadId: roomA, archived: true });
+      while (active().length < THREAD_LIMITS.activePerBot) command(space.store, { type: 'thread.create', requestId: randomUUID(), botId: BOT });
+      const before = { messages: space.store.view().messages.length, deliveries: kit.deliveries().length, settled };
+
+      for (const [room, text, step] of [[kit.roomB, MARK.roomB, 'un nouveau salon'], [kit.roomA, MARK.followB, 'un salon archivé']] as const) {
+        const handled = settled;
+        kit.fire(room, text);
+        await until(() => settled > handled, step, 8_000);
+        await space.worker.idle();
+        const refusal = statusOf(runtime, kit)?.lastError ?? '';
+        assert.match(refusal, /fils ouverts/, `${step} : the room sees why it gets no reply`);
+        assert.ok([...PERSONAL, 'roomA', 'roomB', 'followB'].every(key => !refusal.includes(MARK[key as Marker])), 'the refusal quotes nothing personal nor the message');
+      }
+      assert.equal(space.store.view().messages.length, before.messages, 'neither message enters any thread');
+      assert.equal(kit.deliveries().length, before.deliveries, 'no reply');
+      assert.equal(active().length, THREAD_LIMITS.activePerBot, 'archiving the room did not let it reopen beyond the limit');
+      assert.ok(threads().find(thread => thread.id === roomA)?.archivedAt, 'the room thread stays archived');
+    } finally {
+      await runtime.stop();
+    }
+  });
+}
