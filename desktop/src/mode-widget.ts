@@ -123,6 +123,8 @@ export type WidgetWindowEvents = {
   draft(text: string): void;
   /** The page drew this question, whole, in a visible window. */
   questionShown(id: string): void;
+  /** Part of the question is no longer in view. */
+  questionHidden(id: string): void;
   /** The person pressed « Confirmer » or « Refuser » of this question. */
   decide(id: string, confirm: boolean): void;
 };
@@ -304,6 +306,7 @@ function windowEvents(deps: ModeWidgetDeps, control: WidgetControl, stopNow: (ki
     closed: () => control.end(generation, 'widget-closed'),
     draft: text => { if (mine()?.ready) deps.dictation.edit(text); },
     questionShown: id => { if (mine()?.ready) deps.pilot.question.shown(id); },
+    questionHidden: id => { if (mine()?.ready) deps.pilot.question.hidden(id); },
     decide: (id, confirm) => { if (mine()?.ready) deps.pilot.question.decide(id, confirm); },
   };
 }

@@ -211,7 +211,7 @@ Sans réponse en 60 s, le geste est refusé. La voix ne peut pas confirmer : un 
 | `holding` | l'auxiliaire arrête la veille de la main. Refus `busy` si un geste ou une image est en cours | l'auxiliaire répond `held` |
 | `showing` | le widget dessine la question | question affichée en entier dans une fenêtre qui tient dans l'écran, ou refus `not_shown` après 3 s |
 | `settling` | les boutons et le raccourci n'acceptent rien | 1 s |
-| `open` | la personne répond | une réponse, ou refus `silence` après 60 s |
+| `open` | la personne répond | une réponse, ou refus `silence` après 60 s. Si une partie de la question sort de la vue, par exemple après un zoom, retour à `showing` |
 | `resuming` | l'auxiliaire attend un pointeur immobile 0,7 s sur l'écran partagé, puis reprend la veille là où il est | `armed`. Si la souris bouge encore après 5 s, ou n'est pas sur l'écran partagé, la session finit `human` |
 | `approved` | un geste peut partir | le premier geste, quel qu'il soit, termine l'accord |
 
@@ -223,7 +223,7 @@ Chaque délai compte sur l'horloge, pas sur la seule minuterie : une réponse tr
 
 - la question commence seulement quand aucun geste n'est en cours, et aucun geste ne part avant sa fin ;
 - le pilote refuse toujours Ctrl+Alt+O et Ctrl+Alt+B (`reserved`), dans l'application et dans l'auxiliaire ;
-- Ctrl+Alt+O compte seulement si GNOME date l'appui après l'ouverture de la question et pas dans le futur. Un appui sans date, ou daté par une autre horloge, ne compte pas. Un signal en retard ne confirme donc ni cette question ni la suivante. La date est celle de `CLOCK_MONOTONIC`, coupée à 32 bits : le calcul tient compte du retour à zéro après 49,7 jours. GNOME répète le signal, avec une date neuve, tant que les touches restent pressées : l'auxiliaire ne transmet que le premier, et seulement pendant une question ;
+- Ctrl+Alt+O compte seulement si GNOME date l'appui après l'ouverture de la question et pas dans le futur. Un appui sans date, ou daté par une autre horloge, ne compte pas. Un signal en retard ne confirme donc ni cette question ni la suivante. La date est celle de `CLOCK_MONOTONIC`, coupée à 32 bits : le calcul tient compte du retour à zéro après 49,7 jours. GNOME répète le signal, avec une date neuve, tant que les touches restent pressées : l'auxiliaire ne transmet que le premier, et seulement pendant une question. Un nouvel appui compte après le signal de relâchement. GNOME ne l'envoie pas toujours : un silence plus long, de 2 s, que le délai de répétition réglé dans GNOME compte aussi comme un relâchement ;
 - un clic, un toucher, Entrée ou Espace compte seulement si ce même appui a commencé sur ce même bouton, pendant que cette question était ouverte. Une autre touche ou un autre doigt n'y change rien. Un appui que le système annule, ou pendant lequel le widget perd le clavier, ne compte plus. Un clic sans appui connu est ignoré.
 
 **L'accord.** Il vaut pour ce geste exact, dans cette session GNOME, une seule fois, pendant 15 s. L'application n'envoie pas le geste elle-même. Le serveur peut ainsi lire une nouvelle image entre l'accord et le geste, et renoncer si la fenêtre a bougé. Un autre geste, un second essai, une nouvelle session ou un accord périmé : rien ne part. Le premier essai avec le bon identifiant, le bon tour et la bonne session use l'accord, même si le geste est ensuite refusé. Si personne ne peut plus s'en servir, le serveur le retire de l'application avec `withdraw`. Un geste ordinaire envoyé entre-temps termine aussi l'accord, car l'écran n'est plus celui que la personne a vu.
@@ -232,7 +232,7 @@ Chaque délai compte sur l'horloge, pas sur la seule minuterie : une réponse tr
 
 **Passerelle du serveur.** `server/src/desktop-pilot.ts` donne deux méthodes à #393 :
 
-- `confirm(claim, { gesture, effect, summary }, signal?)` pose la question. Réponse : `{ ok: true, approval, expiresInMs, text }`, ou `{ ok: false, reason, text }`. `effect` vaut `send`, `publish`, `pay`, `delete`, `install`, `password`, `setting` ou `other`. `summary` est une ligne de 1 à 160 caractères, avec au moins une lettre ou un chiffre et sans caractère invisible. Le serveur et l'application le vérifient. `signal` retire la question.
+- `confirm(claim, { gesture, effect, summary }, signal?)` pose la question. Réponse : `{ ok: true, approval, expiresInMs, text }`, ou `{ ok: false, reason, text }`. `effect` vaut `send`, `publish`, `pay`, `delete`, `install`, `password`, `setting` ou `other`. `summary` est une ligne de 1 à 160 caractères, avec au moins une lettre ou un chiffre, sans caractère invisible (U+2800 compris), sans espace au début ou à la fin et sans deux espaces de suite. Le serveur et l'application le vérifient. `signal` retire la question.
 - `approved(claim, approval, signal?)` envoie le geste confirmé. L'appelant ne redonne pas le geste : il ne peut pas en envoyer un autre. La réponse et le reçu sont ceux d'un geste ordinaire, mais `approval_id` porte l'identifiant de la question.
 
 Raisons d'un refus :
@@ -261,7 +261,7 @@ La confirmation passe seulement par ce canal privé. Aucune route HTTP ne confir
 - Si la personne a choisi d'autres touches dans GNOME, ou si la disposition du clavier place d'autres caractères sur ces touches, le pilote ne sait pas les refuser au Bot. Seule la date de l'appui protège alors la question.
 - La date de l'appui vient de la lecture des sources de GNOME 50 (Mutter, GNOME Shell et son portail). Elle n'a pas été mesurée dans une vraie session. Si elle est fausse, Ctrl+Alt+O ne confirme rien et la question finit en `silence`.
 - Mutter date une touche du Bot quand il la traite, pas quand le pilote l'envoie. Si Mutter reste bloqué plus d'une seconde, la date peut tomber après l'ouverture. Le refus de Ctrl+Alt+O couvre ce cas pour les touches annoncées.
-- Après un Ctrl+Alt+O fait trop tôt, GNOME ne dit pas toujours que les touches sont relâchées. Le raccourci peut alors rester sans effet pendant 2,5 s.
+- Après un Ctrl+Alt+O fait trop tôt, GNOME ne dit pas toujours que les touches sont relâchées. Le raccourci peut alors rester sans effet pendant le délai de répétition du clavier plus 2 s, donc 2,5 s avec le réglage habituel.
 - Après Ctrl+Alt+O, l'auxiliaire attend un pointeur immobile. Il ne sait pas si Ctrl et Alt sont relâchés.
 - Sous Wayland, le widget ne sait pas sur quel écran il est : le plus petit écran fixe sa taille. Sur un petit écran très agrandi (800×480 à 150 %), la question ne tient pas : elle est refusée avec `not_shown`. Ctrl+- dans le widget réduit sa taille.
 - Un lecteur d'écran qui demande le clic lui-même, sans touche ni souris, ne répond pas à la question. Entrée, Espace et Échap marchent.

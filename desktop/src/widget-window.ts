@@ -269,7 +269,11 @@ function servePage(window: BrowserWindow, live: () => boolean, events: WidgetWin
       const text = fromWidget(event) ? draftInput(raw, DRAFT_MAX) : null;
       if (text !== null) events.draft(text);
     }],
-    [QUESTION_CHANNEL, (event, id) => { if (fromWidget(event) && typeof id === 'string' && fits(window)) events.questionShown(id); }],
+    [QUESTION_CHANNEL, (event, id, whole) => {
+      if (!fromWidget(event) || typeof id !== 'string') return;
+      if (whole === true && fits(window)) events.questionShown(id);
+      else events.questionHidden(id);
+    }],
     [DECISION_CHANNEL, (event, id, confirm) => {
       if (fromWidget(event) && typeof id === 'string' && typeof confirm === 'boolean') events.decide(id, confirm);
     }],

@@ -119,15 +119,32 @@ function seenWhole(card: HTMLElement, summary: HTMLElement): boolean {
     && summary.clientHeight >= Math.min(summary.scrollHeight, Math.floor(lines));
 }
 
-/** Tells main once the person can see the whole question: the page is visible and the window has grown to hold it. */
-function reportShown(id: string, whole: () => boolean, current: () => string | undefined): void {
+/** Tells main when the person sees the whole question, and when they no longer do: a zoom or a hidden page can come at any time. */
+function watchShown(card: HTMLElement, summary: HTMLElement, current: () => string | undefined): { fresh(): void } {
+  // Null until the question is on screen.
+  let seen: boolean | null = null;
   const look = () => {
-    if (current() !== id) return;
-    if (whole()) ipcRenderer.send(QUESTION_CHANNEL, id);
-    else requestAnimationFrame(look);
+    const id = current();
+    if (id === undefined || seen === null || seenWhole(card, summary) === seen) return;
+    seen = !seen;
+    ipcRenderer.send(QUESTION_CHANNEL, id, seen);
   };
-  // The first frame draws the question, the second one runs once it is on screen.
-  requestAnimationFrame(() => requestAnimationFrame(look));
+  const sizes = new ResizeObserver(look);
+  for (const part of [card, summary]) sizes.observe(part);
+  window.addEventListener('resize', look);
+  document.addEventListener('visibilitychange', look);
+  return {
+    fresh() {
+      const id = current();
+      seen = null;
+      // The first frame draws the question, the second one runs once it is on screen.
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        if (current() !== id) return;
+        seen ??= false;
+        look();
+      }));
+    },
+  };
 }
 
 type Presses = {
@@ -191,15 +208,15 @@ function wireQuestion(root: HTMLElement): Question | null {
   if (!card || !title || !summary || !gesture || !hint || !(refuse instanceof HTMLButtonElement) || !(confirm instanceof HTMLButtonElement)) return null;
   let drawn: QuestionDrawing | null = null;
   const presses = trackPresses();
-  const whole = () => seenWhole(card, summary);
+  const watch = watchShown(card, summary, () => drawn?.id);
   const answer = (accepted: boolean) => {
     if (!drawn?.ready || refuse.disabled) return;
     refuse.disabled = confirm.disabled = true;
     ipcRenderer.send(DECISION_CHANNEL, drawn.id, accepted);
   };
   refuse.addEventListener('click', event => { if (event.isTrusted && presses.take(event, refuse)) answer(false); });
-  // The person may have zoomed since the question showed: a yes needs the whole question in view.
-  confirm.addEventListener('click', event => { if (event.isTrusted && presses.take(event, confirm) && whole()) answer(true); });
+  // Main may not know yet that the person just zoomed: a yes needs the whole question in view.
+  confirm.addEventListener('click', event => { if (event.isTrusted && presses.take(event, confirm) && seenWhole(card, summary)) answer(true); });
   return {
     draw(next) {
       const fresh = next?.id !== drawn?.id;
@@ -216,7 +233,7 @@ function wireQuestion(root: HTMLElement): Question | null {
       refuse.hidden = !next.refuse;
       confirm.hidden = !next.confirm;
       refuse.disabled = confirm.disabled = !next.ready;
-      if (fresh) reportShown(next.id, whole, () => drawn?.id);
+      if (fresh) watch.fresh();
     },
     escape() {
       if (!drawn?.refuse) return false;

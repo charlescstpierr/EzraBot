@@ -74,6 +74,7 @@ export function createModeAndWidget(options: {
         question: {
           view: () => tools()?.pilot.question.view() ?? null,
           shown: id => tools()?.pilot.question.shown(id),
+          hidden: id => tools()?.pilot.question.hidden(id),
           decide: (id, confirm) => tools()?.pilot.question.decide(id, confirm),
         },
       },

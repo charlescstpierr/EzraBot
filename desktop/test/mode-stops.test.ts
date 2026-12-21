@@ -151,7 +151,7 @@ function app() {
       pilot: {
         kind: () => desk.pilot.kind(), stop: reason => { desk.seen.stops++; desk.pilot.stop(reason); },
         question: {
-          view: () => desk.pilot.question.view(), shown: id => desk.pilot.question.shown(id), decide: (id, confirm) => desk.pilot.question.decide(id, confirm),
+          view: () => desk.pilot.question.view(), shown: id => desk.pilot.question.shown(id), hidden: id => desk.pilot.question.hidden(id), decide: (id, confirm) => desk.pilot.question.decide(id, confirm),
         },
       },
       openThread: () => {},

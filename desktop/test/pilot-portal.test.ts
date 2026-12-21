@@ -4,7 +4,8 @@
 // touches the session of the person running the tests. Skipped when the tools are missing.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { pathToFileURL } from 'node:url';
@@ -68,10 +69,10 @@ type Pilot = {
 };
 
 /** Runs the real helper on the private bus, as Electron does: stdin commands, framed stdout. */
-async function run(scenario: string): Promise<Pilot> {
+async function run(scenario: string, settings: NodeJS.ProcessEnv = {}): Promise<Pilot> {
   if (!desktop) throw new Error('no private desktop');
   await desktop.pilotPortal(scenario);
-  const child = spawn('/usr/bin/python3', ['-I', HELPER], { env: helperEnvironment(desktop.env), stdio: ['pipe', 'pipe', 'ignore'] });
+  const child = spawn('/usr/bin/python3', ['-I', HELPER], { env: { ...helperEnvironment(desktop.env), ...settings }, stdio: ['pipe', 'pipe', 'ignore'] });
   child.stdin.on('error', () => undefined);
   const messages: PilotHelperMessage[] = [];
   const waiters = new Set<() => void>();
@@ -447,8 +448,8 @@ test('a consent never given: stopping during the dialog closes the request and s
 });
 
 /** The pause after the Bot's first gesture: the watch for a hand was on, so what follows shows that the pause takes it off. */
-async function paused(scenario = 'accept') {
-  const pilot = await run(scenario);
+async function paused(scenario = 'accept', settings: NodeJS.ProcessEnv = {}) {
+  const pilot = await run(scenario, settings);
   await pilot.next('started');
   await pilot.gesture({ kind: 'move', x: 600, y: 300 });
   await sleep(150);
@@ -580,6 +581,28 @@ test('the confirm shortcut gives the time of the press; GNOME repeats it with fr
   await ended(pilot);
 });
 
+test('a repeat that comes late, as the person’s keyboard settings allow, is no new press: one press never answers two questions', async t => {
+  if (skip) return t.skip(skip);
+  const config = mkdtempSync(join(tmpdir(), 'ezkeys-'));
+  t.after(() => rmSync(config, { recursive: true, force: true }));
+  mkdirSync(join(config, 'glib-2.0/settings'), { recursive: true });
+  writeFileSync(join(config, 'glib-2.0/settings/keyfile'), '[org/gnome/desktop/peripherals/keyboard]\ndelay=uint32 4000\n');
+  const { pilot } = await paused('accept', { GSETTINGS_BACKEND: 'keyfile', XDG_CONFIG_HOME: config });
+  const heard = () => pilot.messages.filter(m => m.event === 'confirm').length;
+  const confirm = async (at: number) => { desktop!.act(`confirm ${at % 2 ** 32}`); await sleep(60); };
+  const start = Math.floor(now() * 1000);
+  await confirm(start);
+  const resumed = pilot.resume();
+  await pilot.next('armed', m => m.id === resumed);
+  await pilot.hold();
+  await confirm(start + 4_000);
+  assert.equal(heard(), 1, 'the first repeat of keys still down, during the next question');
+  await confirm(start + 10_100);
+  assert.equal(heard(), 2, 'a silence longer than any repeat');
+  pilot.closeInput();
+  await ended(pilot);
+});
+
 test('keys held since before the pause say nothing during it, even repeated', async t => {
   if (skip) return t.skip(skip);
   const pilot = await run('accept');
@@ -612,6 +635,9 @@ test('the confirm shortcut speaks only during a pause; GNOME may refuse it and k
   await ended(pilot);
   const refused = await paused('stop-shortcut-only');
   assert.equal(refused.held.shortcut, false);
+  desktop!.act('confirm');
+  await sleep(150);
+  assert.equal(refused.pilot.messages.some(m => m.event === 'confirm'), false, 'a shortcut GNOME refused says nothing');
   assert.equal(refused.pilot.messages.find(m => m.event === 'started')?.shortcut, true, 'the stop shortcut stays');
   refused.pilot.closeInput();
   await ended(refused.pilot);

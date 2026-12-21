@@ -28,7 +28,7 @@ const dictation = (patch: Partial<DictationView> = {}): DictationView => ({
 
 const seen = {
   ready: 0, failed: 0, closed: 0, drafts: [] as string[], commands: [] as WidgetCommand[], pressed: [] as (number | undefined)[], shown: [] as (string | null)[],
-  windows: 0, page: null as unknown, strangerHeard: -1, questions: [] as string[], decisions: [] as [string, boolean][],
+  windows: 0, page: null as unknown, strangerHeard: -1, questions: [] as string[], hidden: [] as string[], decisions: [] as [string, boolean][],
 };
 
 async function until(test: () => boolean, ms = 10_000): Promise<void> {
@@ -130,6 +130,7 @@ async function run(): Promise<void> {
       closed: () => { seen.closed++; },
       draft: text => { seen.drafts.push(text); },
       questionShown: id => { seen.questions.push(id); },
+      questionHidden: id => { seen.hidden.push(id); },
       decide: (id, confirm) => { seen.decisions.push([id, confirm]); },
     },
   });
@@ -230,6 +231,8 @@ async function run(): Promise<void> {
     await click(contents, 'takeover');
     await until(() => seen.commands.length > 0, 2000);
     seen.page = { page, whole, after: await read(contents, PAGE) };
+  } else if (scenario === 'question-zoomed') {
+    seen.page = await questionZoomed(contents);
   } else if (scenario === 'question-room') {
     seen.page = await questionInLittleRoom(contents);
   } else if (scenario === 'untrusted') {
@@ -441,6 +444,20 @@ async function run(): Promise<void> {
       tries.push({ zoom, shown: seen.questions.includes(id), inScreen: width <= screen.width && height <= screen.height, whole: await read(contents, WHOLE), summary });
     }
     return tries;
+  }
+
+  /** The person zooms in on an open question until it no longer fits, then back out. */
+  async function questionZoomed(contents: WebContents): Promise<unknown> {
+    asking({ kind: 'open' }, { question: question({ stage: { kind: 'open' }, summary: 'Envoyer le bilan '.repeat(10).slice(0, 159) }) });
+    await until(() => seen.questions.length > 0, 2000);
+    contents.focus();
+    const before = { shown: seen.questions.length, hidden: seen.hidden.length };
+    for (let i = 0; i < 4; i++) await key(contents, '=', ['control']);
+    await sleep(500);
+    const zoomed = { shown: seen.questions.length, hidden: seen.hidden.length, whole: await read(contents, WHOLE) };
+    for (let i = 0; i < 4; i++) await key(contents, '-', ['control']);
+    await sleep(500);
+    return { before, zoomed, after: { lastShown: seen.questions.length > zoomed.shown, zoom: contents.getZoomFactor() } };
   }
 
   /** From the icon: the focus the person had stays theirs, Tab goes to « Refuser » first, and Échap refuses. */

@@ -12,7 +12,7 @@ type Page = {
 };
 type Seen = {
   ready: number; failed: number; closed: number; drafts: string[]; commands: string[]; pressed: (number | null)[]; shown: (string | null)[]; windows: number;
-  page: unknown; strangerHeard: number; questions: string[]; decisions: [string, boolean][];
+  page: unknown; strangerHeard: number; questions: string[]; hidden: string[]; decisions: [string, boolean][];
 };
 
 async function widget(scenario: string, screen = '1280,800'): Promise<Seen> {
@@ -242,6 +242,15 @@ test('on a small screen a long summary scrolls and the buttons stay in view; a q
     assert.ok(summary.seen >= 38, `at least two lines of the summary show at ${zoom}`);
   }
   assert.ok(wider[2]!.summary.seen < wider[2]!.summary.all, 'the summary scrolls');
+});
+
+test('a zoom that pushes an open question out of view tells main, and so does its return', async () => {
+  const { before, zoomed, after } = (await widget('question-zoomed', '800,480')).page as {
+    before: { shown: number; hidden: number }; zoomed: { shown: number; hidden: number }; after: { lastShown: boolean; zoom: number };
+  };
+  assert.deepEqual(before, { shown: 1, hidden: 0 });
+  assert.ok(zoomed.hidden > zoomed.shown - 1 && zoomed.hidden > 0, `out of view last: ${JSON.stringify(zoomed)}`);
+  assert.deepEqual(after, { lastShown: true, zoom: 1 });
 });
 
 test('« Le Bot agit » says that the mouse stops the Bot, except while a question waits', async () => {

@@ -72,7 +72,7 @@ export type DesktopPilot = {
   /** Pauses the pilot and asks the person whether this exact gesture may leave. Always answers, at the latest when the session stops. */
   confirm(instance: string, request: ConfirmRequest): Promise<ConfirmAnswer>;
   /** What the widget shows of the question, and what it says back. */
-  question: Pick<PilotQuestion, 'view' | 'shown' | 'decide'>;
+  question: Pick<PilotQuestion, 'view' | 'shown' | 'hidden' | 'decide'>;
   withdraw(id: string): void;
   frame(instance: string): Promise<FrameResult>;
   /** Stops any session and resolves once the helper is gone. */
@@ -448,6 +448,7 @@ export function createDesktopPilot(deps: DesktopPilotDeps): DesktopPilot {
     question: {
       view: () => owner.active?.question.view() ?? null,
       shown: id => owner.active?.question.shown(id),
+      hidden: id => owner.active?.question.hidden(id),
       decide: (id, confirm) => owner.active?.question.decide(id, confirm),
     },
     withdraw: id => owner.active?.question.withdraw(id),

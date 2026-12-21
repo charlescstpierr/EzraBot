@@ -217,6 +217,39 @@ test('a question no widget shows is refused in seconds, never waited for in sile
   h.finish();
 });
 
+test('a question the person no longer sees whole takes no answer: it opens again once in view, or is refused', async t => {
+  const h = setup(t);
+  const instance = h.open();
+  await h.waiting(instance);
+  h.pilot.question.hidden('other');
+  assert.equal(h.pilot.question.view()?.stage.kind, 'open', 'another question');
+  h.pilot.question.hidden('q1');
+  await h.chord();
+  h.pilot.question.decide('q1', true);
+  await h.flush();
+  assert.equal(h.sent.at(-1)!.op, 'hold', 'neither the shortcut nor a button answers');
+  h.pilot.question.shown('q1');
+  await h.tick(SETTLE_MS);
+  const early = h.now() - SETTLE_MS;
+  await h.chord(early);
+  assert.equal(h.sent.at(-1)!.op, 'hold', 'a press from before it came back in view');
+  h.pilot.question.hidden('q1');
+  await h.tick(SHOWN_MS);
+  await h.armed();
+  assert.equal(h.answer()?.reason, 'not_shown');
+  assert.deepEqual(h.gestures(), []);
+  h.finish();
+});
+
+test('an activation of a shortcut GNOME did not grant confirms nothing', async t => {
+  const h = setup(t);
+  h.screen.shortcut = false;
+  await h.waiting(h.open());
+  await h.chord();
+  assert.equal(h.sent.at(-1)!.op, 'hold');
+  h.finish();
+});
+
 test('every stop answers the question at once with its reason, and the next session knows nothing of the approval', async t => {
   const h = setup(t);
   for (const [reason, stop] of [
@@ -475,7 +508,8 @@ test('a malformed question pauses nothing: unknown effect, hidden characters, to
   const instance = h.open();
   const wrong: [Message, string][] = [
     [{ effect: 'mine' }, 'invalid'], [{ summary: '' }, 'invalid'], [{ summary: ' ' }, 'invalid'], [{ summary: 'a'.repeat(161) }, 'invalid'],
-    [{ summary: 'Annuler\u202e reyovnE' }, 'invalid'], [{ summary: 'deux\nlignes' }, 'invalid'], [{ summary: '\u2800\u2800' }, 'invalid'],
+    [{ summary: 'Annuler\u202e reyovnE' }, 'invalid'], [{ summary: 'deux\nlignes' }, 'invalid'], [{ summary: '\u2800\u2800' }, 'invalid'], [{ summary: `${'\u2800'.repeat(159)}X` }, 'invalid'],
+    [{ summary: ' Envoyer' }, 'invalid'], [{ summary: 'Envoyer\u00a0\u00a0à Léa' }, 'invalid'],
     [{ summary: '\u3164' }, 'invalid'], [{ summary: '…!' }, 'invalid'], [{ summary: 'Envoyer\u3164 à Léa' }, 'invalid'], [{ summary: 'Envoyer\ud800' }, 'invalid'],
     [{ gesture: { kind: 'shell' } }, 'invalid'],
     [{ gesture: { ...SEND, x: 1920 } }, 'outside'], [{ instance: 'ancienne' }, 'no_session'],

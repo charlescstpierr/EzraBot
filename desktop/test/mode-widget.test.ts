@@ -49,7 +49,7 @@ function harness(options: { shareAvailable?: boolean; readyMs?: number; defer?: 
     },
     pilot: {
       kind: () => 'idle', stop: reason => calls.push(`pilot-stop:${reason}`),
-      question: { view: () => question, shown: id => calls.push(`shown:${id}`), decide: (id, confirm) => calls.push(`decide:${id}:${confirm}`) },
+      question: { view: () => question, shown: id => calls.push(`shown:${id}`), hidden: id => calls.push(`hidden:${id}`), decide: (id, confirm) => calls.push(`decide:${id}:${confirm}`) },
     },
     log: event => logged.push(event),
     readyMs: options.readyMs ?? 1000,
@@ -234,7 +234,7 @@ test('a widget window that cannot open fails the widget and ends the mode, with 
     leave: generation => left.push(generation),
     openThread: () => undefined,
     dictation: { view: () => CLOSED, dictate: () => undefined, send: () => undefined, clear: () => undefined, edit: () => undefined },
-    pilot: { kind: () => 'idle', stop: () => undefined, question: { view: () => null, shown: () => undefined, decide: () => undefined } },
+    pilot: { kind: () => 'idle', stop: () => undefined, question: { view: () => null, shown: () => undefined, hidden: () => undefined, decide: () => undefined } },
     log: event => logged.push(event),
     readyMs: 60_000,
     defer: run => run(),

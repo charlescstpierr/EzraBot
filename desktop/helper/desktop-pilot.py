@@ -65,9 +65,11 @@ CONFIRM_SHORTCUT = 'confirm'
 CONFIRM_TRIGGER = 'CTRL+ALT+O'
 # The Bot never presses these with Ctrl and Alt: only the person confirms or stops.
 PERSON_KEYS = ('o', 'b')
-# GNOME says Activated again, with a fresh time, while the keys stay down. The first repeat comes at most 2 s after the press
-# in GNOME's settings. GNOME says no Deactivated when Ctrl or Alt goes up first, so a longer silence also ends a press.
-REPEAT_MS = 2500
+# GNOME says Activated again, with a fresh time, while the keys stay down: first after the repeat delay of the person's
+# keyboard settings, then at each interval. GNOME says no Deactivated when Ctrl or Alt goes up first, so a silence longer than
+# both, by this margin, also ends a press.
+KEYBOARD_SETTINGS = 'org.gnome.desktop.peripherals.keyboard'
+REPEAT_MARGIN_MS = 2000
 CALL_TIMEOUT_MS = 5000
 FIRST_FRAME_S = 5
 JPEG_QUALITY = 70
@@ -132,6 +134,16 @@ def keysym(char):
     if 0x20 <= code <= 0x7e or 0xa0 <= code <= 0xff:
         return code
     return 0x01000000 | code
+
+
+def release_silence():
+    """The silence in ms after which the keys of a shortcut are surely up, or None when only Deactivated can tell."""
+    source = Gio.SettingsSchemaSource.get_default()
+    schema = source.lookup(KEYBOARD_SETTINGS, True) if source else None
+    if schema is None or not (schema.has_key('delay') and schema.has_key('repeat-interval')):
+        return None
+    settings = Gio.Settings.new(KEYBOARD_SETTINGS)
+    return max(settings.get_uint('delay'), settings.get_uint('repeat-interval')) + REPEAT_MARGIN_MS
 
 
 def person_chord(keys):
@@ -618,8 +630,9 @@ class Pilot:
             self.end('shortcut')
         elif shortcut == CONFIRM_SHORTCUT:
             last, self.confirm_at = self.confirm_at, at
-            pressed = last is None or (at - last) % 2**32 > REPEAT_MS
-            if pressed and self.pause == HELD:
+            silence = release_silence()
+            pressed = last is None or (silence is not None and (at - last) % 2**32 > silence)
+            if pressed and self.confirm_shortcut and self.pause == HELD:
                 event('confirm', at=at)
 
     def deactivated(self, _conn, _sender, _path, _iface, _signal, params):

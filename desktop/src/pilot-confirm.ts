@@ -82,6 +82,8 @@ export type PilotQuestion = {
   view(): QuestionView | null;
   /** The widget drew the question: the person can see it. */
   shown(id: string): void;
+  /** The person no longer sees the whole question. Nothing answers it until it shows again, and it is refused if that takes too long. */
+  hidden(id: string): void;
   decide(id: string, confirm: boolean): void;
   /** The person pressed the confirm shortcut `at` this time, as GNOME's signal says it. */
   shortcut(at: number): void;
@@ -203,6 +205,14 @@ function shown(box: Box, id: string): void {
   go(box, { ...asked, phase: 'settling' }, { ms: SETTLE_MS, run: open });
 }
 
+/** The person zoomed, or the window went away: the question starts again from its drawing. */
+function hidden(box: Box, id: string): void {
+  const asked = drawn(box, id);
+  if (!asked || asked.phase === 'showing' || overdue(box)) return;
+  const { request, decide, shortcut } = asked;
+  go(box, { phase: 'showing', request, decide, shortcut }, { ms: SHOWN_MS, run: () => decide('not_shown') });
+}
+
 /** An answer counts only while the question is open, and before its minute is over. */
 function answer(box: Box, verdict: 'approved' | 'refused', valid: (open: State & { phase: 'open' }) => boolean): void {
   const { state } = box;
@@ -224,9 +234,10 @@ export function createPilotQuestion(deps: QuestionDeps): PilotQuestion {
     pending: () => isPending(box),
     view: () => viewOf(box),
     shown: id => shown(box, id),
+    hidden: id => hidden(box, id),
     decide: (id, confirm) => answer(box, confirm ? 'approved' : 'refused',
       ({ request }) => request.id === id && !(confirm && usesKeyboard(request.gesture))),
-    shortcut: at => answer(box, 'approved', ({ openedAt }) => pressedBetween(at, openedAt, deps.clock.now())),
+    shortcut: at => answer(box, 'approved', ({ shortcut, openedAt }) => shortcut && pressedBetween(at, openedAt, deps.clock.now())),
     pointer(shared) {
       if (box.state.phase !== 'resuming') return;
       box.state = { ...box.state, away: !shared };
