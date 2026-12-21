@@ -9,6 +9,7 @@ import type { Departure } from './admission.js';
 import { childEnv } from './child-env.js';
 import { McpServersEnabled, mcpMaskArgs, requireMasked } from './codex-mcp.js';
 import { census, reap, type Census, type Liveness } from './process-tree.js';
+import type { ToolImage } from './tool-image.js';
 import {
   ENGINE_ERRORS,
   engineFailure,
@@ -50,8 +51,26 @@ export type EngineOptions = {
 };
 
 export type ToolSpec = { name: string; description: string; inputSchema: Record<string, unknown> };
-export type ToolCall = { callId: string; tool: string; arguments: unknown };
-export type ToolReply = { success: boolean; text: string };
+/**
+ * `seesImages`: the model of this turn sees an image returned by a tool. Its engine sets it for the resolved model, and leaves it
+ * out for a model it does not know. A tool that returns an image asks it before it does anything, and answers `BLIND_MODEL` without it.
+ */
+export type ToolCall = { callId: string; tool: string; arguments: unknown; seesImages?: true };
+/**
+ * What a tool answers to the model. An image goes with a success only: Claude Code documents that it keeps just the text of an error.
+ * The image goes to the model of the turn and nowhere else.
+ */
+export type ToolReply = { success: true; text: string; image?: ToolImage } | { success: false; text: string; image?: never };
+
+const BLIND = 'le modèle de ce Bot ne voit pas les images rendues par un outil';
+/** The refusal of a tool that shows an image, before it does anything. */
+export const BLIND_MODEL: ToolReply = { success: false, text: `Refus : ${BLIND}. Rien n’a été fait. Propose à la personne un modèle qui les voit.` };
+
+/** The reply the model gets. An image its model does not see is refused in words, never dropped in silence. */
+export function shownReply(reply: ToolReply, seesImages: boolean): ToolReply {
+  if (!reply.image || seesImages) return reply;
+  return { success: false, text: `${reply.text}\n\nImage non transmise : ${BLIND}. Ne décris pas son contenu.` };
+}
 
 /**
  * The only tools a turn may call. A call comes back to the server, which answers; nothing runs inside Codex.
