@@ -402,7 +402,10 @@ function restoreLocal(spaceId: string, cached: string | null, typed: string | nu
 }
 export class InterruptedErase extends Error {}
 class HeldBySignOut extends Error {}
-class CacheWriteError extends Error {}
+class CacheAccessError extends Error {}
+function cacheFailure(cause: unknown): never {
+  throw new CacheAccessError(UNREADABLE, { cause });
+}
 type RefreshFlight = {
   secret: Secret;
   controller: AbortController;
@@ -480,7 +483,7 @@ export class Controller {
       await this.storage.write(
         scope(this.secret.session),
         storedJson(forStorage(this.local)),
-      ).catch((cause) => { throw new CacheWriteError(UNREADABLE, { cause }); });
+      ).catch(cacheFailure);
   }
   private async saveDrafts(changedBotIds: readonly string[]) {
     if (!this.secret || !changedBotIds.length) return;
@@ -568,7 +571,7 @@ export class Controller {
     }
     this.connection = {
       kind: "offline",
-      message: error instanceof RemoteError || error instanceof CacheWriteError ? error.message : "PC injoignable. Les données affichées sont anciennes.",
+      message: error instanceof RemoteError || error instanceof CacheAccessError ? error.message : "PC injoignable. Les données affichées sont anciennes.",
     };
     this.emit();
   }
@@ -587,11 +590,18 @@ export class Controller {
     } catch (error) {
       const remote = error instanceof RemoteError;
       this.bootFailure = { kind: "secret", transient: remote && (error.status === 0 || error.status === 429 || error.status >= 500) };
-      if (error instanceof InterruptedErase) throw new InterruptedErase(UNREADABLE);
+      if (error instanceof InterruptedErase) {
+        this.connection = { kind: "revoked", message: UNREADABLE };
+        this.emit();
+        throw new InterruptedErase(UNREADABLE);
+      }
       throw remote ? error : Error(UNREADABLE);
     }
     if (!raw) {
-      if (this.connection.kind === "offline") {
+      if (this.connection.kind === "revoked" && this.connection.message === UNREADABLE) {
+        this.connection = { kind: "revoked", message: ERASED };
+        this.emit();
+      } else if (this.connection.kind === "offline") {
         this.connection = { kind: "unpaired" };
         this.emit();
       }
@@ -763,7 +773,7 @@ export class Controller {
   private async persistView(snapshot: MobileSnapshot) {
     this.unsavedView = true;
     const writes = await Promise.allSettled([this.save(), this.saveDrafts(snapshot.purged.botIds)]);
-    for (const write of writes) if (write.status === "rejected") throw new CacheWriteError(UNREADABLE, { cause: write.reason });
+    for (const write of writes) if (write.status === "rejected") throw new CacheAccessError(UNREADABLE, { cause: write.reason });
     this.unsavedView = false;
   }
   private async apply(snapshot: MobileSnapshot) {
@@ -771,7 +781,7 @@ export class Controller {
     if (!secret || snapshot.spaceId !== secret.session.spaceId)
       throw new RemoteError(409, "space_mismatch", "Base différente");
     if (this.held) {
-      const latest = draftsRecord(await this.storage.read(draftsScope(secret.session)));
+      const latest = draftsRecord(await this.storage.read(draftsScope(secret.session)).catch(cacheFailure));
       const drafts = restoreDrafts({ ...this.held.drafts, ...this.local.drafts }, latest);
       for (const [id, draft] of Object.entries(this.local.drafts))
         if (!this.savedDrafts.has(draft)) drafts[id] = draft;
@@ -929,8 +939,8 @@ export class Controller {
             return false;
           }
           if (secret.claim) {
+            await this.storage.writeSecret(JSON.stringify({ ...secret, claim: null })).catch(cacheFailure);
             secret.claim = null;
-            await this.storage.writeSecret(JSON.stringify(secret));
           }
           return true;
         });
@@ -1106,7 +1116,10 @@ export class Controller {
           item.message = response.message;
         }
         if (response.view) await this.apply(response.view);
-        await this.save();
+        await this.save().catch((error: unknown) => {
+          this.unsavedView = true;
+          throw error;
+        });
         this.emit();
         return response.ok;
       });

@@ -34,7 +34,10 @@ export function createBrowserAccess(cache: Cache, origin: string, fetcher: typeo
         headers: { 'Content-Type': 'application/json', 'X-Mino-Web': '1' },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
-      const value: unknown = await response.json();
+      const value: unknown = await response.json().catch((error: unknown) => {
+        if (!(error instanceof SyntaxError)) throw error;
+        throw new RemoteError(response.status, 'invalid_reply', 'La réponse du PC est illisible.');
+      });
       if (!response.ok) {
         const error = z.object({ code: z.string(), message: z.string() }).safeParse(value);
         throw new RemoteError(response.status, error.success ? error.data.code : 'browser_error', error.success ? error.data.message : 'Connexion au PC indisponible.');
@@ -58,21 +61,21 @@ export function createBrowserAccess(cache: Cache, origin: string, fetcher: typeo
     return value && JSON.stringify(value);
   }
   function checked(value: unknown) {
-    const status = BrowserSessionStatusSchema.parse(value);
-    if (status.state !== 'unpaired' && safeBase(status.session.url) !== base)
-      throw Error('La réponse appartient à un autre ordinateur.');
-    return status;
+    const status = BrowserSessionStatusSchema.safeParse(value);
+    if (!status.success) throw new RemoteError(200, 'invalid_reply', 'La réponse du PC est illisible.');
+    if (status.data.state !== 'unpaired' && !sameOrigin(status.data.session.url))
+      throw new RemoteError(200, 'wrong_origin', 'La réponse appartient à un autre ordinateur.');
+    return status.data;
   }
   return {
     async readSecret(): Promise<string | null> {
       const prior = await saved();
       if (pendingErase?.owner) {
-        if (prior && 'session' in prior && scope(prior.session) === scope(pendingErase.owner)) {
+        if (!prior || ('session' in prior && scope(prior.session) === scope(pendingErase.owner))) {
           await erase(pendingErase.owner);
           return currentIdentity(await saved());
         }
-        if (!prior) await erase(pendingErase.owner);
-        else if (storedScope(prior) !== scope(pendingErase.owner)) {
+        if (storedScope(prior) !== scope(pendingErase.owner)) {
           await removePairingData(cache, pendingErase.owner);
           pendingErase = null;
           return currentIdentity(await saved());
