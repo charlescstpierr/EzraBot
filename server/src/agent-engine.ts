@@ -803,6 +803,7 @@ export function createAgentEngine(options: AgentEngineOptions): AgentEngine {
       try { return await runTurn(input); } finally { busy = false; }
     },
     async exec({ cwd, argv, sandbox, signal, env, timeoutMs = AGENT_LIMITS.checkTimeoutMs }) {
+      if (signal.aborted) return { kind: 'cancelled', beforeStart: true };
       const ready = await ensure();
       if (!ready.ok) return { kind: 'refused', message: AGENT_ERRORS[ready.code] };
       if (signal.aborted) return { kind: 'cancelled', beforeStart: true };

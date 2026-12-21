@@ -223,7 +223,7 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): SandboxRunti
     sweep,
     async exec({ cwd, argv, sandbox: mode, signal, env, timeoutMs = AGENT_LIMITS.checkTimeoutMs }) {
       if (closed) return { kind: 'refused', message: 'Le bac à sable Podman est fermé.' };
-      if (signal.aborted) return { kind: 'cancelled' };
+      if (signal.aborted) return { kind: 'cancelled', beforeStart: true };
       const state = await status();
       if (signal.aborted) return { kind: 'cancelled', beforeStart: true };
       if (state.state !== 'ready') return { kind: 'refused', message: state.reason };
