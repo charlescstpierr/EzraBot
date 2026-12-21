@@ -176,9 +176,17 @@ test('une proposition sans retour ne retient aucune réponse, même quand le tex
 });
 
 /** A read approved by hand, whose report quotes the result. */
-async function reportedRead(lab: Bench) {
+async function reportedRead(lab: Bench, editDocument = false) {
   grant(lab.store, [READ, SEND_EMAIL.slug]);
-  const { workId } = await turn(lab, 'Lis mes courriels', [{ tools: [READ] }, { reply: BEFORE }]);
+  const deliverable = { title: 'Note', body: 'Texte initial' };
+  const { workId } = await turn(lab, 'Lis mes courriels', [{ tools: [READ] }, { reply: BEFORE, ...(editDocument ? { deliverable } : {}) }]);
+  if (editDocument) {
+    const version = lab.store.view().works.find(work => work.id === workId)?.versions.at(-1);
+    assert(version);
+    assert(lab.store.dispatch({
+      type: 'version.edit', requestId: randomUUID(), workId, baseVersionId: version.id, title: 'Note', body: 'Texte retouché',
+    }).ok);
+  }
   const proposal = lab.store.tools.view({ state: 'ready' }).proposals.find(candidate => candidate.workId === workId);
   assert(proposal);
   lab.steps.push({ reply: `Compte rendu : ${QUOTE}` });
@@ -186,6 +194,18 @@ async function reportedRead(lab: Bench) {
   await settled(lab);
   assert.equal(repliesOf(lab.store, workId).length, 2);
   return workId;
+}
+
+for (const choice of ['exclude', undefined] as const) {
+  test(`un document retouché avant le compte rendu ne bloque pas le fil après retrait (${choice ?? 'en attente'})`, async t => {
+    const lab = await bench(t);
+    await reportedRead(lab, true);
+    await withdraw(lab, choice);
+    const { workId, sent } = await turn(lab, NEXT, [{ reply: AFTER }]);
+    assert.equal(workState(lab.store, workId), 'done');
+    assert.match(sent, /Texte retouché/);
+    assert.deepEqual(carries(sent), [BEFORE]);
+  });
 }
 
 test('lecture approuvée à la main : le compte rendu est écarté, la réponse qui proposait la lecture reste', async (t) => {
@@ -231,7 +251,7 @@ for (const engine of HTTP_ENGINES) {
       const last = lab.model.requests[2] ?? '';
       assert.deepEqual(carries(last), resent ? [QUOTE, REWORDED] : []);
       assert.ok(!last.includes(MARK));
-      assert.match(last, /résultat public/, 'the independent read of the same turn is kept');
+      assert.equal(last.includes('résultat public'), resent, 'a later search can include the withheld argument');
       assert.deepEqual([workState(lab.store, workId), repliesOf(lab.store, workId)], ['done', [AFTER]]);
       assert.equal(carries((await turn(lab, NEXT, [{ reply: 'fin' }])).sent).length, 0);
     });

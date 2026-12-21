@@ -130,12 +130,12 @@ export async function openLab(t: TestContext, options: LabOptions = {}) {
   const search: BuiltinRead = {
     toolkit: 'builtin:web', capability: WEB_SEARCH, revision: 'web_search:synthetique',
     spec: { name: 'web_search', description: 'Recherche synthétique.', inputSchema: { type: 'object', properties: { query: { type: 'string' } } } },
-    prepare: () => ({
+    prepare: args => ({
       ok: true,
       async run() {
         seen.searches += 1;
         await hold.search;
-        return { kind: 'answered', reply: { success: true, text: 'résultat public' } };
+        return { kind: 'answered', reply: { success: true, text: JSON.stringify({ args, result: 'résultat public' }) } };
       },
     }),
   };
