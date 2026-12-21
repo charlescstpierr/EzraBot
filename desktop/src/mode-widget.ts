@@ -285,7 +285,16 @@ export function createModeWidget(deps: ModeWidgetDeps): ModeWidget {
       timer.unref?.();
       const open = { state: firstState(face, generation, deps), window: null as WidgetWindow | null, ready: false, timer };
       current = open;
-      defer(() => { if (current === open) open.window = deps.open(face, eventsFor(generation)); });
+      defer(() => {
+        if (current !== open) return;
+        // A missing symbol sheet or a window that cannot be built ends the mode now, not after the wait for ready.
+        try {
+          open.window = deps.open(face, eventsFor(generation));
+        } catch (error) {
+          deps.log({ event: 'widget-open-failed', generation, error: error instanceof Error ? error.name : 'unknown' });
+          end(generation, 'widget-failed');
+        }
+      });
     },
     ended(generation) {
       if (current?.state.generation === generation) close();

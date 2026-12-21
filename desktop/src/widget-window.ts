@@ -74,9 +74,10 @@ button:focus-visible { outline: 3px solid var(--ring); outline-offset: 2px; }
   #widget[data-activity] .face::after { animation: none; transform: none; }
 }
 .copy { min-width: 0; width: 156px; padding: 0 6px; cursor: grab; }
-.copy strong, .copy span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.copy strong { font-size: 15px; font-weight: 600; }
-.copy span { font-size: 12px; color: var(--muted); }
+.copy strong { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 15px; font-weight: 600; }
+.copy .status { display: flex; min-width: 0; font-size: 12px; color: var(--muted); white-space: nowrap; }
+#thread { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+#activity { flex: none; }
 .control { width: 40px; padding: 0; }
 .control svg { width: 18px; height: 18px; }
 #more svg { transition: transform .15s ease-out; }
@@ -112,7 +113,7 @@ ${STYLE}</style></head><body>
 <div id="widget" data-view="bar" data-activity="idle">
 <div class="toolbar">
 <button id="face" class="face" type="button"><svg viewBox="0 0 100 90" aria-hidden="true" style="--bot-color:${color}">${face}</svg></button>
-<div class="copy"><strong id="name"></strong><span id="status"></span></div>
+<div class="copy"><strong id="name"></strong><span id="status" class="status"><span id="thread"></span><span id="activity"></span></span></div>
 <button id="share-stop" class="control" type="button" aria-label="Arrêter le partage de fenêtre" title="Arrêter le partage de fenêtre"
 hidden>${SHARE_STOP_ICON}</button>
 <button id="more" class="control" type="button" aria-controls="panel">${CHEVRON}</button>
@@ -143,6 +144,12 @@ function guard(window: BrowserWindow, fail: () => void): void {
   contents.on('will-frame-navigate', event => { if (!event.isMainFrame) event.preventDefault(); });
   contents.on('will-attach-webview', event => event.preventDefault());
   contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  // On Linux the application menu reaches every window, so its shortcuts would act from the widget. Only
+  // Ctrl with a zoom key passes, for the page; Alt, Super and every other Ctrl shortcut stop here.
+  contents.on('before-input-event', (event, input) => {
+    const zoom = input.control && !input.alt && !input.meta && ['+', '=', '-', '0'].includes(input.key);
+    if ((input.control || input.alt || input.meta) && !zoom) event.preventDefault();
+  });
 }
 
 function workAreas(): Rect[] {
@@ -215,10 +222,12 @@ export function openWidgetWindow(options: {
       window.showInactive();
     },
     reveal() {
-      if (!live()) return;
+      // Before its page listens, the stop would do nothing: the widget shows only from its first state.
+      if (!live() || !shown) return;
       const primary = workAreas()[0];
       if (primary) window.setBounds(cornerOf(window.getBounds(), primary));
-      window.showInactive();
+      // The person asked for it from the menu, so it takes the focus: Tab, Entrée and Échap work at once.
+      window.show();
       window.moveTop();
     },
     close() {

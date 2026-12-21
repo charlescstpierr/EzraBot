@@ -25,9 +25,11 @@ const FACE_LABEL: Record<WidgetView, (name: string) => string> = {
 };
 
 /** The texts of the page. Each is set as text: nothing from main becomes markup. */
-function drawTexts(next: WidgetDrawing, slots: Record<'name' | 'status' | 'reply' | 'details', HTMLElement>): void {
+function drawTexts(next: WidgetDrawing, slots: Record<'name' | 'thread' | 'activity' | 'reply' | 'details', HTMLElement>): void {
   slots.name.textContent = next.botName;
-  slots.status.textContent = `${next.threadTitle} · ${next.status}`;
+  // Two elements: a long thread title is cut, never what the Bot does.
+  slots.thread.textContent = next.threadTitle;
+  slots.activity.textContent = ` · ${next.status}`;
   slots.reply.textContent = next.reply || 'Écrivez dans le fil. La réponse du Bot s’affiche ici.';
   slots.reply.classList.toggle('empty', !next.reply);
   slots.details.replaceChildren(...next.details.flatMap(({ label, value }) => {
@@ -44,8 +46,8 @@ document.addEventListener('DOMContentLoaded', () => {
   const root = byId('widget');
   const buttons = Object.fromEntries(['face', 'stop', 'more', 'share-stop', 'share-start', 'open-thread', 'to-icon']
     .map(id => [id, byId(id)])) as Record<string, HTMLElement | null>;
-  const [name, status, reply, details, live] = ['name', 'status', 'reply', 'details', 'live'].map(byId);
-  if (!root || !name || !status || !reply || !details || !live || Object.values(buttons).some(button => !(button instanceof HTMLButtonElement))) return;
+  const [name, thread, activity, reply, details, live] = ['name', 'thread', 'activity', 'reply', 'details', 'live'].map(byId);
+  if (!root || !name || !thread || !activity || !reply || !details || !live || Object.values(buttons).some(button => !(button instanceof HTMLButtonElement))) return;
   const button = (id: string) => buttons[id] as HTMLButtonElement;
 
   let drawn: WidgetDrawing | null = null;
@@ -90,7 +92,8 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!event.isTrusted) return;
     if (event.key === 'Escape') {
       event.preventDefault();
-      send('stop');
+      // Échap folds an open panel first; from the bar or the icon it stops the mode.
+      send(view() === 'panel' ? 'view:bar' : 'stop');
       return;
     }
     const zoomed = event.ctrlKey && !event.altKey && !event.metaKey ? ZOOM_KEYS[event.key] : undefined;
@@ -103,7 +106,7 @@ document.addEventListener('DOMContentLoaded', () => {
   ipcRenderer.on(STATE_CHANNEL, (_event, next: WidgetDrawing) => {
     drawn = next;
     root.dataset.activity = next.activity;
-    drawTexts(next, { name, status, reply, details });
+    drawTexts(next, { name, thread, activity, reply, details });
     button('share-start').hidden = !next.shareStart;
     button('share-stop').hidden = !next.shareStop;
     setView(next.view);
