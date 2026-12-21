@@ -407,11 +407,12 @@ export function createHttpServer(options: HttpOptions): Server {
    * session header. The unlock lifts the lock and keeps the receipt as it is. Nothing goes to the desktop again.
    */
   async function desktopGestures(req: IncomingMessage, res: ServerResponse, path: string): Promise<void> {
-    if (path === DESKTOP_GESTURES_PATH && req.method === 'GET') {
+    const read = path === DESKTOP_GESTURES_PATH;
+    if (req.method !== (read ? 'GET' : 'POST')) throw new HttpRefusal(405, 'Méthode refusée.');
+    if (read) {
       requireLocalGet(req);
       return sendJson(res, 200, { ok: true, receipts: desktopLocks() });
     }
-    if (path !== DESKTOP_GESTURES_UNLOCK_PATH || req.method !== 'POST') throw new HttpRefusal(404, 'Introuvable.');
     requireLocalPost(req);
     const parsed = UnlockSchema.safeParse(await readJson(req));
     if (!parsed.success) throw new HttpRefusal(422, 'Donnez « receiptId », le reçu du geste à débloquer.');
