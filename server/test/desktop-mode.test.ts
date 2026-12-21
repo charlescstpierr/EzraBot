@@ -28,6 +28,7 @@ import { UNDO_V30 } from './fixtures/undo-v30.js';
 
 const mascots = loadMascots(new URL('../../assets/mascots.json', import.meta.url));
 const rid = () => randomUUID();
+const FACE = { botName: 'Pixel', botShape: 'sprout', botColor: '#8de343', threadTitle: 'Agenda' } as const;
 const answered = (reply: string): EngineOutcome =>
   ({ kind: 'succeeded', reply: { reply, deliverable: null }, used: { model: 'fake', effort: 'low', speed: 'standard' }, threadId: 'fil', turnId: 'tour' });
 
@@ -105,7 +106,7 @@ const origin = (path: string, workId: string) => {
 const inThread = (store: Store, threadId: string) => store.view().messages.filter(m => (m.threadId ?? m.threadBotId) === threadId).map(m => [m.role, m.text]);
 
 test('the registry keeps one mode, on a live conversation only, ended by leave, a new mode, idle time, a drift or a lost link', async () => {
-  let live: LiveConversation | null = { botName: 'Pixel', engine: 'codex' };
+  let live: LiveConversation | null = { ...FACE, engine: 'codex' };
   const ended: [number, DesktopModeEnd][] = [];
   const registry = createDesktopModeRegistry({ spaceId: 's', conversation: (botId, threadId) => (botId === 'pixel' && threadId === 'th_a' ? live : null), onEnd: (g, r) => ended.push([g, r]), idleMs: 40 });
   assert.equal(registry.open('pixel', 'th_inconnu').ok, false, 'an unknown or archived thread opens nothing');
@@ -113,6 +114,7 @@ test('the registry keeps one mode, on a live conversation only, ended by leave, 
   const first = opened(registry, 'pixel', 'th_a');
   assert.match(first.ref, DESKTOP_MODE_REF);
   assert.deepEqual([first.generation, first.botName, first.rights], [1, 'Pixel', { observe: 'off', guide: 'off', act: 'off' }]);
+  assert.deepEqual([first.threadTitle, first.botShape, first.botColor], ['Agenda', 'sprout', '#8de343'], 'the widget shows the thread title and the Bot’s face');
   assert.equal('id' in first || 'engine' in first, false, 'the window never sees the durable mark or the engine');
   const ticket = registry.ticket(first.ref);
   assert.equal(ticket.state, 'live');
@@ -137,15 +139,15 @@ test('the registry keeps one mode, on a live conversation only, ended by leave, 
   assert.deepEqual(ended.at(-1), [3, 'expired']);
 
   const fourth = opened(registry, 'pixel', 'th_a');
-  live = { botName: 'Pixel', engine: 'claude' };
+  live = { ...FACE, engine: 'claude' };
   assert.deepEqual(registry.ticket(fourth.ref), { state: 'closed' }, 'an engine change ends the mode at the next use');
   assert.deepEqual(ended.at(-1), [4, 'engine']);
-  live = { botName: 'Pixel', engine: 'claude' };
+  live = { ...FACE, engine: 'claude' };
   opened(registry, 'pixel', 'th_a');
   live = null;
   registry.sweep();
   assert.deepEqual(ended.at(-1), [5, 'conversation']);
-  live = { botName: 'Pixel', engine: 'codex' };
+  live = { ...FACE, engine: 'codex' };
   const last = opened(registry, 'pixel', 'th_a');
   registry.end('link');
   assert.deepEqual([ended.at(-1), registry.ticket(last.ref)], [[6, 'link'], { state: 'closed' }]);
@@ -156,7 +158,7 @@ test('the IPC channel answers mode requests by `request`, ignores every other me
   const sent: (DesktopModeIpcReply | DesktopModeIpcEnded)[] = [];
   const channel: DesktopModeChannel = { send: message => sent.push(message) > 0, on: (event, listener) => { emitter.on(event, listener); } };
   const registry = createDesktopModeRegistry({
-    spaceId: 's', conversation: (botId, threadId) => (botId === 'pixel' && threadId === 'pixel' ? { botName: 'Pixel', engine: 'codex' } : null),
+    spaceId: 's', conversation: (botId, threadId) => (botId === 'pixel' && threadId === 'pixel' ? { ...FACE, engine: 'codex' } : null),
     onEnd: (generation, reason) => channel.send({ type: 'desktop:mode:ended', generation, reason }),
   });
   serveDesktopModeIpc(channel, registry);
@@ -231,6 +233,9 @@ test('a fake reference, a closed mode, another route, another thread, an implici
   try {
     const second = newThread(s.store, 'pixel');
     const session = opened(s.registry, 'pixel', second);
+    const pixel = s.store.view().bots.find(b => b.id === 'pixel');
+    assert.deepEqual([session.threadTitle, session.botShape, session.botColor], [pixel?.threads.find(t => t.id === second)?.title, pixel?.shape, pixel?.color],
+      'the store gives the thread title and the Bot’s face');
     const live = () => s.registry.ticket(session.ref);
     const before = s.store.view().messages.length;
     const cases: [string, () => DispatchOutcome][] = [
@@ -405,7 +410,7 @@ test('the registry expires immediately at the injected clock deadline before the
   const registry = createDesktopModeRegistry({
     spaceId: 's',
     now: () => clock,
-    conversation: () => ({ botName: 'Pixel', engine: 'codex' }),
+    conversation: () => ({ ...FACE, engine: 'codex' }),
     onEnd: (g, r) => ended.push([g, r]),
   });
   const first = opened(registry, 'pixel', 'pixel');
