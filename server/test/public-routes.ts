@@ -60,6 +60,7 @@ const PC_ROUTES = [
   '/api/browser-sessions/:session/stream?controllerId=!',
   '/api/browser-sessions/:session/suspend',
   '/api/browser-sessions/:session/takeover',
+  '/api/browser-sessions/:session/unlock',
   // Not a route: a path that only starts like one belongs to no module.
   '/api/browser-sessionsx',
   '/api/catalog',
