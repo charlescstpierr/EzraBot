@@ -1130,12 +1130,23 @@ export function openMissions(options: {
         }
         return resume(command.missionId, command.requestId);
       case 'mission.resume':
+        if (command.treeUsed !== undefined && command.treeUsed !== treeUsed(sn(requireMission(command.missionId), 'parent_id') ?? command.missionId)) {
+          throw new Refusal('stale', RESUME_MOVED_ON);
+        }
         return resume(command.missionId, command.requestId, command.attemptId);
       case 'mission.continue':
       case 'mission.review': {
         const mission = requireMission(command.missionId);
         const action = command.type === 'mission.continue' ? 'continue' : 'review';
-        const refusal = admission(mission, attemptsOf(command.missionId), action);
+        const attempts = attemptsOf(command.missionId);
+        if (command.type === 'mission.continue') {
+          const latest = attempts.at(-1)?.id;
+          const changed = command.attemptId === undefined ? attempts.some(a => a.inspects) : command.attemptId !== latest;
+          if (changed || (command.treeUsed !== undefined && command.treeUsed !== treeUsed(sn(mission, 'parent_id') ?? command.missionId))) {
+            throw new Refusal('stale', 'Cette précision ne correspond plus à l’essai affiché. Rouvrez la mission avant de la renvoyer.');
+          }
+        }
+        const refusal = admission(mission, attempts, action);
         if (refusal) throw new Refusal(refusal.startsWith('Budget') ? 'budget' : 'state', refusal);
         const note = command.type === 'mission.continue' && command.note ? command.note : null;
         if (isRoot(mission)) {
@@ -1245,7 +1256,10 @@ export function openMissions(options: {
     if (!sn(attempt, 'trigger')?.startsWith('note:')) return '';
     const latest = get("SELECT * FROM attempts WHERE mission_id=? AND kind='lead' AND state='completed' AND n<? ORDER BY n DESC LIMIT 1",
       s(root, 'id'), n(attempt, 'n'));
-    const question = latest?.goal_rev === attempt.goal_rev ? questionOf(latest) : null;
+    if (!latest?.inspects || latest.goal_rev !== attempt.goal_rev) return '';
+    const followed = get(`SELECT 1 FROM attempts WHERE mission_id=? AND n>? AND n<?
+      AND NOT (state='stopped' AND started_at IS NULL AND trigger LIKE 'note:%')`, s(root, 'id'), n(latest, 'n'), n(attempt, 'n'));
+    const question = inspectionRefusal(root, latest, !!followed) ? null : questionOf(latest);
     return question ? `Elle répond à la question de ton constat en lecture seule :\n${question}` : '';
   }
 
@@ -1705,8 +1719,10 @@ export function openMissions(options: {
       changed();
       return result;
     },
-    recordCheck(claim: AttemptClaim, check: CheckView | null): void {
-      if (check && this.owns(claim)) run('UPDATE attempts SET check_result=? WHERE id=?', JSON.stringify(check), claim.attemptId);
+    recordCheck(claim: AttemptClaim, check: CheckView | null, mayHaveChangedFolder: boolean): void {
+      if (!this.owns(claim)) return;
+      if (claim.kind === 'final' && !mayHaveChangedFolder) forgetWrite(claim.attemptId);
+      if (check) run('UPDATE attempts SET check_result=? WHERE id=?', JSON.stringify(check), claim.attemptId);
     },
     /** Mino's observation after an attempt that ended without a result to verify. */
     setObserved(attemptId: string, observed: ObservedView): void {

@@ -1257,7 +1257,7 @@ test('at the ceiling, a valid proposal says the budget once; one Mino would refu
 const QUESTION = 'Quel format pour le rapport ?';
 const ASK = decision({ kind: 'ask', question: QUESTION });
 const answer = (missions: Missions, missionId: string, note: string) =>
-  ok(missions.dispatch({ type: 'mission.continue', requestId: rid(), missionId, note }, nova));
+  ok(missions.dispatch({ ...protocol.continueCommand(detail(missions, missionId), note), requestId: rid() }, nova));
 
 test('a question asked by the lead’s inspection is shown with one next step, and its answer carries it to a new read-only turn', () => {
   const box = sandbox();

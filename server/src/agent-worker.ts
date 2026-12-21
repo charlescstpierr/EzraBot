@@ -156,7 +156,7 @@ export function createAgentWorker(options: {
     if (closed) return closeBeforeCheck(claim);
     const checked = await projectCheck(claim, signal);
     const { check } = checked;
-    guarded(() => missions.recordCheck(claim, check));
+    guarded(() => missions.recordCheck(claim, check, checked.mayHaveChangedFolder));
     let { end, message } = checked;
     if (closed) {
       if (end !== 'done') guarded(() => missions.verified(claim, { check, observed: null, end, ...(message ? { message } : {}) }));

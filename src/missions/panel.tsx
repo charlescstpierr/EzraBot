@@ -6,6 +6,7 @@ import {
   inspectionNotes,
   inspectionReport,
   inspectionToRead,
+  continueCommand,
   resumeCommand,
   type AgentCommand,
   type AttemptView,
@@ -516,10 +517,8 @@ function MissionContent({
                   event.preventDefault();
                   if (editing === "continue" && mission.can.continue)
                     void send({
-                      type: "mission.continue",
+                      ...continueCommand(mission, note.trim()),
                       requestId: uid(),
-                      missionId,
-                      note: note.trim(),
                     });
                   if (editing === "revise" && mission.can.revise && goal.trim())
                     void send({
