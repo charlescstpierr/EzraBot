@@ -45,8 +45,7 @@ export function createAgentWorker(options: {
   let active: { claim: AttemptClaim; controller: AbortController } | null = null;
   let runner: Promise<'podman' | 'codex-fallback'> | null = null;
   const linkedWorktrees = new Set<string>();
-  /** Attempts whose observation after their end this worker already ran or tried: one still unknown waits for the next start. */
-  const observedAfterEnd = new Set<string>();
+  const deferredObservations = new Set<string>();
   /** Removes the containers a crashed run of this installation left, before any command can start one. */
   const swept = sandbox?.sweep().catch(() => 'unknown' as const).then(sweep => log({ event: 'agents.sandbox_swept', sweep }));
 
@@ -125,6 +124,12 @@ export function createAgentWorker(options: {
     return { check, end: 'unknown', message: `Le contrôle « ${command.join(' ')} » n’a pas confirmé sa fin. ${result.message}` };
   }
 
+  async function observeAfterEnd(attemptId: string, path: string, baseline: string[] | null): Promise<void> {
+    const result = await observe(path, baseline, closing.signal);
+    if (result.kind === 'complete') guarded(() => missions.setObserved(attemptId, result.observed));
+    else deferredObservations.add(attemptId);
+  }
+
   /** The project check, then the observation after it: the attempt stays active and stoppable until both are over. */
   async function verify(claim: AttemptClaim, signal: AbortSignal): Promise<void> {
     if (closed) return;
@@ -148,10 +153,7 @@ export function createAgentWorker(options: {
       message = [message, `Le constat du dossier n’a pas confirmé sa fin. ${observation.message}`].filter(Boolean).join(' ');
     } else if (observation.kind === 'cancelled' && end === 'done') end = 'cancelled';
     guarded(() => missions.verified(claim, { check, observed: completedObservation(observation), end, ...(message ? { message } : {}) }));
-    if (observation.kind !== 'complete' && !closed) {
-      const after = await observe(claim.cwd, baseline, closing.signal);
-      if (after.kind === 'complete') guarded(() => missions.setObserved(claim.attemptId, after.observed));
-    }
+    if (observation.kind !== 'complete' && !closed) await observeAfterEnd(claim.attemptId, claim.cwd, baseline);
   }
 
   function failureBeforeDeparture(claim: AttemptClaim, before: Observation): Parameters<Missions['finish']>[1] | null {
@@ -166,7 +168,6 @@ export function createAgentWorker(options: {
   async function runClaim(claim: AttemptClaim): Promise<void> {
     const controller = new AbortController();
     active = { claim, controller };
-    observedAfterEnd.add(claim.attemptId);
     try {
       log({ event: 'agents.claimed', missionId: claim.missionId, attempt: claim.n, kind: claim.kind });
       const before = await observe(claim.cwd, null, controller.signal);
@@ -207,8 +208,9 @@ export function createAgentWorker(options: {
         if (missions.stopRequested(claim.attemptId)) controller.abort();
         await verify(claim, controller.signal);
       } else if (state !== null && !closed) {
-        const observation = await observe(claim.cwd, missions.baseline(claim.attemptId), closing.signal);
-        if (observation.kind === 'complete') guarded(() => missions.setObserved(claim.attemptId, observation.observed));
+        const couldHaveActed = departed || state === 'interrupted' || claim.kind === 'final';
+        const baseline = couldHaveActed ? missions.baseline(claim.attemptId) : null;
+        await observeAfterEnd(claim.attemptId, claim.cwd, baseline);
       }
     } finally {
       active = null;
@@ -217,13 +219,11 @@ export function createAgentWorker(options: {
 
   async function drain(): Promise<void> {
     const noBaselineAfterRestart = null;
-    for (const attemptId of missions.unobserved().filter(id => !observedAfterEnd.has(id))) {
-      observedAfterEnd.add(attemptId);
+    for (const attemptId of missions.unobserved()) {
+      if (closed) return;
+      if (deferredObservations.has(attemptId)) continue;
       const path = missions.attemptPath(attemptId);
-      if (path && !closed) {
-        const observation = await observe(path, noBaselineAfterRestart, closing.signal);
-        if (observation.kind === 'complete') guarded(() => missions.setObserved(attemptId, observation.observed));
-      }
+      if (path) await observeAfterEnd(attemptId, path, noBaselineAfterRestart);
     }
     do {
       again = false;

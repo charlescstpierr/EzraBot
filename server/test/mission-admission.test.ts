@@ -1021,8 +1021,7 @@ const storedColumn = (path: string, attemptId: string, column: 'check_result' | 
 };
 const checkResult = (check: { exitCode: number | null; output: string; error: string | null } | null) => check && { exitCode: check.exitCode, output: check.output, error: check.error };
 
-/** A coordinated mission whose finish decision queued Mino's final check: a lead turn, one checked step, then the lead's finish. */
-function finalQueued(missions: Missions, box: Box): string {
+function missionWithFinalCheckQueued(missions: Missions, box: Box): string {
   const project = missions.dispatch({ type: 'project.add', requestId: rid(), path: box.project, checkCommand: 'verifie' });
   assert.ok(project.ok);
   const root = missions.dispatch({ type: 'mission.create', requestId: rid(), projectId: project.id, goal: 'Coordonne.', model: null, effort: null, mode: 'coordinated', leadBotId: 'nova' }, nova);
@@ -1048,7 +1047,7 @@ for (const variant of ['a direct mission whose check fails', 'a coordinated fina
     const box = sandbox();
     let open = registries(box);
     const final = variant.startsWith('a coordinated');
-    const missionId = final ? finalQueued(open.missions, box) : created(open.missions, box);
+    const missionId = final ? missionWithFinalCheckQueued(open.missions, box) : created(open.missions, box);
     if (!final && !variant.endsWith('without check')) {
       assert.ok(open.missions.dispatch({ type: 'project.update', requestId: rid(), projectId: open.missions.detail(missionId)?.projectId ?? '', checkCommand: 'verifie' }).ok);
     }

@@ -277,8 +277,8 @@ export function openMissions(options: {
   /** A step whose standing attempt ended without a confirmed result. It blocks every new attempt of the tree but its own explicit resume. */
   const unknownChildOf = (rootId: string): Row | undefined =>
     childrenOf(rootId).find(child => standingAttempt(attemptsOf(s(child, 'id')))?.state === 'interrupted');
-  const unknownLeadOf = (rootId: string): AttemptView | undefined => {
-    const standing = standingAttempt(attemptsOf(rootId).filter(a => !ACTIVE.has(a.state)));
+  const unresolvedTurn = (missionId: string): AttemptView | undefined => {
+    const standing = standingAttempt(attemptsOf(missionId).filter(a => !ACTIVE.has(a.state)));
     return standing?.state === 'interrupted' ? standing : undefined;
   };
   const currentChild = (child: Row, root: Row) => child.parent_rev !== null && n(child, 'parent_rev') === n(root, 'goal_rev');
@@ -319,8 +319,8 @@ export function openMissions(options: {
     if (states.includes('queued')) return { status: 'queued', waiting: null };
     if (sn(root, 'accepted_attempt_id')) return { status: 'accepted', waiting: null };
     const unknown = unknownChildOf(id);
-    if (n(root, 'halted') === 1) return { status: unknown || unknownLeadOf(id) ? 'interrupted' : 'stopped', waiting: null };
-    const standing = unknownLeadOf(id) ?? standingAttempt(rows.map(attemptView));
+    if (n(root, 'halted') === 1) return { status: unknown || unresolvedTurn(id) ? 'interrupted' : 'stopped', waiting: null };
+    const standing = unresolvedTurn(id) ?? standingAttempt(rows.map(attemptView));
     const last = rows.find(row => s(row, 'id') === standing?.id);
     if (last && s(last, 'mission_id') === id && s(last, 'kind') === 'final' && s(last, 'state') === 'completed') {
       return { status: n(last, 'goal_rev') === n(root, 'goal_rev') ? 'review' : 'outdated', waiting: null };
@@ -408,7 +408,7 @@ export function openMissions(options: {
       if (used >= n(root, 'max_attempts')) return `Budget commun atteint : ${used} essais sur ${n(root, 'max_attempts')}. Accordez-en ${AGENT_LIMITS.coordinatedStep} de plus sur la mission coordonnée.`;
       const unknown = unknownChildOf(parentId);
       if (unknown && s(unknown, 'id') !== s(mission, 'id')) return `« ${s(unknown, 'title')} » a un résultat inconnu : reprenez-la d’abord après vérification.`;
-      const lead = unknownLeadOf(parentId);
+      const lead = unresolvedTurn(parentId);
       if (lead && !(unknown && action === 'resume')) {
         return `${lead.kind === 'final' ? 'Le contrôle final de Mino' : 'Le dernier tour du responsable'} a un résultat inconnu : `
           + 'réveillez le responsable après vérification.';
@@ -640,11 +640,28 @@ export function openMissions(options: {
     run('UPDATE missions SET updated_at=? WHERE id=?', now(), s(root, 'id'));
   }
 
-  /** A completed step wakes its lead, unless the person stopped the tree, changed its goal, or the budget is spent. */
+  function blockedDeparture(mission: Row, rootId: string, attempt: Row, kind: AttemptKind): string | null {
+    const unknown = unknownChildOf(rootId);
+    const id = s(mission, 'id');
+    if (unknown && s(unknown, 'id') !== id) {
+      return `Non démarrée : « ${s(unknown, 'title')} » a un résultat inconnu. Reprenez-la après vérification.`;
+    }
+    if (kind === 'lead' && n(requireMission(rootId), 'halted') === 1) return 'Non démarrée : la mission coordonnée est arrêtée.';
+    const lead = unresolvedTurn(rootId);
+    if (!lead) return null;
+    if (id === rootId && kind === 'lead' && queuedBy(attempt) === 'human') return null;
+    if (id !== rootId) {
+      const step = unresolvedTurn(id);
+      if (step && (kind === 'resume' || (kind === 'review' && step.kind === 'review'))) return null;
+    }
+    const source = lead.kind === 'final' ? 'Le contrôle final de Mino' : 'Le dernier tour du responsable';
+    return `Non démarrée : ${source} a un résultat inconnu. Réveillez le responsable après vérification.`;
+  }
+
   function wakeAfterStep(child: Row, attemptId: string): void {
     const root = requireMission(s(child, 'parent_id'));
     if (n(root, 'halted') === 1 || sn(root, 'accepted_attempt_id') || !currentChild(child, root)) return;
-    if (treeBusy(s(root, 'id')) || unknownChildOf(s(root, 'id'))) return;
+    if (treeBusy(s(root, 'id')) || unknownChildOf(s(root, 'id')) || unresolvedTurn(s(root, 'id'))) return;
     if (treeUsed(s(root, 'id')) >= n(root, 'max_attempts')) return;
     wake(root, `child:${attemptId}`);
   }
@@ -775,7 +792,7 @@ export function openMissions(options: {
           const refusal = wakeRefusal(fresh, true);
           if (refusal) throw new Refusal(refusal.startsWith('Budget') ? 'budget' : 'state', `Objectif non modifié, rien n’a démarré. ${refusal} Vous pouvez aussi enregistrer l’objectif sans relancer.`);
           run('UPDATE missions SET halted=0 WHERE id=?', command.missionId);
-          const cause = unknownLeadOf(command.missionId) ? REVISION_AFTER_INTERRUPTION : 'rev:';
+          const cause = unresolvedTurn(command.missionId) ? REVISION_AFTER_INTERRUPTION : 'rev:';
           return wake(fresh, cause + rev) ?? command.missionId;
         }
         if (!command.start) return command.missionId;
@@ -899,7 +916,7 @@ export function openMissions(options: {
   }
 
   function uncertainty(rootId: string): string {
-    const unknown = unknownLeadOf(rootId);
+    const unknown = unresolvedTurn(rootId);
     if (!unknown) return '';
     const what = unknown.kind === 'final' ? `Le contrôle final de Mino (essai n° ${unknown.n})` : `Ton tour n° ${unknown.n}`;
     return [`${what} s’est terminé sans résultat confirmé : ${unknown.errorMessage ?? 'résultat inconnu.'}`,
@@ -1090,11 +1107,7 @@ export function openMissions(options: {
           const kind = pick(attempt, 'kind', ATTEMPT_KINDS);
           const rootId = rootIdOf(mission);
           if (isRoot(mission) || sn(mission, 'parent_id') !== null) {
-            // Checked at the start, not only when queued: a step may have become unknown after this reservation.
-            const unknown = unknownChildOf(rootId);
-            const fence = unknown && s(unknown, 'id') !== s(mission, 'id')
-              ? `Non démarrée : « ${s(unknown, 'title')} » a un résultat inconnu. Reprenez-la après vérification.`
-              : kind === 'lead' && n(requireMission(rootId), 'halted') === 1 ? 'Non démarrée : la mission coordonnée est arrêtée.' : null;
+            const fence = blockedDeparture(mission, rootId, attempt, kind);
             if (fence) {
               setState(s(attempt, 'id'), 'stopped', { errorMessage: fence });
               refused = true;
@@ -1229,7 +1242,6 @@ export function openMissions(options: {
       changed();
       return result;
     },
-    /** The project check's result as soon as it ends: a close during the observation after it keeps what is already known. */
     recordCheck(claim: AttemptClaim, check: CheckView | null): void {
       if (check && this.owns(claim)) run('UPDATE attempts SET check_result=? WHERE id=?', JSON.stringify(check), claim.attemptId);
     },
@@ -1244,8 +1256,9 @@ export function openMissions(options: {
     },
     unobserved(): string[] {
       const stoppedAfterWork = "state IN ('stopped','failed') AND (turn_id IS NOT NULL OR check_result IS NOT NULL)";
-      const cut = "CASE WHEN json_valid(observed) THEN json_extract(observed, '$.error') = ? AND json_extract(observed, '$.status') = '[]' END";
-      return all(`SELECT id FROM attempts WHERE (observed IS NULL OR ${cut})
+      const legacyCutObservation = `CASE WHEN json_valid(observed)
+        THEN json_extract(observed, '$.error') = ? AND json_extract(observed, '$.status') = '[]' END`;
+      return all(`SELECT id FROM attempts WHERE (observed IS NULL OR ${legacyCutObservation})
         AND (state='interrupted' OR (${stoppedAfterWork}))`, OBSERVATION_CUT).map(row => s(row, 'id'));
     },
     /** A previous server run that stopped mid-attempt leaves an unknown result, never a silent retry. */
@@ -1261,7 +1274,7 @@ export function openMissions(options: {
           stopQueuedLeadWakes(s(row, 'id'));
         }
         for (const wake of all("SELECT * FROM attempts WHERE kind='lead' AND state='queued' AND trigger LIKE 'rev:%'")) {
-          const unknown = unknownLeadOf(s(wake, 'mission_id'));
+          const unknown = unresolvedTurn(s(wake, 'mission_id'));
           if (unknown && !legacyRevisionAfterInterruption(wake, unknown)) unordered += stopQueuedLeadWakes(unknown.id);
         }
         return departed + lost.length;

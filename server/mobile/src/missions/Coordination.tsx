@@ -41,11 +41,7 @@ export function Coordination({ m, projectName, busy, message, act, open, back, i
         <Mascot shape={inline ? voice?.shape ?? 'sprout' : lead.shape} color={inline ? voice?.color ?? '#8de343' : lead.color} size={36} alive={m.status === 'running'} />
         <View style={{ flex: 1 }}>
           <Text style={st.voiceName}>{inline ? voice?.name ?? 'Mino' : `${lead.name} · responsable`}</Text>
-          <Text style={s.text}>{inline
-            ? m.status === 'waiting' && m.decisions.at(-1)?.outcome === 'refused'
-              ? 'Le résultat proposé n’est pas encore complet. Regarde les actions disponibles pour choisir la suite.'
-              : minoCoordinationSays(m)
-            : leadSays(m)}</Text>
+          <Text style={s.text}>{inline ? minoCoordinationSays(m) : leadSays(m)}</Text>
         </View>
       </View>
 

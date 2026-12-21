@@ -181,13 +181,19 @@ export function linkedMission<T extends { originMessageId: string | null; parent
 }
 
 /** The main chat always speaks as Mino, including when a lead is doing the work. */
-export function minoCoordinationSays(m: Pick<MissionDetail, 'status' | 'waiting' | 'acceptBlocked' | 'goalRev' | 'children' | 'attempts'>): string {
+export function minoCoordinationSays(m: Pick<MissionDetail, 'status' | 'waiting' | 'acceptBlocked' | 'goalRev' | 'children' | 'attempts' | 'decisions'>): string {
   switch (m.status) {
     case 'queued': return 'J’ai confié la mission. Le responsable commence dès qu’il est libre.';
     case 'running': return 'Je suis le travail du responsable et des exécutants. Je te montre leur résultat après les contrôles.';
     case 'stopping': return 'J’ai demandé l’arrêt de toute la mission. J’attends sa confirmation.';
     case 'review': return m.acceptBlocked ?? 'La synthèse est prête. Regarde les preuves et le contrôle final avant de valider.';
-    case 'waiting': return m.waiting ?? 'Le responsable attend une décision. Tu peux me donner une précision ici.';
+    case 'waiting': {
+      const decision = m.decisions.at(-1);
+      if (decision?.outcome === 'refused' && decision.attemptId === m.attempts.at(-1)?.id) {
+        return 'Le résultat proposé n’est pas encore complet. Regarde les actions disponibles pour choisir la suite.';
+      }
+      return m.waiting ?? 'Le responsable attend une décision. Tu peux me donner une précision ici.';
+    }
     case 'outdated': return `Tu as changé l’objectif. La synthèse précédente ne prouve pas la version ${m.goalRev}.`;
     case 'interrupted': return {
       step: 'Une étape a un résultat inconnu. Vérifie les constats avant de reprendre.',

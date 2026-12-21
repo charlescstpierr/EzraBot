@@ -68,7 +68,6 @@ const GIT_ENV: Record<string, string | null> = {
   GIT_EXTERNAL_DIFF: null, GIT_DIR: null, GIT_WORK_TREE: null, GIT_INDEX_FILE: null, GIT_PAGER: 'cat', PAGER: 'cat',
 };
 
-/** The error of an observation whose git listing was cut short; an earlier version stored it as if the observation had ended. */
 export const OBSERVATION_CUT = 'Constat arrêté avant sa fin.';
 
 /** What Mino itself sees in the folder, independently of what the executor reports. */
