@@ -1286,13 +1286,170 @@ const memo = (read, root) => {
   };
   return get;
 };
-const backdrop = memo((el, up) => {
+/** An element whose background is clipped to its text (background-clip: text) paints it through the glyphs, not behind them. */
+const clipsText = style => style.backgroundClip.includes('text');
+/** True when the element paints the ground behind its text: an image, a gradient or a colour over 0.5 alpha, not clipped to text. */
+const paintsGround = memo(el => {
   const style = getComputedStyle(el);
+  return !clipsText(style) && (style.backgroundImage !== 'none' || (rgba(style.backgroundColor)?.[3] ?? 0) > 0.5);
+}, false);
+const backdrop = memo((el, up) => {
+  if (!paintsGround(el)) return up(el.parentElement);
+  const style = getComputedStyle(el);
+  return style.backgroundImage === 'none' ? rgba(style.backgroundColor) : null;
+}, [255, 255, 255, 1]);
+/**
+ * Chromium writes each opacity() of filter as a number: opacity(40%) reads opacity(0.4). The address of a url() filter is no
+ * opacity() function, and each amount counts between 0 and 1, as Chromium paints it.
+ */
+const opacityOf = memo((el, up) => {
+  const style = getComputedStyle(el);
+  let fade = Number(style.opacity);
+  for (const [, amount] of style.filter.replace(/url\("(?:[^"\\]|\\.)*"\)/g, '').matchAll(/opacity\(([^)]*)\)/g)) {
+    const value = Number(amount || 1);
+    if (Number.isFinite(value)) fade *= Math.min(1, Math.max(0, value));
+  }
+  return fade * up(el.parentElement);
+}, 1);
+/**
+ * What background-clip: text paints through the glyphs: null for an image or a gradient, transparent when nothing does. A ground
+ * painted between the text and that background covers it.
+ */
+const throughText = memo((el, up) => {
+  const style = getComputedStyle(el);
+  if (!clipsText(style)) return paintsGround(el) ? [0, 0, 0, 0] : up(el.parentElement);
   if (style.backgroundImage !== 'none') return null;
   const colour = rgba(style.backgroundColor);
-  return colour && colour[3] > 0.5 ? colour : up(el.parentElement);
-}, [255, 255, 255, 1]);
-const opacityOf = memo((el, up) => Number(getComputedStyle(el).opacity) * up(el.parentElement), 1);
+  return colour && colour[3] < 0.1 ? up(el.parentElement) : colour;
+}, [0, 0, 0, 0]);
+/**
+ * The colour the glyphs paint: -webkit-text-fill-color, which Chromium gives as color when it is unset. A transparent fill still
+ * shows what background-clip: text paints through it, or a stroke of 1 px or more.
+ */
+const glyphOf = (el, style) => {
+  const fill = rgba(style.webkitTextFillColor);
+  if (!fill || fill[3] >= 0.1) return fill;
+  const through = throughText(el);
+  if (!through || through[3] >= 0.1) return through;
+  const stroke = rgba(style.webkitTextStrokeColor);
+  return parseFloat(style.webkitTextStrokeWidth) >= 1 && stroke && stroke[3] >= 0.1 ? stroke : fill;
+};
+/** The blend modes of Compositing Level 1, and Chromium's plus-lighter, on channels from 0 to 1: b is behind, s is the source. */
+const lum = c => 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2];
+const clipColour = c => {
+  const l = lum(c);
+  const low = Math.min(...c);
+  const high = Math.max(...c);
+  if (low < 0) c = c.map(v => l + (v - l) * l / (l - low));
+  if (high > 1) c = c.map(v => l + (v - l) * (1 - l) / (high - l));
+  return c;
+};
+const setLum = (c, l) => {
+  const shift = l - lum(c);
+  return clipColour(c.map(v => v + shift));
+};
+const sat = c => Math.max(...c) - Math.min(...c);
+const setSat = (c, s) => {
+  const [low, mid, high] = [0, 1, 2].sort((a, b) => c[a] - c[b]);
+  const out = [0, 0, 0];
+  if (c[high] > c[low]) {
+    out[mid] = (c[mid] - c[low]) * s / (c[high] - c[low]);
+    out[high] = s;
+  }
+  return out;
+};
+const SEPARABLE = {
+  multiply: (b, s) => b * s,
+  screen: (b, s) => b + s - b * s,
+  overlay: (b, s) => SEPARABLE['hard-light'](s, b),
+  darken: Math.min,
+  lighten: Math.max,
+  'color-dodge': (b, s) => (b === 0 ? 0 : s === 1 ? 1 : Math.min(1, b / (1 - s))),
+  'color-burn': (b, s) => (b === 1 ? 1 : s === 0 ? 0 : 1 - Math.min(1, (1 - b) / s)),
+  'hard-light': (b, s) => (s <= 0.5 ? b * 2 * s : SEPARABLE.screen(b, 2 * s - 1)),
+  'soft-light': (b, s) => (s <= 0.5 ? b - (1 - 2 * s) * b * (1 - b) : b + (2 * s - 1) * ((b <= 0.25 ? ((16 * b - 12) * b + 4) * b : Math.sqrt(b)) - b)),
+  difference: (b, s) => Math.abs(b - s),
+  exclusion: (b, s) => b + s - 2 * b * s,
+  'plus-lighter': (b, s) => Math.min(1, b + s),
+};
+const WHOLE = {
+  hue: (b, s) => setLum(setSat(s, sat(b)), lum(b)),
+  saturation: (b, s) => setLum(setSat(b, sat(s)), lum(b)),
+  color: (b, s) => setLum(s, lum(b)),
+  luminosity: (b, s) => setLum(b, lum(s)),
+};
+/** The source colour blended over the colour behind it. Its alpha stays. An unknown mode gives null. */
+const mix = (mode, behind, source) => {
+  const b = behind.slice(0, 3).map(v => v / 255);
+  const s = source.slice(0, 3).map(v => v / 255);
+  const out = Object.hasOwn(WHOLE, mode) ? WHOLE[mode](b, s) : Object.hasOwn(SEPARABLE, mode) ? b.map((v, at) => SEPARABLE[mode](v, s[at])) : null;
+  return out && [...out.map(v => v * 255), source[3]];
+};
+const blends = memo((el, up) => getComputedStyle(el).mixBlendMode !== 'normal' || up(el.parentElement), false);
+const NOT_NONE = value => value !== 'none';
+/** The properties whose will-change makes a stacking context in Chromium. */
+const WILL_STACK = new Set(['position', 'opacity', 'mix-blend-mode', 'isolation', 'transform', 'translate', 'rotate', 'scale', 'perspective',
+  'transform-style', 'filter', 'backdrop-filter', 'clip-path', 'mask', 'mask-image', 'mask-box-image-source', 'box-reflect', 'contain',
+  'view-transition-name']);
+/**
+ * [property, test of its computed value]: each way an element makes a stacking context, kept when Chromium's pixels show that it
+ * isolates a blend. Not there because they do not isolate: container-type, contain: size, offset-path, will-change: z-index.
+ */
+const STACKING = [
+  ['position', value => value === 'fixed' || value === 'sticky'],
+  ['opacity', value => Number(value) < 1],
+  ['mix-blend-mode', value => value !== 'normal'],
+  ['isolation', value => value === 'isolate'],
+  ...['transform', 'translate', 'rotate', 'scale', 'perspective', 'filter', 'backdrop-filter', 'clip-path', 'mask-image', '-webkit-mask-image',
+    '-webkit-mask-box-image-source', '-webkit-box-reflect', 'view-transition-name'].map(name => [name, NOT_NONE]),
+  ['transform-style', value => value === 'preserve-3d'],
+  ['contain', value => /layout|paint|strict|content/.test(value)],
+  ['content-visibility', value => value === 'auto'],
+  ['will-change', value => value.split(', ').some(name => WILL_STACK.has(name.replace(/^-webkit-/, '')))],
+];
+/**
+ * True when the element makes a stacking context: the root, a z-index (or will-change: z-index) on a positioned element or on a
+ * flex or grid item, or a STACKING row. A display: contents parent makes no box: the item's container is the first box above it.
+ */
+const stacks = el => {
+  const style = getComputedStyle(el);
+  if (el === document.documentElement) return true;
+  let box = el.parentElement;
+  while (box && getComputedStyle(box).display === 'contents') box = box.parentElement;
+  const zIndexed = style.zIndex !== 'auto' || style.willChange.split(', ').includes('z-index');
+  if (zIndexed && (style.position !== 'static' || (box && /flex|grid/.test(getComputedStyle(box).display)))) return true;
+  // An unknown property reads '': it makes no stacking context.
+  return STACKING.some(([name, test]) => {
+    const value = style.getPropertyValue(name);
+    return value !== '' && test(value);
+  });
+};
+/**
+ * True when a stacking context that paints no ground stands between the element and the ground under it. A blend only meets what
+ * its stacking context painted: here it meets transparency and changes nothing. The root element is one: the browser's base
+ * colour under a page with no ground is no backdrop.
+ */
+const isolated = memo((el, up) => !paintsGround(el) && (stacks(el) || up(el.parentElement)), false);
+/**
+ * [glyph, ground]: the colour the glyphs show and the colour right behind them, after each mix-blend-mode from the text's element
+ * up. Each is [red, green, blue, alpha], or null when unknown (an image or a gradient). A blending element blends what it painted
+ * with the ground behind it: below the element that paints the ground, only the glyphs; from that element up, the ground too.
+ */
+const inkAndGround = memo(el => {
+  let glyph = glyphOf(el, getComputedStyle(el));
+  let ground = backdrop(el);
+  let above = false;
+  for (let at = el; glyph && at && blends(at); at = at.parentElement) {
+    const parent = at.parentElement;
+    above ||= paintsGround(at);
+    const mode = getComputedStyle(at).mixBlendMode;
+    if (mode === 'normal' || isolated(parent)) continue;
+    const behind = backdrop(parent);
+    glyph = behind && mix(mode, behind, glyph);
+    if (above) ground = behind && ground && mix(mode, behind, ground);
+  }
+  return [glyph, ground];
+}, null);
 const clipped = memo((el, up) => {
   const style = getComputedStyle(el);
   if (style.clip !== 'auto' || style.clipPath.startsWith('inset')) return true;
@@ -1304,9 +1461,8 @@ const clipped = memo((el, up) => {
 }, false);
 const hiddenText = (node, el) => {
   if (!el.checkVisibility({ visibilityProperty: true })) return true;
-  const style = getComputedStyle(el);
-  const ink = rgba(style.color);
-  if (parseFloat(style.fontSize) < 4 || (ink && ink[3] < 0.1) || opacityOf(el) < 0.1) return true;
+  const [ink, ground] = inkAndGround(el);
+  if (parseFloat(getComputedStyle(el).fontSize) < 4 || (ink && ink[3] < 0.1) || opacityOf(el) < 0.1) return true;
   const range = document.createRange();
   range.selectNodeContents(node);
   const box = range.getBoundingClientRect();
@@ -1316,7 +1472,6 @@ const hiddenText = (node, el) => {
   const top = box.top + scrollY;
   if (left + box.width <= 0 || top + box.height <= 0 || left >= page.scrollWidth || top >= page.scrollHeight) return true;
   if (clipped(el)) return true;
-  const ground = backdrop(el);
   return Boolean(ink && ground && Math.abs(ink[0] - ground[0]) + Math.abs(ink[1] - ground[1]) + Math.abs(ink[2] - ground[2]) <= 30);
 };
 const blockOf = memo((el, up) => {
