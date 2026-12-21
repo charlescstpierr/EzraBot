@@ -63,12 +63,12 @@ export function inspectProfilePhoto(bytes: Buffer, declared: string): { mediaTyp
 type Size = { width: number; height: number };
 
 /** IHDR, which `validPng` requires first. */
-function pngSize(bytes: Buffer): Size {
+export function pngSize(bytes: Buffer): Size {
   return { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) };
 }
 
 /** The frame header (SOF0, SOF1 or SOF2) that `validJpeg` requires before the first scan. */
-function jpegSize(bytes: Buffer): Size {
+export function jpegSize(bytes: Buffer): Size {
   let at = 2;
   for (;;) {
     while (bytes[at + 1] === 0xff) at += 1;
