@@ -291,6 +291,7 @@ test('a missions registry restored from before a departure cannot start that att
 
   open = registries(box);
   const claim = claimed(open.missions);
+  open.missions.bindThread(claim, 'thread-1', 'fake-sol', 'low');
   assert.deepEqual(open.missions.depart(claim), { ok: true });
   open.close();
   copyFileSync(backup, box.missionsDb);
@@ -311,11 +312,12 @@ test('a missions registry restored from before a departure cannot start that att
   assert.equal(open.missions.claimNext(), null, 'a second opening starts nothing');
   assert.equal(lastAttempt(open.missions, missionId).state, 'interrupted');
   assert.equal(open.missions.dispatch({ type: 'mission.resume', requestId: rid(), missionId }).ok, true, 'the person resumes explicitly');
-  const resumed = claimed(open.missions);
-  assert.equal(resumed.kind, 'resume');
-  assert.deepEqual(open.missions.depart(resumed), { ok: true });
+  assert.equal(open.missions.claimNext(), null, 'the restored copy lost the thread of the departed turn: no new thread receives the goal');
+  const refused = lastAttempt(open.missions, missionId);
+  assert.deepEqual([refused.kind, refused.state, refused.errorCode, refused.startedAt], ['resume', 'failed', 'thread_refused', null]);
+  assert.equal(open.missions.detail(missionId)?.status, 'interrupted');
   open.close();
-  assert.deepEqual(reservations(box.chatDb).map(row => row.state), ['unknown', 'started']);
+  assert.deepEqual(reservations(box.chatDb).map(row => row.state), ['unknown']);
   rmSync(box.base, { recursive: true, force: true });
 });
 
@@ -455,6 +457,7 @@ test('a restored missions registry: the lead turn that may have left counts in t
 function unknownThenResume(missions: Missions, box: Box): string {
   const missionId = created(missions, box);
   const first = claimed(missions);
+  missions.bindThread(first, 'thread-1', 'fake-sol', 'low');
   assert.deepEqual(missions.depart(first), { ok: true });
   missions.bindTurn(first, 'turn-1');
   assert.equal(missions.finish(first, { kind: 'interrupted', message: 'Réponse perdue.' }), 'interrupted');
@@ -516,7 +519,7 @@ const decision = (fields: Record<string, unknown>) => JSON.stringify({
 });
 function departed(missions: Missions, claim: AttemptClaim): void {
   if (claim.kind === 'final') return;
-  missions.bindThread(claim, `thread-${claim.kind}`, 'fake-sol', 'low');
+  missions.bindThread(claim, claim.threadId ?? `thread-${claim.kind}`, 'fake-sol', 'low');
   assert.deepEqual(missions.depart(claim), { ok: true });
   missions.bindTurn(claim, `turn-${claim.attemptId}`);
 }
@@ -1509,6 +1512,7 @@ for (const mode of ['direct', 'coordinated'] as const) {
     let open = registries(box);
     const missionId = mode === 'direct' ? created(open.missions, box) : coordinatedRoot(open.missions, box);
     const first = claimed(open.missions);
+    open.missions.bindThread(first, 'thread-1', 'fake-sol', 'low');
     assert.deepEqual(open.missions.depart(first), { ok: true });
     open.close();
     open = registries(box);
@@ -1759,6 +1763,7 @@ test('while observations stay unknown, each resume reads again only the one it q
   let open = registries(box);
   const missionId = created(open.missions, box);
   const first = claimed(open.missions);
+  open.missions.bindThread(first, 'thread-1', 'fake-sol', 'low');
   assert.deepEqual(open.missions.depart(first), { ok: true });
   open.close();
   open = registries(box);
@@ -1844,6 +1849,7 @@ test('a stop with all three observation commands in flight keeps their completed
   let open = registries(box);
   const missionId = created(open.missions, box);
   const first = claimed(open.missions);
+  open.missions.bindThread(first, 'thread-1', 'fake-sol', 'low');
   assert.deepEqual(open.missions.depart(first), { ok: true });
   open.close();
   open = registries(box);
@@ -2134,6 +2140,7 @@ test('a resume quotes the missing observation of a first refused turn without cl
   const open = registries(box);
   const missionId = created(open.missions, box);
   const first = claimed(open.missions);
+  open.missions.bindThread(first, 'thread-1', 'fake-sol', 'low');
   assert.ok(open.missions.depart(first).ok);
   open.missions.finish(first, { kind: 'failed', code: 'turn_refused', message: 'Tour refusé.', effects: false });
   assert.ok(open.missions.dispatch({ type: 'mission.resume', requestId: rid(), missionId }).ok);
@@ -2179,6 +2186,7 @@ for (const when of ['a refused turn', 'a final check'] as const) {
         return { kind: 'exited', exitCode: 0, stdout, stderr: '' };
       },
       run: async (input: AgentRunInput): Promise<AgentRunOutcome> => {
+        input.onThread('thread-1', 'fake-sol', 'low');
         assert.ok(input.depart().ok);
         stop();
         return { kind: 'stopped', threadId: 't', turnId: null };
@@ -2292,6 +2300,7 @@ for (const before of ['refused', 'stopped during preparation', 'never claimed'])
     const refused = before === 'refused';
     if (refused) {
       const first = claimed(missions);
+      missions.bindThread(first, 'thread-1', 'fake-sol', 'low');
       assert.ok(missions.depart(first).ok);
       missions.finish(first, { kind: 'failed', code: 'turn_refused', message: 'Tour refusé.', effects: false });
       resume();
@@ -2413,6 +2422,7 @@ test('a new goal without a wake still says when the shared budget is used up', (
     for (let i = 0; i < max; i++) {
       if (i > 0) assert.ok(missions.dispatch({ type: 'mission.resume', requestId: rid(), missionId }).ok);
       const lead = claimed(missions);
+      missions.bindThread(lead, lead.threadId ?? 'thread-lead', 'fake-sol', 'low');
       assert.ok(missions.depart(lead).ok);
       missions.finish(lead, { kind: 'stopped', threadId: 't', turnId: 'turn-' + i });
     }

@@ -174,13 +174,20 @@ Au démarrage, Mino écarte sans permis les suites, étapes et relectures incomp
 
 Un changement d’objectif en file dans une ancienne base peut réveiller le responsable après un résultat inconnu. Pour cela, sa version doit exister, être la version actuelle et être plus récente que celle de l’essai interrompu. Mino vérifie aussi que cet essai ne porte aucune demande d’arrêt. Un changement demandé pendant l’essai l’aurait arrêté dans la même écriture. Si vous aviez déjà demandé l’arrêt ou si une révision précédente l’avait provoqué, l’ordre des demandes reste incertain. Mino laisse le réveil bloqué. Vous devez le redemander. La comparaison ne dépend pas de l’horloge.
 
-Si vous restaurez seulement `missions.sqlite`, une tentative peut revenir en file alors que son permis a déjà servi. Mino lui donne un résultat inconnu au démarrage, même si un autre essai restauré était encore en cours. Elle compte dans le budget et ne repart pas. Cette vérification exige que la tentative existe encore dans le registre restauré.
+Si vous restaurez seulement `missions.sqlite`, une tentative peut revenir en file alors que son permis a déjà servi. Mino lui donne un résultat inconnu au démarrage, même si un autre essai restauré était encore en cours. Elle compte dans le budget et ne repart pas. Cette vérification exige que la tentative existe encore dans le registre restauré. Si la copie a perdu le fil de ce tour, une reprise explicite est refusée (voir ci-dessous).
 
 ### Vérifier le fil de reprise
 
-Quand la mission ou son responsable a déjà un fil Codex, la reprise demande ce même fil. Si son identifiant enregistré est vide ou ne contient que des espaces, Mino refuse la reprise avant de contacter Codex. À l’ouverture, Codex doit fournir un identifiant non vide. À la reprise, il doit renvoyer exactement l’identifiant demandé.
+Quand la mission ou son responsable a déjà un fil Codex, la reprise demande ce même fil. Avant de réserver le permis, Mino lit ce fil dans la mission et dans ses tentatives précédentes. Les relectures et le contrôle final n’entrent pas dans cette lecture : chaque relecture ouvre son propre fil, et le contrôle final n’appelle pas Codex.
 
-Si cette vérification échoue, la tentative s’arrête avec `thread_refused` avant `turn/start`. Le fil enregistré reste intact et le permis est libéré. La tentative compte dans la limite de la mission. La personne peut redemander une reprise tant que cette limite le permet. Mino n’ouvre pas un autre fil à la place d’une session disparue.
+- Si des pointeurs manquent, Mino reprend le fil que les pointeurs restants désignent.
+- Si deux pointeurs désignent des fils différents, ou si un identifiant est vide ou ne contient que des espaces, Mino refuse la tentative.
+- Si aucun pointeur ne reste alors qu’un tour précédent est parti, Mino refuse aussi la tentative. Un tour est parti s’il a un identifiant, s’il est terminé ou si son permis a servi.
+- Si aucun tour précédent n’est parti, Mino ouvre un fil neuf : premier essai, arrêt avant l’ouverture du fil ou fil refusé par Codex.
+
+Ce refus arrête la tentative avec `thread_refused` avant toute réservation. Codex ne reçoit rien. Mino ne réécrit aucun pointeur et ne réserve aucun permis. Le résultat inconnu précédent reste inconnu. Dans une mission directe, la tentative refusée compte dans la limite de la mission ; dans une mission coordonnée, elle n’utilise pas le budget commun. Une nouvelle reprise est refusée de la même façon : créez une nouvelle mission pour continuer.
+
+À l’ouverture, Codex doit fournir un identifiant non vide. À la reprise, il doit renvoyer exactement l’identifiant demandé. Sinon la tentative s’arrête avec `thread_refused` avant `turn/start`. Le fil enregistré reste intact et le permis est libéré. La tentative compte dans la limite de la mission. La personne peut redemander une reprise tant que cette limite le permet. Mino n’ouvre pas un autre fil à la place d’une session disparue.
 
 ## Limites connues
 

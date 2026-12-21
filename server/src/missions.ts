@@ -159,6 +159,10 @@ const TREE_BUDGET_ATTEMPT_SQL = "a.kind<>'final' AND (a.started_at IS NOT NULL O
 const REVISION_AFTER_INTERRUPTION = 'rev-apres-interruption:';
 const ALREADY_DEPARTED = 'Cette tentative est peut-être déjà partie : son permis de départ a déjà servi. '
   + 'Le résultat est inconnu : vérifiez les changements observés, puis reprenez explicitement.';
+const THREAD_MISMATCH = 'Tentative non démarrée : les fils enregistrés pour cette mission ne concordent pas. '
+  + 'Mino n’envoie pas l’objectif sur un autre fil ; aucun tour n’est parti. Créez une nouvelle mission pour continuer.';
+const THREAD_LOST = 'Tentative non démarrée : un tour précédent est parti, mais son fil n’est plus enregistré. '
+  + 'Mino n’ouvre pas un nouveau fil à sa place ; aucun tour n’est parti. Créez une nouvelle mission pour continuer.';
 
 const DEVELOPER_RULES = (path: string, sandbox: AgentSandbox) => [
   'Tu es un exécutant de Mino, sur l’ordinateur de la personne.',
@@ -685,6 +689,25 @@ export function openMissions(options: {
     return allowed ? null : `Non démarrée : la tentative n° ${own.n} a un résultat inconnu. Reprenez-la après vérification.`;
   }
 
+  /**
+   * The thread the next ordinary turn continues: the mission's, else the one its earlier turns were bound to. A blank or
+   * contradictory pointer, or a departed turn whose pointers are all gone, is refused: the goal never goes to another thread.
+   */
+  function missionThread(mission: Row, attempt: Row): { threadId: string | null } | { refusal: string } {
+    const earlier = attemptsOf(s(mission, 'id')).filter(a => a.n < n(attempt, 'n') && a.kind !== 'review' && a.kind !== 'final');
+    const stored = new Set([sn(mission, 'thread_id'), ...earlier.map(a => a.threadId)].filter(id => id !== null));
+    const [threadId = null] = stored;
+    if (stored.size > 1 || threadId?.trim() === '') {
+      return { refusal: THREAD_MISMATCH };
+    }
+    const left = (a: AttemptView) => a.turnId !== null || a.state === 'completed'
+      || ['unknown', 'settled'].includes(gate.settle(CAPABILITY, { kind: 'mission', id: a.id }, 'unknown') ?? '');
+    if (threadId === null && earlier.some(left)) {
+      return { refusal: THREAD_LOST };
+    }
+    return { threadId };
+  }
+
   function blockedDeparture(mission: Row, attempt: Row): string | null {
     const kind = pick(attempt, 'kind', ATTEMPT_KINDS);
     const parentId = sn(mission, 'parent_id');
@@ -1198,6 +1221,12 @@ export function openMissions(options: {
             refused = true;
             continue;
           }
+          const thread = kind === 'review' || kind === 'final' ? { threadId: null } : missionThread(mission, attempt);
+          if ('refusal' in thread) {
+            setState(s(attempt, 'id'), 'failed', { errorCode: 'thread_refused', errorMessage: thread.refusal });
+            refused = true;
+            continue;
+          }
           if (kind !== 'final') {
             const reserved = gate.reserve({
               capability: CAPABILITY,
@@ -1220,7 +1249,7 @@ export function openMissions(options: {
           return {
             attemptId: s(attempt, 'id'), missionId: s(mission, 'id'), n: n(attempt, 'n'), kind,
             goalRev: n(attempt, 'goal_rev'), sandbox, cwd: verdict.path,
-            threadId: kind === 'review' || kind === 'final' ? null : sn(mission, 'thread_id'),
+            threadId: thread.threadId,
             model: sn(attempt, 'model'), effort: sn(attempt, 'effort'), checkCommand,
             developerInstructions: kind === 'lead' ? leadRules(leadOf(mission)?.name ?? 'Responsable', verdict.path) : DEVELOPER_RULES(verdict.path, sandbox),
             input: input ?? '', outputSchema: kind === 'lead' ? LEAD_OUTPUT_SCHEMA : null, generation, queuedBy: queuedBy(attempt),

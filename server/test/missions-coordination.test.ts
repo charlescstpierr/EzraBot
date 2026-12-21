@@ -408,6 +408,7 @@ test('inspecting an old step after a final check explains why the lead must chec
     const missionId = r.coordinated();
     r.turn(r.claim(), decision({ title: 'Plan', goal: 'Prépare le plan.' }));
     const plan = r.claim();
+    r.missions.bindThread(plan, 'plan', 'fake-sol', 'low');
     assert.ok(r.missions.depart(plan).ok);
     r.missions.finish(plan, { kind: 'stopped', threadId: 'plan', turnId: 'essai' });
     assert.ok(r.say({ type: 'mission.revise', missionId, goal: 'Prépare la carte.', start: true }).ok);
