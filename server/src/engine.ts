@@ -166,7 +166,7 @@ export const NonBlankCodexIdSchema = z.string().regex(/\S/);
 const ThreadStartSchema = z.object({ thread: z.object({ id: NonBlankCodexIdSchema }), model: z.unknown().optional() });
 export const TurnStartReplySchema = z.object({ turn: z.object({ id: NonBlankCodexIdSchema }) });
 const ThreadScopedSchema = z.object({ threadId: z.string() });
-const TurnScopedSchema = z.object({ turnId: z.string() });
+const TurnScopedSchema = z.object({ turnId: NonBlankCodexIdSchema });
 const namedTurn = (params: unknown): string | null => {
   const scoped = TurnScopedSchema.safeParse(params);
   return scoped.success ? scoped.data.turnId : null;
@@ -193,15 +193,17 @@ export function serviceNamespace(description: string, specs: readonly ToolSpec[]
 const AgentDeltaSchema = z.object({ threadId: z.string(), turnId: z.string(), itemId: z.string(), delta: z.string() });
 const AGENT_DELTA = 'item/agentMessage/delta';
 const ErrorEventSchema = z.object({ threadId: z.string(), willRetry: z.boolean(), error: z.object({ codexErrorInfo: z.unknown().optional() }) });
+/** `inProgress` is a valid `TurnStatus` too, but it ends nothing. */
+export const EndedTurnStatusSchema = z.enum(['completed', 'interrupted', 'failed']);
 const TurnCompletedSchema = z.object({
   threadId: z.string(),
   turn: z.object({
-    id: z.string(),
-    status: z.string(),
+    id: NonBlankCodexIdSchema,
+    status: EndedTurnStatusSchema,
     error: z.object({ codexErrorInfo: z.unknown().optional() }).nullable().optional(),
   }),
 });
-const EndedTurnSchema = z.object({ turn: z.object({ id: z.string() }) });
+const EndedTurnSchema = z.object({ turn: z.object({ id: NonBlankCodexIdSchema }) });
 const endedTurn = (params: unknown): string | null => {
   const ended = EndedTurnSchema.safeParse(params);
   return ended.success ? ended.data.turn.id : null;
@@ -338,6 +340,11 @@ class Connection {
 
   notify(method: string, params: unknown): void {
     this.send({ method, params });
+  }
+
+  /** Set once `kill` started: settles when Codex and every process seen under it ended. */
+  get closing(): Promise<Liveness> | null {
+    return this.ending;
   }
 
   /** Ends Codex and every process it started. `gone` only when each process seen under it is confirmed ended. */
@@ -497,6 +504,7 @@ export function createCodexEngine(options: EngineOptions): Engine {
   }
 
   async function ensure(): Promise<{ ok: true; connection: Connection } | { ok: false; code: EngineErrorCode }> {
+    if (connection?.closing) await connection.closing;
     if (connection?.alive) return { ok: true, connection };
     starting ??= start();
     try {
@@ -579,6 +587,8 @@ export function createCodexEngine(options: EngineOptions): Engine {
         received.set(delta.itemId, text);
         onText?.({ threadId, turnId: delta.turnId, itemId: delta.itemId, text, final: false });
       };
+      /** The events that came before the turn was known are handled: only then may a stop reach Codex, once. */
+      let replayed = false;
       const knowTurn = (id: string) => {
         turnId = id;
         resolveTurnKnownOrSettled();
@@ -586,16 +596,18 @@ export function createCodexEngine(options: EngineOptions): Engine {
           if (settled) return;
           handle(pending.method, pending.params);
         }
+        replayed = true;
       };
 
       const acceptItem = (method: string, event: z.infer<typeof ItemEventSchema>) => {
-        if (event.turnId !== turnId || aborting) return;
+        if (aborting || namesOtherTurn(event, turnId)) return;
         const { type, text, id: itemId } = event.item;
         const ownToolCall = type === DYNAMIC_TOOL_ITEM && event.item.tool !== undefined && toolNames.has(event.item.tool) && event.item.namespace === SERVICE_TOOL_NAMESPACE;
         if (!ALLOWED_ITEMS.has(type) && !ownToolCall) {
           stop(engineFailure('tool_blocked'));
           return;
         }
+        if (event.turnId !== turnId) return;
         if (method === 'item/started' && type === 'reasoning') onStage('thinking');
         if (method === 'item/started' && type === 'agentMessage') onStage('writing');
         if (method === 'item/completed' && type === 'agentMessage' && text !== undefined) {
@@ -632,11 +644,12 @@ export function createCodexEngine(options: EngineOptions): Engine {
         toolCalls.abort();
         conn.listener = null;
         resolveTurnKnownOrSettled();
-        resolve(outcome);
+        const closing = conn.closing;
+        resolve(closing ? closing.then(() => outcome) : outcome);
       };
       let interrupted = false;
       const interrupt = () => {
-        if (!turnId || settled || interrupted) return;
+        if (!replayed || settled || interrupted) return;
         interrupted = true;
         conn.request('turn/interrupt', { threadId, turnId }, requestTimeout).catch(() => {});
       };
@@ -690,7 +703,7 @@ export function createCodexEngine(options: EngineOptions): Engine {
           if (named !== null && named !== turnId) return;
           const event = TurnCompletedSchema.safeParse(params);
           if (event.success) end(event.data.turn);
-          else if (!aborting) finish(engineFailure('invalid_output'));
+          else stop(engineFailure('invalid_output'));
         }
       };
 
@@ -718,10 +731,6 @@ export function createCodexEngine(options: EngineOptions): Engine {
         return;
       }
       const releaseUsage = holdUsage();
-      const closeUnidentifiedTurnConnection = () => {
-        if (connection === conn) connection = null;
-        void conn.kill();
-      };
       conn.request('turn/start', {
         threadId,
         input: [{ type: 'text', text: turn.input }],
@@ -736,24 +745,18 @@ export function createCodexEngine(options: EngineOptions): Engine {
           if (settled) return;
           const parsed = TurnStartReplySchema.safeParse(result);
           if (!parsed.success) {
-            closeUnidentifiedTurnConnection();
+            void conn.kill();
             finish(engineFailure('rpc_refused'));
             return;
           }
-          const id = parsed.data.turn.id;
-          const firstEnd = early.find(pending => pending.method === 'turn/completed' && (endedTurn(pending.params) ?? id) === id);
-          if (firstEnd && !aborting && !TurnCompletedSchema.safeParse(firstEnd.params).success) {
-            finish(engineFailure('invalid_output'));
-            return;
-          }
-          onTurn(id);
-          knowTurn(id);
+          onTurn(parsed.data.turn.id);
+          knowTurn(parsed.data.turn.id);
           if (aborting) interrupt();
         } finally {
           releaseUsage();
         }
       }, (error: unknown) => {
-        if (error instanceof RpcError && error.message === 'timeout') closeUnidentifiedTurnConnection();
+        if (error instanceof RpcError && error.message === 'timeout') void conn.kill();
         finish(aborting ?? engineFailure(conn.alive ? 'rpc_refused' : 'engine_exited'));
         releaseUsage();
       });
@@ -774,8 +777,8 @@ export function createCodexEngine(options: EngineOptions): Engine {
     },
     async close() {
       const conn = connection;
-      connection = null;
       await conn?.kill();
+      if (connection === conn) connection = null;
     },
   };
 }

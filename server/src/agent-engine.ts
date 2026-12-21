@@ -9,7 +9,7 @@ import { census, reap, type Census, type Liveness, type Proc } from './process-t
 import { childEnv } from './child-env.js';
 import { McpServersEnabled, mcpMaskArgs, requireMasked } from './codex-mcp.js';
 import type { Departure } from './admission.js';
-import { NonBlankCodexIdSchema, DYNAMIC_TOOL_ITEM, SERVICE_TOOL_CONFIG_ARGS, SERVICE_TOOL_NAMESPACE, TOOL_CALL, ToolCallSchema, TurnStartReplySchema, namesOtherTurn, serviceNamespace, type ToolReply, type TurnTools } from './engine.js';
+import { EndedTurnStatusSchema, NonBlankCodexIdSchema, DYNAMIC_TOOL_ITEM, SERVICE_TOOL_CONFIG_ARGS, SERVICE_TOOL_NAMESPACE, TOOL_CALL, ToolCallSchema, TurnStartReplySchema, namesOtherTurn, serviceNamespace, type ToolReply, type TurnTools } from './engine.js';
 
 /**
  * Executor sessions on the official `codex app-server`.
@@ -173,6 +173,13 @@ const ThreadOpenSchema = z.object({
   reasoningEffort: z.string().nullable().optional(),
 });
 const Scoped = z.object({ threadId: z.string() });
+/** A request names its thread by `threadId`, or by `conversationId` in the legacy approvals. A blank one names none. */
+const NamedThreadSchema = z.union([z.object({ threadId: NonBlankCodexIdSchema }), z.object({ conversationId: NonBlankCodexIdSchema })]);
+const namedThread = (params: unknown): string | null => {
+  const named = NamedThreadSchema.safeParse(params);
+  if (!named.success) return null;
+  return 'threadId' in named.data ? named.data.threadId : named.data.conversationId;
+};
 const ItemSchema = z.object({
   threadId: z.string(), turnId: z.string(),
   item: z.object({
@@ -187,7 +194,7 @@ const DeltaSchema = z.object({ threadId: z.string(), turnId: z.string(), itemId:
 const ErrorSchema = z.object({ threadId: z.string(), willRetry: z.boolean(), error: z.object({ message: z.string().optional(), codexErrorInfo: z.unknown().optional() }) });
 const CompletedSchema = z.object({
   threadId: z.string(),
-  turn: z.object({ id: z.string(), status: z.string(), error: z.object({ message: z.string().optional(), codexErrorInfo: z.unknown().optional() }).nullable().optional() }),
+  turn: z.object({ id: z.string(), status: EndedTurnStatusSchema, error: z.object({ message: z.string().optional(), codexErrorInfo: z.unknown().optional() }).nullable().optional() }),
 });
 const count = z.number().int().nonnegative();
 const UsageSchema = z.object({
@@ -587,8 +594,10 @@ export function createAgentEngine(options: AgentEngineOptions): AgentEngine {
         if (phase === 'active') settle(outcome);
       };
       let interrupted = false;
+      /** The events that came before the turn was known are handled: only then may a stop reach Codex, once. */
+      let replayed = false;
       const interrupt = () => {
-        if (!turnId || phase !== 'active' || interrupted) return;
+        if (!replayed || phase !== 'active' || interrupted) return;
         interrupted = true;
         conn.request('turn/interrupt', { threadId, turnId }, requestTimeout).catch(() => {});
       };
@@ -634,15 +643,15 @@ export function createAgentEngine(options: AgentEngineOptions): AgentEngine {
         }
         if (method === 'item/started' || method === 'item/completed') {
           const event = ItemSchema.safeParse(params);
-          if (!event.success || event.data.turnId !== turnId) return;
+          if (!event.success || namesOtherTurn(params, turnId)) return;
           const item = event.data.item;
-          if (stopping && item.type === 'agentMessage') return;
           const ownRead = item.type === DYNAMIC_TOOL_ITEM && item.namespace === SERVICE_TOOL_NAMESPACE && item.tool !== undefined && toolNames.has(item.tool);
           if (!ALLOWED_ITEMS.has(item.type) && !ownRead) {
             input.onEvent({ kind: 'blocked_tool', data: { type: item.type } });
             stop(fail('blocked_tool', true));
             return;
           }
+          if (event.data.turnId !== turnId || (stopping && item.type === 'agentMessage')) return;
           if (ownRead) {
             if (method === 'item/started') {
               activity = `Lecture : ${item.tool}`;
@@ -725,17 +734,22 @@ export function createAgentEngine(options: AgentEngineOptions): AgentEngine {
           } else if (pending.kind === 'request') logDeclinedApproval(pending.method, pending.params);
           else handle(pending.method, pending.params);
         }
+        replayed = true;
         for (const waiting of waitingCalls.splice(0)) waiting(true);
+      };
+      const namesOtherThread = (params: unknown) => {
+        const named = namedThread(params);
+        return named !== null && named !== threadId;
       };
 
       conn.onToolCall = tools ? (params, answer) => {
         const call = ToolCallSchema.safeParse(params);
         if (!call.success || call.data.threadId !== threadId || call.data.namespace !== SERVICE_TOOL_NAMESPACE || !toolNames.has(call.data.tool)) {
           answer(null);
+          if (namesOtherThread(params)) return;
           const type = `${TOOL_CALL}:${call.success ? clip(call.data.tool, 80) : 'illisible'}`;
-          if (!call.success || call.data.threadId !== threadId) blockTool(type);
-          else if (turnId === null) early.push({ kind: 'refused_tool', params, type });
-          else if (call.data.turnId === turnId) blockTool(type);
+          if (turnId === null) early.push({ kind: 'refused_tool', params, type });
+          else if (!namesOtherTurn(params, turnId)) blockTool(type);
           return;
         }
         const { callId, tool, arguments: args, turnId: callTurn } = call.data;
@@ -753,8 +767,7 @@ export function createAgentEngine(options: AgentEngineOptions): AgentEngine {
       } : null;
 
       conn.onServerRequest = (method, params) => {
-        const scoped = Scoped.safeParse(params);
-        if (scoped.success && scoped.data.threadId !== threadId) return;
+        if (namesOtherThread(params)) return;
         if (turnId === null) early.push({ kind: 'request', method, params });
         else logDeclinedApproval(method, params);
       };
