@@ -114,7 +114,7 @@ Sous GNOME Wayland, après l'accord de la personne dans la fenêtre de GNOME, le
 - déplacer le pointeur à une position absolue ;
 - cliquer à gauche, à droite, ou double-cliquer à gauche ;
 - faire défiler, au plus 20 crans ;
-- presser une combinaison de 1 à 4 touches ordinaires (Ctrl, Alt, Maj, Super, Entrée, Tab, Échap, flèches, F1 à F12, un caractère imprimable) ;
+- presser une combinaison de 1 à 4 touches ordinaires (Ctrl, Alt, Maj, Super, Entrée, Tab, Échap, flèches, F1 à F12, un caractère imprimable), sauf Ctrl+Alt+O et Ctrl+Alt+B, dans tout ordre et avec toute autre touche : ces touches sont à la personne (`reserved`) ;
 - taper jusqu'à 200 caractères imprimables, accents compris (keysym Unicode), sans tabulation ni caractère de contrôle.
 
 Un seul geste à la fois : un second geste pendant le premier est refusé, pas mis en file. Le serveur et l'application refusent un geste hors de l'image ou de forme inconnue avant tout envoi, et la session continue. Si un tel geste atteint quand même l'auxiliaire, l'auxiliaire arrête la session sans rien envoyer. Chaque appui est suivi de son relâchement. Le pilote ne connaît ni presse-papiers, ni commande, ni fichier, ni appel D-Bus d'une application.
@@ -137,7 +137,7 @@ Un seul geste à la fois : un second geste pendant le premier est refusé, pas m
 | Réponse du pilote | Reçu | Raison |
 | --- | --- | --- |
 | geste envoyé | `unverified` | `sent` : l'image suivante montre l'effet |
-| refusé (occupé, hors de l'écran, pas de session, la personne a la main, droit expiré) | `refused` | la raison (`held`, `expired`…) |
+| refusé (occupé, hors de l'écran, pas de session, la personne a la main, droit expiré, touches réservées, clavier dans une fenêtre d'EzraBot) | `refused` | la raison (`held`, `expired`, `reserved`, `focus`…) |
 | coupé par un arrêt | `unknown` | `cut` |
 | auxiliaire mort, canal perdu, aucune réponse en 20 s | `unknown` | `helper_exit`, `link`, `timeout` |
 
@@ -180,12 +180,12 @@ Seul le PC débloque. Les deux routes demandent la session du PC et son en-tête
 
 **Journal.** `pilot-state` (`idle`, `consenting`, `acting`, `stopping`), `pilot-step` (`helper`, `dialog`, `acting`, avec la taille de l'écran), `pilot-ended` avec la raison, `pilot-gesture` avec le type, l'issue et la raison. Jamais le texte tapé, les touches, une position, un chemin ou l'image.
 
-**Fonctionnement.** Le processus principal lance `/usr/bin/python3 -I helper/desktop-pilot.py` avec le même environnement fermé que le partage. Ses commandes sont des lignes JSON sur l'entrée standard : `frame`, `gesture`, `hold`, `resume`, `stop`. Sa sortie porte des messages de forme fixe : `consenting`, `started`, `frame` suivi aussitôt de son JPEG, `done`, `held`, `confirm`, `armed`, `ended`. Tout message inattendu arrête la session. L'auxiliaire lit PipeWire par `libpipewire-0.3` (`ctypes`), à 30 images par seconde au plus : Mutter envoie une image complète à chaque changement de l'écran, et un tampon sans image à chaque mouvement du pointeur. Ce tampon suffit à voir une main.
+**Fonctionnement.** Le processus principal lance `/usr/bin/python3 -I helper/desktop-pilot.py` avec le même environnement fermé que le partage. Ses commandes sont des lignes JSON sur l'entrée standard : `frame`, `gesture`, `hold`, `resume`, `stop`. Sa sortie porte des messages de forme fixe : `consenting`, `started`, `frame` suivi aussitôt de son JPEG, `done`, `held`, `confirm`, `pointer`, `armed`, `ended`. Tout message inattendu arrête la session. L'auxiliaire lit PipeWire par `libpipewire-0.3` (`ctypes`), à 30 images par seconde au plus : Mutter envoie une image complète à chaque changement de l'écran, et un tampon sans image à chaque mouvement du pointeur. Ce tampon suffit à voir une main.
 
 **Limites.**
 
 - GNOME sous Wayland seulement. Pas de X11, pas d'autre bureau.
-- Le clavier va toujours à la fenêtre active. Juste après l'accord, ce peut être la fenêtre **Le Bot agit** : le Bot doit cliquer dans la fenêtre visée avant de taper.
+- Le clavier va toujours à la fenêtre active. Juste après l'accord, ce peut être la fenêtre **Le Bot agit** : le Bot doit cliquer dans la fenêtre visée avant de taper. Tant qu'une fenêtre d'EzraBot a le clavier, le pilote refuse toute touche et toute saisie (`focus`).
 - La fenêtre **Le Bot agit** est sur l'écran partagé : elle apparaît dans l'image.
 - Une extension ou un mode de GNOME Shell qui masque l'indicateur de partage passe le contrôle d'arrêt indépendant.
 - La détection d'une main suppose que Mutter envoie la position du pointeur à chaque mouvement. Un mouvement de 2 pixels ou moins n'est pas vu.
@@ -195,11 +195,11 @@ Seul le PC débloque. Les deux routes demandent la session du PC et son en-tête
 
 Pendant [Agir sur mon bureau](#agir-sur-mon-bureau), le Bot peut demander l'accord de la personne pour un seul geste exact (#458). La question s'affiche dans le [widget du mode bureau](#widget-du-mode-bureau). Le Bot ne pose pas encore de question : le choix des gestes sensibles et l'outil « bureau » viennent avec #393.
 
-**Répondre.** Le widget passe devant les autres fenêtres si GNOME le permet. Il montre l'effet du geste (« Envoyer », « Publier », « Payer ou acheter », « Supprimer », « Installer », « Saisir un mot de passe », « Changer un réglage » ou « Action sensible »), un résumé, le geste lui-même, puis **Refuser** et **Confirmer**. Le résumé vient du serveur. La ligne du geste est lue dans le geste : « Clic gauche », « Touches Ctrl + Entrée », ou « Saisie au clavier, 13 caractères », jamais le texte.
+**Répondre.** Le widget passe devant les autres fenêtres si GNOME le permet. Il montre l'effet du geste (« Envoyer », « Publier », « Payer ou acheter », « Supprimer », « Installer », « Saisir un mot de passe », « Changer un réglage » ou « Action sensible »), un résumé, le geste lui-même, puis **Refuser**, **Confirmer** et **Reprendre la main**. Le résumé vient du serveur. S'il est trop long pour l'écran, il défile et les boutons restent visibles. La ligne du geste est lue dans le geste : « Clic gauche », « Touches Ctrl + Entrée », ou « Saisie au clavier, 13 caractères », jamais le texte.
 
 1. Lisez la question. Les boutons s'ouvrent une seconde après l'affichage.
 2. Choisissez **Confirmer** ou **Refuser**. Échap refuse. **Ctrl+Alt+O** confirme dans toutes les applications, si GNOME a accepté ce raccourci.
-3. Lâchez la souris. Le Bot continue quand le pointeur est immobile depuis 0,7 s.
+3. Lâchez la souris sur l'écran partagé. Le Bot continue quand le pointeur y est immobile depuis 0,7 s. Si la souris est sur un autre écran, le widget demande de la ramener.
 
 Sans réponse en 60 s, le geste est refusé. La voix ne peut pas confirmer : un « oui » dicté reste un brouillon.
 
@@ -209,29 +209,36 @@ Sans réponse en 60 s, le geste est refusé. La voix ne peut pas confirmer : un 
 | --- | --- | --- |
 | `none` | aucune question, les gestes partent | une demande du serveur |
 | `holding` | l'auxiliaire arrête la veille de la main. Refus `busy` si un geste ou une image est en cours | l'auxiliaire répond `held` |
-| `showing` | le widget dessine la question | question affichée en entier, ou refus `not_shown` après 3 s |
+| `showing` | le widget dessine la question | question affichée en entier dans une fenêtre qui tient dans l'écran, ou refus `not_shown` après 3 s |
 | `settling` | les boutons et le raccourci n'acceptent rien | 1 s |
 | `open` | la personne répond | une réponse, ou refus `silence` après 60 s |
-| `resuming` | l'auxiliaire attend un pointeur immobile 0,7 s, puis reprend la veille là où il est | `armed`. Si la souris bouge encore après 5 s, la session finit `human` |
+| `resuming` | l'auxiliaire attend un pointeur immobile 0,7 s sur l'écran partagé, puis reprend la veille là où il est | `armed`. Si la souris bouge encore après 5 s, ou n'est pas sur l'écran partagé, la session finit `human` |
 | `approved` | un geste peut partir | le premier geste, quel qu'il soit, termine l'accord |
 
 Tout arrêt de la session termine la question avec sa raison.
 
-**Pourquoi le Bot ne peut pas confirmer.** Ses clics et ses touches sont de vraies entrées du système. Rien ne les distingue de celles de la personne. La question commence donc seulement quand aucun geste n'est en cours, et aucun geste ne part avant sa fin. Une entrée partie juste avant peut encore attendre dans la file de GNOME. La première seconde sert à la laisser passer. Un appui commencé avant l'ouverture des boutons ne compte pas, même s'il finit après.
+Chaque délai compte sur l'horloge, pas sur la seule minuterie : une réponse traitée après les 60 s vaut `silence`, même si l'application était bloquée.
 
-**L'accord.** Il vaut pour ce geste exact, dans cette session GNOME, une seule fois, pendant 15 s. L'application n'envoie pas le geste elle-même. Le serveur peut ainsi lire une nouvelle image entre l'accord et le geste, et renoncer si la fenêtre a bougé. Un autre geste, un second essai, une nouvelle session ou un accord périmé : rien ne part. Un geste ordinaire envoyé entre-temps termine aussi l'accord, car l'écran n'est plus celui que la personne a vu.
+**Pourquoi le Bot ne peut pas confirmer.** Ses clics et ses touches sont de vraies entrées du système. GNOME ne dit pas qu'elles viennent de lui. Quatre règles les écartent :
 
-**Gestes au clavier.** Un clic sur le widget lui donne le clavier. Les touches iraient alors dans le widget. Pour une combinaison de touches ou une saisie, **Confirmer** n'apparaît donc pas : la personne confirme avec Ctrl+Alt+O, depuis la fenêtre visée. Si GNOME a refusé ce raccourci, la demande est refusée tout de suite (`no_shortcut`). Si une fenêtre d'EzraBot a le clavier au moment de l'envoi, le geste est refusé (`focus`).
+- la question commence seulement quand aucun geste n'est en cours, et aucun geste ne part avant sa fin ;
+- le pilote refuse toujours Ctrl+Alt+O et Ctrl+Alt+B (`reserved`), dans l'application et dans l'auxiliaire ;
+- Ctrl+Alt+O compte seulement si GNOME date l'appui après l'ouverture de la question et pas dans le futur. Un appui sans date, ou daté par une autre horloge, ne compte pas. Un signal en retard ne confirme donc ni cette question ni la suivante. La date est celle de `CLOCK_MONOTONIC`, coupée à 32 bits : le calcul tient compte du retour à zéro après 49,7 jours. GNOME répète le signal, avec une date neuve, tant que les touches restent pressées : l'auxiliaire ne transmet que le premier, et seulement pendant une question ;
+- un clic, un toucher, Entrée ou Espace compte seulement si ce même appui a commencé sur ce même bouton, pendant que cette question était ouverte. Une autre touche ou un autre doigt n'y change rien. Un appui que le système annule, ou pendant lequel le widget perd le clavier, ne compte plus. Un clic sans appui connu est ignoré.
+
+**L'accord.** Il vaut pour ce geste exact, dans cette session GNOME, une seule fois, pendant 15 s. L'application n'envoie pas le geste elle-même. Le serveur peut ainsi lire une nouvelle image entre l'accord et le geste, et renoncer si la fenêtre a bougé. Un autre geste, un second essai, une nouvelle session ou un accord périmé : rien ne part. Le premier essai avec le bon identifiant, le bon tour et la bonne session use l'accord, même si le geste est ensuite refusé. Si personne ne peut plus s'en servir, le serveur le retire de l'application avec `withdraw`. Un geste ordinaire envoyé entre-temps termine aussi l'accord, car l'écran n'est plus celui que la personne a vu.
+
+**Gestes au clavier.** Un clic sur le widget lui donne le clavier. Les touches iraient alors dans le widget. Pour une combinaison de touches ou une saisie, **Confirmer** n'apparaît donc pas : la personne confirme avec Ctrl+Alt+O, depuis la fenêtre visée. Si GNOME a refusé ce raccourci, la demande est refusée tout de suite (`no_shortcut`). Si une fenêtre d'EzraBot a le clavier au moment de l'envoi, le geste est refusé (`focus`), comme tout geste au clavier.
 
 **Passerelle du serveur.** `server/src/desktop-pilot.ts` donne deux méthodes à #393 :
 
-- `confirm(claim, { gesture, effect, summary }, signal?)` pose la question. Réponse : `{ ok: true, approval, expiresInMs, text }`, ou `{ ok: false, reason, text }`. `effect` vaut `send`, `publish`, `pay`, `delete`, `install`, `password`, `setting` ou `other`. `summary` est une ligne de 1 à 160 caractères, sans caractère invisible. `signal` retire la question.
+- `confirm(claim, { gesture, effect, summary }, signal?)` pose la question. Réponse : `{ ok: true, approval, expiresInMs, text }`, ou `{ ok: false, reason, text }`. `effect` vaut `send`, `publish`, `pay`, `delete`, `install`, `password`, `setting` ou `other`. `summary` est une ligne de 1 à 160 caractères, avec au moins une lettre ou un chiffre et sans caractère invisible. Le serveur et l'application le vérifient. `signal` retire la question.
 - `approved(claim, approval, signal?)` envoie le geste confirmé. L'appelant ne redonne pas le geste : il ne peut pas en envoyer un autre. La réponse et le reçu sont ceux d'un geste ordinaire, mais `approval_id` porte l'identifiant de la question.
 
 Raisons d'un refus :
 
 - la personne : `refused`, `silence` ;
-- la question : `not_shown`, `no_shortcut`, `withdrawn`, `confirming` (une autre question attend), `busy`, `outside`, `invalid` ;
+- la question : `not_shown`, `no_shortcut`, `withdrawn`, `confirming` (une autre question attend), `busy`, `outside`, `reserved`, `invalid` ;
 - le serveur : `no_right`, `no_session`, `locked_work` (un reçu `unknown` bloque ce travail), `turn_over`, `timeout` (90 s sans réponse de l'application), `link` ;
 - l'arrêt de la session : `human`, `user`, `shortcut`, `interrupt`, `takeover`, `quit`, `locked`, `suspend`, `portal_closed`, `server_lost`, et les autres raisons de fin du pilote, avec `_` à la place de `-`.
 
@@ -251,8 +258,13 @@ La confirmation passe seulement par ce canal privé. Aucune route HTTP ne confir
 - Il faut un widget ouvert, donc le mode bureau. Sans widget, la demande est refusée après 3 s (`not_shown`).
 - Sous Wayland, GNOME décide de l'empilement. La page sait qu'elle est dessinée en entier dans sa fenêtre, pas qu'une autre fenêtre la recouvre. Une question recouverte finit en `silence`.
 - Le widget et la fenêtre **Le Bot agit** annoncent Ctrl+Alt+O et Ctrl+Alt+B même si la personne a choisi d'autres touches dans GNOME.
+- Si la personne a choisi d'autres touches dans GNOME, ou si la disposition du clavier place d'autres caractères sur ces touches, le pilote ne sait pas les refuser au Bot. Seule la date de l'appui protège alors la question.
+- La date de l'appui vient de la lecture des sources de GNOME 50 (Mutter, GNOME Shell et son portail). Elle n'a pas été mesurée dans une vraie session. Si elle est fausse, Ctrl+Alt+O ne confirme rien et la question finit en `silence`.
+- Mutter date une touche du Bot quand il la traite, pas quand le pilote l'envoie. Si Mutter reste bloqué plus d'une seconde, la date peut tomber après l'ouverture. Le refus de Ctrl+Alt+O couvre ce cas pour les touches annoncées.
+- Après un Ctrl+Alt+O fait trop tôt, GNOME ne dit pas toujours que les touches sont relâchées. Le raccourci peut alors rester sans effet pendant 2,5 s.
 - Après Ctrl+Alt+O, l'auxiliaire attend un pointeur immobile. Il ne sait pas si Ctrl et Alt sont relâchés.
-- Un mouvement de la souris sur un écran non partagé n'est pas vu : le pointeur paraît immobile.
+- Sous Wayland, le widget ne sait pas sur quel écran il est : le plus petit écran fixe sa taille. Sur un petit écran très agrandi (800×480 à 150 %), la question ne tient pas : elle est refusée avec `not_shown`. Ctrl+- dans le widget réduit sa taille.
+- Un lecteur d'écran qui demande le clic lui-même, sans touche ni souris, ne répond pas à la question. Entrée, Espace et Échap marchent.
 - Le contrôle `focus` ne voit que les fenêtres d'EzraBot. Si une autre application a pris le clavier, les touches y vont : le Bot doit vérifier la nouvelle image avant l'envoi.
 
 ## Redémarrage automatique
@@ -355,11 +367,11 @@ Quand le mode bureau s’ouvre, un widget apparaît. EzraBot le place en bas à 
 
 Un clic sur la mascotte passe de l’icône à la barre, puis de la barre au panneau. Les détails indiquent séparément Observer et Guider (fermés), Agir, la fenêtre partagée, le micro (« Coupé », « Ouverture du micro… » tant que l’auxiliaire n’a pas confirmé l’ouverture, « Ouvert : la dictée écoute », ou « Fermeture du micro… » tant que l’auxiliaire n’a pas confirmé la fermeture) et la destination des envois. La ligne Agir suit le pilote du bureau : « Fermé » (ou « Fermé : vous avez la main »), « Accord GNOME demandé… » pendant la fenêtre de GNOME, « Le Bot agit sur le bureau », puis « Arrêt… » jusqu’à la fin de la session. Pendant un partage de fenêtre, **Arrêter le partage de fenêtre** reste visible dans les trois vues, comme **Terminer** pendant l’écoute. **Partager une fenêtre** apparaît dans le panneau seulement si le partage est possible (GNOME sous Wayland).
 
-**Question du Bot.** Quand le Bot demande l’accord pour un geste, la question prend la place des détails dans les trois vues, avec **Refuser** et **Confirmer**. L’activité dit « Attend votre accord », puis « En pause » jusqu’à ce que la souris soit immobile. Voir [Confirmer un geste sensible](#confirmer-un-geste-sensible).
+**Question du Bot.** Quand le Bot demande l’accord pour un geste, la question prend la place des détails dans les trois vues, avec **Refuser**, **Confirmer** et **Reprendre la main**. L’activité dit « Attend votre accord », puis « En pause » jusqu’à ce que la souris soit immobile. Voir [Confirmer un geste sensible](#confirmer-un-geste-sensible).
 
 **Déplacer.** Faites glisser la barre par le nom du Bot. Un widget hors de tout écran (écran débranché, changement de résolution) revient dans le coin de l’écran principal.
 
-**Clavier.** Tab passe d’un bouton à l’autre. Entrée ou Espace active le bouton. Échap ferme le panneau ouvert ; depuis la barre ou l’icône, Échap arrête le mode. Pendant une question du Bot, Échap vaut **Refuser**. Le focus ne va jamais tout seul sur **Confirmer**. Dans le brouillon, Échap quitte le champ sans arrêter le mode, et Ctrl+Entrée vaut **Envoyer**. Les raccourcis de la barre de menus (Ctrl+Alt+P, Ctrl+Alt+W…) n’agissent pas depuis le widget ; seuls passent Ctrl avec une touche de zoom ou d’édition (Ctrl+A, C, V, X, Z, Y, flèches, Début, Fin, Retour arrière, Suppr, Entrée). Ctrl+= et Ctrl+- agrandissent ou réduisent le widget, de 100 % à 200 %. Ctrl+0 revient à 100 %. La fenêtre suit la taille du widget.
+**Clavier.** Tab passe d’un bouton à l’autre. Entrée ou Espace active le bouton. Échap ferme le panneau ouvert ; depuis la barre ou l’icône, Échap arrête le mode. Pendant une question du Bot, Échap vaut **Refuser**. Gardé enfoncé, Échap agit une seule fois. Le focus ne va jamais tout seul sur **Confirmer**. Dans le brouillon, Échap quitte le champ sans arrêter le mode, et Ctrl+Entrée vaut **Envoyer**. Les raccourcis de la barre de menus (Ctrl+Alt+P, Ctrl+Alt+W…) n’agissent pas depuis le widget ; seuls passent Ctrl avec une touche de zoom ou d’édition (Ctrl+A, C, V, X, Z, Y, flèches, Début, Fin, Retour arrière, Suppr, Entrée). Ctrl+= et Ctrl+- agrandissent ou réduisent le widget, de 100 % à 200 %. Ctrl+0 revient à 100 %. La fenêtre suit la taille du widget.
 
 **Arrêter.** Chacun de ces gestes ferme le mode et le widget : le carré rouge, Échap depuis la barre ou l’icône, la fermeture de la fenêtre du widget, **Mode bureau → Arrêter le mode bureau**, et toute cause de fin du [mode bureau](#mode-bureau). Le mode s’arrête aussi si la page du widget ne se charge pas en 5 s, plante ou ne répond plus : aucun widget sans son bouton d’arrêt. Le carré rouge, Échap et le menu retirent d’abord le droit d’agir : le widget affiche « Arrêt demandé » sur l’image même du clic, puis se ferme quand chaque pilote a confirmé ou que son dernier bail a expiré (voir [Arrêt et reprise de la main](#arrêt-et-reprise-de-la-main)). Une session « Agir sur mon bureau » s’arrête dans le même tour : la ligne Agir affiche « Arrêt… ».
 
@@ -381,7 +393,7 @@ Un clic sur la mascotte passe de l’icône à la barre, puis de la barre au pan
 
 - Le serveur ajoute à la session du mode le titre du fil, la forme et la couleur du Bot, lus dans le magasin.
 - Le processus principal ouvre une fenêtre sans cadre par session. Elle a sa propre session en mémoire (`ezrabot-widget`), sans permission ni requête réseau, sans navigation ni nouvelle fenêtre. Sa page n’a pas de script. La mascotte vient de `server/assets/symbols.svg`, lu par le processus principal. La forme doit être un nom en lettres minuscules et la couleur une couleur `#rrggbb`.
-- Le préchargement du widget dessine l’état reçu sur `widget:state`, en texte seulement. Il envoie `widget:ready` une fois ses boutons branchés, `widget:size` quand la taille du widget change, `widget:draft` quand la personne tape dans le brouillon, `widget:question` quand une question est dessinée en entier, et `widget:command` ou `widget:decision` (la réponse) seulement sur un vrai clic ou une vraie touche (`isTrusted`). Le processus principal vérifie l’émetteur de chaque message : la page du widget, cadre principal, adresse `data:`. Il refuse une commande dont le bouton est caché : `stop-pilot` sans session qui attend l’accord ou agit, ou pendant « Arrêt demandé », ne fait rien. L’état du pilote vient de `desktop-pilot.ts`, jamais de la page.
+- Le préchargement du widget dessine l’état reçu sur `widget:state`, en texte seulement. Il envoie `widget:ready` une fois ses boutons branchés, `widget:size` quand la taille du widget change, `widget:draft` quand la personne tape dans le brouillon, `widget:question` quand une question est dessinée en entier (le processus principal vérifie en plus que la fenêtre tient dans l’écran), et `widget:command` ou `widget:decision` (la réponse) seulement sur un vrai clic ou une vraie touche (`isTrusted`). Le processus principal vérifie l’émetteur de chaque message : la page du widget, cadre principal, adresse `data:`. Il refuse une commande dont le bouton est caché : `stop-pilot` sans session qui attend l’accord ou agit, ou pendant « Arrêt demandé », ne fait rien. L’état du pilote vient de `desktop-pilot.ts`, jamais de la page.
 - La page du chat envoie l’activité du fil et la dernière réponse, coupée à 600 caractères, par `window.ezrabotDesktop.mode.report` (`desktop:mode:report`). Le processus principal accepte seulement le cadre principal de la fenêtre, à l’origine du serveur, pour la session ouverte.
 - **Afficher le widget** sans mode ouvert envoie `desktop:mode:summon` à la page. Le préchargement le traite comme un clic sur le bouton du mode, une seule fois.
 - Le journal note `widget-shown` et `widget-ended` avec la raison (`stop`, `widget-closed`, `widget-failed`), jamais le texte du fil.
