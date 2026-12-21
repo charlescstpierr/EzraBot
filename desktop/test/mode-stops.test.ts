@@ -49,8 +49,9 @@ function fakeServer() {
     link, sent, lease,
     /** The server ends the mode on its own: expiry, another mode, a closed thread. */
     end: (reason: string) => toApp.emit('message', { type: 'desktop:mode:ended', generation, reason }),
-    /** One renewal of the Chromium lease, as a gesture asks for it; resolves once the answer is applied. */
+    /** One renewal of the Chromium lease, as a gesture asks for it, after the server applied what it already received. */
     async renew() {
+      await new Promise(resolve => setImmediate(resolve));
       const answers = sent.filter(message => message.type === 'desktop:lease:answer').length;
       toApp.emit('message', { type: 'desktop:lease:challenge', driver: BROWSER_DRIVER, ...lease.challenge() });
       await until(() => sent.filter(message => message.type === 'desktop:lease:answer').length > answers);
@@ -130,6 +131,7 @@ test('after « Reprendre la main », every end of the desktop mode gives the han
 
     end(a);
     assert.equal(a.windows.at(-1)!.closed, true, `${name}: the widget closed with its mode`);
+    await until(() => a.stops.authority.pending().length === 0);
     const after = a.stops.authority.grant();
     assert.deepEqual([after.granted, after.epoch > held.epoch], [true, true], `${name}: the hand is back, under a new task authorization`);
     if (name !== 'link') {

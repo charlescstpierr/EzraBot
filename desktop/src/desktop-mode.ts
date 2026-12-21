@@ -271,11 +271,12 @@ export function createDesktopMode(options: {
     if (state.settling?.generation === generation && !state.settling.settled) state.settling.fail(reason);
   };
 
+  /** The end is heard first: the stop it brings reaches the server while its mode still lives, then the leave. */
   const leaveActive = () => {
     const session = state.active;
     if (!session) return;
-    if (state.link) leaveOn(state.link, session.ref);
     ended(session.generation, 'left');
+    if (state.link) leaveOn(state.link, session.ref);
   };
 
   const onMessage = (raw: unknown) => {
