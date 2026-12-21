@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { BrowserSessionSchema, BrowserSessionStatusSchema } from './generated/mobile-protocol';
-import { PendingEraseSchema, RemoteError, erasePairing, removePairingData, safeBase, scope, type Erasure, type Storage } from './controller';
+import { InterruptedErase, PendingEraseSchema, RemoteError, erasePairing, removePairingData, safeBase, scope, type Erasure, type Storage } from './controller';
 
 const key = 'mino-browser-identity-v1';
 const identitySchema = z.strictObject({ session: BrowserSessionSchema, claim: z.null() });
@@ -9,7 +9,15 @@ type Cache = Pick<Storage, 'read' | 'write' | 'remove'>;
 
 export function createBrowserAccess(cache: Cache, origin: string, fetcher: typeof fetch = fetch) {
   const base = safeBase(origin);
-  const writeIdentity = (raw: string | null) => raw === null ? cache.remove(key) : cache.write(key, raw);
+  const storedScope = (value: z.infer<typeof savedSchema>) => scope('erase' in value ? value.erase : value.session);
+  async function writeIdentity(raw: string | null, owner?: Erasure['owner']) {
+    if (owner !== undefined) {
+      const current = await saved();
+      if (current && (!owner || storedScope(current) !== scope(owner))) return;
+    }
+    if (raw === null) await cache.remove(key);
+    else await cache.write(key, raw);
+  }
   async function saved() {
     const raw = await cache.read(key);
     if (!raw) return null;
@@ -37,7 +45,8 @@ export function createBrowserAccess(cache: Cache, origin: string, fetcher: typeo
   let pendingErase: Erasure | null = null;
   async function erase(owner: Erasure['owner']) {
     const erasure = pendingErase = { owner, instructionOnDisk: false };
-    await erasePairing(cache, erasure, writeIdentity);
+    try { await erasePairing(cache, erasure, writeIdentity); }
+    catch (error) { throw new InterruptedErase(String(error)); }
     pendingErase = null;
   }
   const sameOrigin = (url: string) => { try { return safeBase(url) === base; } catch { return false; } };
@@ -58,9 +67,16 @@ export function createBrowserAccess(cache: Cache, origin: string, fetcher: typeo
     async readSecret(): Promise<string | null> {
       const prior = await saved();
       if (pendingErase?.owner) {
+        if (prior && 'session' in prior && scope(prior.session) === scope(pendingErase.owner)) {
+          await erase(pendingErase.owner);
+          return currentIdentity(await saved());
+        }
         if (!prior) await erase(pendingErase.owner);
-        else if (scope('erase' in prior ? prior.erase : prior.session) !== scope(pendingErase.owner))
+        else if (storedScope(prior) !== scope(pendingErase.owner)) {
           await removePairingData(cache, pendingErase.owner);
+          pendingErase = null;
+          return currentIdentity(await saved());
+        }
         pendingErase = null;
       }
       if (prior && ('erase' in prior || !sameOrigin(prior.session.url))) return currentIdentity(prior);
@@ -75,18 +91,21 @@ export function createBrowserAccess(cache: Cache, origin: string, fetcher: typeo
       const status = checked(value);
       const now = await saved();
       if (JSON.stringify(now) !== JSON.stringify(prior)) return currentIdentity(now);
-      if (prior && (status.state === 'unpaired' || scope(prior.session) !== scope(status.session)))
+      if (prior && (status.state === 'unpaired' || scope(prior.session) !== scope(status.session))) {
         await erase(prior.session);
+        const replacement = await saved();
+        if (replacement) return currentIdentity(replacement);
+      }
       if (status.state === 'unpaired') return null;
       const raw = JSON.stringify({ session: status.session, claim: null });
       await cache.write(key, raw);
       return raw;
     },
-    async writeSecret(raw: string | null) {
-      if (raw === null) { await cache.remove(key); return; }
+    async writeSecret(raw: string | null, owner?: Erasure['owner']) {
+      if (raw === null) return writeIdentity(null, owner);
       const value = savedSchema.parse(JSON.parse(raw));
       if ('session' in value && safeBase(value.session.url) !== base) throw Error('Autre ordinateur.');
-      await cache.write(key, JSON.stringify(value));
+      await writeIdentity(JSON.stringify(value), owner);
     },
     async claim(deviceName: string) {
       const status = checked(await request('/m/browser/claim', { deviceName }));

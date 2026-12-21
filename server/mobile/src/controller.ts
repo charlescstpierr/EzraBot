@@ -93,7 +93,7 @@ type Stored =
 export type Erasure = { owner: PairingScope | null; instructionOnDisk: boolean };
 export type Storage = {
   readSecret(): Promise<string | null>;
-  writeSecret(value: string | null): Promise<void>;
+  writeSecret(value: string | null, owner?: PairingScope | null): Promise<void>;
   read(key: string): Promise<string | null>;
   write(key: string, value: string): Promise<void>;
   remove(key: string): Promise<void>;
@@ -172,18 +172,18 @@ const CACHE_ERASE_MARKER = "mino:effacement-a-terminer";
 export async function erasePairing(
   cache: Pick<Storage, "write" | "remove">,
   erasure: Erasure,
-  writeIdentity: (raw: string | null) => Promise<void>,
+  writeIdentity: (raw: string | null, owner: PairingScope | null) => Promise<void>,
 ) {
   const { owner } = erasure;
   if (owner) {
     const old = scope(owner);
     if (!erasure.instructionOnDisk) {
       try {
-        await writeIdentity(JSON.stringify({ erase: { spaceId: owner.spaceId, deviceId: owner.deviceId } }));
+        await writeIdentity(JSON.stringify({ erase: { spaceId: owner.spaceId, deviceId: owner.deviceId } }), owner);
         erasure.instructionOnDisk = true;
       } catch {
         try {
-          await writeIdentity(null);
+          await writeIdentity(null, owner);
         } catch (error) {
           await cache.write(old, CACHE_ERASE_MARKER).catch(() => {});
           throw error;
@@ -192,7 +192,7 @@ export async function erasePairing(
     }
     await removePairingData(cache, owner);
   }
-  await writeIdentity(null);
+  await writeIdentity(null, owner);
 }
 
 export async function removePairingData(cache: Pick<Storage, "remove">, owner: PairingScope) {
@@ -400,8 +400,9 @@ function restoreLocal(spaceId: string, cached: string | null, typed: string | nu
   const purgedOnDisk = purged.botIds.filter((id) => typedDrafts && id in typedDrafts);
   return { kind: "ready", local, dropDrafts, purgedOnDisk };
 }
+export class InterruptedErase extends Error {}
 class HeldBySignOut extends Error {}
-class ViewWriteError extends Error {}
+class CacheWriteError extends Error {}
 type RefreshFlight = {
   secret: Secret;
   controller: AbortController;
@@ -479,7 +480,7 @@ export class Controller {
       await this.storage.write(
         scope(this.secret.session),
         storedJson(forStorage(this.local)),
-      );
+      ).catch((cause) => { throw new CacheWriteError(UNREADABLE, { cause }); });
   }
   private async saveDrafts(changedBotIds: readonly string[]) {
     if (!this.secret || !changedBotIds.length) return;
@@ -529,7 +530,7 @@ export class Controller {
     const wipe = this.wipe;
     if (!wipe) return;
     try {
-      await erasePairing(this.storage, wipe, (raw) => this.storage.writeSecret(raw));
+      await erasePairing(this.storage, wipe, (raw, owner) => this.storage.writeSecret(raw, owner));
     } catch {
       throw Error(UNREADABLE);
     }
@@ -567,7 +568,7 @@ export class Controller {
     }
     this.connection = {
       kind: "offline",
-      message: error instanceof RemoteError || error instanceof ViewWriteError ? error.message : "PC injoignable. Les données affichées sont anciennes.",
+      message: error instanceof RemoteError || error instanceof CacheWriteError ? error.message : "PC injoignable. Les données affichées sont anciennes.",
     };
     this.emit();
   }
@@ -586,9 +587,16 @@ export class Controller {
     } catch (error) {
       const remote = error instanceof RemoteError;
       this.bootFailure = { kind: "secret", transient: remote && (error.status === 0 || error.status === 429 || error.status >= 500) };
+      if (error instanceof InterruptedErase) throw new InterruptedErase(UNREADABLE);
       throw remote ? error : Error(UNREADABLE);
     }
-    if (!raw) return null;
+    if (!raw) {
+      if (this.connection.kind === "offline") {
+        this.connection = { kind: "unpaired" };
+        this.emit();
+      }
+      return null;
+    }
     const value = readJson(raw);
     const erase = PendingEraseSchema.safeParse(value);
     if (erase.success) return { kind: "erase", owner: erase.data.erase };
@@ -608,13 +616,7 @@ export class Controller {
     await this.finishWipe();
     this.bootFailure = null;
     const stored = await this.readStored();
-    if (!stored) {
-      if (this.connection.kind === "offline") {
-        this.connection = { kind: "unpaired" };
-        this.emit();
-      }
-      return;
-    }
+    if (!stored) return;
     if (stored.kind !== "identity") {
       await this.resetStored(stored);
       return;
@@ -761,7 +763,7 @@ export class Controller {
   private async persistView(snapshot: MobileSnapshot) {
     this.unsavedView = true;
     const writes = await Promise.allSettled([this.save(), this.saveDrafts(snapshot.purged.botIds)]);
-    for (const write of writes) if (write.status === "rejected") throw new ViewWriteError(UNREADABLE, { cause: write.reason });
+    for (const write of writes) if (write.status === "rejected") throw new CacheWriteError(UNREADABLE, { cause: write.reason });
     this.unsavedView = false;
   }
   private async apply(snapshot: MobileSnapshot) {
@@ -849,7 +851,7 @@ export class Controller {
         try {
           await this.load();
         } catch (error) {
-          this.connection = this.wipe
+          this.connection = this.wipe || error instanceof InterruptedErase
             ? { kind: "revoked", message: UNREADABLE }
             : { kind: "offline", message: error instanceof Error ? error.message : UNREACHABLE };
           this.emit();
