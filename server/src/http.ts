@@ -369,8 +369,7 @@ export function createHttpServer(options: HttpOptions): Server {
   let browserSessionHandler: { registry: BrowserSessionRegistry; handler: Promise<BrowserSessionHandler> } | undefined;
   /** A « Navigateur des Bots » session goes only to an open conversation of a Bot of this data space. */
   function conversation(botId: string, threadId: string): SessionOwner | null {
-    const threads = store.view().bots.find(bot => bot.id === botId)?.threads ?? [];
-    return threads.some(thread => thread.id === threadId && thread.archivedAt === null) ? { spaceId: store.spaceId, botId, threadId } : null;
+    return store.liveConversation(botId, threadId) ? { spaceId: store.spaceId, botId, threadId } : null;
   }
 
   const browserAction = (action: string): action is BrowserSessionReceipt['action'] => action === 'click' || action === 'type' || action === 'scroll';
@@ -549,6 +548,7 @@ export function createHttpServer(options: HttpOptions): Server {
     const thread = bot?.threads.find(t => t.id === threadId);
     const messages = snapshot.messages.filter(m => m.threadBotId === botId && (m.threadId ?? botId) === threadId);
     if (!bot || !thread) throw new HttpRefusal(404, 'Ce fil n’existe pas.');
+    if (thread.room) throw new HttpRefusal(422, 'Un salon ne peut pas servir à créer une compétence personnelle.');
     if (!messages.length) throw new HttpRefusal(422, 'Ce fil n’a aucun message à capturer.');
     const draft = buildSkillDraftFromThread({ title: thread.title, botName: bot.name, messages, slug, name, description });
     options.log?.({ event: 'command', type: 'skill.capture', ok: true });

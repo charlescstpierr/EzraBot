@@ -309,7 +309,7 @@ function Main() {
   return (
     <SafeAreaView edges={['top','left','right']} style={[s.page, viewport.kind === 'web' && { position: 'absolute', height: viewport.height, top: viewport.top, left: 0, right: 0 }]}>
       <StatusBar style="dark" />
-      <PushMenu open={menuOpen} close={closeMenu} firstRef={menuFirst} returnRef={menuButton} menu={
+      <PushMenu open={menuOpen} covered={!!room} close={closeMenu} firstRef={menuFirst} returnRef={menuButton} menu={
         <MenuContent active={bot} bots={snapshot?.bots ?? []} current={tab} waiting={waiting} firstRef={menuFirst}
           openBot={() => { setMenuOpen(false); openPanel('profile'); }} chooseBot={chooseBot} go={goTab}
           threads={() => { setMenuOpen(false); openPanel('threads'); }}
@@ -452,10 +452,6 @@ function Main() {
           <Text style={s.muted}>Ce fil est conservé dans les détails. Pour poursuivre une demande, parle à Mino dans le chat principal.</Text>
           <ThreadBrowser online={online} key={snapshot.spaceId + detailBot.id} client={browserClient} bot={detailBot} />
           {snapshot.messages.filter(m => m.threadBotId === detailBot.id && !inRoom(m, rooms)).map(item => <Message key={item.id} enter={false} motion={false} item={item} {...messageContext(snapshot, relatedWorks, item)} photo={controller.profilePhoto} openWork={openWork} />)}
-        </Sheet>}
-        {room && roomBot && snapshot && <Sheet opaque title={`Salon · ${room.title}`} close={closePanel}>
-          <Text style={s.muted}>{`Lecture seule : ce fil reçoit les messages d’un salon Telegram ou Slack et les réponses de ${roomBot.name}. Rien ne part d’ici vers le salon.`}</Text>
-          {snapshot.messages.filter(m => m.threadId === room.id).map(item => <Message key={item.id} enter={false} motion={false} room item={item} {...messageContext(snapshot, relatedWorks, item)} photo={controller.profilePhoto} openWork={openWork} />)}
         </Sheet>}
         {panel && panel !== "threads" && panel !== "waiting" && panel !== "missions" && !(typeof panel === "object" && (panel.kind === "mission" || panel.kind === "botThread" || panel.kind === "room")) && (
           <Sheet
@@ -641,6 +637,10 @@ function Main() {
         )}
       </KeyboardAvoidingView>
       </PushMenu>
+      {room && roomBot && snapshot && <Sheet opaque title={`Salon · ${room.title}`} close={closePanel}>
+        <Text style={s.muted}>{`Lecture seule : ce fil reçoit les messages d’un salon Telegram ou Slack et les réponses de ${roomBot.name}. Rien ne part d’ici vers le salon.`}</Text>
+        {snapshot.messages.filter(m => m.threadId === room.id).map(item => <Message key={item.id} enter={false} motion={false} room item={item} {...messageContext(snapshot, relatedWorks, item)} photo={controller.profilePhoto} openWork={openWork} />)}
+      </Sheet>}
     </SafeAreaView>
   );
 }

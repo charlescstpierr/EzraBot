@@ -1097,8 +1097,8 @@ export function createToolLedger(kit: LedgerKit, receipts: {
     }
     const botId = input.scope === 'thread' ? input.botId : null;
     if (botId !== null && !liveBot(botId)) return { ok: false, code: 'not_found', message: 'Ce Bot n’existe pas ou a été supprimé.' };
-    if (input.scope === 'thread' && !get('SELECT 1 AS x FROM threads WHERE id = ? AND bot_id = ? AND archived_at IS NULL', input.threadId, input.botId)) {
-      return { ok: false, code: 'not_found', message: 'Ce fil n’existe pas, est archivé ou n’appartient pas à ce Bot.' };
+    if (input.scope === 'thread' && !get('SELECT 1 AS x FROM threads WHERE id = ? AND bot_id = ? AND archived_at IS NULL AND channel_room IS NULL', input.threadId, input.botId)) {
+      return { ok: false, code: 'not_found', message: 'Choisissez un fil personnel ouvert de ce Bot.' };
     }
     const granted = get(`SELECT 1 AS x FROM tool_grants g JOIN bots b ON b.id = g.bot_id AND b.deleted_at IS NULL WHERE g.revoked_at IS NULL AND g.toolkit = ?
       AND g.account_id = ? AND g.tool_slug = ? AND g.version = ? AND g.schema_sha256 = ? AND (? IS NULL OR g.bot_id = ?)`,

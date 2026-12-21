@@ -72,6 +72,8 @@ Le fil d’un salon porte le titre « Salon Telegram » ou « Salon Slack » sui
 
 L’application montre ce fil en lecture seule. Le fil reçoit seulement les messages de son salon : le serveur refuse un message du PC ou du téléphone.
 
+L’export du Bot conserve les messages du salon et signe les demandes « Salon ». Mino exclut ces échanges de vos bilans personnels. Vous ne pouvez pas utiliser ce fil pour enseigner une compétence, attacher le navigateur ou définir une règle de lecture.
+
 - **Sur le PC**, le fil s’ouvre depuis « ··· » ou « Fils secondaires ». Un court message remplace le champ d’envoi, avec un lien vers le fil principal. Vous pouvez lire le salon, le renommer, relancer un travail échoué et l’archiver. « Enseigner une compétence », le mode bureau et le navigateur des Bots n’y apparaissent pas. « Parler à » ouvre le fil principal du Bot. Les brouillons des autres fils restent intacts.
 - **Sur le téléphone**, « Tous les fils » montre chaque salon dans « Salons · lecture seule », avec son titre et son Bot, Mino compris. Il ouvre ses messages et les réponses du Bot. Le message du salon y est signé « Salon », jamais « Vous ». Ses messages ne s’affichent ni dans le chat principal, ni dans la conversation de son Bot, ni dans un autre salon. Aucun champ ne permet d’y écrire.
 

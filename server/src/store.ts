@@ -3529,12 +3529,14 @@ export function openStore(options: StoreOptions): Store {
         ? [`Profil : ${person ?? 'Vous'}${photo ? ` · photo locale (${photo.mediaType}, SHA-256 ${photo.sha256.slice(0, 12)})` : ''}`, '']
         : [];
       const lines = ['# Fil Mino', '', ...profileHeader];
+      const rooms = new Set(all('SELECT id FROM threads WHERE channel_room IS NOT NULL').map(row => str(row, 'id')));
       const automatic = new Map(all(`SELECT message_id, kind FROM origins WHERE kind <> 'human'`).map(row => [str(row, 'message_id'), oneOf(row, 'kind', ORIGIN_KINDS)] as const));
       // The person wrote or dictated it; a routine, an event or a check-in keeps its own label.
       const author = (kind: Origin['kind']) => !person ? ORIGIN_LABELS[kind] : kind === 'human' ? person : kind === 'voice' ? `${person} (Voix)` : ORIGIN_LABELS[kind];
       for (const message of snapshot.messages.filter(m => !threadBotId || m.threadBotId === threadBotId)) {
         const bot = names.get(message.botId) ?? 'Bot';
-        lines.push(message.role === 'user' ? `**${author(automatic.get(message.id) ?? 'human')} → ${bot}${message.mentions.length ? ' (' + [...new Set(message.mentions.map(m => names.get(m.botId) ?? m.botId))].map(n => '@' + n).join(', ') + ')' : ''}** · ${message.createdAt}` : `**${bot}** · ${message.createdAt}`, '', message.text, '');
+        const sender = message.threadId && rooms.has(message.threadId) ? 'Salon' : author(automatic.get(message.id) ?? 'human');
+        lines.push(message.role === 'user' ? `**${sender} → ${bot}${message.mentions.length ? ' (' + [...new Set(message.mentions.map(m => names.get(m.botId) ?? m.botId))].map(n => '@' + n).join(', ') + ')' : ''}** · ${message.createdAt}` : `**${bot}** · ${message.createdAt}`, '', message.text, '');
       }
       return { filename: 'fil-mino.md', content: lines.join('\n'), mediaType: 'text/markdown' };
     },
