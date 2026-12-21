@@ -993,3 +993,89 @@ test('browser bootstrap reports an HTTP outage consistently for HTML and empty e
     assert.deepEqual(phone.local.drafts, {});
   }
 });
+
+test('access after an interrupted erase checks the replacement with the PC before choosing a session', async () => {
+  for (const active of [true, false]) {
+    const c = pairedDisk();
+    const calls: string[] = [];
+    const remove = c.remove;
+    let fail = true;
+    c.remove = async key => {
+      if (fail && key === draftsScope(session)) throw Error('EIO');
+      await remove(key);
+    };
+    const { phone, access } = phoneOn(c, path => {
+      calls.push(path);
+      if (calls.length === 1 || path === '/m/browser/claim') return response();
+      return active ? response() : unpaired();
+    }, async () => { throw new RemoteError(401, 'revoked', 'Révoqué'); });
+    await phone.boot();
+    await phone.refresh();
+    fail = false;
+    c.values.set(identityKey, JSON.stringify({ session: otherSession, claim: null }));
+    c.values.set(draftsScope(otherSession), JSON.stringify({ mino: { text: 'Ancien', mentions: [] } }));
+    await requestAccess(phone, access);
+    assert.deepEqual(calls, ['/m/browser/session', '/m/browser/session', ...(active ? [] : ['/m/browser/claim'])]);
+    assert.equal(JSON.parse(c.values.get(identityKey)!).session.spaceId, session.spaceId);
+    assert.equal(c.values.has(draftsScope(otherSession)), false);
+    assert.deepEqual(phone.local.drafts, {});
+  }
+});
+
+test('a failed local read just after erasure is retried offline', async () => {
+  const c = pairedDisk();
+  const read = c.read;
+  const remove = c.remove;
+  let failRead = true;
+  let failRemove = true;
+  c.read = async key => {
+    if (failRead && key === identityKey && !c.values.has(key)) {
+      failRead = false;
+      throw Error('EIO');
+    }
+    return read(key);
+  };
+  c.remove = async key => {
+    if (failRemove && key === draftsScope(session)) throw Error('EIO');
+    await remove(key);
+  };
+  let requests = 0;
+  const { phone } = phoneOn(c, () => ++requests === 1 ? response() : unavailable(),
+    async () => { throw new RemoteError(401, 'revoked', 'Révoqué'); });
+  await phone.boot();
+  await phone.refresh();
+  failRemove = false;
+  await assert.rejects(phone.recover(), /données locales/);
+  await phone.recover();
+  assert.equal(c.values.size, 0);
+  assert.equal(requests, 1);
+  assert.equal(phone.connection.kind, 'revoked');
+});
+
+test('the HTTP status still applies when the error body is interrupted', async () => {
+  const c = pairedDisk();
+  const before = [...c.values];
+  const { phone } = phoneOn(c, () => new Response(new ReadableStream({
+    start(stream) { stream.error(new TypeError('Lecture interrompue')); },
+  }), { status: 503 }));
+  await assert.rejects(phone.boot(), error => error instanceof RemoteError && error.status === 503);
+  assert.deepEqual(phone.local.drafts, {});
+  assert.deepEqual([...c.values], before);
+});
+
+test('a second erase failure keeps both the revocation and the storage warning', async () => {
+  const c = pairedDisk();
+  const remove = c.remove;
+  c.remove = async key => {
+    if (key === draftsScope(session)) throw Error('EIO');
+    await remove(key);
+  };
+  const { phone } = phoneOn(c, () => response(), async () => { throw new RemoteError(401, 'revoked', 'Révoqué'); });
+  await phone.boot();
+  await phone.refresh();
+  const warning = phone.connection;
+  assert.equal(warning.kind, 'revoked');
+  assert.match(warning.message, /révoquée.*interrompu/);
+  await assert.rejects(phone.recover(), /données locales/);
+  assert.deepEqual(phone.connection, warning);
+});
