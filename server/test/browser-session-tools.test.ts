@@ -1868,6 +1868,8 @@ test('each change of a receipt reaches the stream the PC watches: sent, then unk
     assert.deepEqual([status, reply.ok && 'session' in reply ? reply.session?.receipt?.locked : undefined], [200, false], 'the reply carries the unlocked view');
     await stream.next(receipt => receipt?.id === unknown!.id && !receipt.locked);
   } finally {
+    // A failure before the release must not leave the held click waiting: the desk would never close.
+    release();
     stream?.close();
     await http.close();
     await d.close();
