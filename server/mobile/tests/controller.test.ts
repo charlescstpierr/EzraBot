@@ -1049,3 +1049,169 @@ test("a view at the same revision gives the pins an older cache did not keep, wi
   assert.equal(c.local.snapshot?.messages, messages);
   assert.deepEqual((await reload(f.storage)).snapshot, c.local.snapshot);
 });
+
+async function cachedPhone() {
+  const f = fixture();
+  const view = { ...f.snapshot, rev: 3, engine: opus, bots: [pinned("claude"), bot("nova", "Nova")], messages: [message("m1", "Historique", "user")] };
+  const first = new Controller(f.storage, async () => view);
+  await first.boot();
+  await first.refresh();
+  await first.setDraft("mino", { text: "Ancien", mentions: [] });
+  await first.setDraft("nova", { text: "Nova", mentions: [] });
+  await first.enqueue({ ...command, requestId: "request-0001", botId: "mino", attachments: [] });
+  await first.enqueue({ ...command, requestId: "request-0002", botId: "nova", attachments: [] });
+  await first.setDraft("mino", { text: "Récent", mentions: [] });
+  const bytes = first.local.queue.map((p) => p.bytes);
+  const edit = (main: (cache: any) => void, drafts: (record: any) => void = () => {}) => {
+    const cache = JSON.parse(f.data.get(cacheKey) ?? "null");
+    const record = JSON.parse(f.data.get(`${cacheKey}:drafts`) ?? "null");
+    main(cache);
+    drafts(record);
+    f.data.set(cacheKey, JSON.stringify(cache));
+    f.data.set(`${cacheKey}:drafts`, JSON.stringify(record));
+  };
+  const sent: string[] = [];
+  const phone = (answer: () => unknown = () => view) =>
+    new Controller(f.storage, async (_session, _path, body) => {
+      if (!body) return answer();
+      sent.push(body);
+      return { ok: true, replayed: false, result: { kind: "message", messageId: "m", workId: "w" }, view };
+    });
+  return { f, view, bytes, edit, sent, phone };
+}
+const draftTexts = (local: { drafts: Record<string, { text: string }> }) =>
+  Object.fromEntries(Object.entries(local.drafts).map(([id, d]) => [id, d.text]));
+
+test("an unknown cached account, alone or with an unknown pin, keeps the conversation and hides the models until a valid view at the same revision", async () => {
+  for (const pinBroken of [false, true]) {
+    const p = await cachedPhone();
+    p.edit((cache) => {
+      cache.snapshot.engine.account = "futur";
+      if (pinBroken) cache.snapshot.bots[0].engine = "futur";
+    });
+    let valid = false;
+    const phone = p.phone(() => (valid ? p.view : { ...p.view, engine: { ...opus, account: "futur" } }));
+    await phone.boot();
+    assert.ok(p.f.getSecret());
+    assert.equal(phone.local.snapshot?.messages[0]?.text, "Historique");
+    assert.equal(phone.local.snapshot?.engine.state, "unavailable");
+    assert.equal(phone.local.snapshot?.bots[0]?.engine, pinBroken ? undefined : "claude");
+    assert.deepEqual(draftTexts(phone.local), { mino: "Récent", nova: "Nova" });
+    assert.deepEqual(phone.local.queue.map((q) => q.bytes), p.bytes);
+    await phone.refresh();
+    assert.equal(phone.connection.kind, "offline");
+    assert.deepEqual(p.sent, []);
+    valid = true;
+    await phone.refresh();
+    assert.deepEqual(phone.local.snapshot?.engine, opus);
+    assert.equal(phone.local.snapshot?.bots[0]?.engine, "claude");
+    assert.equal(phone.local.snapshot?.rev, 3);
+    assert.deepEqual(p.sent, p.bytes);
+  }
+});
+
+test("a malformed cached view drops only the view and keeps the drafts and the verified queue of the same space", async () => {
+  for (const damage of ["message", "schema"]) {
+    const p = await cachedPhone();
+    p.edit((cache) => {
+      if (damage === "message") cache.snapshot.messages[0].role = "inconnu";
+      else cache.snapshot.schemaVersion = 2;
+    });
+    const phone = p.phone();
+    await phone.boot();
+    const booted = phone.local;
+    assert.ok(p.f.getSecret());
+    assert.equal(booted.snapshot, null);
+    assert.deepEqual(draftTexts(booted), { mino: "Récent", nova: "Nova" });
+    assert.deepEqual(booted.queue.map((q) => [q.bytes, q.state]), p.bytes.map((b) => [b, "unknown"]));
+    await phone.refresh();
+    assert.equal(phone.local.snapshot?.messages[0]?.text, "Historique");
+    assert.deepEqual(p.sent, p.bytes);
+  }
+});
+
+test("a damaged draft in either key keeps the latest valid drafts of both keys", async () => {
+  for (const key of ["main", "drafts"]) {
+    const p = await cachedPhone();
+    p.edit(
+      (cache) => { if (key === "main") cache.drafts.nova = 4; },
+      (record) => { if (key === "drafts") record.nova = { text: 42 }; },
+    );
+    const local = await reload(p.f.storage);
+    assert.ok(p.f.getSecret());
+    assert.deepEqual(draftTexts(local), { mino: "Récent", nova: "Nova" });
+    assert.deepEqual(local.queue.map((q) => q.bytes), p.bytes);
+  }
+});
+
+test("a failed storage read changes nothing on disk, sends nothing and the next start recovers everything", async () => {
+  for (const failing of [cacheKey, `${cacheKey}:drafts`]) {
+    const p = await cachedPhone();
+    const disk = new Map(p.f.data);
+    const secret = p.f.getSecret();
+    const read = p.f.storage.read;
+    let fail = true;
+    p.f.storage.read = async (k) => {
+      if (fail && k === failing) {
+        fail = false;
+        throw Error("EIO");
+      }
+      return read(k);
+    };
+    const phone = p.phone();
+    await assert.rejects(phone.boot());
+    await Promise.all([phone.refresh(), phone.refresh()]);
+    await phone.setDraft("mino", { text: "Tapé", mentions: [] });
+    assert.deepEqual(p.sent, []);
+    assert.deepEqual(p.f.data, disk);
+    assert.equal(p.f.getSecret(), secret);
+
+    const next = p.phone();
+    await next.boot();
+    assert.equal(next.local.snapshot?.messages[0]?.text, "Historique");
+    assert.deepEqual(draftTexts(next.local), { mino: "Récent", nova: "Nova" });
+    await next.refresh();
+    assert.deepEqual(p.sent, p.bytes);
+  }
+});
+
+test("an unverifiable cache keeps the pairing and the separate drafts without exposing the cache", async () => {
+  for (const damage of ["json", "space", "purges"]) {
+    const p = await cachedPhone();
+    if (damage === "json") p.f.data.set(cacheKey, "{");
+    else p.edit((cache) => {
+      if (damage === "space") cache.snapshot.spaceId = 7;
+      else cache.snapshot.purged = "inconnu";
+    });
+    const drafts = p.f.data.get(`${cacheKey}:drafts`);
+    const phone = p.phone();
+    await phone.boot();
+    assert.ok(p.f.getSecret());
+    assert.notEqual(phone.connection.kind, "revoked");
+    assert.equal(phone.local.snapshot, null);
+    assert.deepEqual(phone.local.queue, []);
+    assert.deepEqual(phone.local.drafts, {});
+    await phone.refresh();
+    assert.equal(phone.connection.kind, "online");
+    assert.deepEqual(p.sent, []);
+    assert.equal(p.f.data.get(`${cacheKey}:drafts`), drafts);
+    assert.deepEqual(draftTexts(await reload(p.f.storage)), { mino: "Récent", nova: "Nova" });
+  }
+});
+
+test("another space still resets the pairing when the account, the view and the drafts are unreadable too", async () => {
+  const p = await cachedPhone();
+  p.edit((cache) => {
+    cache.snapshot.spaceId = "autre";
+    cache.snapshot.engine.account = "futur";
+    cache.snapshot.messages[0].role = "inconnu";
+    cache.snapshot.purged = "inconnu";
+    cache.drafts.nova = 4;
+  });
+  const restored = await reload(p.f.storage);
+  assert.equal(p.f.getSecret(), null);
+  assert.equal(restored.snapshot, null);
+  assert.deepEqual(restored.queue, []);
+  assert.deepEqual(restored.drafts, {});
+  assert.equal(p.f.data.size, 0);
+});
