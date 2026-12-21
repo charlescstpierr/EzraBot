@@ -334,7 +334,7 @@ test('the question is asked only with the right, an open session, no gesture in 
   assert.equal(reasonOf(await s.gateway.confirm(claim, ASK)), 'no_session');
   s.open();
   for (const wrong of [{ effect: 'mine' }, { summary: ' ' }, { summary: 'a'.repeat(161) }, { summary: 'deux\nlignes' }, { summary: 'Annuler\u202e reyovnE' },
-    { summary: '\u2800\u2800' }, { summary: '\u3164' }, { summary: '…!' }, { summary: 'Envoyer\u3164 à Léa' }, { summary: 'Envoyer\ud800' }, { gesture: { kind: 'shell' } }, { approved: true }]) {
+    { summary: '\u2800\u2800' }, { summary: `${'\u2800'.repeat(159)}X` }, { summary: ' Envoyer' }, { summary: 'Envoyer  à Léa' }, { summary: '\u3164' }, { summary: '…!' }, { summary: 'Envoyer\u3164 à Léa' }, { summary: 'Envoyer\ud800' }, { gesture: { kind: 'shell' } }, { approved: true }]) {
     assert.equal(reasonOf(await s.gateway.confirm(claim, { ...ASK, ...wrong })), 'invalid', JSON.stringify(wrong));
   }
   const aborted = new AbortController();

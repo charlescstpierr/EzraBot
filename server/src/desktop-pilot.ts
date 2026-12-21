@@ -56,9 +56,11 @@ export type DesktopGesture = z.infer<typeof DesktopGestureSchema>;
 
 /**
  * One line the person can read, with at least one letter or digit. No control, invisible or direction-changing character could
- * disguise it: U+3164 is a letter that shows nothing. The same rules hold in desktop/src/pilot-link.ts.
+ * disguise it: U+3164 is a letter that shows nothing, U+2800 a sign that shows nothing.
+ * No run of spaces could push the words out of view. The same rules hold in desktop/src/pilot-link.ts.
  */
-const readable = (text: string) => /^[^\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]+$/u.test(text) && /[\p{L}\p{N}]/u.test(text);
+const readable = (text: string) => /^[^\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800]+$/u.test(text)
+  && /[\p{L}\p{N}]/u.test(text) && text === text.trim() && !/\s\s/u.test(text);
 const ConfirmRequestSchema = z.object({
   gesture: DesktopGestureSchema, effect: z.enum(DESKTOP_EFFECTS), summary: z.string().refine(text => readable(text) && [...text].length <= 160),
 }).strict();
