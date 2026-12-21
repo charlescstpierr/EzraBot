@@ -878,9 +878,8 @@ test('a registry written before this fix: a goal-change wake queued before Minoâ
   first.close();
   const db = new DatabaseSync(join(b.dataDir, 'm.sqlite'));
   try {
-    // What an earlier version left: the wake still queued, and no meta entry beyond the ones it knew.
+    // What an earlier version left: the wake asked during the check still queued over its unknown result.
     db.exec("UPDATE attempts SET state='queued', ended_at=NULL, error_message=NULL WHERE kind='lead' AND state='stopped'");
-    db.exec("DELETE FROM meta WHERE key NOT IN ('generation','view_rev')");
   } finally { db.close(); }
   for (let restart = 0; restart < 2; restart += 1) {
     const again = openMissions({ path: join(b.dataDir, 'm.sqlite'), minoRoot: b.minoRoot, dataDir: b.dataDir, home: b.home, admission: admissionIn(b.dataDir), now: FIXED });

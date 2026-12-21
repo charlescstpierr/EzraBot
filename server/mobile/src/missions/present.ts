@@ -74,7 +74,15 @@ export function lines(events: AgentEventView[], attemptId: string, ended: boolea
   return out;
 }
 
-export const latestWork = (m: MissionDetail) => [...m.attempts].reverse().find(a => a.kind !== 'review');
+const ACTIVE: ReadonlySet<AttemptView['state']> = new Set(['queued', 'running', 'verifying', 'stopping']);
+/** The work whose result stands, as the PC reads it: a later attempt that never reached Codex does not replace an unknown result. */
+export function latestWork(m: MissionDetail): AttemptView | undefined {
+  const work = m.attempts.filter(a => a.kind !== 'review').reverse();
+  const last = work[0];
+  if (!last || ACTIVE.has(last.state)) return last;
+  const acted = work.find(a => a.turnId !== null || a.state === 'completed' || a.state === 'interrupted');
+  return acted?.state === 'interrupted' ? acted : last;
+}
 export const latestReview = (m: MissionDetail) => { const last = m.attempts.at(-1); return last?.kind === 'review' ? last : undefined; };
 
 export function tokens(a: AttemptView): string {

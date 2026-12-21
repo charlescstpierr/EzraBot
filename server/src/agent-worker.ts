@@ -17,6 +17,7 @@ export type AgentWorker = {
 
 const OBSERVE_TIMEOUT_MS = 15_000;
 type Observation = { observed: ObservedView } & ({ kind: 'complete' | 'cancelled' } | { kind: 'unknown'; message: string });
+type CheckEnd = 'done' | 'cancelled' | 'unknown';
 
 /** One executor at a time, taken from the global queue. The registry owns state; this loop only drives Codex. */
 export function createAgentWorker(options: {
@@ -105,31 +106,38 @@ export function createAgentWorker(options: {
     return { kind: signal.aborted && outcomes.some(result => result.kind !== 'exited') ? 'cancelled' : 'complete', observed };
   }
 
+  async function projectCheck(claim: AttemptClaim, signal: AbortSignal): Promise<{ check: CheckView | null; end: CheckEnd; message?: string }> {
+    const command = claim.checkCommand;
+    if (!command) return { check: null, end: 'done' };
+    missions.setLive(claim.attemptId, `Contrôle de Mino : ${clip(command.join(' '), 160)}`, '');
+    const result = await exec({ cwd: claim.cwd, argv: command, sandbox: 'workspace-write', signal, timeoutMs: AGENT_LIMITS.checkTimeoutMs });
+    const at = now();
+    if (result.kind === 'exited') {
+      const output = clip(`${result.stdout}${result.stderr ? `\n${result.stderr}` : ''}`, AGENT_LIMITS.eventOutputChars);
+      return { check: { command, exitCode: result.exitCode, output, at, error: null }, end: 'done' };
+    }
+    if (result.kind === 'cancelled') return { check: { command, exitCode: null, output: '', at, error: 'Contrôle arrêté avant sa fin.' }, end: 'cancelled' };
+    const check = { command, exitCode: null, output: '', at, error: result.message };
+    if (result.kind === 'refused') return { check, end: 'done' };
+    return { check, end: 'unknown', message: `Le contrôle « ${command.join(' ')} » n’a pas confirmé sa fin. ${result.message}` };
+  }
+
   /** The project check, then the observation after it: the attempt stays active and stoppable until both are over. */
   async function verify(claim: AttemptClaim, signal: AbortSignal): Promise<void> {
-    let check: CheckView | null = null;
-    let end: 'done' | 'cancelled' | 'unknown' = 'done';
-    let message: string | undefined;
-    if (claim.checkCommand) {
-      missions.setLive(claim.attemptId, `Contrôle de Mino : ${clip(claim.checkCommand.join(' '), 160)}`, '');
-      const result = await exec({ cwd: claim.cwd, argv: claim.checkCommand, sandbox: 'workspace-write', signal, timeoutMs: AGENT_LIMITS.checkTimeoutMs });
-      const at = now();
-      const command = claim.checkCommand;
-      if (result.kind === 'exited') {
-        check = { command, exitCode: result.exitCode, output: clip(`${result.stdout}${result.stderr ? `\n${result.stderr}` : ''}`, AGENT_LIMITS.eventOutputChars), at, error: null };
-      } else if (result.kind === 'cancelled') {
-        end = 'cancelled';
-        check = { command, exitCode: null, output: '', at, error: 'Contrôle arrêté avant sa fin.' };
-      } else if (result.kind === 'unknown') {
-        end = 'unknown';
-        message = `Le contrôle « ${command.join(' ')} » n’a pas confirmé sa fin. ${result.message}`;
-        check = { command, exitCode: null, output: '', at, error: result.message };
-      } else check = { command, exitCode: null, output: '', at, error: result.message };
+    const checked = await projectCheck(claim, signal);
+    const { check } = checked;
+    let { end, message } = checked;
+    if (closed) {
+      if (end !== 'done') guarded(() => missions.verified(claim, { check, observed: null, end, ...(message ? { message } : {}) }));
+      return;
     }
-    if (closed) return;
     missions.setLive(claim.attemptId, 'Mino constate le dossier', '');
     const baseline = missions.baseline(claim.attemptId);
     const observation = await observe(claim.cwd, baseline, signal);
+    if (closed && end === 'done' && observation.kind !== 'unknown') {
+      if (observation.kind === 'complete') guarded(() => missions.setObserved(claim.attemptId, observation.observed));
+      return;
+    }
     if (observation.kind === 'unknown') {
       end = 'unknown';
       message = [message, `Le constat du dossier n’a pas confirmé sa fin. ${observation.message}`].filter(Boolean).join(' ');
@@ -151,7 +159,7 @@ export function createAgentWorker(options: {
       if (missions.stopRequested(claim.attemptId)) controller.abort();
       let departed = false;
       const ran: Parameters<Missions['finish']>[1] = before.kind === 'unknown'
-        ? { kind: 'interrupted', message: `Le constat initial n’a pas confirmé sa fin. ${before.message}` }
+        ? { kind: 'failed', code: 'tools_alive', message: `Le constat initial n’a pas confirmé sa fin. ${before.message}`, effects: false }
         : claim.kind === 'final' ? finalCheck(controller.signal)
         : await engine.run({
           cwd: claim.cwd,
@@ -177,7 +185,8 @@ export function createAgentWorker(options: {
         }).catch((): Parameters<Missions['finish']>[1] => ({ kind: 'interrupted', message: 'L’exécutant a rencontré une erreur interne. Le résultat est inconnu.' }));
       const outcome: typeof ran = ran.kind === 'completed' && claim.kind !== 'final' && !departed
         ? { kind: 'failed', code: 'admission_refused', message: 'L’exécutant a répondu sans prendre son permis de départ.', effects: true } : ran;
-      if (closed && outcome.kind !== 'stopped' && outcome.kind !== 'completed') return;
+      // Once Mino closes, only what is known is written: a confirmed end, or a refusal before the permit was taken.
+      if (closed && (outcome.kind === 'interrupted' || (outcome.kind === 'failed' && departed))) return;
       let state: ReturnType<Missions['finish']> = null;
       guarded(() => { state = missions.finish(claim, outcome); });
       log({ event: 'agents.finished', missionId: claim.missionId, attempt: claim.n, outcome: outcome.kind, recorded: state !== null });

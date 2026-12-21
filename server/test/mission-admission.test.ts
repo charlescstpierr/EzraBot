@@ -297,7 +297,6 @@ test('a missions registry restored from before a departure cannot start that att
   for (const companion of ['-wal', '-shm']) rmSync(box.missionsDb + companion, { force: true });
 
   open = registries(box);
-  assert.equal(lastAttempt(open.missions, missionId).state, 'queued', 'the restored registry believes the attempt never started');
   assert.equal(codexCalls(open.store), 1, 'the chat store knows its permit was used: unknown');
   assert.equal(open.missions.claimNext(), null);
   const attempt = lastAttempt(open.missions, missionId);
