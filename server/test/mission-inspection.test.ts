@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { DEFAULT_POLICY } from '../src/admission.js';
 import { createAgentEngine } from '../src/agent-engine.js';
 import * as protocol from '../src/agent-protocol.js';
-import type { AgentOutcome, AgentRefusalCode, MissionDetail, ObservedView } from '../src/agent-protocol.js';
+import type { AgentOutcome, AgentRefusalCode, CheckView, MissionDetail, ObservedView } from '../src/agent-protocol.js';
 import { createAgentWorker } from '../src/agent-worker.js';
 import { loadMascots } from '../src/domain.js';
 import { openMissions, type AttemptClaim, type Missions } from '../src/missions.js';
@@ -388,6 +388,7 @@ function newMission(missions: Missions, projectId: string, goal = 'Écris une au
   return mission.ok ? mission.id : '';
 }
 const INSPECTED = 'CONSTAT : la page existe à moitié.';
+const CHECKED: CheckView = { command: ['make-report'], exitCode: 0, output: '', at: '', error: null };
 function inspected(missions: Missions, box: Box, checkCommand?: string) {
   const id = unknownAfterWrite(missions, box, checkCommand);
   ok(resume(missions, id));
@@ -541,31 +542,67 @@ for (const when of ['avant l’accord', 'accord en file', 'accord en file, aprè
   });
 }
 
+function inspectedBesideFinalCheck(missions: Missions, box: Box) {
+  const id = unknownAfterWrite(missions, box);
+  coordinatedRoot(missions, box);
+  completed(missions, claimed(missions), STEP);
+  const step = claimed(missions);
+  assert.deepEqual(step.checkCommand, ['make-report']);
+  departed(missions, step);
+  missions.finish(step, { kind: 'completed', finalText: 'Rapport écrit.', threadId: 'x', turnId: 'y' });
+  assert.equal(missions.verified(step, { check: CHECKED, observed: OBSERVED, end: 'done' }), 'completed');
+  const lead = claimed(missions);
+  assert.equal(lead.kind, 'lead');
+  ok(resume(missions, id));
+  const inspection = claimed(missions);
+  completed(missions, inspection, INSPECTED);
+  assert.equal(detail(missions, id).can.authorize, inspection.attemptId);
+  completed(missions, lead, decision({ kind: 'finish', summary: 'Prêt.', limits: '', evidence: [{ childId: step.missionId, attemptId: step.attemptId }] }));
+  assert.equal(detail(missions, id).can.authorize, inspection.attemptId, 'a lead turn only reads');
+  const final = claimed(missions);
+  assert.equal(final.kind, 'final');
+  return { id, inspectionId: inspection.attemptId, final };
+}
+
 test('the final check of a coordinated mission in the same project voids the inspection too', () => {
   const box = sandbox();
   const open = registries(box);
   try {
-    const id = unknownAfterWrite(open.missions, box);
-    coordinatedRoot(open.missions, box);
-    completed(open.missions, claimed(open.missions), STEP);
-    const step = claimed(open.missions);
-    assert.deepEqual(step.checkCommand, ['make-report']);
-    departed(open.missions, step);
-    open.missions.finish(step, { kind: 'completed', finalText: 'Rapport écrit.', threadId: 'x', turnId: 'y' });
-    const check = { command: ['make-report'], exitCode: 0, output: '', at: '', error: null };
-    assert.equal(open.missions.verified(step, { check, observed: OBSERVED, end: 'done' }), 'completed');
-    const lead = claimed(open.missions);
-    assert.equal(lead.kind, 'lead');
-    ok(resume(open.missions, id));
-    const inspection = claimed(open.missions);
-    completed(open.missions, inspection, INSPECTED);
-    assert.equal(detail(open.missions, id).can.authorize, inspection.attemptId);
-    completed(open.missions, lead, decision({ kind: 'finish', summary: 'Prêt.', limits: '', evidence: [{ childId: step.missionId, attemptId: step.attemptId }] }));
-    assert.equal(detail(open.missions, id).can.authorize, inspection.attemptId, 'a lead turn only reads');
-    assert.equal(claimed(open.missions).kind, 'final');
+    const { id } = inspectedBesideFinalCheck(open.missions, box);
     assert.match(detail(open.missions, id).authorizeBlocked ?? '', /autre travail/);
   } finally { open.close(); rmSync(box.base, { recursive: true, force: true }); }
 });
+
+for (const [when, end, writes] of [
+  ['avant la vérification', (missions, final) => missions.finish(final, { kind: 'stopped', threadId: null, turnId: null }), false],
+  ['pendant la vérification, commande non lancée', (missions, final) => {
+    missions.finish(final, { kind: 'completed', finalText: null, threadId: '', turnId: '' });
+    return missions.verified(final, { check: null, observed: null, end: 'cancelled' });
+  }, false],
+  ['commande lancée', (missions, final) => {
+    missions.finish(final, { kind: 'completed', finalText: null, threadId: '', turnId: '' });
+    return missions.verified(final, { check: { ...CHECKED, exitCode: null, error: 'Contrôle arrêté avant sa fin.' }, observed: null, end: 'cancelled' });
+  }, true],
+] as [string, (missions: Missions, final: AttemptClaim) => string | null, boolean][]) {
+  test(`a final check stopped in the same project voids a neighbour’s inspection only once its command was launched: ${when}`, () => {
+    const box = sandbox();
+    let open = registries(box);
+    try {
+      const { id, inspectionId, final } = inspectedBesideFinalCheck(open.missions, box);
+      assert.equal(end(open.missions, final), 'stopped');
+      open.close();
+      open = registries(box);
+      if (writes) {
+        assert.match(detail(open.missions, id).authorizeBlocked ?? '', /autre travail/);
+        refused(authorize(open.missions, id, inspectionId));
+        return;
+      }
+      assert.equal(detail(open.missions, id).can.authorize, inspectionId);
+      ok(authorize(open.missions, id, inspectionId));
+      departed(open.missions, claimed(open.missions));
+    } finally { open.close(); rmSync(box.base, { recursive: true, force: true }); }
+  });
+}
 
 for (const harmless of ['lecture d’une autre mission', 'autre projet', 'commande refusée', 'tour refusé par Codex', 'essai arrêté en file'] as const) {
   test(`what wrote nothing in the project keeps the inspection valid: ${harmless}`, () => {
@@ -1153,5 +1190,117 @@ test('an accord refused before it left still shows the inspection it was given o
     const m = detail(open.missions, id);
     assert.equal(m.can.authorize, null);
     assert.equal(protocol.inspectionToRead(m)?.id, inspectionId);
+  } finally { open.close(); rmSync(box.base, { recursive: true, force: true }); }
+});
+
+function useBudgetUpTo(missions: Missions, rootId: string, unknownId: string, target: number): void {
+  while ((detail(missions, rootId).tree?.used ?? target) < target) {
+    if (!detail(missions, rootId).can.inspect) grant(missions, rootId);
+    ok(inspect(missions, rootId, unknownId));
+    completed(missions, claimed(missions), 'illisible');
+  }
+}
+function leadInspection(missions: Missions, rootId: string, unknownId: string, proposal: string): string {
+  ok(inspect(missions, rootId, unknownId));
+  const claim = claimed(missions);
+  completed(missions, claim, proposal);
+  return claim.attemptId;
+}
+const proposing = (kind: 'delegate' | 'continue' | 'review' | 'finish', childId: string, attemptId: string) => ({
+  delegate: STEP,
+  continue: decision({ kind, childId, note: 'Complète.' }),
+  review: decision({ kind, childId }),
+  finish: decision({ kind, summary: 'Fait.', limits: '', evidence: [{ childId, attemptId }] }),
+})[kind];
+
+for (const kind of ['delegate', 'continue', 'review', 'finish'] as const) {
+  test(`a valid proposal over a spent budget only lacks attempts: « ${kind} » is refused once for the budget, then authorized after a grant`, () => {
+    const box = sandbox();
+    const open = registries(box);
+    try {
+      const { rootId, stepId, unknownId } = unknownLead(open.missions, box);
+      useBudgetUpTo(open.missions, rootId, unknownId, 7);
+      const inspectionId = leadInspection(open.missions, rootId, unknownId, proposing(kind, stepId, detail(open.missions, stepId).attempts[0]?.id ?? ''));
+      const message = 'Budget commun atteint : 8 essais sur 8. Accordez-en 4 de plus pour continuer.';
+      assert.equal(detail(open.missions, rootId).authorizeBlocked, message);
+      const outcome = refused(authorize(open.missions, rootId, inspectionId));
+      assert.deepEqual(!outcome.ok && [outcome.code, outcome.message], ['budget', message]);
+      grant(open.missions, rootId);
+      ok(authorize(open.missions, rootId, inspectionId));
+      departed(open.missions, claimed(open.missions));
+    } finally { open.close(); rmSync(box.base, { recursive: true, force: true }); }
+  });
+}
+
+test('at the ceiling, a valid proposal says the budget once; one Mino would refuse keeps its own reason', () => {
+  const box = sandbox();
+  const open = registries(box);
+  try {
+    const { rootId, unknownId } = unknownLead(open.missions, box);
+    useBudgetUpTo(open.missions, rootId, unknownId, 7);
+    const absent = leadInspection(open.missions, rootId, unknownId, decision({ kind: 'review', childId: 'msn_absente' }));
+    const unusable = refused(authorize(open.missions, rootId, absent));
+    assert.equal(!unusable.ok && unusable.code, 'stale');
+    assert.match(!unusable.ok ? unusable.message : '', /n’appartient pas.*Budget commun atteint : 8 essais sur 8/);
+    useBudgetUpTo(open.missions, rootId, unknownId, 19);
+    const last = leadInspection(open.missions, rootId, unknownId, STEP);
+    const outcome = refused(authorize(open.missions, rootId, last));
+    assert.deepEqual(!outcome.ok && [outcome.code, outcome.message], ['budget',
+      'Budget commun atteint : 20 essais sur 20. Le plafond ne permet pas d’en accorder assez : vérifiez le dossier, puis créez une nouvelle mission.']);
+  } finally { open.close(); rmSync(box.base, { recursive: true, force: true }); }
+});
+
+const QUESTION = 'Quel format pour le rapport ?';
+const ASK = decision({ kind: 'ask', question: QUESTION });
+const answer = (missions: Missions, missionId: string, note: string) =>
+  ok(missions.dispatch({ type: 'mission.continue', requestId: rid(), missionId, note }, nova));
+
+test('a question asked by the lead’s inspection is shown with one next step, and its answer carries it to a new read-only turn', () => {
+  const box = sandbox();
+  let open = registries(box);
+  try {
+    const { rootId, unknownId } = unknownLead(open.missions, box);
+    const asked = leadInspection(open.missions, rootId, unknownId, ASK);
+    const m = detail(open.missions, rootId);
+    assert.equal(m.waiting, `Question du responsable : ${QUESTION} Répondez-lui dans une précision.`);
+    assert.deepEqual([m.authorizeBlocked, m.can.authorize, m.can.continue], [m.waiting, null, true]);
+    refused(authorize(open.missions, rootId, asked));
+    answer(open.missions, rootId, 'EN_TEXTE');
+    stopMission(open.missions, rootId);
+    open.close();
+    open = registries(box);
+    answer(open.missions, rootId, 'EN_MARKDOWN');
+    const next = claimed(open.missions);
+    assert.deepEqual([next.sandbox, next.inspects], ['read-only', unknownId]);
+    for (const part of [QUESTION, 'EN_MARKDOWN']) assert.ok(next.input.includes(part), `${part}: ${next.input}`);
+    completed(open.missions, next, STEP);
+    assert.equal(detail(open.missions, rootId).can.authorize, next.attemptId);
+    answer(open.missions, rootId, 'Une remarque de plus.');
+    assert.ok(!claimed(open.missions).input.includes(QUESTION), 'a question already answered is not asked again');
+  } finally { open.close(); rmSync(box.base, { recursive: true, force: true }); }
+});
+
+test('a question over a spent budget asks for attempts, not for an answer that could not leave', () => {
+  const box = sandbox();
+  const open = registries(box);
+  try {
+    const { rootId, unknownId } = unknownLead(open.missions, box);
+    useBudgetUpTo(open.missions, rootId, unknownId, 7);
+    leadInspection(open.missions, rootId, unknownId, ASK);
+    assert.equal(detail(open.missions, rootId).waiting,
+      `Question du responsable : ${QUESTION} Budget commun atteint : 8 essais sur 8. Accordez-en 4 de plus pour continuer.`);
+  } finally { open.close(); rmSync(box.base, { recursive: true, force: true }); }
+});
+
+test('a question about an earlier goal is no longer the current one', () => {
+  const box = sandbox();
+  const open = registries(box);
+  try {
+    const { rootId, unknownId } = unknownLead(open.missions, box);
+    leadInspection(open.missions, rootId, unknownId, ASK);
+    ok(revise(open.missions, rootId, 'Coordonne autrement.', false));
+    assert.doesNotMatch(detail(open.missions, rootId).authorizeBlocked ?? '', /Question du responsable/);
+    answer(open.missions, rootId, 'EN_MARKDOWN');
+    assert.ok(!claimed(open.missions).input.includes(QUESTION));
   } finally { open.close(); rmSync(box.base, { recursive: true, force: true }); }
 });
