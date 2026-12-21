@@ -2455,3 +2455,173 @@ test('a final check stopped before choosing a runner does not look for Podman', 
     rmSync(box.base, { recursive: true, force: true });
   }
 });
+
+/** Turns that left on `thread-1` and ended with an unknown result, the registries then closed as a restart finds them. */
+function unknownTurnsOnThread(box: Box, rounds: 1 | 2, withTurn: boolean): string {
+  const open = registries(box);
+  try {
+    const missionId = created(open.missions, box);
+    for (let round = 1; round <= rounds; round += 1) {
+      if (round > 1) assert.ok(open.missions.dispatch({ type: 'mission.resume', requestId: rid(), missionId }).ok);
+      const claim = claimed(open.missions);
+      assert.equal(claim.threadId, round === 1 ? null : 'thread-1');
+      open.missions.bindThread(claim, 'thread-1', 'fake-sol', 'low');
+      assert.deepEqual(open.missions.depart(claim), { ok: true });
+      if (withTurn) open.missions.bindTurn(claim, `turn-${round}`);
+      assert.equal(open.missions.finish(claim, { kind: 'interrupted', message: 'Réponse perdue.' }), 'interrupted');
+    }
+    return missionId;
+  } finally { open.close(); }
+}
+
+type Pointers = { mission?: string | null; attempts?: Record<number, string | null> };
+const THREAD_CASES: { name: string; rounds: 1 | 2; withTurn?: false; stored: Pointers; expect: 'resume' | 'refused' }[] = [
+  { name: 'both pointers agree', rounds: 1, stored: {}, expect: 'resume' },
+  { name: 'the mission pointer is missing', rounds: 1, stored: { mission: null }, expect: 'resume' },
+  { name: 'only the attempt pointer is missing', rounds: 1, stored: { attempts: { 1: null } }, expect: 'resume' },
+  { name: 'the last attempt pointer is missing', rounds: 2, stored: { attempts: { 2: null } }, expect: 'resume' },
+  { name: 'only the last attempt keeps a pointer', rounds: 2, stored: { mission: null, attempts: { 1: null } }, expect: 'resume' },
+  { name: 'a turn lost before its id, pointers intact', rounds: 1, withTurn: false, stored: {}, expect: 'resume' },
+  { name: 'the mission names another thread', rounds: 1, stored: { mission: 'thread-wrong' }, expect: 'refused' },
+  { name: 'the mission pointer is empty', rounds: 1, stored: { mission: '' }, expect: 'refused' },
+  { name: 'the mission pointer is blank', rounds: 1, stored: { mission: '  ' }, expect: 'refused' },
+  { name: 'the attempt names another thread', rounds: 1, stored: { attempts: { 1: 'thread-wrong' } }, expect: 'refused' },
+  { name: 'the attempt pointer is blank', rounds: 1, stored: { attempts: { 1: '  ' } }, expect: 'refused' },
+  { name: 'two attempts name different threads', rounds: 2, stored: { attempts: { 1: 'thread-wrong' } }, expect: 'refused' },
+  { name: 'a turn left but no pointer remains', rounds: 1, stored: { mission: null, attempts: { 1: null } }, expect: 'refused' },
+  { name: 'a departed turn without id and no pointer', rounds: 1, withTurn: false, stored: { mission: null, attempts: { 1: null } }, expect: 'refused' },
+];
+
+for (const scenario of THREAD_CASES) test(`a resume after a restart where ${scenario.name} is ${scenario.expect === 'resume' ? 'sent on thread-1' : 'refused before its permit'}`, async () => {
+  const box = sandbox();
+  const missionId = unknownTurnsOnThread(box, scenario.rounds, scenario.withTurn ?? true);
+  const db = new DatabaseSync(box.missionsDb);
+  try {
+    if ('mission' in scenario.stored) db.prepare('UPDATE missions SET thread_id=? WHERE id=?').run(scenario.stored.mission ?? null, missionId);
+    for (const [n, thread] of Object.entries(scenario.stored.attempts ?? {})) db.prepare('UPDATE attempts SET thread_id=? WHERE mission_id=? AND n=?').run(thread, missionId, Number(n));
+  } finally { db.close(); }
+  const storedMission = 'mission' in scenario.stored ? scenario.stored.mission ?? null : 'thread-1';
+  const permitsBefore = reservations(box.chatDb).map(row => row.state);
+  let open = registries(box);
+  const real = realWorker(box, open.missions);
+  const resume = { type: 'mission.resume' as const, requestId: rid(), missionId };
+  let settled: ReturnType<typeof lastAttempt>;
+  try {
+    const answer = open.missions.dispatch(resume);
+    assert.ok(answer.ok, JSON.stringify(answer));
+    assert.deepEqual(open.missions.dispatch(resume), { ...answer, replayed: true }, 'the same command replayed gets the same answer');
+    real.worker.kick();
+    settled = await real.ended(missionId);
+    const detail = open.missions.detail(missionId);
+    if (scenario.expect === 'resume') {
+      assert.deepEqual([real.received('thread/start'), real.received('thread/resume'), real.received('turn/start')], [0, 1, 1], 'Codex resumes the known thread');
+      assert.equal(settled.state, 'completed');
+      assert.equal(settled.threadId, 'thread-1');
+      assert.equal(detail?.threadId, 'thread-1');
+    } else {
+      assert.deepEqual([real.received('thread/start'), real.received('thread/resume'), real.received('turn/start')], [0, 0, 0], 'Codex receives nothing');
+      assert.equal(settled.state, 'failed');
+      assert.equal(settled.errorCode, 'thread_refused');
+      assert.equal(settled.startedAt, null);
+      assert.equal(settled.threadId, null);
+      assert.equal(settled.turnId, null);
+      assert.match(settled.errorMessage ?? '', /fil/);
+      assert.equal(detail?.status, 'interrupted', 'the earlier unknown result stays unknown');
+      assert.equal(detail?.threadId, storedMission, 'nothing rewrites the stored identity');
+      assert.equal(existsSync(join(box.project, 'result.txt')), false);
+    }
+  } finally {
+    await real.close();
+    open.close();
+  }
+  assert.deepEqual(reservations(box.chatDb).map(row => row.state), scenario.expect === 'resume' ? [...permitsBefore, 'settled'] : permitsBefore);
+  for (let restart = 0; restart < 2; restart += 1) {
+    open = registries(box);
+    try {
+      assert.equal(open.missions.claimNext(), null, 'nothing starts by itself after a restart');
+      const last = lastAttempt(open.missions, missionId);
+      assert.deepEqual([last.id, last.state, last.errorCode], [settled.id, settled.state, settled.errorCode]);
+    } finally { open.close(); }
+  }
+  rmSync(box.base, { recursive: true, force: true });
+});
+
+test('a resume opens a new thread when no earlier attempt reached Codex: a stop before the thread, then a thread Codex refused', async () => {
+  const box = sandbox();
+  let open = registries(box);
+  const missionId = created(open.missions, box);
+  assert.equal(claimed(open.missions).threadId, null);
+  open.close();
+  open = registries(box);
+  try {
+    assert.equal(lastAttempt(open.missions, missionId).state, 'interrupted', 'the stop left an unknown result');
+    assert.ok(open.missions.dispatch({ type: 'mission.resume', requestId: rid(), missionId }).ok);
+    const refused = claimed(open.missions);
+    assert.equal(refused.threadId, null);
+    assert.equal(open.missions.finish(refused, { kind: 'failed', code: 'thread_refused', message: 'Fil refusé.', effects: false }), 'failed');
+  } finally { open.close(); }
+  assert.deepEqual(reservations(box.chatDb).map(row => row.state), ['released', 'released']);
+  open = registries(box);
+  const real = realWorker(box, open.missions);
+  try {
+    assert.ok(open.missions.dispatch({ type: 'mission.resume', requestId: rid(), missionId }).ok);
+    real.worker.kick();
+    const resumed = await real.ended(missionId);
+    assert.deepEqual([real.received('thread/start'), real.received('thread/resume'), real.received('turn/start')], [1, 0, 1]);
+    assert.equal(resumed.state, 'completed');
+    assert.equal(resumed.threadId, 'thread-1');
+    assert.equal(open.missions.detail(missionId)?.threadId, 'thread-1');
+  } finally {
+    await real.close();
+    open.close();
+    rmSync(box.base, { recursive: true, force: true });
+  }
+});
+
+test('a review keeps its own thread: its retry opens another one, and the next work resumes the mission thread', async () => {
+  const box = sandbox();
+  let open = registries(box);
+  const missionId = created(open.missions, box);
+  completed(open.missions, claimed(open.missions), 'Fait.');
+  assert.ok(open.missions.dispatch({ type: 'mission.review', requestId: rid(), missionId }).ok);
+  const review = claimed(open.missions);
+  assert.equal(review.threadId, null, 'a review never reuses the mission thread');
+  open.missions.bindThread(review, 'fil-relecteur', 'fake-sol', 'low');
+  assert.deepEqual(open.missions.depart(review), { ok: true });
+  open.missions.bindTurn(review, 'turn-review');
+  assert.equal(open.missions.finish(review, { kind: 'interrupted', message: 'Réponse perdue.' }), 'interrupted');
+  assert.equal(open.missions.detail(missionId)?.threadId, 'thread-start');
+  open.close();
+
+  open = registries(box);
+  let real = realWorker(box, open.missions);
+  try {
+    assert.ok(open.missions.dispatch({ type: 'mission.resume', requestId: rid(), missionId }).ok);
+    real.worker.kick();
+    const retried = await real.ended(missionId);
+    assert.equal(retried.kind, 'review');
+    assert.deepEqual([real.received('thread/start'), real.received('thread/resume')], [1, 0], 'the retried review opens its own thread');
+    assert.equal(retried.state, 'completed');
+    assert.equal(open.missions.detail(missionId)?.threadId, 'thread-start');
+  } finally {
+    await real.close();
+    open.close();
+  }
+  rmSync(join(box.dataDir, 'rpc.log'), { force: true });
+  open = registries(box);
+  real = realWorker(box, open.missions);
+  try {
+    assert.ok(open.missions.dispatch({ type: 'mission.budget', requestId: rid(), missionId }).ok);
+    const more = open.missions.dispatch({ type: 'mission.continue', requestId: rid(), missionId, note: 'Ajoute un test.' });
+    assert.ok(more.ok, JSON.stringify(more));
+    real.worker.kick();
+    const next = await real.ended(missionId);
+    assert.deepEqual([real.received('thread/start'), real.received('thread/resume'), real.received('turn/start')], [0, 1, 1]);
+    assert.equal(next.state, 'completed');
+    assert.equal(next.threadId, 'thread-start');
+  } finally {
+    await real.close();
+    open.close();
+    rmSync(box.base, { recursive: true, force: true });
+  }
+});
