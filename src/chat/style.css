@@ -1548,3 +1548,16 @@
   border-radius: 14px;
   box-shadow: none;
 }
+
+/* A desktop gesture with no reliable answer, under the newest messages (docs/desktop.md#agir-sur-mon-bureau). */
+.ez-desktop-receipts {
+  max-width: 560px;
+  margin: 18px 0 0;
+}
+.ez-desktop-receipts .ez-bss-receipt p svg {
+  vertical-align: -2px;
+}
+.ez-desktop-receipts-error {
+  margin: 8px 0 0;
+  color: var(--ez-danger-foreground);
+}

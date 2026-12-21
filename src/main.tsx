@@ -62,6 +62,7 @@ import { ChatPage } from "./chat";
 import { storageRead, storageWrite } from "./chat/pending";
 import { forgetStaged } from "./chat/staged";
 import { openSendBook } from "./chat/send-book";
+import { DesktopGestureLocks } from "./chat/desktop-gestures";
 import { SearchPage, type SearchState } from "./search";
 import { TaskCard } from "./documents/card";
 import { sourceChoice } from "./documents/source";
@@ -1287,15 +1288,23 @@ function App() {
                 close: () => show(null),
               }}
               browser={(thread) => (
-                <BrowserSessionCard
-                  unavailableBases={unavailableBrowsers}
-                  csrfToken={csrfToken()}
-                  thread={thread}
-                  works={port.view.works}
-                  bots={port.view.bots}
-                  signals={browserSignals}
-                  onOpen={(sessionId) => go({ page: "browser", sessionId })}
-                />
+                <>
+                  <BrowserSessionCard
+                    unavailableBases={unavailableBrowsers}
+                    csrfToken={csrfToken()}
+                    thread={thread}
+                    works={port.view.works}
+                    bots={port.view.bots}
+                    signals={browserSignals}
+                    onOpen={(sessionId) => go({ page: "browser", sessionId })}
+                  />
+                  <DesktopGestureLocks
+                    key={`${thread.botId}:${thread.threadId}`}
+                    thread={thread}
+                    works={port.view.works}
+                    rev={port.view.rev}
+                  />
+                </>
               )}
               slots={slots}
             />

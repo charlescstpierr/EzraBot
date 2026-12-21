@@ -36,6 +36,9 @@ import { inlineVisuals } from './lazy-visuals.js';
 import { samePcAccount } from './pc-peer.js';
 import type { PcSessions } from './pc-session.js';
 import type { DesktopModeRegistry, DesktopModeTicket } from './desktop-mode.js';
+import { DESKTOP_SESSION_ID } from './desktop-pilot.js';
+import { DESKTOP_GESTURES_PATH, DESKTOP_GESTURES_UNLOCK_PATH, type DesktopGestureReceipt } from './desktop-gestures-protocol.js';
+import type { WorkReceiptView } from './gesture-receipts.js';
 
 export type HttpOptions = {
   store: Store;
@@ -180,6 +183,8 @@ export function storeViewSoon(store: Store, schedule: 'immediate' | 'microtask' 
   }
   return next;
 }
+
+const UnlockSchema = z.strictObject({ receiptId: z.string().min(1).max(64) });
 
 class HttpRefusal extends Error {
   /** `code` reaches only the « Navigateur des Bots » panel, which reads codes. */
@@ -393,6 +398,31 @@ export function createHttpServer(options: HttpOptions): Server {
     },
     clear: (sessionId: string, receiptId: string): boolean => store.gestures.clear('browser', sessionId, receiptId),
   };
+
+  const desktopReceipt = ({ surface: _surface, ...receipt }: WorkReceiptView): DesktopGestureReceipt => receipt;
+  const desktopLocks = () => store.gestures.locks('desktop', DESKTOP_SESSION_ID).map(desktopReceipt);
+  /**
+   * The desktop gestures with no reliable answer, and their unlock (#444). Only the PC page reaches them: its origin and its
+   * session header. The unlock lifts the lock and keeps the receipt as it is. Nothing goes to the desktop again.
+   */
+  async function desktopGestures(req: IncomingMessage, res: ServerResponse, path: string): Promise<void> {
+    const read = path === DESKTOP_GESTURES_PATH;
+    if (req.method !== (read ? 'GET' : 'POST')) throw new HttpRefusal(405, 'Méthode refusée.');
+    if (read) {
+      requireLocalGet(req);
+      return sendJson(res, 200, { ok: true, receipts: desktopLocks() });
+    }
+    requireLocalPost(req);
+    const parsed = UnlockSchema.safeParse(await readJson(req));
+    if (!parsed.success) throw new HttpRefusal(422, 'Donnez « receiptId », le reçu du geste à débloquer.');
+    const { receiptId } = parsed.data;
+    const cleared = store.gestures.clear('desktop', DESKTOP_SESSION_ID, receiptId);
+    options.log?.({ event: 'command', type: 'desktop.gesture.unlock', ok: cleared });
+    const receipt = cleared ? store.gestures.find('desktop', DESKTOP_SESSION_ID, receiptId) : null;
+    if (!receipt) throw new HttpRefusal(404, 'Ce reçu ne bloque aucun geste du bureau.');
+    store.touch();
+    return sendJson(res, 200, { ok: true, receipt: desktopReceipt(receipt), receipts: desktopLocks() });
+  }
 
   /** The « Navigateur des Bots » routes load at their first request, and only on a server that has the sessions. A new registry gets a new handler. */
   function browserSessions(registry: BrowserSessionRegistry): Promise<BrowserSessionHandler> {
@@ -742,6 +772,7 @@ export function createHttpServer(options: HttpOptions): Server {
         : path === '/api/integrations/config/remove' ? await desk.remove(body) : await desk.checkPodman();
       return sendJson(res, reply.status, reply.body);
     }
+    if (path === DESKTOP_GESTURES_PATH || path === DESKTOP_GESTURES_UNLOCK_PATH) return desktopGestures(req, res, path);
     if (path === '/api/desktop/settings' || path === '/api/desktop/logs/open') {
       if (req.method === 'GET' && path === '/api/desktop/settings') requireLocalGet(req);
       else if (req.method === 'POST') requireLocalPost(req);
