@@ -2613,6 +2613,62 @@ test('a turn id on a refused resume cannot clear the unknown step or let its lea
   rmSync(box.base, { recursive: true, force: true });
 });
 
+test('a legacy queued request claimed by this version can still stop before departure', () => {
+  const box = sandbox();
+  let open = registries(box);
+  const missionId = created(open.missions, box);
+  open.close();
+  const db = new DatabaseSync(box.missionsDb);
+  try { db.exec('ALTER TABLE attempts DROP COLUMN departure_authorized'); } finally { db.close(); }
+  open = registries(box);
+  assert.equal(claimed(open.missions).threadId, null);
+  open.close();
+  open = registries(box);
+  try {
+    assert.ok(open.missions.dispatch({ type: 'mission.resume', requestId: rid(), missionId }).ok);
+    assert.equal(claimed(open.missions).threadId, null);
+  } finally { open.close(); }
+  assert.deepEqual(reservations(box.chatDb).map(row => row.state), ['released', 'reserved']);
+  rmSync(box.base, { recursive: true, force: true });
+});
+
+test('a contradictory departure on a queued resume cannot be ignored on the next request', () => {
+  const box = sandbox();
+  const missionId = unknownTurnsOnThread(box, 1, true);
+  let open = registries(box);
+  assert.ok(open.missions.dispatch({ type: 'mission.resume', requestId: rid(), missionId }).ok);
+  open.close();
+  const db = new DatabaseSync(box.missionsDb);
+  try { db.exec('UPDATE attempts SET departure_authorized=1 WHERE n=2'); } finally { db.close(); }
+  open = registries(box);
+  try {
+    assert.equal(open.missions.claimNext(), null);
+    assert.equal(lastAttempt(open.missions, missionId).errorCode, 'thread_refused');
+    assert.ok(open.missions.dispatch({ type: 'mission.resume', requestId: rid(), missionId }).ok);
+    assert.equal(open.missions.claimNext(), null);
+    assert.equal(lastAttempt(open.missions, missionId).errorCode, 'thread_refused');
+  } finally { open.close(); }
+  assert.deepEqual(reservations(box.chatDb).map(row => row.state), ['unknown']);
+  rmSync(box.base, { recursive: true, force: true });
+});
+
+test('a contradictory departure and a restored reservation cannot be reconciled as unused', () => {
+  const box = sandbox();
+  let open = registries(box);
+  const missionId = created(open.missions, box);
+  const id = lastAttempt(open.missions, missionId).id;
+  assert.ok(open.store.admission.reserve({
+    capability: 'codex.mission', source: { kind: 'human', id: missionId }, target: { kind: 'mission', id, revision: '1' },
+  }).ok);
+  open.close();
+  const db = new DatabaseSync(box.missionsDb);
+  try { db.exec('UPDATE attempts SET departure_authorized=1'); } finally { db.close(); }
+  open = registries(box);
+  try { assert.equal(open.missions.claimNext(), null); } finally { open.close(); }
+  assert.deepEqual(reservations(box.chatDb).map(row => row.state), ['unknown']);
+  rmSync(box.base, { recursive: true, force: true });
+});
+
 test('successive restores keep the departure learned from the other registry', () => {
   const box = sandbox();
   const queued = join(box.base, 'queued.sqlite');

@@ -127,6 +127,9 @@ test('le refus concerne une seule tentative et disparaît après un changement d
   }
   const review = mission({ status: 'failed', attempts: [attempt({}), { ...refused, kind: 'review', n: 2 }] });
   assert.ok(minoSays(review, 'site').includes(reason));
+  const accepted = minoSays({ ...review, status: 'accepted' }, 'site');
+  assert.match(accepted, /validé/);
+  assert.ok(accepted.includes(reason));
 });
 
 test('un identifiant de tour sur un essai refusé avant le départ ne masque pas le constat inconnu', () => {
