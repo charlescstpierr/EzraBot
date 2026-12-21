@@ -40,6 +40,16 @@ const STATES: Record<ChannelStatus["state"], string> = {
   error: "En erreur",
 };
 
+type ChannelAction = "configuration" | "account";
+
+function channelActionError(kind: ChannelStatus["kind"], action: ChannelAction, failure: unknown) {
+  const invalidInput = action === "configuration" && failure instanceof ChannelRequestRefused && failure.status === 400;
+  return {
+    target: invalidInput ? "configuration" as const : kind,
+    message: failure instanceof Error ? failure.message : "Échec.",
+  };
+}
+
 /**
  * Telegram and Slack, read from `/api/channels`. The page never receives a token or a full identifier: it can save or
  * remove the tokens, replace the whole allowlist, aim the channel at a character, and release the sends whose outcome
@@ -58,10 +68,7 @@ export function Channels({
   const [integrations, setIntegrations] =
     useState<IntegrationsConfigView | null>(null);
   const [configError, setConfigError] = useState("");
-  const [actionError, setActionError] = useState<{
-    target: ChannelStatus["kind"] | "configuration";
-    message: string;
-  } | null>(null);
+  const [actionError, setActionError] = useState<ReturnType<typeof channelActionError> | null>(null);
   const [readError, setReadError] = useState("");
   const credentialsRevision = useRef({ telegram: 0, slack: 0 });
   const [busy, setBusy] = useState<"sending" | "credentialsChanged" | null>(null);
@@ -120,7 +127,8 @@ export function Channels({
     setRead((current) => ({ ...current, mode: "now" }));
   }
   async function act(
-    target: ChannelStatus["kind"] | "configuration",
+    kind: ChannelStatus["kind"],
+    action: ChannelAction,
     request: () => Promise<ChannelStatus[]>,
   ): Promise<void> {
     const revision = credentialsRevision.current;
@@ -137,8 +145,9 @@ export function Channels({
       if (revision === credentialsRevision.current) showChannels(channels);
       else refresh();
     } catch (failure) {
-      if (target === "configuration" || revision[target] === credentialsRevision.current[target]) {
-        setActionError({ target, message: failure instanceof Error ? failure.message : "Échec." });
+      const error = channelActionError(kind, action, failure);
+      if (error.target === "configuration" || revision[kind] === credentialsRevision.current[kind]) {
+        setActionError(error);
       }
       if (!(failure instanceof ChannelRequestRefused) || failure.status === 409) {
         refresh();
@@ -150,7 +159,7 @@ export function Channels({
     }
   }
   async function release({ kind, accountRef }: ChannelStatus) {
-    if (accountRef) await act(kind, () => releaseUnknownSends(kind, accountRef));
+    if (accountRef) await act(kind, "account", () => releaseUnknownSends(kind, accountRef));
   }
   async function replaceAllowlist(
     event: FormEvent<HTMLFormElement>,
@@ -162,7 +171,7 @@ export function Channels({
     const allowlist = field.value.split(/[\s,]+/).filter(Boolean);
     // Cleared even on a refusal: a token pasted by mistake must not stay in the page.
     form.reset();
-    await act("configuration", () => configureChannel(kind, { allowlist }));
+    await act(kind, "configuration", () => configureChannel(kind, { allowlist }));
   }
   return (
     <>
@@ -252,7 +261,7 @@ export function Channels({
                   value={channel.botId ?? ""}
                   disabled={busy !== null}
                   onChange={(event) =>
-                    void act("configuration", () =>
+                    void act(channel.kind, "configuration", () =>
                       configureChannel(channel.kind, {
                         botId: event.target.value || null,
                       }),
@@ -289,7 +298,7 @@ export function Channels({
                   className="outline"
                   disabled={busy !== null}
                   onClick={() =>
-                    void act(channel.kind, () =>
+                    void act(channel.kind, "account", () =>
                       setChannelRunning(channel.kind, !channel.running),
                     )
                   }
