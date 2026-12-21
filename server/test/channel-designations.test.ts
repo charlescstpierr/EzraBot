@@ -167,6 +167,29 @@ for (const adapter of ['telegram', 'slack'] as const) {
   });
 }
 
+test('un fil privé à part se distingue d’un salon par la donnée, même renommé, sur le PC, le téléphone et l’export', async (t) => {
+  const model = await startFakeProvider(echoModel(() => model.requests));
+  t.after(model.close);
+  const space = openSpace(t, join(mkdtempSync(join(tmpdir(), 'mino-designation-')), 'mino.sqlite'), model);
+  const telegram = await exchange(space, model, inbound('telegram', 0, 'peer', MARK.peer));
+  const slack = await exchange(space, model, inbound('slack', 0, 'peer', MARK.peer2));
+  const group = await exchange(space, model, inbound('telegram', 0, 'owner', MARK.group, 'room'));
+  for (const [thread, title] of [[telegram.thread, 'Salon du quartier'], [group.thread, 'Privé Telegram 51••••51']] as const) {
+    command(space.store, { type: 'thread.rename', requestId: randomUUID(), threadId: thread ?? '', title });
+  }
+  const kinds = (threads: readonly { id: string; room?: true | undefined; privateChat?: true | undefined }[] | undefined) =>
+    [telegram.thread, slack.thread, group.thread].map(id => threads?.find(thread => thread.id === id)).map(thread => [thread?.room, thread?.privateChat]);
+  const expected = [[true, true], [true, true], [true, undefined]];
+  assert.deepEqual(kinds(space.store.view().bots.find(bot => bot.id === BOT)?.threads), expected, 'the PC tells a private chat from a room by its mark');
+  const phone = MobileSnapshotSchema.parse({ ...space.store.view(), engine: { state: 'starting' }, schemaVersion: 1 });
+  assert.deepEqual(kinds(phone.bots.find(bot => bot.id === BOT)?.threads), expected, 'so does the phone');
+
+  const lines = space.store.exportThread(BOT).content.split('\n');
+  const authorOf = (marker: string) => lines[lines.findIndex(line => line.includes(marker)) - 2]?.split(' → ')[0];
+  assert.deepEqual([MARK.peer, MARK.peer2, MARK.group].map(authorOf), ['**Conversation privée', '**Conversation privée', '**Salon'],
+    'the export names a private chat apart from a room, whatever its title');
+});
+
 const designate = (store: Store, adapter: ChannelKind, account: 0 | 1, senders: ('owner' | 'peer')[]) =>
   store.channels.designate(adapter, IDS[adapter].accounts[account], senders.map(sender => IDS[adapter][sender]));
 const freshPath = () => join(mkdtempSync(join(tmpdir(), 'mino-designation-')), 'mino.sqlite');
