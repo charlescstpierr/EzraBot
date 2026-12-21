@@ -355,8 +355,10 @@ export function openMissions(options: {
     const standing = standingAttempt(finished);
     return standing?.state === 'interrupted' ? standing : undefined;
   };
-  const unknownChildOf = (rootId: string): Row | undefined =>
-    childrenOf(rootId).find(child => unresolvedTurn(s(child, 'id')) !== undefined);
+  function unknownChildOf(rootId: string): Row | undefined {
+    const steps = childrenOf(rootId);
+    return steps.find(step => n(step, 'lost') === 1) ?? steps.find(step => unresolvedTurn(s(step, 'id')) !== undefined);
+  }
   const currentChild = (child: Row, root: Row) => child.parent_rev !== null && n(child, 'parent_rev') === n(root, 'goal_rev');
   const accordOf = (attempt: Row) => accordedInspection(sn(attempt, 'trigger'));
 
@@ -1492,6 +1494,7 @@ export function openMissions(options: {
       if (get('SELECT 1 AS x FROM attempts WHERE id=?', attemptId)) continue;
       const mission = get('SELECT * FROM missions WHERE id=?', missionId) ?? restoreLostStep(missionId, rootId);
       if (!mission) continue;
+      run('UPDATE missions SET accepted_attempt_id=NULL WHERE id=? OR id=?', missionId, rootIdOf(mission));
       const { kind, sandbox, message } = lostAttemptOf(mission, departure);
       run(`INSERT INTO attempts(id, mission_id, n, kind, goal_rev, state, sandbox, created_at, started_at, ended_at,
           error_code, error_message, departure_authorized)
