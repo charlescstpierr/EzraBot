@@ -6,6 +6,7 @@ import type { BuiltinRead, BuiltinRun, Prepared } from './builtin-reads.js';
 import type { AgentScope, SessionResult } from './browser-session.js';
 import type { Inspection, SessionPrepared, SessionTool } from './browser-session-tools.js';
 import type { GestureBinding, SessionRun } from './gesture-outcome.js';
+import type { GestureLock } from './gesture-receipts.js';
 import { ProviderError, type Provider, type ProviderErrorCategory } from './tool-provider.js';
 import type { ToolCall, ToolReply, TurnTools } from './engine.js';
 import { externalData, type McpHub, type McpTool } from './mcp-client.js';
@@ -133,8 +134,8 @@ export function createActionDesk(options: {
   reads?: readonly BuiltinRead[];
   /** « Navigateur des Bots » tools for a request typed in the PC chat only: never for a phone, a channel, a routine, an event or a mission. */
   sessionTools?: readonly SessionTool[];
-  /** Hears that a gesture receipt was written or ended, so the PC view of the sessions can show it. */
-  onReceipt?: () => void;
+  /** Hears that a gesture receipt of `sessionId` was written or ended, so the PC view of that session shows it at once. */
+  onReceipt?: (sessionId: string) => void;
   port: number;
   wake(): void;
   log?: (entry: DeskEvent) => void;
@@ -684,11 +685,20 @@ export function createActionDesk(options: {
     text: 'Geste refusé : ce serveur accorde seulement le droit de lire dans le navigateur, pas celui d’agir (browser.act). '
       + 'Rien n’a été lu ni demandé au PC.',
   };
-  const lockedOn = (sessionId: string): ToolReply => ({
+  const lockedOn = (sessionId: string, lock: GestureLock): ToolReply => ({
     success: false,
-    text: `Geste refusé : un geste précédent de ce travail dans « ${sessionId} » n’a pas de réponse fiable. `
-      + 'La personne doit vérifier la page, puis débloquer les gestes sur le PC. Rien n’a été fait.',
+    text: lock === 'sent'
+      ? `Geste refusé : un geste précédent de ce travail dans « ${sessionId} » n’est pas encore terminé. Attends sa réponse. Rien n’a été fait.`
+      : `Geste refusé : un geste précédent de ce travail dans « ${sessionId} » n’a pas de réponse fiable. `
+        + 'La personne doit vérifier la page, puis débloquer les gestes sur le PC. Rien n’a été fait.',
   });
+  /** Why a gesture stops before anything is read: only the right to read, or a lock of its work on this session. */
+  const gestureStop = (sessionId: string | null, workId: string): ToolReply | null => {
+    if (!store.admission.policy().capabilities[BROWSER_ACT]) return readOnly;
+    if (sessionId === null) return null;
+    const lock = store.gestures.lock('browser', sessionId, workId);
+    return lock ? lockedOn(sessionId, lock) : null;
+  };
   const sessionOf = (args: unknown): string | null =>
     (typeof args === 'object' && args !== null && 'sessionId' in args && typeof args.sessionId === 'string' ? args.sessionId : null);
 
@@ -720,7 +730,7 @@ export function createActionDesk(options: {
       });
       if (!departure.ok) return false;
       receiptId = departure.receiptId;
-      options.onReceipt?.();
+      options.onReceipt?.(binding.sessionId);
       return true;
     };
     return tracked(async () => {
@@ -733,7 +743,7 @@ export function createActionDesk(options: {
       else {
         const end = outcome.effect ?? { state: 'unknown', reason: 'failed' };
         store.gestures.end(receiptId, end.state, end.reason);
-        options.onReceipt?.();
+        options.onReceipt?.(binding.sessionId);
       }
       return outcome.reply;
     });
@@ -760,11 +770,8 @@ export function createActionDesk(options: {
     }
     const early = refusal();
     if (early) return early;
-    const sessionId = sessionOf(call.arguments);
-    if (tool.mutating) {
-      if (!store.admission.policy().capabilities[BROWSER_ACT]) return readOnly;
-      if (sessionId !== null && store.gestures.locked('browser', sessionId, claim.workId)) return lockedOn(sessionId);
-    }
+    const stopped = tool.mutating ? gestureStop(sessionOf(call.arguments), claim.workId) : null;
+    if (stopped) return stopped;
     const scope: AgentScope = { spaceId: store.spaceId, botId: claim.botId, threadId: claim.chatThreadId, workId: claim.workId, attemptId: claim.attemptId };
     let readId: string | null = null;
     const inspect: Inspection = async read => {
@@ -827,6 +834,8 @@ export function createActionDesk(options: {
         if (session) {
           const navigation = call.tool === 'browser_session_navigate' || call.tool === 'browser_session_open';
           if (navigation && (navigationBlocked || pendingGestures > 0)) {
+            // Like every refused call, it takes its place of the turn.
+            takeRead();
             return { success: false, text: 'Navigation refusée après un geste refusé ou encore en attente. Demandez une nouvelle instruction sur le PC.' };
           }
           if (!session.mutating) return callSession(source, session, claim, call, signal, takeRead, held);

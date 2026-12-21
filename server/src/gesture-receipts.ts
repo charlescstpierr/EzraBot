@@ -3,12 +3,18 @@ import type { Admission } from './admission.js';
 import { oneOf, str, strOrNull, type Row } from './sql-rows.js';
 import type { LedgerKit } from './tool-ledger.js';
 
-/** Where a gesture acts. Only `browser` runs today. `desktop` waits for the GNOME desktop driver (#392), with no new migration. */
+/**
+ * Where a gesture acts. Only `browser` runs today. `desktop` waits for the GNOME desktop driver (#392), with no new migration.
+ * - `browser`: `session_id` is the « Navigateur des Bots » session id; `instance`, its opening (new at each open, even under the same id).
+ *   `read_id` is the `browser.read` permit of the inspection before the PC card, always set.
+ * - `desktop`: `session_id` names the shared desktop, stable across GNOME portal sessions, so a lock outlives a new portal session;
+ *   `instance` is the portal session the person approved (new at each approval). `read_id` is null: no separate read permit.
+ */
 export const GESTURE_SURFACES = ['browser', 'desktop'] as const;
 export type GestureSurface = (typeof GESTURE_SURFACES)[number];
 
 /**
- * What a receipt knows of one gesture that left. The read before it and the approval are named by `read_id` and
+ * What a receipt knows of one gesture that left. The read before it, if any, and the approval are named by `read_id` and
  * `approval_id`; a gesture stopped before its departure has no receipt, only a released reservation.
  * - `sent`: written with the departure, before the command leaves. No answer yet.
  * - `refused`: the page check refused it after the departure. Nothing acted, and the debit stays.
@@ -24,6 +30,10 @@ const sqlList = (values: readonly string[]) => values.map(value => `'${value}'`)
 /** A bounded code: lowercase letters and `_` only. No text, address or selector of a page fits in it. */
 const code = (column: string, min: number, max: number) => `length(${column}) BETWEEN ${min} AND ${max} AND NOT ${column} GLOB '*[^a-z_]*'`;
 const LOCKING = `(state = 'sent' OR (state = 'unknown' AND cleared_at IS NULL))`;
+const LOCK_REASONS: Record<GestureLock, string> = {
+  sent: 'Un geste précédent de ce travail dans cette session n’est pas encore terminé.',
+  unknown: 'Un geste précédent de ce travail dans cette session n’a pas de réponse fiable.',
+};
 
 /**
  * One row per gesture that left: internal ids, state, times and a bounded reason. Never a text, an address or a selector.
@@ -34,7 +44,7 @@ CREATE TABLE gesture_receipts(
   id TEXT PRIMARY KEY,
   surface TEXT NOT NULL CHECK(surface IN (${sqlList(GESTURE_SURFACES)})),
   reservation_id TEXT NOT NULL UNIQUE REFERENCES reservations(id),
-  read_id TEXT NOT NULL REFERENCES reservations(id),
+  read_id TEXT REFERENCES reservations(id),
   approval_id TEXT NOT NULL CHECK(length(approval_id) BETWEEN 1 AND 64),
   bot_id TEXT NOT NULL,
   thread_id TEXT NOT NULL,
@@ -48,6 +58,7 @@ CREATE TABLE gesture_receipts(
   sent_at TEXT NOT NULL,
   ended_at TEXT,
   cleared_at TEXT,
+  CHECK(surface <> 'browser' OR read_id IS NOT NULL),
   CHECK((state = 'sent') = (ended_at IS NULL)),
   CHECK(cleared_at IS NULL OR state = 'unknown')
 ) STRICT;
@@ -71,11 +82,12 @@ CREATE TRIGGER gesture_receipts_kept BEFORE DELETE ON gesture_receipts
   BEGIN SELECT RAISE(ABORT, 'a receipt is erased only with its conversation'); END;
 `;
 
-/** One gesture the PC approved, as the desk departs it. `reservationId` holds its right to act; `readId`, the read before the approval. */
-export type GestureTicket = {
-  surface: GestureSurface;
+/**
+ * One gesture the PC approved, as the desk departs it. `reservationId` holds its right to act; `readId`, the read before the approval,
+ * which a browser gesture always has.
+ */
+export type GestureTicket = ({ surface: 'browser'; readId: string } | { surface: 'desktop'; readId: string | null }) & {
   reservationId: string;
-  readId: string;
   approvalId: string;
   botId: string;
   threadId: string;
@@ -86,14 +98,16 @@ export type GestureTicket = {
   action: string;
 };
 
+/** What holds the gestures of a work on a session: one still finishing (`sent`), or one with no reliable end the PC has not cleared. */
+export type GestureLock = 'sent' | 'unknown';
 export type GestureDeparture = { ok: true; receiptId: string } | { ok: false; locked: boolean; reason: string };
 
 /** What the PC sees of a session's receipt: no page text, address or selector. `locked`: no new gesture of its work leaves there. */
 export type ReceiptView = { id: string; surface: GestureSurface; action: string; state: ReceiptState; sentAt: string; endedAt: string | null; locked: boolean };
 
 export type GestureReceipts = {
-  /** True while a gesture of this work on this session has no end, or an unknown one that the PC has not cleared. */
-  locked(surface: GestureSurface, sessionId: string, workId: string): boolean;
+  /** What locks the gestures of this work on this session, or null when nothing does. */
+  lock(surface: GestureSurface, sessionId: string, workId: string): GestureLock | null;
   /**
    * The departure, in one synchronous transaction: the lock, the one-use permit of the reservation and the receipt `sent`.
    * Nothing waits inside it. The caller sends its command right after, with no wait.
@@ -125,16 +139,18 @@ export function createGestureReceipts(
 ): GestureReceipts {
   const { get, run, now } = kit;
   const reservation = (id: string) => get('SELECT capability, target_kind, target_id, target_revision, state FROM reservations WHERE id = ?', id);
-  const locked = (surface: GestureSurface, sessionId: string, workId: string) =>
-    get(`SELECT 1 AS x FROM gesture_receipts WHERE surface = ? AND session_id = ? AND work_id = ? AND ${LOCKING}`, surface, sessionId, workId) !== undefined;
+  const lock = (surface: GestureSurface, sessionId: string, workId: string): GestureLock | null => {
+    const row = get(`SELECT state FROM gesture_receipts WHERE surface = ? AND session_id = ? AND work_id = ? AND ${LOCKING}`, surface, sessionId, workId);
+    if (!row) return null;
+    return str(row, 'state') === 'sent' ? 'sent' : 'unknown';
+  };
 
   return {
-    locked,
+    lock,
     depart(ticket) {
       return kit.transaction((): GestureDeparture => {
-        if (locked(ticket.surface, ticket.sessionId, ticket.workId)) {
-          return { ok: false, locked: true, reason: 'Un geste précédent de ce travail dans cette session n’a pas de réponse fiable.' };
-        }
+        const held = lock(ticket.surface, ticket.sessionId, ticket.workId);
+        if (held) return { ok: false, locked: true, reason: LOCK_REASONS[held] };
         const row = reservation(ticket.reservationId);
         if (!row || oneOf(row, 'state', RESERVATION_STATES) !== 'reserved') {
           return { ok: false, locked: false, reason: 'Le droit d’agir de ce geste n’est plus réservé.' };

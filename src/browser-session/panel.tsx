@@ -304,7 +304,8 @@ export function BrowserSessionPanel({
         `${PATH}/${encodeURIComponent(id)}/unlock`,
         { receiptId },
       );
-      if (!reply.ok) report(reply.error);
+      if (!reply.ok) return report(reply.error);
+      keep(reply.session);
     });
 
   const wake = (id: string) =>

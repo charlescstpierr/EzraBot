@@ -48,7 +48,7 @@ export function crashServer(path: string, driver: SessionDriver) {
   const store: Store = openStore({ path, mascots, serviceTools: false, readTools: () => actions?.readTools() ?? [], policy: CRASH_POLICY });
   const registry = createBrowserSessionRegistry({ driver, lookup: PUBLIC_LOOKUP });
   const bridge = createBrowserSessionTools({ registry });
-  actions = createActionDesk({ store, provider: null, sessionTools: bridge.tools, port: 0, wake: () => {} });
+  actions = createActionDesk({ store, provider: null, sessionTools: bridge.tools, port: 0, wake: () => {}, onReceipt: sessionId => registry.touch(sessionId) });
   /** Claims the next PC request, opens `sessionId` on the PC for its conversation, and returns the turn's tools. */
   const turn = async (sessionId: string) => {
     const claim = store.claimNextJob();

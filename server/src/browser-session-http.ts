@@ -285,6 +285,7 @@ export function createBrowserSessionHttpHandler(options: BrowserSessionHttpOptio
       if (!parsed.success) return refuse('bad_input', 'Donnez « receiptId », le reçu du geste à débloquer.');
       const found = registry.info(id);
       if (!found || !receipts?.clear(id, parsed.data.receiptId)) return refuse('not_found', 'Ce reçu ne bloque aucun geste de cette session.');
+      registry.touch(id);
       return reply(200, { ok: true, session: view(found) });
     }
     if (req.method === 'POST' && action === 'suspend') return outcome(await registry.suspend(id));

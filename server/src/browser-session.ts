@@ -941,6 +941,11 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
       listeners.add(listener);
       return () => { listeners.delete(listener); };
     },
+    /** Tells the listeners that a session view changed outside the registry, such as its gesture receipt. An unknown id is ignored. */
+    touch(sessionId: string): void {
+      const session = sessions.get(sessionId);
+      if (session) changed(session);
+    },
     info(sessionId: string): SessionInfo | null {
       const session = sessions.get(sessionId);
       return session ? info(session) : null;
