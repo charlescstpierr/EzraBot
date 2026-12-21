@@ -2564,6 +2564,64 @@ for (const scenario of THREAD_CASES) test(`a resume after a restart where ${scen
   rmSync(box.base, { recursive: true, force: true });
 });
 
+for (const field of ['thread_id', 'turn_id'] as const) test(`a queued resume that already carries a ${field} cannot overwrite it or take a permit`, () => {
+  const box = sandbox();
+  const missionId = unknownTurnsOnThread(box, 1, true);
+  let open = registries(box);
+  assert.ok(open.missions.dispatch({ type: 'mission.resume', requestId: rid(), missionId }).ok);
+  open.close();
+  const db = new DatabaseSync(box.missionsDb);
+  try {
+    db.prepare(`UPDATE attempts SET ${field}=? WHERE mission_id=? AND n=2`).run('unexpected', missionId);
+  } finally { db.close(); }
+  open = registries(box);
+  try {
+    assert.equal(open.missions.claimNext(), null);
+    const last = lastAttempt(open.missions, missionId);
+    assert.equal(last.errorCode, 'thread_refused');
+    assert.equal(field === 'thread_id' ? last.threadId : last.turnId, 'unexpected');
+    assert.equal(open.missions.detail(missionId)?.threadId, 'thread-1');
+  } finally { open.close(); }
+  assert.deepEqual(reservations(box.chatDb).map(row => row.state), ['unknown']);
+  rmSync(box.base, { recursive: true, force: true });
+});
+
+test('a reservation restored from before a lost reply cannot erase a departure without a turn id', async () => {
+  const box = sandbox();
+  const backup = join(box.base, 'reserved.sqlite');
+  let open = registries(box);
+  const missionId = created(open.missions, box);
+  const first = realWorker(box, open.missions, 'turn-garbled');
+  const depart = open.missions.depart.bind(open.missions);
+  open.missions.depart = claim => {
+    copyMissions(box.chatDb, backup);
+    return depart(claim);
+  };
+  try {
+    first.worker.kick();
+    const attempt = await first.ended(missionId);
+    assert.deepEqual([attempt.state, attempt.turnId, first.received('turn/start')], ['interrupted', null, 1]);
+    assert.equal(readFileSync(join(box.project, 'effect.txt'), 'utf8'), 'the turn acted\n');
+  } finally { await first.close(); open.close(); }
+  copyMissions(backup, box.chatDb);
+  const db = new DatabaseSync(box.missionsDb);
+  try {
+    db.prepare('UPDATE missions SET thread_id=NULL WHERE id=?').run(missionId);
+    db.prepare('UPDATE attempts SET thread_id=NULL WHERE mission_id=?').run(missionId);
+  } finally { db.close(); }
+  for (let restart = 0; restart < 2; restart++) {
+    open = registries(box);
+    try {
+      assert.ok(open.missions.dispatch({ type: 'mission.resume', requestId: rid(), missionId }).ok);
+      assert.equal(open.missions.claimNext(), null);
+      assert.equal(lastAttempt(open.missions, missionId).errorCode, 'thread_refused');
+      assert.equal(open.missions.detail(missionId)?.status, 'interrupted');
+    } finally { open.close(); }
+    assert.deepEqual(reservations(box.chatDb).map(row => row.state), ['unknown']);
+  }
+  rmSync(box.base, { recursive: true, force: true });
+});
+
 test('a resume opens a new thread when no earlier attempt reached Codex: a stop before the thread, then a thread Codex refused', async () => {
   const box = sandbox();
   let open = registries(box);

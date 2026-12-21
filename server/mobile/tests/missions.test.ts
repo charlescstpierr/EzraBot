@@ -98,6 +98,23 @@ test('le refus du fil reste lisible à côté du constat inconnu, jusqu’au pro
   assert.ok(!minoCoordinationSays(lead).includes(reason));
 });
 
+test('un refus de Codex complète le constat et le budget sans masquer un arrêt ou une nouvelle étape', () => {
+  const previous = attempt({ state: 'interrupted', finalText: null });
+  const reason = 'Codex a refusé de reprendre le fil.';
+  const refused = attempt({ n: 2, kind: 'resume', state: 'failed', errorCode: 'thread_refused', errorMessage: reason, turnId: null });
+  const direct = mission({ status: 'interrupted', attempts: [previous, refused] });
+  assert.match(minoSays(direct, 'site'), /sans confirmation/);
+  assert.ok(minoSays(direct, 'site').includes(reason));
+  const waiting = 'Tour non confirmé. Budget commun atteint : 2 essais sur 2.';
+  const lead = coordinated({ waiting, attempts: [{ ...previous, kind: 'lead' }, { ...refused, kind: 'lead' }] });
+  for (const explain of [leadSays, minoCoordinationSays]) {
+    assert.ok(explain(lead).includes(waiting));
+    assert.ok(explain(lead).includes(reason));
+    assert.match(explain({ ...lead, status: 'stopped' }), /Arrêt/);
+    assert.ok(!explain({ ...lead, status: 'queued' }).includes(reason));
+  }
+});
+
 test('a coordinated mission shows its shared budget, its usage and the attempts without usage', () => {
   assert.equal(budgetLine(coordinated({})), `5 / 8 essais · ${(41200).toLocaleString('fr-FR')} jetons (non fournie pour 1 essai)`);
   assert.equal(budgetLine(mission({})), '', 'a direct mission keeps its own counter');
