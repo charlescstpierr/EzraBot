@@ -27,8 +27,9 @@ export function serveDesktopApp(store: Store, log: (event: Record<string, unknow
   });
   serveDesktopModeIpc(modeChannel, mode);
   store.onChange(() => mode.sweep());
+  // A new revision lets the PC chat read the desktop gestures again, and show one with no reliable answer (#444).
   const pilot = createDesktopPilotGateway({
-    store, log,
+    store, log, onReceipt: () => store.touch(),
     channel: { send, on: listener => { process.on('message', listener); }, off: listener => { process.off('message', listener); } },
   });
   process.once('disconnect', () => {

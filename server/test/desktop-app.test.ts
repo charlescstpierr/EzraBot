@@ -3,7 +3,9 @@ import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { DEFAULT_POLICY, withDesktopCapability } from '../src/admission.js';
 import { serveDesktopApp } from '../src/desktop-app.js';
+import { PILOT_MESSAGES } from '../src/desktop-pilot.js';
 import type { DispatchOutcome } from '../src/protocol.js';
 import { openStore } from '../src/store.js';
 import { mkdtempSync } from './fixtures/temp.js';
@@ -52,6 +54,34 @@ test('a stop that ends the turn cancels the works of the mode’s conversation, 
     assert.ok(inThread.ok);
     stop('takeover', inThread.session.ref);
     assert.deepEqual([state(inCreated), state(otherBot)], ['cancelled', 'pending'], 'a created thread ends its turn, not another Bot’s');
+  } finally {
+    app.mode.end('link');
+    app.pilot.close();
+    store.close();
+  }
+});
+
+test('each desktop receipt written or ended gives a new revision, so the PC chat reads the locked gestures again (#444)', async () => {
+  const store = openStore({
+    path: join(mkdtempSync(join(tmpdir(), 'mino-desktop-app-')), 'mino.sqlite'), mascots, serviceTools: false, readTools: () => [],
+    policy: withDesktopCapability(DEFAULT_POLICY),
+  });
+  const app = serveDesktopApp(store, () => {}, () => ({ activeWorkIds: [], sync: () => {} }));
+  try {
+    store.dispatch({ type: 'message.send', requestId: randomUUID(), botId: 'nova', text: 'Clique', attachments: [] }, { activeWorkIds: [], entry: 'pc' });
+    const claim = store.claimNextJob();
+    assert.ok(claim);
+    process.emit('message', { type: PILOT_MESSAGES.state, instance: 'consentement-1' }, undefined);
+    const before = store.rev;
+    const pending = app.pilot.gesture(claim, { kind: 'move', x: 1, y: 1 });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    const written = store.rev;
+    assert.ok(written > before, 'the receipt written sent gives a new revision');
+    app.pilot.close();
+    const ended = await pending;
+    assert.equal(ended.state, 'unknown');
+    assert.ok(store.rev > written, 'the receipt ended unknown gives a new revision');
+    assert.deepEqual(store.gestures.locks('desktop', 'gnome').map(receipt => receipt.id), [ended.receiptId]);
   } finally {
     app.mode.end('link');
     app.pilot.close();
