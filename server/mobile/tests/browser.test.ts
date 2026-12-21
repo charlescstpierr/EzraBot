@@ -766,3 +766,98 @@ test('after another tab switches pairing, cleanup only removes the old cache', a
   assert.equal(c.values.get(identityKey), next);
   assert.equal(c.values.get(draftsScope(otherSession)), '{}');
 });
+
+test('an interrupted erase belongs to the revoked pairing, even after another tab has paired', async () => {
+  for (const at of ['before recovery', 'during recovery'] as const) {
+    const c = pairedDisk();
+    const { remove } = c;
+    const next = JSON.stringify({ session: otherSession, claim: null });
+    const pairAgain = () => {
+      c.values.set(identityKey, next);
+      c.values.set(draftsScope(otherSession), '{}');
+    };
+    let attempts = 0;
+    c.remove = async key => {
+      if (key === draftsScope(session)) {
+        if (++attempts === 1) throw Error('EIO');
+        if (at === 'during recovery') pairAgain();
+      }
+      await remove(key);
+    };
+    const { phone } = phoneOn(c, down, async () => ({
+      state: 'revoked', deviceId: session.deviceId, spaceId: session.spaceId, confirmCode: '271828',
+    }));
+    await phone.boot();
+    await phone.refresh();
+    assert.equal(phone.connection.kind, 'revoked');
+    if (at === 'before recovery') pairAgain();
+    await phone.recover();
+    assert.deepEqual(oldKeys(c), [], at);
+    assert.equal(c.values.get(identityKey), next, at);
+    assert.equal(c.values.get(draftsScope(otherSession)), '{}', at);
+    const restarted = phoneOn(c, down).phone;
+    await restarted.boot();
+    assert.equal(restarted.connection.kind, 'pairing', at);
+  }
+});
+
+test('a replacement written during the removal of an older cache survives a late switch response', async () => {
+  const c = pairedDisk();
+  const third = { ...otherSession, spaceId: 'space-c' };
+  const next = JSON.stringify({ session: third, claim: null });
+  const remove = c.remove;
+  c.remove = async key => {
+    if (key === draftsScope(session)) c.values.set(identityKey, next);
+    await remove(key);
+  };
+  const { phone } = phoneOn(c, switched);
+  await phone.boot();
+  assert.deepEqual(oldKeys(c), []);
+  assert.equal(c.values.get(identityKey), next);
+  assert.equal(phone.connection.kind, 'pairing');
+});
+
+test('a browser that remembers a revocation finishes it offline even when the disk kept the old session', async () => {
+  const c = pairedDisk();
+  const { remove, write } = c;
+  c.remove = async () => { throw Error('EIO'); };
+  c.write = async () => { throw Error('EIO'); };
+  const replies = [unpaired, down];
+  const { phone } = phoneOn(c, () => (replies.shift() ?? down)());
+  await assert.rejects(phone.boot(), { message: storageMessage });
+  assert.equal(c.values.has(identityKey), true);
+  Object.assign(c, { remove, write });
+  await phone.recover();
+  assert.deepEqual(phone.local.drafts, {});
+  assert.notEqual(phone.connection.kind, 'pairing');
+  assert.equal(c.values.size, 0);
+});
+
+test('an unpaired reply during recovery remains a revocation when deleting the drafts fails', async () => {
+  const c = pairedDisk();
+  const remove = c.remove;
+  c.remove = async key => {
+    if (key === draftsScope(session)) { c.remove = remove; throw Error('EIO'); }
+    await remove(key);
+  };
+  const replies = [unavailable, unpaired];
+  const { phone } = phoneOn(c, () => (replies.shift() ?? down)());
+  await assert.rejects(phone.boot(), /Panne transitoire/);
+  await phone.refresh();
+  assert.deepEqual(phone.connection, { kind: 'revoked', message: storageMessage });
+  await phone.recover();
+  assert.equal(c.values.size, 0);
+  assert.doesNotMatch(JSON.stringify(phone.connection), /impossible/);
+});
+
+test('an explicit unpaired reply clears the old warning even if the sign-out POST fails', async () => {
+  const c = pairedDisk();
+  const replies = [unavailable, unavailable, unpaired];
+  const { phone, access } = phoneOn(c, path => path === '/m/browser/session' ? (replies.shift() ?? down)() : unavailable());
+  await assert.rejects(phone.boot(), /Panne transitoire/);
+  await phone.refresh();
+  await assert.rejects(phone.disconnectBrowser(access.forget), /Panne transitoire/);
+  await phone.refresh();
+  assert.deepEqual(phone.connection, { kind: 'unpaired' });
+  assert.equal(c.values.size, 0);
+});

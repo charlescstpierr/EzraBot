@@ -1973,3 +1973,21 @@ test("a late view during sign-out does not fetch the profile photo or allow a ca
   await leaving;
   assert.deepEqual(calls, ["/m/view?after=0"]);
 });
+
+test("failure to store a command refusal reports the disk failure and keeps the refusal in memory", async () => {
+  const f = fixture();
+  let posts = 0;
+  const phone = new Controller(f.storage, async (_session, path) => {
+    if (path !== "/m/commands") return f.snapshot;
+    posts++;
+    failOnce(f.storage, "write", cacheKey);
+    return { ok: false, message: "Commande refusée." };
+  });
+  await phone.boot();
+  await phone.refresh();
+  await phone.enqueue({ ...command, attachments: [] });
+  await phone.refresh();
+  assert.equal(phone.local.queue[0]?.state, "refused");
+  assert.equal(posts, 1);
+  assert.deepEqual(phone.connection, { kind: "offline", message: "Accès aux données locales impossible. Relancez l’application." });
+});
