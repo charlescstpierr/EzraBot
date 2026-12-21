@@ -196,6 +196,9 @@ function sizeOf(width: unknown, height: unknown): { width: number; height: numbe
   return [size.width, size.height].every(n => Number.isFinite(n) && n >= SIZE_LIMIT.min && n <= SIZE_LIMIT.max) ? size : null;
 }
 
+/** When the page says the person pressed, checked against main's own clock. */
+const pressedNow = (at: unknown) => pressedAt(at, performance.timeOrigin + performance.now());
+
 function workAreas(): Rect[] {
   const primary = screen.getPrimaryDisplay();
   return [primary, ...screen.getAllDisplays().filter(display => display.id !== primary.id)].map(display => display.workArea);
@@ -237,8 +240,8 @@ export function openWidgetWindow(options: {
   const keepOnScreen = () => { if (live()) window.setBounds(fitOnScreen(window.getBounds(), workAreas())); };
   const listeners: [string, (event: IpcMainEvent, ...args: unknown[]) => void][] = [
     [READY_CHANNEL, event => { if (fromWidget(event)) events.ready(); }],
-    [COMMAND_CHANNEL, (event, command, at) => {
-      if (fromWidget(event) && isWidgetCommand(command)) events.command(command, pressedAt(at, performance.timeOrigin + performance.now()));
+    [COMMAND_CHANNEL, (event, command, at, shown) => {
+      if (fromWidget(event) && isWidgetCommand(command)) events.command(command, pressedNow(at), draftInput(shown, DRAFT_MAX) ?? undefined);
     }],
     [SIZE_CHANNEL, (event, width, height) => {
       const size = fromWidget(event) ? sizeOf(width, height) : null;

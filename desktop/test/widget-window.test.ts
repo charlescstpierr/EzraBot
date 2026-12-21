@@ -10,7 +10,10 @@ type Page = {
   view: string; name: string; status: string; reply: string; live: string; buttons: string[]; unnamed: string[];
   stopInside: boolean; details: string[]; focused: string | null;
 };
-type Seen = { ready: number; failed: number; closed: number; drafts: string[]; commands: string[]; pressed: (number | null)[]; windows: number; page: unknown; strangerHeard: number };
+type Seen = {
+  ready: number; failed: number; closed: number; drafts: string[]; commands: string[]; pressed: (number | null)[]; shown: (string | null)[]; windows: number;
+  page: unknown; strangerHeard: number;
+};
 
 async function widget(scenario: string): Promise<Seen> {
   const child = spawn(runtime, [join(__dirname, 'widget-host.js'), '--no-sandbox', '--ozone-platform=headless', scenario], {
@@ -118,13 +121,15 @@ test('when the person holds the PC, the panel says so and offers to give it back
   assert.deepEqual(page.unnamed, []);
 });
 
-test('while the microphone listens, the widget says « Écoute… », offers the mute, and the draft can be neither edited nor sent', async () => {
-  const page = (await widget('listening')).page as Page & { readOnly: boolean; value: string; sendDisabled: boolean };
+test('while the microphone listens, the widget says « Écoute… », offers the mute, and a final draft can be sent but not edited', async () => {
+  const seen = await widget('listening');
+  const page = seen.page as Page & { readOnly: boolean; value: string; sendDisabled: boolean; finish: string };
   assert.equal(page.status, 'Escapade à Québec · Écoute…');
   assert.equal(page.live, 'Mino : Écoute…');
   assert.ok(page.buttons.includes('mute') && !page.buttons.includes('dictate'), 'the mute replaces « Dicter »');
-  assert.deepEqual([page.readOnly, page.value, page.sendDisabled], [true, 'Bonjour Mino', true], 'a partial transcription never leaves');
+  assert.deepEqual([page.readOnly, page.value, page.sendDisabled], [true, 'Bonjour Mino', false], 'no speech pending: « Envoyer » is ready, the field waits');
   assert.ok(page.details.includes('Micro : Ouvert : la dictée écoute'));
+  assert.deepEqual([seen.commands, seen.shown], [['send-draft'], ['Bonjour Mino']], '« Envoyer » carries the draft the person sees');
 });
 
 test('the draft is the keyboard: real keys edit it and reach main, main’s echo leaves the caret alone, Échap leaves the field, Ctrl+Entrée sends', async () => {
@@ -135,4 +140,5 @@ test('the draft is the keyboard: real keys edit it and reach main, main’s echo
   assert.equal(afterEcho, 'Bonjour Zoé', 'a late echo of main does not undo what the person is typing');
   assert.equal(afterEscape.focused, 'face', 'Échap in the field leaves it');
   assert.deepEqual(seen.commands, ['send-draft'], 'Échap in the field never stops the mode; Ctrl+Entrée is « Envoyer »');
+  assert.deepEqual(seen.shown, ['Bonjour Zoé'], 'with the text the person typed and sees');
 });

@@ -6,7 +6,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { engineCommand, startEngine, type EngineCommand } from '../src/dictation-engine';
 import { createSegmenter, type SegmenterEvent } from '../src/dictation-segmenter';
 import { stitch } from '../src/dictation-text';
-import { createDictation, NOTICES, type DictatedSend, type DictationDeps } from '../src/dictation';
+import { createDictation, DICTATION_LIMITS, NOTICES, type DictatedSend, type DictationDeps } from '../src/dictation';
 import { fakeMic, fakeRuntime, sound, type Part } from './dictation-audio';
 import { tempDir } from './support';
 
@@ -17,34 +17,38 @@ function segments(parts: readonly Part[], options: { floorDb?: number } = {}): S
   return sound(parts, options).blocks.flatMap(block => segmenter.push(block));
 }
 
-test('the segmenter sends each phrase at its pause, ends the utterance after the silence, and ignores clicks and steady noise', () => {
+test('the segmenter sends each phrase at its pause, never ends the listening, and ignores clicks and steady noise', () => {
   const phrases = segments([
     { silence: 200 }, { word: 'bonjour' }, { silence: 40 }, { word: 'je' }, { silence: 300 }, { word: 'voudrais' }, { word: 'un' },
-    { silence: 700 },
+    { silence: 3_000 },
   ]);
-  assert.deepEqual(phrases.map(event => event.kind), ['speech', 'segment', 'segment', 'end'], 'two phrases, two segments, then the end');
+  assert.deepEqual(phrases.map(event => event.kind), ['speech', 'segment', 'speech', 'segment'], 'two phrases, two segments, and no end of its own');
   assert.ok(phrases.every(event => event.kind !== 'segment' || !event.joinsCut), 'cut in pauses only');
   const clicks = segments([{ silence: 300 }, { noise: 40, db: -10 }, { silence: 300 }, { noise: 20, db: -10 }, { silence: 400 }]);
   assert.deepEqual(clicks, [], 'a click shorter than three blocks starts nothing');
   const steady = segments([{ noise: 6_400, db: -35 }]);
-  assert.deepEqual(steady.map(event => event.kind), ['silence'], 'a steady fan is no speech: after six seconds, nothing was said');
+  assert.deepEqual(steady, [], 'a steady fan is no speech');
   const flushed = createSegmenter();
   for (const block of sound([{ silence: 100 }, { word: 'oui' }]).blocks) flushed.push(block);
-  assert.deepEqual(flushed.flush().map(event => event.kind), ['segment', 'end'], 'a stop sends what was said');
+  assert.equal(flushed.pending, true, 'speech started, its segment is not cut yet');
+  assert.deepEqual(flushed.flush().map(event => event.kind), ['segment'], 'a stop sends what was said');
+  assert.equal(flushed.pending, false);
 });
 
-test('noise that flickers at the threshold after the last word does not hold the microphone open: the utterance ends 600 ms after speech', () => {
+test('noise that flickers at the threshold after the last word cuts the phrase at its pause and starts nothing more', () => {
   // After the voice, the room's noise crosses the threshold one block at a time, as in a quiet recording near -55 dB.
   const flicker = Array.from({ length: 40 }, () => [{ silence: 80 }, { noise: 20, db: -20 }] as const).flat();
   const { blocks, speechEnd } = sound([{ silence: 200 }, { word: 'bonjour' }, { word: 'Pixel' }, ...flicker]);
   const segmenter = createSegmenter();
-  const ends = blocks.flatMap((block, i) => segmenter.push(block).filter(event => event.kind === 'end').map(() => i));
-  assert.equal(ends.length, 1, 'one utterance');
-  assert.ok(ends[0]! - speechEnd < 600 / 20 + 2, `the end comes 600 ms after the voice, not after the noise: ${(ends[0]! - speechEnd) * 20} ms`);
+  const cuts = blocks.flatMap((block, i) => segmenter.push(block).filter(event => event.kind === 'segment').map(event => ({ i, event })));
+  assert.equal(cuts.length, 1, 'one phrase');
+  assert.ok(cuts[0]!.i - speechEnd < 200 / 20 + 3, `the phrase leaves at its pause, not after the noise: ${(cuts[0]!.i - speechEnd) * 20} ms`);
+  assert.equal(cuts[0]!.event.kind === 'segment' && cuts[0]!.event.voiceEnd, speechEnd, 'the segment says where the voice ended');
+  assert.equal(segmenter.pending, false, 'the noise is no speech: nothing is pending');
   const resumed = sound([{ silence: 200 }, { word: 'bonjour' }, { silence: 300 }, { word: 'Pixel' }, { silence: 700 }]).blocks;
   const again = createSegmenter();
   const kinds = resumed.flatMap(block => again.push(block)).map(event => event.kind);
-  assert.deepEqual(kinds, ['speech', 'segment', 'segment', 'end'], 'a real word after a pause still resumes the utterance');
+  assert.deepEqual(kinds, ['speech', 'segment', 'speech', 'segment'], 'a real word after a pause starts the next phrase');
 });
 
 test('a long run of speech is cut at its quietest block, and the words at a cut inside speech are kept once', () => {
@@ -91,10 +95,24 @@ function harness(t: TestContext, options: { consent?: boolean; engine?: Record<s
     for (let i = 0; i < 400 && dictation.view().busy; i++) await sleep(25);
     assert.equal(dictation.view().busy, false, 'the dictation settles');
   };
-  return { dictation, fake, sends, returned, logs, engines, settled, setConsent: (on: boolean) => { consent = on; } };
+  /** Every word heard is in the draft; the microphone may still listen. */
+  const final = async () => {
+    for (let i = 0; i < 400 && dictation.view().pending; i++) await sleep(25);
+    assert.equal(dictation.view().pending, false, 'the draft is final');
+  };
+  const draftIs = async (text: string) => {
+    for (let i = 0; i < 400 && dictation.view().draft !== text; i++) await sleep(25);
+    assert.equal(dictation.view().draft, text);
+  };
+  /** « Terminer »: the widget's mute. */
+  const finish = async () => {
+    dictation.cut('mute', performance.now());
+    await settled();
+  };
+  return { dictation, fake, sends, returned, logs, engines, settled, final, draftIs, finish, setConsent: (on: boolean) => { consent = on; } };
 }
 
-test('Dicter opens the microphone, « Écoute… » shows only while it is open, and the draft is final once the silence ended the utterance', async t => {
+test('Dicter opens the microphone, « Écoute… » shows while it is open, and the draft is final at each pause while it listens', async t => {
   const h = harness(t);
   h.dictation.modeOpened(PLACE);
   assert.equal(h.fake.mic.opens, 0, 'no microphone when the mode opens');
@@ -103,24 +121,113 @@ test('Dicter opens the microphone, « Écoute… » shows only while it is open,
   assert.equal(h.dictation.view().listening, true, '« Écoute… »');
   const { blocks } = sound([{ silence: 200 }, { word: 'bonjour' }, { word: 'Pixel' }, { silence: 300 }, { word: 'note' }, { word: 'ceci' }, { silence: 700 }]);
   h.fake.feed(blocks);
-  assert.equal(h.dictation.view().listening, false, 'the silence closed the microphone by itself');
-  assert.equal(h.fake.mic.closes, 1);
-  h.dictation.send();
+  assert.equal(h.dictation.view().pending, true, 'the phrases wait for their text');
+  h.dictation.send(h.dictation.view().draft);
   assert.deepEqual(h.sends, [], 'a partial transcription never leaves: « Envoyer » waits for the last text');
-  await h.settled();
-  assert.equal(h.dictation.view().draft, 'bonjour Pixel note ceci');
-  assert.equal(h.dictation.view().canSend, true);
+  await h.final();
+  assert.deepEqual([h.dictation.view().draft, h.dictation.view().listening, h.dictation.view().canSend], ['bonjour Pixel note ceci', true, true],
+    'the draft is final and « Envoyer » is ready while the microphone still listens');
+  assert.equal(h.fake.mic.closes, 0);
   assert.deepEqual(h.sends, [], 'nothing leaves by voice alone');
+  await h.finish();
+  h.dictation.dictate();
+  h.fake.feed(sound([{ silence: 200 }, { word: 'merci' }, { silence: 300 }]).blocks);
+  await h.final();
+  assert.equal(h.dictation.view().draft, 'bonjour Pixel note ceci merci', 'a new « Dicter » adds to the draft, never replaces it');
+  await h.finish();
 });
 
-test('a hesitation keeps the utterance and leaves no « euh »; a pause longer than the silence ends it', async t => {
+test('a silent pause of 1 to 1.8 s inside speech keeps the microphone open: every word of both parts reaches the draft', async t => {
+  for (const pause of [1_000, 1_800]) {
+    const h = harness(t);
+    h.dictation.modeOpened(PLACE);
+    h.dictation.dictate();
+    // The engine answers during the pause, as it does at the real pace of the microphone.
+    h.fake.feed(sound([{ silence: 200 }, { word: 'je' }, { word: 'voudrais' }, { word: 'un' }, { silence: 200 }]).blocks);
+    await h.draftIs('je voudrais un');
+    h.fake.feed(sound([{ silence: pause }]).blocks);
+    assert.equal(h.dictation.view().listening, true, `${pause} ms: the microphone still listens`);
+    h.fake.feed(sound([{ word: 'rendez-vous' }, { word: 'demain' }, { silence: 200 }]).blocks);
+    await h.final();
+    assert.equal(h.dictation.view().draft, 'je voudrais un rendez-vous demain', `${pause} ms`);
+    await h.finish();
+  }
+});
+
+test('a hesitation keeps the dictation open and leaves no « euh »', async t => {
   const h = harness(t);
   h.dictation.modeOpened(PLACE);
   h.dictation.dictate();
   h.fake.feed(sound([{ silence: 200 }, { word: 'je' }, { word: 'euh', ms: 400 }, { silence: 400 }, { word: 'voudrais' }, { word: 'un' }, { word: 'rendez-vous' },
-    { silence: 1_000 }, { word: 'merci' }]).blocks);
+    { silence: 1_000 }, { word: 'euh' }, { silence: 1_500 }, { word: 'merci' }, { silence: 200 }]).blocks);
+  await h.final();
+  assert.equal(h.dictation.view().draft, 'je voudrais un rendez-vous merci');
+  await h.finish();
+});
+
+test('a breath before the first phrase, then 1 s of silence, closes nothing: the speech after it is heard', async t => {
+  const h = harness(t);
+  h.dictation.modeOpened(PLACE);
+  h.dictation.dictate();
+  // Loud enough to start speech and to reach the engine, which hears no word in it.
+  h.fake.feed(sound([{ silence: 300 }, { noise: 160, db: -25 }, { silence: 200 }]).blocks);
+  await h.final();
+  assert.equal(h.engines[0]?.requests, 1, 'the breath went to the engine');
+  h.fake.feed(sound([{ silence: 1_000 }]).blocks);
+  assert.equal(h.dictation.view().listening, true, 'a breath is no word: the silence after it closes nothing');
+  h.fake.feed(sound([{ word: 'bonjour' }, { word: 'Pixel' }, { silence: 200 }]).blocks);
+  await h.final();
+  assert.deepEqual([h.dictation.view().draft, h.dictation.view().notice], ['bonjour Pixel', '']);
+  await h.finish();
+});
+
+test('the microphone closes by itself after `closeMs` of silence after the last words, even with noise flickering at the threshold', async t => {
+  const h = harness(t);
+  h.dictation.modeOpened(PLACE);
+  h.dictation.dictate();
+  const { blocks, speechEnd } = sound([{ silence: 200 }, { word: 'bonjour' }, { word: 'Pixel' }, { silence: 200 }]);
+  h.fake.feed(blocks);
+  await h.final();
+  const flicker = Array.from({ length: 200 }, () => [{ silence: 80 }, { noise: 20, db: -20 }] as const).flat();
+  const rest = sound(flicker).blocks;
+  const closeBlocks = DICTATION_LIMITS.closeMs / 20;
+  const open = closeBlocks - (blocks.length - speechEnd) - 1;
+  h.fake.feed(rest.slice(0, open));
+  assert.equal(h.dictation.view().listening, true, 'one block short of closeMs: still listening');
+  h.fake.feed(rest.slice(open, open + 1));
+  assert.equal(h.dictation.view().listening, false, 'closeMs after the voice, the noise holds nothing open');
   await h.settled();
-  assert.equal(h.dictation.view().draft, 'je voudrais un rendez-vous', 'the word after the long pause came once the microphone was closed');
+  assert.equal(h.logs.find(event => event.event === 'dictation-closed')?.reason, 'quiet');
+  assert.deepEqual([h.dictation.view().draft, h.dictation.view().notice], ['bonjour Pixel', '']);
+});
+
+test('« Envoyer » leaves only a final draft, the one the widget showed: it waits for pending speech, refuses newer text, then closes the microphone first', async t => {
+  const h = harness(t);
+  h.dictation.modeOpened(PLACE);
+  h.dictation.dictate();
+  h.fake.feed(sound([{ silence: 200 }, { word: 'bonjour' }, { word: 'Pixel' }, { silence: 200 }]).blocks);
+  await h.final();
+  const seen = h.dictation.view().draft;
+  assert.equal(h.dictation.view().canSend, true, '« Envoyer » is ready while the microphone listens');
+  // The person speaks on: an onset whose segment is not cut yet.
+  h.fake.feed(sound([{ word: 'note' }, { word: 'ceci' }]).blocks);
+  assert.deepEqual([h.dictation.view().pending, h.dictation.view().canSend], [true, false]);
+  h.dictation.send(seen);
+  assert.deepEqual([h.sends.length, h.dictation.view().notice], [0, NOTICES.changed], 'speech pending at receipt: refused, whatever the button showed');
+  h.fake.feed(sound([{ silence: 200 }]).blocks);
+  await h.final();
+  h.dictation.send(seen);
+  assert.deepEqual([h.sends.length, h.dictation.view().listening], [0, true], 'text came after that view: refused, the draft shows again');
+  assert.equal(h.dictation.view().draft, 'bonjour Pixel note ceci');
+  h.dictation.send(null);
+  assert.equal(h.sends.length, 0, 'no view, no send');
+  h.dictation.send(h.dictation.view().draft);
+  assert.deepEqual(h.sends.map(send => send.text), ['bonjour Pixel note ceci'], 'what the person saw');
+  assert.deepEqual([h.dictation.view().listening, h.fake.mic.closes], [false, 1], 'the microphone closed first');
+  await h.settled();
+  assert.equal(h.logs.find(event => event.event === 'dictation-closed')?.reason, 'send');
+  h.fake.feed(sound([{ word: 'merci' }, { silence: 300 }]).blocks);
+  assert.equal(h.engines[0]?.requests, 2, 'nothing heard after « Envoyer » reaches the engine');
 });
 
 test('noise alone gives no draft and reaches no engine; speech over a steady noise is heard', async t => {
@@ -133,8 +240,9 @@ test('noise alone gives no draft and reaches no engine; speech over a steady noi
   assert.equal(h.engines[0]?.requests, 0, 'no sound went to the engine');
   h.dictation.dictate();
   h.fake.feed(sound([{ silence: 300 }, { word: 'rendez-vous' }, { word: 'demain' }, { silence: 700 }], { floorDb: -45 }).blocks);
-  await h.settled();
+  await h.final();
   assert.equal(h.dictation.view().draft, 'rendez-vous demain');
+  await h.finish();
 });
 
 test('the assistant’s own voice played back is only text in the draft: nothing leaves without « Envoyer »', async t => {
@@ -143,10 +251,11 @@ test('the assistant’s own voice played back is only text in the draft: nothing
   h.dictation.dictate();
   // The Bot's synthetic reply, read aloud by the chat while the microphone listens.
   h.fake.feed(sound([{ silence: 200 }, { word: 'le' }, { word: 'rapport' }, { word: 'est' }, { word: 'prêt' }, { silence: 700 }]).blocks);
-  await h.settled();
+  await h.final();
   assert.equal(h.dictation.view().draft, 'le rapport est prêt');
   await sleep(200);
   assert.deepEqual(h.sends, [], 'no send without the person’s « Envoyer »');
+  await h.finish();
   h.dictation.clear();
   assert.equal(h.dictation.view().draft, '');
 });
@@ -169,9 +278,10 @@ test('words of one dictation are neither doubled nor dropped at a cut, even in s
   const words = ['bonjour', 'je', 'voudrais', 'un', 'rendez-vous', 'avec', 'Maëlle', 'demain', 'à', 'dix', 'heures', 'merci'] as const;
   // Words touch each other: the quietest block of a long run falls inside a word, which both segments then hear.
   h.fake.feed(sound([{ silence: 200 }, ...words.map(word => ({ word, ms: 380 })), { silence: 700 }]).blocks);
-  await h.settled();
+  await h.final();
   assert.ok(h.engines[0] && h.engines[0].requests >= 2, 'cut at least once');
   assert.equal(h.dictation.view().draft, words.join(' '));
+  await h.finish();
 });
 
 test('consent off, a missing engine, a refused or silent microphone: no dictation, a French reason, and the keyboard', async t => {
@@ -229,15 +339,16 @@ test('Envoyer hands one reviewed draft with a stable requestId; an edit is a new
   h.dictation.modeOpened(PLACE);
   h.dictation.dictate();
   h.fake.feed(sound([{ silence: 200 }, { word: 'rendez-vous' }, { word: 'avec' }, { word: 'Maëlle' }, { silence: 700 }]).blocks);
-  await h.settled();
+  await h.final();
+  await h.finish();
   h.dictation.edit('rendez-vous avec Maël');
-  h.dictation.send();
-  h.dictation.send();
+  h.dictation.send('rendez-vous avec Maël');
+  h.dictation.send('rendez-vous avec Maël');
   assert.equal(h.sends.length, 1, 'one send while the first waits');
   const first = h.sends[0]!;
   assert.deepEqual([first.generation, first.text], [1, 'rendez-vous avec Maël']);
   h.dictation.sent({ ...first, outcome: 'unknown', message: 'Résultat inconnu' });
-  h.dictation.send();
+  h.dictation.send('rendez-vous avec Maël');
   assert.equal(h.sends[1]?.requestId, first.requestId, 'an unknown result is retried with the same requestId');
   h.dictation.sent({ ...first, outcome: 'accepted', message: '' });
   assert.deepEqual([h.dictation.view().draft, h.dictation.view().notice], ['', 'Envoyé à Pixel.']);

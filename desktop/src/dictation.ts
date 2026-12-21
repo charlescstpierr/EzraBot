@@ -4,18 +4,35 @@
  * the microphone of the capture helper, and the draft. The draft lives here only: the widget draws it, and the chat page
  * receives it on « Envoyer » or when the mode ends. Kept free of Electron so the tests drive it directly.
  *
- * Nothing leaves by voice alone. The microphone opens on « Dicter » only, and the draft can be sent only once the
- * microphone is closed and every segment is transcribed: a partial transcription never leaves.
+ * Nothing leaves by voice alone. The microphone opens on « Dicter » only. A pause sends the phrase to the engine and
+ * the microphone stays open: the draft is final whenever no speech is pending, and « Envoyer » sends it then, closing
+ * the microphone first. The microphone closes by itself only after a long silence that follows words.
  */
 import { randomUUID } from 'node:crypto';
 import type { Capture, CaptureMessage } from './dictation-capture';
 import { EngineError, type Engine, type EngineCommand, type EngineFailure } from './dictation-engine';
-import { createSegmenter, type Segmenter, type SegmenterEvent } from './dictation-segmenter';
+import { blocksOf, createSegmenter, type Segmenter, type SegmenterEvent } from './dictation-segmenter';
 import { stitch } from './dictation-text';
 
 export const DRAFT_MAX = 20_000;
-/** Fixed limits of one dictation: the first block, the whole listening time, and the page's answer to « Envoyer ». */
-export const DICTATION_LIMITS = { firstBlockMs: 1_500, listenMs: 60_000, sendMs: 20_000 } as const;
+/** Fixed limits of one dictation, chosen before any measure and never tuned on the evaluation clips. */
+export const DICTATION_LIMITS = {
+  /** No block from the helper this long after it opened: no microphone answers. */
+  firstBlockMs: 1_500,
+  /** The whole listening time. */
+  listenMs: 60_000,
+  /** The page's answer to « Envoyer ». */
+  sendMs: 20_000,
+  /** No words this long after the microphone opened: it closes. A breath or a click is no word. */
+  noSpeechMs: 6_000,
+  /**
+   * Silence after the last words that closes the microphone. Someone who dictates stops to think, says « euh », looks for
+   * a word: such pauses inside one message often pass one second and seldom three. The cost is not even. A microphone
+   * closed too early loses what the person says next, into a closed microphone; one closed late only listens on while
+   * « Écoute… » shows, and the draft is final, ready for « Envoyer », without waiting for it. So the top of the range.
+   */
+  closeMs: 3_000,
+} as const;
 
 export const NOTICES = {
   consent: 'La dictée locale est coupée. Activez-la dans Préférences → Ordinateur → Application de bureau, ou écrivez ici au clavier.',
@@ -28,6 +45,7 @@ export const NOTICES = {
   'missing-dependency': 'GStreamer ou PipeWire manque sur ce PC : la dictée est indisponible. Écrivez ici au clavier.',
   nothing: 'Aucune parole entendue. Le micro est coupé.',
   limit: 'Dictée arrêtée après une minute. Relisez le texte, ou dictez la suite.',
+  changed: 'Du texte arrive encore dans le brouillon : rien n’est parti. Relisez-le, puis appuyez de nouveau sur Envoyer.',
   window: 'La fenêtre d’EzraBot est fermée : le message n’est pas parti.',
   unknown: 'Résultat inconnu. Regardez le fil avant d’envoyer de nouveau.',
 } as const;
@@ -36,8 +54,10 @@ export const NOTICES = {
 export type DictationView = {
   /** The microphone is open now: « Écoute… ». */
   listening: boolean;
-  /** The microphone is open or closing, or a segment waits for its text: « Envoyer » waits. */
+  /** The microphone is open or closing, or a segment waits for its text: the draft is read-only. */
   busy: boolean;
+  /** Speech was heard that is not in the draft yet: an onset without its segment, or a segment waiting for its text. « Envoyer » waits. */
+  pending: boolean;
   draft: string;
   editable: boolean;
   sending: boolean;
@@ -79,7 +99,8 @@ export type Dictation = {
   cut(kind: 'mute' | 'quit', at?: number): void;
   edit(text: string): void;
   clear(): void;
-  send(): void;
+  /** « Envoyer »: `shown` is the draft the widget showed. Null, or any other text, sends nothing. */
+  send(shown: string | null): void;
   sent(result: DictatedResult): void;
 };
 
@@ -100,8 +121,13 @@ type Session = {
   notice: string;
 };
 
-/** One open microphone: its sound, and the stop that closes it. */
-type Listening = { segmenter: Segmenter; accepting: boolean; blocks: number; cutAt: number | null; reason: string; timers: Timer[] };
+/**
+ * One open microphone: its sound, and the stop that closes it. `spokeAt`: the block at the end of the last voice the
+ * engine heard words in, null before any.
+ */
+type Listening = {
+  segmenter: Segmenter; accepting: boolean; blocks: number; spokeAt: number | null; cutAt: number | null; reason: string; timers: Timer[];
+};
 
 const EMPTY: Draft = { text: '', requestId: null, sending: null };
 const live = (engine: EngineState): engine is Extract<EngineState, { engine: Engine }> => engine.kind === 'starting' || engine.kind === 'ready';
@@ -121,14 +147,15 @@ class DictationController implements Dictation {
   view(): DictationView {
     const s = this.session;
     const busy = this.mic !== 'closed' || (s?.pending ?? 0) > 0;
+    const pending = this.speechPending();
     const draft = s?.draft ?? EMPTY;
     const editable = !busy && draft.sending === null && s !== null;
     const notice = s?.notice ?? '';
     return {
-      listening: this.mic === 'open', busy, draft: draft.text, editable, sending: draft.sending !== null,
+      listening: this.mic === 'open', busy, pending, draft: draft.text, editable, sending: draft.sending !== null,
       canDictate: s !== null && this.mic === 'closed' && draft.sending === null,
       canMute: this.mic === 'opening' || this.mic === 'open',
-      canSend: editable && draft.text.trim() !== '',
+      canSend: s !== null && !pending && draft.sending === null && draft.text.trim() !== '',
       canClear: editable && (draft.text !== '' || notice !== ''),
       notice,
     };
@@ -176,7 +203,7 @@ class DictationController implements Dictation {
     s.notice = '';
     s.spoken = { before: s.draft.text.trimEnd(), text: '' };
     this.mic = 'opening';
-    this.listening = { segmenter: createSegmenter(), accepting: true, blocks: 0, cutAt: null, reason: '', timers: [] };
+    this.listening = { segmenter: createSegmenter(), accepting: true, blocks: 0, spokeAt: null, cutAt: null, reason: '', timers: [] };
     this.capture?.open();
     this.deps.onChange();
   }
@@ -202,9 +229,13 @@ class DictationController implements Dictation {
     this.deps.onChange();
   }
 
-  send(): void {
+  send(shown: string | null): void {
     const s = this.session;
-    if (!s || !this.view().canSend) return;
+    if (!s || s.draft.sending !== null || !s.draft.text.trim()) return;
+    // Only what the person saw leaves, and only a final draft: text that came after their view, or speech still on its
+    // way, sends nothing and shows the draft again. The button's state is not trusted.
+    if (this.speechPending() || shown !== s.draft.text) return this.say(NOTICES.changed);
+    this.closeMic('send');
     const requestId = s.draft.requestId ?? randomUUID();
     const { generation } = s.place;
     const timer = setTimeout(() => this.sent({ generation, requestId, outcome: 'unknown', message: NOTICES.unknown }), DICTATION_LIMITS.sendMs);
@@ -233,6 +264,11 @@ class DictationController implements Dictation {
       s.notice = result.message || NOTICES.unknown;
     }
     this.deps.onChange();
+  }
+
+  /** Speech heard that is not in the draft yet. */
+  private speechPending(): boolean {
+    return (this.listening?.accepting === true && this.listening.segmenter.pending) || (this.session?.pending ?? 0) > 0;
   }
 
   private say(text: string): void {
@@ -312,7 +348,7 @@ class DictationController implements Dictation {
     for (const timer of open.timers) clearTimeout(timer);
     this.mic = 'closing';
     this.capture?.close();
-    this.handle(open.segmenter.flush());
+    this.handle(open.segmenter.flush(), open);
     if (!this.capture) this.micClosed(reason);
   }
 
@@ -322,7 +358,7 @@ class DictationController implements Dictation {
     this.mic = 'closed';
     if (open) {
       for (const timer of open.timers) clearTimeout(timer);
-      if (open.accepting) this.handle(open.segmenter.flush());
+      if (open.accepting) this.handle(open.segmenter.flush(), open);
       const cutMs = open.cutAt === null ? null : Math.round((this.now() - open.cutAt) * 10) / 10;
       this.deps.log({ event: 'dictation-closed', reason: open.cutAt === null ? reason : open.reason, blocks: open.blocks, cutMs });
     }
@@ -367,27 +403,39 @@ class DictationController implements Dictation {
     const open = this.listening;
     if (!open?.accepting || this.mic !== 'open') return;
     open.blocks++;
-    this.handle(open.segmenter.push(pcm));
+    this.handle(open.segmenter.push(pcm), open);
+    this.closeWhenQuiet(open);
   }
 
-  private handle(events: SegmenterEvent[]): void {
+  /**
+   * The microphone closes by itself only once nothing is pending: `closeMs` after the last words, or `noSpeechMs` after it
+   * opened when no words came. A breath or a click before the first phrase closes nothing.
+   */
+  private closeWhenQuiet(open: Listening): void {
+    if (!open.accepting || this.speechPending()) return;
+    if (open.spokeAt !== null) {
+      if (open.blocks - open.spokeAt >= blocksOf(DICTATION_LIMITS.closeMs)) this.closeMic('quiet');
+    } else if (open.blocks >= blocksOf(DICTATION_LIMITS.noSpeechMs)) {
+      this.closeMic('nothing');
+      this.say(NOTICES.nothing);
+    }
+  }
+
+  private handle(events: SegmenterEvent[], open: Listening): void {
     for (const event of events) {
-      if (event.kind === 'segment') this.transcribe(event.pcm, event.joinsCut);
-      else if (event.kind === 'end') this.closeMic('end');
-      else if (event.kind === 'silence') {
-        this.closeMic('nothing');
-        this.say(NOTICES.nothing);
-      }
+      if (event.kind === 'segment') this.transcribe(event.pcm, event.joinsCut, () => { open.spokeAt = Math.max(open.spokeAt ?? 0, event.voiceEnd); });
     }
     if (events.length) this.deps.onChange();
   }
 
-  private transcribe(pcm: Int16Array, joinsCut: boolean): void {
+  /** `heard`: the engine found words in the segment, hesitations included. */
+  private transcribe(pcm: Int16Array, joinsCut: boolean, heard: () => void): void {
     const s = this.session;
     if (!s || !live(this.engine)) return;
     const running = this.engine.engine;
     s.pending++;
     running.transcribe(pcm).then(text => {
+      if (text.trim()) heard();
       s.spoken.text = stitch(s.spoken.text, text, joinsCut);
       const { before, text: said } = s.spoken;
       const joined = before && said ? `${before} ${said}` : before + said;

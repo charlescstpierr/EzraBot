@@ -120,12 +120,12 @@ document.addEventListener('DOMContentLoaded', () => {
     activity.textContent = ` · ${drawn.stoppingLabel}`;
     for (const id of ['interrupt', 'takeover', 'restore']) button(id).hidden = true;
   };
-  /** `event.timeStamp` counts from the page's time origin: the sum is the press in wall-clock milliseconds. */
+  /** The press in wall-clock milliseconds. « Envoyer » carries the draft the person sees: main sends it only if it is still its own. */
   const send = (command: WidgetCommand, event: Event) => {
     const local = VIEW_OF[command];
     if (local) setView(local);
     if (STOPS.includes(command)) showStopping();
-    ipcRenderer.send(COMMAND_CHANNEL, command, performance.timeOrigin + event.timeStamp);
+    ipcRenderer.send(COMMAND_CHANNEL, command, performance.timeOrigin + event.timeStamp, ...(command === 'send-draft' ? [field.value] : []));
   };
   for (const [id, command] of CLICKS) button(id).addEventListener('click', event => { if (event.isTrusted) send(command(view()), event); });
 

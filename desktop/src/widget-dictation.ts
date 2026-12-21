@@ -39,7 +39,7 @@ export function draftDrawing(view: DictationView): DraftDrawing {
   };
 }
 
-/** The panel's « Micro » line. The microphone is open only between « Dicter » and the end of the utterance or a stop. */
+/** The panel's « Micro » line. The microphone is open only between « Dicter » and « Terminer », « Envoyer », a long silence or a stop. */
 export const micDetail = (view: DictationView): string => (view.listening ? 'Ouvert : la dictée écoute' : 'Coupé');
 
 /** The draft the widget page sends on a key press: text only, cut to the draft's limit. */

@@ -180,8 +180,11 @@ export type WidgetEnd = 'widget-closed' | 'widget-failed';
 export type WidgetWindowEvents = {
   /** The page is loaded and its stop button listens. Only then does the window appear. */
   ready(): void;
-  /** `at`: when the person pressed, in wall-clock milliseconds, as the page saw it. */
-  command(command: WidgetCommand, at?: number): void;
+  /**
+   * `at`: when the person pressed, in wall-clock milliseconds, as the page saw it. `shown`: with « Envoyer », the draft
+   * the page showed.
+   */
+  command(command: WidgetCommand, at?: number, shown?: string): void;
   failed(): void;
   /** The person closed the window by other means than the stop button, such as Alt+F4. */
   closed(): void;
@@ -248,7 +251,7 @@ function firstState(face: WidgetFace, generation: number, deps: ModeWidgetDeps):
 const STOPS = { stop: 'quit', interrupt: 'interrupt', takeover: 'takeover', mute: 'mute' } as const satisfies Partial<Record<WidgetCommand, StopKind>>;
 
 /** Runs one command. Returns the view it asks for, or null when it acts elsewhere. */
-function act(command: WidgetCommand, deps: ModeWidgetDeps, stopped: (kind: StopKind) => void): WidgetView | null {
+function act(command: WidgetCommand, deps: ModeWidgetDeps, stopped: (kind: StopKind) => void, shown: string | null): WidgetView | null {
   switch (command) {
     case 'stop':
     case 'interrupt':
@@ -261,7 +264,7 @@ function act(command: WidgetCommand, deps: ModeWidgetDeps, stopped: (kind: StopK
       // The draft and the microphone's state show in the panel.
       return 'panel';
     case 'send-draft':
-      deps.dictation.send();
+      deps.dictation.send(shown);
       return null;
     case 'clear-draft':
       deps.dictation.clear();
@@ -346,10 +349,10 @@ function windowEvents(deps: ModeWidgetDeps, control: WidgetControl, stopNow: (ki
       deps.log({ event: 'widget-shown', generation });
       control.update({});
     },
-    command: (command, at) => {
+    command: (command, at, shown) => {
       const open = mine();
       if (!open?.ready || !commandAllowed(open.state, command)) return;
-      const view = act(command, deps, kind => stopNow(kind, at));
+      const view = act(command, deps, kind => stopNow(kind, at), shown ?? null);
       if (command === 'restore') control.update({ held: false });
       if (view) control.update({ view });
     },

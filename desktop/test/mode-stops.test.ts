@@ -5,6 +5,7 @@ import type { BrowserWindow, IpcMainInvokeEvent } from 'electron';
 import { serveModeWindow } from '../src/desktop-mode';
 import { BROWSER_DRIVER, type StopMessage } from '../src/desktop-stop';
 import { createDriverLease } from '../src/driver-lease';
+import { NOTICES } from '../src/dictation';
 import { createModeStops } from '../src/mode-stops';
 import { widgetDrawing, type WidgetState, type WidgetWindowEvents } from '../src/mode-widget';
 import { fakeMic, sound } from './dictation-audio';
@@ -70,15 +71,18 @@ function app() {
   const mic = fakeMic();
   const logs: Record<string, unknown>[] = [];
   const returned: string[] = [];
+  const dictated: string[] = [];
+  /** What the engine says of each next segment; then « bonjour Pixel ». */
+  const texts: string[] = [];
   const { mode, widget, stops, dictation } = createModeStops({
     log: event => logs.push(event),
     // An engine that answers at once: this file tests who closes the microphone, dictation.test.ts what is heard.
     dictation: {
       consent: () => true,
       engineCommand: () => ({ file: 'parakeet', modelDir: 'modele' }),
-      startEngine: () => ({ ready: Promise.resolve(), transcribe: () => Promise.resolve('bonjour Pixel'), close: () => {} }),
+      startEngine: () => ({ ready: Promise.resolve(), transcribe: () => Promise.resolve(texts.shift() ?? 'bonjour Pixel'), close: () => {} }),
       startCapture: mic.start,
-      send: () => true,
+      send: send => { dictated.push(send.text); return true; },
       returnDraft: (_place, text) => returned.push(text),
     },
     widget: {
@@ -108,7 +112,7 @@ function app() {
   });
   const drawing = () => widgetDrawing(windows.at(-1)!.shown.at(-1)!);
   return {
-    server, mode, widget, stops, power, windows, drawing, mic, logs, returned, dictation,
+    server, mode, widget, stops, power, windows, drawing, mic, logs, returned, dictated, texts, dictation,
     /** The chat opens the mode; the widget's page says it listens. */
     async enter() {
       assert.equal((await mode.enter('nova', 'nova')).ok, true);
@@ -209,4 +213,29 @@ test('a lock, sleep or mute while the person dictates closes the microphone firs
       assert.equal(a.mic.mic.stops, 1, `${end}: the capture helper ends with the mode`);
     }
   }
+});
+
+test('« Envoyer » in the widget sends only the final draft it showed: main refuses pending speech and newer text, then closes the microphone first', async () => {
+  const a = app();
+  await a.enter();
+  const press = (command: 'dictate' | 'send-draft', shown?: string) => a.windows.at(-1)!.events.command(command, performance.timeOrigin + performance.now(), shown);
+  a.texts.push('bonjour Pixel', 'note ceci');
+  press('dictate');
+  a.mic.feed(sound([{ silence: 200 }, { word: 'bonjour' }, { word: 'Pixel' }, { silence: 200 }]).blocks);
+  await until(() => a.drawing().draft.send);
+  const shown = a.drawing().draft.text;
+  assert.deepEqual([shown, a.drawing().status], ['bonjour Pixel', 'Écoute…'], '« Envoyer » is ready while the microphone listens');
+  // A new phrase reaches main after the widget drew its view.
+  a.mic.feed(sound([{ word: 'note' }, { word: 'ceci' }]).blocks);
+  press('send-draft', shown);
+  a.dictation.send(shown);
+  assert.deepEqual(a.dictated, [], 'speech pending at receipt: refused, by the button and by the dictation itself');
+  a.mic.feed(sound([{ silence: 200 }]).blocks);
+  await until(() => a.drawing().draft.text === 'bonjour Pixel note ceci' && a.drawing().draft.send);
+  press('send-draft', shown);
+  assert.deepEqual([a.dictated, a.drawing().draft.notice, a.dictation.view().listening], [[], NOTICES.changed, true],
+    'text arrived after that view: refused and shown again, the microphone still listens');
+  press('send-draft', a.drawing().draft.text);
+  assert.deepEqual(a.dictated, ['bonjour Pixel note ceci']);
+  assert.deepEqual([a.mic.mic.closes, a.dictation.view().listening], [1, false], 'the microphone closed before the page got the draft');
 });

@@ -1,7 +1,8 @@
 // docs/desktop.md#dictée-locale-dans-le-widget
 /**
  * Cuts the microphone's sound into segments for the engine while the person speaks, so that only a short tail is left
- * to transcribe when they stop. Kept free of Electron and of any engine: the tests feed it blocks directly.
+ * to transcribe when they stop. Kept free of Electron and of any engine: the tests feed it blocks directly. It never
+ * closes the microphone: dictation.ts decides that, from the segments the engine heard words in.
  *
  * The sound comes in blocks of 20 ms (320 samples, 16 kHz mono, int16). A block is voiced when its energy stands
  * clear of the noise floor, which follows the quiet blocks. Each sample goes to one segment at most: a cut never
@@ -18,38 +19,34 @@ export const SEGMENTER = {
   onsetBlocks: 3,
   /** Quiet blocks kept before speech, so the first sound of a word is not cut. */
   leadBlocks: 10,
-  /** A pause this long sends what was said so far to the engine. */
+  /** A pause this long sends what was said so far to the engine. The microphone stays open. */
   pauseMs: 200,
-  /** A silence this long ends the utterance: the microphone closes. */
-  hangoverMs: 600,
   /** A segment of speech without any pause is cut at its quietest block once it is this long. */
   maxSegmentMs: 3_000,
   /** Where that quietest block is looked for: the end of the segment. */
   cutWindowMs: 800,
   /** A segment with less speech than this is noise: it goes nowhere. */
   minSpeechMs: 100,
-  /** No speech this long after the microphone opened: it closes. */
-  noSpeechMs: 6_000,
   /** How far above the noise floor a voiced block stands, and the floor of that floor. */
   marginDb: 10,
   minVoiceDb: -55,
 } as const;
 
 /**
- * `segment`: sound for the engine, in order. `joinsCut`: the segment starts where the one before was cut inside speech,
- * not in a pause, so the words on both sides of that cut may be one sound heard twice. `end`: the utterance is over.
- * `silence`: nothing was said.
+ * `speech`: an onset, whose segment is not cut yet. `segment`: sound for the engine, in order; `voiceEnd` counts the
+ * blocks pushed up to its last voiced one. `joinsCut`: the segment starts where the one before was cut inside speech,
+ * not in a pause, so the words on both sides of that cut may be one sound heard twice.
  */
 export type SegmenterEvent =
   | { kind: 'speech' }
-  | { kind: 'segment'; pcm: Int16Array; joinsCut: boolean }
-  | { kind: 'end' }
-  | { kind: 'silence' };
+  | { kind: 'segment'; pcm: Int16Array; joinsCut: boolean; voiceEnd: number };
 
 export type Segmenter = {
   push(block: Int16Array): SegmenterEvent[];
-  /** The microphone closed: what was said goes to the engine, and the utterance ends. */
+  /** The microphone closed: what was said goes to the engine. */
   flush(): SegmenterEvent[];
+  /** Speech started and its segment is not cut yet: the draft is not final. */
+  readonly pending: boolean;
 };
 
 export function blockDb(block: Int16Array): number {
@@ -58,7 +55,7 @@ export function blockDb(block: Int16Array): number {
   return 10 * Math.log10(sum / Math.max(1, block.length) / (32768 * 32768) + 1e-10);
 }
 
-const blocksOf = (ms: number) => Math.round(ms / BLOCK_MS);
+export const blocksOf = (ms: number) => Math.round(ms / BLOCK_MS);
 
 function joined(blocks: readonly Int16Array[]): Int16Array {
   const out = new Int16Array(blocks.reduce((total, block) => total + block.length, 0));
@@ -70,7 +67,8 @@ function joined(blocks: readonly Int16Array[]): Int16Array {
   return out;
 }
 
-type Block = { pcm: Int16Array; db: number; voiced: boolean };
+/** `at`: the block's number, counted from the first block pushed. */
+type Block = { pcm: Int16Array; db: number; voiced: boolean; at: number };
 
 /** The quietest block in the cut window, never the last one: the next segment starts after it. */
 function quietest(blocks: readonly Block[]): number {
@@ -80,46 +78,44 @@ function quietest(blocks: readonly Block[]): number {
   return best + 1;
 }
 
-/** One utterance's segments, block by block. Holds the noise floor, the lead before speech and the segment being built. */
+/** One listening's segments, block by block. Holds the noise floor, the lead before speech and the segment being built. */
 class EnergySegmenter implements Segmenter {
   private floor: number | null = null;
   /** Quiet blocks before speech: the lead of the next segment. */
   private lead: Block[] = [];
-  /** The segment being built, from its lead to the latest block. */
-  private current: Block[] = [];
-  private speaking = false;
+  /** The segment being built, from its lead to the latest block. Null between segments. */
+  private current: Block[] | null = null;
+  /** Voiced blocks in a row before speech. */
   private onset = 0;
   private quiet = 0;
+  /** The last block of speech: an onset, or a voiced block that is not noise in a pause. */
+  private voiceEnd = 0;
   /** Voiced blocks in a row. */
   private run = 0;
-  /** This pause already sent its phrase. */
-  private paused = false;
-  private heard = false;
   private blocks = 0;
   /** The last segment sent was cut inside speech: the next one starts at that cut. */
   private lastForced = false;
 
+  get pending(): boolean {
+    return this.current !== null;
+  }
+
   push(pcm: Int16Array): SegmenterEvent[] {
     const out: SegmenterEvent[] = [];
-    this.blocks++;
     const db = blockDb(pcm);
     const voiced = this.floor !== null && db > Math.max(this.floor + SEGMENTER.marginDb, SEGMENTER.minVoiceDb);
     this.follow(db, voiced);
-    const block = { pcm, db, voiced };
-    if (this.speaking) this.inSpeech(block, out);
+    const block = { pcm, db, voiced, at: ++this.blocks };
+    if (this.current) this.inSpeech(this.current, block, out);
     else this.beforeSpeech(block, out);
     return out;
   }
 
   flush(): SegmenterEvent[] {
     const out: SegmenterEvent[] = [];
-    if (this.speaking) {
-      this.cut(this.current, false, out);
-      out.push({ kind: 'end' });
-    }
-    this.speaking = false;
+    if (this.current) this.cut(this.current, false, this.voiceEnd, out);
+    this.current = null;
     this.lastForced = false;
-    this.current = [];
     this.lead = [];
     return out;
   }
@@ -130,58 +126,48 @@ class EnergySegmenter implements Segmenter {
     else if (!voiced) this.floor = db < this.floor ? db : this.floor + (db - this.floor) * 0.05;
   }
 
-  /** Sends the segment if it holds speech. */
-  private cut(part: Block[], forced: boolean, out: SegmenterEvent[]): void {
-    if (part.filter(block => block.voiced).length * BLOCK_MS < SEGMENTER.minSpeechMs) return;
-    out.push({ kind: 'segment', pcm: joined(part.map(block => block.pcm)), joinsCut: this.lastForced });
-    this.lastForced = forced;
+  /** Sends the segment if it holds speech. A segment that goes nowhere joins nothing. */
+  private cut(part: Block[], forced: boolean, voiceEnd: number, out: SegmenterEvent[]): void {
+    const sent = part.filter(block => block.voiced).length * BLOCK_MS >= SEGMENTER.minSpeechMs;
+    if (sent) out.push({ kind: 'segment', pcm: joined(part.map(block => block.pcm)), joinsCut: this.lastForced, voiceEnd });
+    this.lastForced = sent && forced;
   }
 
   private beforeSpeech(block: Block, out: SegmenterEvent[]): void {
     this.onset = block.voiced ? this.onset + 1 : 0;
     this.lead.push(block);
     if (this.onset >= SEGMENTER.onsetBlocks) {
-      this.speaking = true;
-      this.heard = true;
       this.quiet = 0;
+      this.voiceEnd = block.at;
       this.run = this.onset;
-      this.paused = false;
       this.current = this.lead.slice(-(SEGMENTER.leadBlocks + this.onset));
       this.lead = [];
+      this.onset = 0;
       out.push({ kind: 'speech' });
     } else {
       this.lead = this.lead.slice(-(SEGMENTER.leadBlocks + SEGMENTER.onsetBlocks));
-      if (!this.heard && this.blocks === blocksOf(SEGMENTER.noSpeechMs)) out.push({ kind: 'silence' });
     }
   }
 
-  private inSpeech(block: Block, out: SegmenterEvent[]): void {
-    this.current.push(block);
+  private inSpeech(current: Block[], block: Block, out: SegmenterEvent[]): void {
+    current.push(block);
     this.run = block.voiced ? this.run + 1 : 0;
     // In a pause, a voiced run shorter than an onset is a click or noise at the threshold, as before speech: the pause goes on.
     if (block.voiced && (this.quiet === 0 || this.run >= SEGMENTER.onsetBlocks)) {
       this.quiet = 0;
-      this.paused = false;
+      this.voiceEnd = block.at;
     } else {
       this.quiet++;
     }
-    const pending = this.current.some(part => part.voiced);
-    if (!this.paused && !block.voiced && this.quiet >= blocksOf(SEGMENTER.pauseMs) && pending) {
-      this.cut(this.current, false, out);
-      this.current = [];
-      this.paused = true;
-    } else if (pending && this.current.length * BLOCK_MS >= SEGMENTER.maxSegmentMs) {
-      const at = quietest(this.current);
-      this.cut(this.current.slice(0, at), true, out);
-      this.current = this.current.slice(at);
-    }
-    if (this.quiet >= blocksOf(SEGMENTER.hangoverMs)) {
-      // The last quiet blocks are the lead of the next utterance.
-      this.speaking = false;
-      this.lastForced = false;
-      this.lead = this.current.slice(-SEGMENTER.leadBlocks);
-      this.current = [];
-      out.push({ kind: 'end' });
+    if (!block.voiced && this.quiet >= blocksOf(SEGMENTER.pauseMs)) {
+      // The pause sends the phrase; the next one starts with its own onset and lead.
+      this.cut(current, false, this.voiceEnd, out);
+      this.current = null;
+    } else if (current.length * BLOCK_MS >= SEGMENTER.maxSegmentMs) {
+      // Cut inside speech: the voice goes on past the cut.
+      const at = quietest(current);
+      this.cut(current.slice(0, at), true, current[at - 1]!.at, out);
+      this.current = current.slice(at);
     }
   }
 }

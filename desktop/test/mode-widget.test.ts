@@ -10,7 +10,7 @@ import type { ShareKind } from '../src/window-share';
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 const CLOSED: DictationView = {
-  listening: false, busy: false, draft: '', editable: true, sending: false, canDictate: true, canMute: false, canSend: false, canClear: false, notice: '',
+  listening: false, busy: false, pending: false, draft: '', editable: true, sending: false, canDictate: true, canMute: false, canSend: false, canClear: false, notice: '',
 };
 const session = (generation: number, face: Record<string, unknown> = {}) => ({
   generation, botName: 'Mino', botShape: 'sprout', botColor: '#8de343', threadTitle: 'Escapade à Québec', ...face,
@@ -43,7 +43,7 @@ function harness(options: { shareAvailable?: boolean; readyMs?: number; defer?: 
     openThread: () => calls.push('open-thread'),
     dictation: {
       view: () => dictation,
-      dictate: () => calls.push('dictate'), send: () => calls.push('send'), clear: () => calls.push('clear'), edit: text => calls.push(`edit:${text}`),
+      dictate: () => calls.push('dictate'), send: shown => calls.push(`send:${shown}`), clear: () => calls.push('clear'), edit: text => calls.push(`edit:${text}`),
     },
     log: event => logged.push(event),
     readyMs: options.readyMs ?? 1000,
@@ -304,9 +304,10 @@ test('the dictation’s buttons act only when its state shows them, and « Dicte
   h.last().events.command('dictate');
   assert.equal(h.calls.filter(call => call === 'dictate').length, 1, 'no second microphone while one listens');
   h.setDictation({ draft: 'Bonjour Pixel', canSend: true, canClear: true });
+  h.last().events.command('send-draft', undefined, 'Bonjour Pixel');
   h.last().events.command('send-draft');
   h.last().events.command('clear-draft');
-  assert.deepEqual(h.calls.slice(-2), ['send', 'clear']);
+  assert.deepEqual(h.calls.slice(-3), ['send:Bonjour Pixel', 'send:null', 'clear'], '« Envoyer » hands main the draft the page showed, or nothing');
 });
 
 test('« Écoute… » shows only while main says the microphone is open; the page cannot claim it', () => {

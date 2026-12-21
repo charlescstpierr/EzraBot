@@ -16,11 +16,14 @@ const state = (patch: Partial<WidgetState> = {}): WidgetState => ({
   stopping: false, held: false, dictation: dictation(), ...patch,
 });
 const dictation = (patch: Partial<DictationView> = {}): DictationView => ({
-  listening: false, busy: false, draft: '', editable: true, sending: false, canDictate: true, canMute: false, canSend: false, canClear: false, notice: '',
+  listening: false, busy: false, pending: false, draft: '', editable: true, sending: false, canDictate: true, canMute: false, canSend: false, canClear: false, notice: '',
   ...patch,
 });
 
-const seen = { ready: 0, failed: 0, closed: 0, drafts: [] as string[], commands: [] as WidgetCommand[], pressed: [] as (number | undefined)[], windows: 0, page: null as unknown, strangerHeard: -1 };
+const seen = {
+  ready: 0, failed: 0, closed: 0, drafts: [] as string[], commands: [] as WidgetCommand[], pressed: [] as (number | undefined)[], shown: [] as (string | null)[],
+  windows: 0, page: null as unknown, strangerHeard: -1,
+};
 
 async function until(test: () => boolean, ms = 10_000): Promise<void> {
   const deadline = Date.now() + ms;
@@ -78,7 +81,11 @@ async function run(): Promise<void> {
     icon: join(__dirname, '../assets/ezrabot.png'), symbols, face,
     events: {
       ready: () => { seen.ready++; },
-      command: (command, at) => { seen.commands.push(command); seen.pressed.push(at); },
+      command: (command, at, shown) => {
+        seen.commands.push(command);
+        seen.pressed.push(at);
+        seen.shown.push(shown ?? null);
+      },
       failed: () => { seen.failed++; },
       closed: () => { seen.closed++; },
       draft: text => { seen.drafts.push(text); },
@@ -105,7 +112,7 @@ async function run(): Promise<void> {
     : scenario === 'stopping' ? { activity: 'replying' }
     : scenario === 'held' ? { view: 'panel', held: true, activity: 'idle' }
     : scenario === 'listening' ? { view: 'panel', activity: 'idle', dictation: dictation({ listening: true, busy: true, editable: false, canDictate: false,
-      canMute: true, draft: 'Bonjour Mino' }) }
+      canMute: true, canSend: true, draft: 'Bonjour Mino' }) }
     : scenario === 'draft' ? { view: 'panel', activity: 'idle', dictation: dictation({ draft: 'Bonjour Léa', canSend: true, canClear: true }) } : {};
   widget.show(state(shown));
   await sleep(200);
@@ -114,7 +121,10 @@ async function run(): Promise<void> {
     seen.page = await read(contents, PAGE);
   } else if (scenario === 'listening') {
     seen.page = await read(contents, `(() => ({ ...${PAGE}, readOnly: document.getElementById('draft').readOnly,
-      value: document.getElementById('draft').value, sendDisabled: document.getElementById('send-draft').disabled }))()`);
+      value: document.getElementById('draft').value, sendDisabled: document.getElementById('send-draft').disabled,
+      finish: document.getElementById('mute').getAttribute('aria-label') }))()`);
+    await click(contents, 'send-draft');
+    await until(() => seen.commands.length > 0, 2000);
   } else if (scenario === 'draft') {
     seen.page = await typeInDraft(contents, widget);
   } else if (scenario === 'stopping') {
