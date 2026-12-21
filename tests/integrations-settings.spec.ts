@@ -542,3 +542,39 @@ for (const { channel, status, message, expired } of listResponses) {
     });
   }
 }
+
+test("un refus tardif après le retrait du jeton vérifie si la session PC est encore valide", async ({ page }) => {
+  await governance(page, "Canaux");
+  const telegram = page.getByRole("article", { name: "Canal Telegram" });
+  await telegram.getByLabel("Jeton du bot").fill(TOKEN);
+  await telegram.getByRole("button", { name: "Enregistrer le jeton" }).click();
+  await expect(telegram.getByText("Désactivé")).toBeVisible();
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let posts = 0;
+  await page.route("**/api/channels/slack/config", async (route) => {
+    posts++;
+    await held;
+    await route.fulfill({ status: 401, json: { message: "Refus de la première demande." } });
+  });
+  const slack = page.getByRole("article", { name: "Canal Slack" });
+  await slack.getByLabel("Nouvelle liste autorisée (remplace toute la liste)").fill("user:123");
+  await slack.getByRole("button", { name: "Remplacer la liste" }).click();
+  let reads = 0;
+  try {
+    await expect.poll(() => posts).toBe(1);
+    await telegram.getByRole("button", { name: "Retirer le jeton" }).click();
+    await telegram.getByRole("button", { name: "Confirmer" }).click();
+    await expect(telegram.getByText("Non configuré")).toBeVisible();
+    await page.route("**/api/channels", async (route) => {
+      reads++;
+      await route.fulfill({ status: 401, json: { message: "Connexion requise sur ce PC." } });
+    });
+  } finally {
+    release();
+  }
+  await expect(page.getByRole("alert")).toHaveText("Connexion requise sur ce PC.");
+  expect(reads).toBe(1);
+  expect(posts).toBe(1);
+  for (const error of errors.splice(0)) expect(error).toMatch(/^console: .*401 .*\/api\/channels(\/slack\/config)?$/);
+});
