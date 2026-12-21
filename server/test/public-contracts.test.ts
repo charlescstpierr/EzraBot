@@ -110,13 +110,26 @@ test('the client read check refuses a tools answer without ok: true, even when i
   assert.deepEqual(readIssues(reader, { ok: false, result: 'pas un résultat' }), ['ok: la réponse n’a pas ok: true']);
 });
 
-test('the browser session and claim readers report malformed PC addresses without throwing', () => {
+test('the browser can read an absent session but cannot claim one', () => {
+  const absent = { state: 'unpaired' };
+  assert.deepEqual(readIssues(readerOf('GET', '/m/browser/session')!, absent), []);
+  assert.ok(readIssues(readerOf('POST', '/m/browser/claim')!, absent).length > 0);
+});
+
+test('the QR, browser session and claim readers report malformed PC addresses without throwing', () => {
   const session = { kind: 'cookie', url: 'https://pc.example', spaceId: 'space', deviceId: '9d6ec9ba-f35f-4b3b-b9f1-a0ae9e517004' };
-  const body = { state: 'active', session, confirmCode: '271828', expiresAt: '2030-01-01T00:00:00Z' };
-  for (const reader of [readerOf('GET', '/m/browser/session')!, readerOf('POST', '/m/browser/claim')!]) {
-    assert.deepEqual(readIssues(reader, body), []);
-    for (const url of ['xyz', 'http://pc.example', 'https://pc.example/path']) {
-      assert.ok(readIssues(reader, { ...body, session: { ...session, url } }).length > 0, url);
+  const expiresAt = new Date(Date.now() + 60_000).toISOString();
+  const grant = { version: 1, spaceId: session.spaceId, pairingId: session.deviceId, secret: 'a'.repeat(64), expiresAt };
+  const qr = readerOf('POST', '/api/devices/pairings')!;
+  for (const url of [session.url, 'xyz', 'http://pc.example', 'https://pc.example/path',
+    'https://pc.example?q=1', 'https://pc.example#id', 'https://nom@pc.example', 'https://:code@pc.example']) {
+    const valid = url === session.url;
+    assert.equal(readIssues(qr, { ...grant, url }).length === 0, valid, url);
+    for (const state of ['active', 'pending']) {
+      const body = { state, session: { ...session, url }, confirmCode: '271828', expiresAt };
+      for (const reader of [readerOf('GET', '/m/browser/session')!, readerOf('POST', '/m/browser/claim')!]) {
+        assert.equal(readIssues(reader, body).length === 0, valid, `${state} ${url}`);
+      }
     }
   }
 });
