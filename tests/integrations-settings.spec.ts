@@ -486,3 +486,37 @@ for (const result of ["acceptée", "refusée", "sans réponse complète"] as con
     await expect(replace).toBeEnabled();
   });
 }
+
+for (const late of [false, true]) {
+  test(`une session refusée ${late ? "après" : "avant"} le retrait du jeton ne laisse pas d’alerte périmée`, async ({ page }) => {
+    await governance(page, "Canaux");
+    const telegram = page.getByRole("article", { name: "Canal Telegram" });
+    await telegram.getByLabel("Jeton du bot").fill(TOKEN);
+    await telegram.getByRole("button", { name: "Enregistrer le jeton" }).click();
+    await expect(telegram.getByText("Désactivé")).toBeVisible();
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let posts = 0;
+    await page.route("**/api/channels/telegram/config", async (route) => {
+      posts++;
+      if (late) await held;
+      await route.fulfill({ status: 403, json: { ok: false, message: "Session PC expirée." } });
+    });
+    const replace = telegram.getByRole("button", { name: "Remplacer la liste" });
+    await telegram.getByLabel("Nouvelle liste autorisée (remplace toute la liste)").fill("user:123456789");
+    await replace.click();
+    try {
+      await expect.poll(() => posts).toBe(1);
+      if (!late) await expect(page.getByRole("alert")).toHaveText("Session PC expirée.");
+      await telegram.getByRole("button", { name: "Retirer le jeton" }).click();
+      await telegram.getByRole("button", { name: "Confirmer" }).click();
+      await expect(telegram.getByText("Non configuré")).toBeVisible();
+    } finally {
+      release();
+    }
+    await expect(replace).toBeEnabled();
+    if (errors.length) expect(errors.shift()).toMatch(/^console: .*403 .*\/api\/channels\/telegram\/config$/);
+    expect(posts).toBe(1);
+    await expect(page.getByRole("alert")).toHaveCount(0);
+  });
+}
