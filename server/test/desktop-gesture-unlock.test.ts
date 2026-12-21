@@ -11,6 +11,7 @@ import { createDesktopPilotGateway, PILOT_MESSAGES } from '../src/desktop-pilot.
 import type { Engine } from '../src/engine.js';
 import { createHttpServer } from '../src/http.js';
 import { createLiveHub } from '../src/live.js';
+import { PILOT_BUSY } from '../src/pc-decisions.js';
 import { createPcSessions } from '../src/pc-session.js';
 import { openStore } from '../src/store.js';
 import { createWorker } from '../src/worker.js';
@@ -41,11 +42,11 @@ async function start(t: TestContext) {
   const worker = createWorker({ store, engines: { chat: ENGINE, doc: ENGINE } });
   const live = createLiveHub({ rev: store.rev });
   const sessions = createPcSessions({ port });
-  const server: Server = createHttpServer({ store, worker, engine: ENGINE, port, root, csrfToken: CSRF, live, sessions, longPollMs: 10 });
-  await new Promise<void>(r => server.listen(port, '127.0.0.1', r));
   const sent: Record<string, unknown>[] = [];
   let listener: ((raw: unknown) => void) | null = null;
   const gateway = createDesktopPilotGateway({ store, channel: { send: m => sent.push(m), on: l => { listener = l; }, off: () => { listener = null; } } });
+  const server: Server = createHttpServer({ store, worker, engine: ENGINE, port, root, csrfToken: CSRF, live, sessions, longPollMs: 10, desktopPilot: gateway });
+  await new Promise<void>(r => server.listen(port, '127.0.0.1', r));
   let open = true;
   const close = async () => {
     if (!open) return;
@@ -82,7 +83,8 @@ async function start(t: TestContext) {
       if (!claim) throw new Error('no request to claim');
       return claim;
     },
-    openSession: () => listener?.({ type: PILOT_MESSAGES.state, instance: 'consentement-1' }),
+    openSession: (instance = 'consentement-1') => listener?.({ type: PILOT_MESSAGES.state, kind: 'acting', instance }),
+    endSession: () => listener?.({ type: PILOT_MESSAGES.state, kind: 'idle', instance: null }),
     answerLast: (outcome: string, reason: string) => listener?.({ type: PILOT_MESSAGES.result, id: gestures().at(-1)!.id, outcome, reason }),
   };
 }
@@ -110,8 +112,14 @@ test('the PC unlocks a desktop gesture with no reliable answer: the receipt and 
     { id: ended.receiptId, workId: claim.workId, action: 'click', state: 'unknown', sentAt: '', endedAt: '', locked: true },
   ], 'the PC sees the locked gesture and its work, never its position');
 
-  // Only the PC page: its session header and its own origin.
+  // The unlock is a decision of the person (#443): never while a pilot session may send input, so never by the Bot's own click.
   const body = { receiptId: ended.receiptId };
+  const held = await app.call('/api/desktop/gestures/unlock', { body });
+  assert.deepEqual([held.status, held.body.message], [409, PILOT_BUSY], 'no unlock while the Bot acts on the desktop');
+  assert.equal(app.store.gestures.lock('desktop', 'gnome', claim.workId), 'unknown');
+  app.endSession();
+
+  // Only the PC page: its session header and its own origin.
   assert.equal((await app.call('/api/desktop/gestures/unlock', { body, headers: { 'x-mino-csrf': 'x' } })).status, 403);
   assert.equal((await app.call('/api/desktop/gestures/unlock', { body, headers: { origin: 'https://exemple.invalid' } })).status, 403);
   assert.equal((await app.call('/api/desktop/gestures', { headers: { 'x-mino-csrf': 'x' } })).status, 403);
@@ -127,7 +135,8 @@ test('the PC unlocks a desktop gesture with no reliable answer: the receipt and 
   await flush();
   assert.equal(app.gestures().length, 1, 'the unlock sends nothing to the desktop');
 
-  // The work may act again, with a new gesture and a new receipt.
+  // The work may act again, in a new session, with a new gesture and a new receipt.
+  app.openSession('consentement-2');
   const next = app.gateway.gesture(claim, CLICK);
   await flush();
   assert.equal(app.gestures().length, 2);

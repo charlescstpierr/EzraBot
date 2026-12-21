@@ -71,7 +71,7 @@ test('each desktop receipt written or ended gives a new revision, so the PC chat
     store.dispatch({ type: 'message.send', requestId: randomUUID(), botId: 'nova', text: 'Clique', attachments: [] }, { activeWorkIds: [], entry: 'pc' });
     const claim = store.claimNextJob();
     assert.ok(claim);
-    process.emit('message', { type: PILOT_MESSAGES.state, instance: 'consentement-1' }, undefined);
+    process.emit('message', { type: PILOT_MESSAGES.state, kind: 'acting', instance: 'consentement-1' }, undefined);
     const before = store.rev;
     const pending = app.pilot.gesture(claim, { kind: 'move', x: 1, y: 1 });
     await new Promise<void>(resolve => setImmediate(resolve));
