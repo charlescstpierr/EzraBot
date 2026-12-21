@@ -67,3 +67,28 @@ export function servePilotLink(pilot: DesktopPilot, link: PilotLink, log: (event
   link.send(pilotState(pilot.kind(), pilot.session()));
   return () => link.off(listener);
 }
+
+/**
+ * The server's link as the app holds it. A new link hears the pilot's state at once, then each change, until the next `attach`:
+ * the server refuses the person's decisions on the PC while the state is not `idle` (#443).
+ */
+export type ServerLink = {
+  attach(next: PilotLink | null): void;
+  /** The pilot's `onChange`. */
+  changed(kind: PilotKind, session: PilotSession | null): void;
+};
+
+export function holdServerLink(pilot: () => DesktopPilot, log: (event: Record<string, unknown>) => void): ServerLink {
+  let link: PilotLink | null = null;
+  let detach: (() => void) | null = null;
+  return {
+    attach(next) {
+      detach?.();
+      link = next;
+      detach = next ? servePilotLink(pilot(), next, log) : null;
+    },
+    changed(kind, session) {
+      link?.send(pilotState(kind, session));
+    },
+  };
+}
