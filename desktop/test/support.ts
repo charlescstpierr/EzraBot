@@ -52,7 +52,8 @@ export async function launch(dataDir: string, port: number, extra: Partial<Backe
   });
   sessions.set(port, `${backend.session.name}=${backend.session.value}`);
   // As the app does when it attaches the pilot's link: no pilot runs, so the server takes the person's decisions (#443).
-  backend.pilot?.send(pilotState('idle', null));
+  // A fake server entry reads every message as its own: only the real server hears it.
+  if (!extra.serverEntry) backend.pilot?.send(pilotState('idle', null));
   return backend;
 }
 
