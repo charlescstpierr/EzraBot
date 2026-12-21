@@ -37,8 +37,8 @@ export type PilotHelperMessage =
   | { event: 'frame'; id: number; width: number; height: number; pointer: Point | null; ageMs: number; jpeg: Buffer }
   /** The pause started: a hand no longer ends the session. `shortcut`: GNOME accepted the confirm shortcut. */
   | { event: 'held'; id: number; shortcut: boolean }
-  /** The person pressed the confirm shortcut during a pause. */
-  | { event: 'confirm' }
+  /** The confirm shortcut was pressed. `at`: the time GNOME gave, in milliseconds. The signal may come long after the press. */
+  | { event: 'confirm'; at: number }
   /** The pause is over: the pointer rests and the watch for a hand is on again. */
   | { event: 'armed'; id: number }
   | { event: 'ended'; reason: PilotEndReason };
@@ -98,7 +98,7 @@ const EVENTS: Record<PilotHelperMessage['event'], { fields: string[]; parse(valu
     },
   },
   held: { fields: ['id', 'shortcut'], parse: ({ id, shortcut }) => (count(id) && typeof shortcut === 'boolean' ? { event: 'held', id, shortcut } : null) },
-  confirm: { fields: [], parse: () => ({ event: 'confirm' }) },
+  confirm: { fields: ['at'], parse: ({ at }) => (count(at) ? { event: 'confirm', at } : null) },
   armed: { fields: ['id'], parse: ({ id }) => (count(id) ? { event: 'armed', id } : null) },
   ended: { fields: ['reason'], parse: ({ reason }) => (oneOf(PILOT_END_REASONS, reason) ? { event: 'ended', reason } : null) },
 };

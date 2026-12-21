@@ -7,6 +7,9 @@
  *
  * Only `none` and `approved` let a gesture leave, and `approved` lets one leave. The helper's watch for a hand is off from
  * `holding` to the end of `resuming`, when the helper arms it again. Every other end of the question is a refusal with its reason.
+ *
+ * The Bot's keys and clicks are real input: once they left, nothing tells them from the person's but their time. So the Bot
+ * never presses the keys of the shortcut, and an activation counts only when GNOME dates it after the question opened.
  */
 import { isDeepStrictEqual } from 'node:util';
 import type { Clock } from './driver-lease';
@@ -43,7 +46,8 @@ type Asked = { request: ConfirmRequest; decide: (verdict: string) => void };
 type State =
   | { phase: 'none' }
   | ({ phase: 'holding' } & Asked)
-  | ({ phase: 'showing' | 'settling' | 'open'; shortcut: boolean } & Asked)
+  | ({ phase: 'showing' | 'settling'; shortcut: boolean } & Asked)
+  | ({ phase: 'open'; shortcut: boolean; openedAt: number } & Asked)
   | { phase: 'resuming'; request: ConfirmRequest; verdict: string }
   | { phase: 'approved'; request: ConfirmRequest; until: number }
   /** The session is over, for good. */
@@ -61,7 +65,8 @@ export type QuestionDeps = {
   /** Resolves once the helper watches the person's hand again: null, or why it does not. */
   resume(): Promise<string | null>;
   onChange(): void;
-  clock: Clock;
+  /** `now` is CLOCK_MONOTONIC in milliseconds, the clock of GNOME's input events. */
+  clock: Pick<Clock, 'now'>;
   log(event: Record<string, unknown>): void;
 };
 
@@ -75,8 +80,9 @@ export type PilotQuestion = {
   /** The widget drew the question: the person can see it. */
   shown(id: string): void;
   decide(id: string, confirm: boolean): void;
-  shortcut(): void;
-  /** The server no longer needs the answer. */
+  /** The person pressed the confirm shortcut `at` this time, as GNOME's signal says it. */
+  shortcut(at: number): void;
+  /** The server no longer needs the answer, or the approval. */
   withdraw(id: string): void;
   /** The session stops: no approval outlives it. */
   end(reason: string): void;
@@ -85,18 +91,50 @@ export type PilotQuestion = {
 /** The keyboard goes to the window that has the focus, and a click on the widget takes the focus. */
 export const usesKeyboard = (gesture: DesktopGesture): boolean => gesture.kind === 'keys' || gesture.kind === 'type';
 
+/** Ctrl+Alt+O confirms and Ctrl+Alt+B stops the Bot (helper/desktop-pilot.py). */
+const PERSON_KEYS = ['o', 'b'];
+/** GNOME acts as soon as these keys are down together, whatever their order and the other keys of the gesture. */
+export const isPersonChord = (gesture: DesktopGesture): boolean =>
+  gesture.kind === 'keys' && gesture.keys.includes('ctrl') && gesture.keys.includes('alt') && gesture.keys.some(key => PERSON_KEYS.includes(key.toLowerCase()));
+
+/** GNOME Shell sends the time of the key press as 32 bits of milliseconds: it starts again at 0 every 49.7 days. */
+const WRAP = 2 ** 32;
+/**
+ * Whether a press that GNOME dates `at` happened between `from` and `now`. The portal leaves the clock of `at` undefined. In GNOME 50
+ * it is CLOCK_MONOTONIC, or 0 when GNOME Shell gives no time. A time of any other clock falls outside: no press counts then.
+ */
+function pressedBetween(at: number, from: number, now: number): boolean {
+  if (at === 0) return false;
+  if (at >= WRAP) return at >= from && at <= now;
+  const first = Math.ceil(from);
+  return (((at - first) % WRAP) + WRAP) % WRAP <= now - first;
+}
+
 const refused = (reason: string): ConfirmAnswer => ({ outcome: 'refused', reason });
 
-type Box = { deps: QuestionDeps; state: State; timer?: NodeJS.Timeout; /** Resolves with the reason once the session stops. */ stopped: Promise<string> };
+type Limit = { at: number; run: () => void };
+type Box = {
+  deps: QuestionDeps; state: State; limit: Limit | null; timer?: NodeJS.Timeout;
+  /** Resolves with the reason once the session stops. */
+  stopped: Promise<string>;
+};
 
 /** `limit`: what happens when the phase lasts too long. Nothing follows `ended`. */
 function go(box: Box, next: State, limit?: { ms: number; run: () => void }): void {
   if (box.state.phase === 'ended') return;
   clearTimeout(box.timer);
+  box.limit = limit ? { at: box.deps.clock.now() + limit.ms, run: limit.run } : null;
   if (limit) box.timer = setTimeout(limit.run, limit.ms);
   box.state = next;
   if ('request' in next) box.deps.log({ event: 'pilot-confirm', step: next.phase, effect: next.request.effect, kind: next.request.gesture.kind });
   if (next.phase !== 'ended') box.deps.onChange();
+}
+
+/** A process that was stuck hears an answer before its own timer: the phase is over all the same, and what came is too late. */
+function overdue({ deps, limit }: Box): boolean {
+  if (!limit || deps.clock.now() < limit.at) return false;
+  limit.run();
+  return true;
 }
 
 const isPending = ({ state }: Box): boolean => state.phase !== 'none' && state.phase !== 'approved' && state.phase !== 'ended';
@@ -155,31 +193,36 @@ function viewOf({ state }: Box): QuestionView | null {
 
 function shown(box: Box, id: string): void {
   const asked = drawn(box, id);
-  if (asked?.phase !== 'showing') return;
-  const open = () => go(box, { ...asked, phase: 'open' }, { ms: ANSWER_MS, run: () => asked.decide('silence') });
+  if (asked?.phase !== 'showing' || overdue(box)) return;
+  const open = () => go(box, { ...asked, phase: 'open', openedAt: box.deps.clock.now() }, { ms: ANSWER_MS, run: () => asked.decide('silence') });
   go(box, { ...asked, phase: 'settling' }, { ms: SETTLE_MS, run: open });
+}
+
+/** An answer counts only while the question is open, and before its minute is over. */
+function answer(box: Box, verdict: 'approved' | 'refused', valid: (open: State & { phase: 'open' }) => boolean): void {
+  const { state } = box;
+  if (state.phase === 'open' && valid(state) && !overdue(box)) state.decide(verdict);
+}
+
+function withdraw(box: Box, id: string): void {
+  const { state } = box;
+  if ('decide' in state && state.request.id === id) state.decide('withdrawn');
+  if (state.phase === 'approved' && state.request.id === id) go(box, { phase: 'none' });
 }
 
 export function createPilotQuestion(deps: QuestionDeps): PilotQuestion {
   let stop: (reason: string) => void = () => {};
-  const box: Box = { deps, state: { phase: 'none' }, stopped: new Promise(resolve => { stop = resolve; }) };
+  const box: Box = { deps, state: { phase: 'none' }, limit: null, stopped: new Promise(resolve => { stop = resolve; }) };
   return {
     ask: request => ask(box, request),
     take: (gesture, approval) => take(box, gesture, approval),
     pending: () => isPending(box),
     view: () => viewOf(box),
     shown: id => shown(box, id),
-    decide(id, confirm) {
-      const asked = drawn(box, id);
-      if (asked?.phase !== 'open' || (confirm && usesKeyboard(asked.request.gesture))) return;
-      asked.decide(confirm ? 'approved' : 'refused');
-    },
-    shortcut() {
-      if (box.state.phase === 'open') box.state.decide('approved');
-    },
-    withdraw(id) {
-      if ('decide' in box.state && box.state.request.id === id) box.state.decide('withdrawn');
-    },
+    decide: (id, confirm) => answer(box, confirm ? 'approved' : 'refused',
+      ({ request }) => request.id === id && !(confirm && usesKeyboard(request.gesture))),
+    shortcut: at => answer(box, 'approved', ({ openedAt }) => pressedBetween(at, openedAt, deps.clock.now())),
+    withdraw: id => withdraw(box, id),
     end(reason) {
       go(box, { phase: 'ended' });
       stop(reason);

@@ -10,7 +10,7 @@ and reads its standard output, a stream of messages framed as a 4-byte big-endia
        {"event": "frame", "id", "width", "height", "pointer": [x, y] or null, "ageMs"}, always followed by one F
        {"event": "done", "id", "outcome": "done" | "refused" | "cut", "reason"}
        {"event": "held", "id", "shortcut"}              the pause started; "shortcut": GNOME accepted the confirm shortcut
-       {"event": "confirm"}                             the person pressed the confirm shortcut during a pause
+       {"event": "confirm", "at"}                       the confirm shortcut during a pause; "at": when its keys went down, as GNOME says
        {"event": "armed", "id"}                         the pause is over, a hand is seen again
        {"event": "ended", "reason"}                     always the last event
   F  one JPEG image of the shared screen
@@ -24,11 +24,11 @@ through libpipewire, because GStreamer drops the buffers that only carry a point
 of the shared image, the space Mutter uses for a monitor stream. Once the helper has moved the pointer, a pointer
 position that is neither where it was sent nor where it was before is a person's hand: the helper stops at once,
 releases what it pressed, and sends nothing more. A pointer that leaves the shared screen for another monitor is a hand
-too: the Bot never sends it there. It also stops on the stop shortcut (GlobalShortcuts portal, when
-GNOME accepts it), when GNOME closes the session, when GNOME Shell or the portal leaves, when the screen locks, and on
-any doubt. Between "hold" and "armed", the person answers a question of EzraBot with their own mouse and keyboard: a hand
-does not end the session, and no gesture or image leaves. Nothing is written to disk; text, screen content and window
-titles are never printed.
+too: the Bot never sends it there. It also stops on the stop shortcut (GlobalShortcuts portal, when GNOME accepts it),
+when GNOME closes the session, when GNOME Shell or the portal leaves, when the screen locks, and on any doubt. Between
+"hold" and "armed", the person answers a question of EzraBot with their own mouse and keyboard: a hand does not end the
+session, and no gesture or image leaves. The helper never presses the keys of its two shortcuts. Nothing is written to
+disk; text, screen content and window titles are never printed.
 """
 import ctypes
 import io
@@ -62,6 +62,11 @@ STOP_SHORTCUT = 'stop'
 STOP_TRIGGER = 'CTRL+ALT+B'
 CONFIRM_SHORTCUT = 'confirm'
 CONFIRM_TRIGGER = 'CTRL+ALT+O'
+# The Bot never presses these with Ctrl and Alt: only the person confirms or stops.
+PERSON_KEYS = ('o', 'b')
+# GNOME says Activated again, with a fresh time, while the keys stay down. The first repeat comes at most 2 s after the press
+# in GNOME's settings. GNOME says no Deactivated when Ctrl or Alt goes up first, so a longer silence also ends a press.
+REPEAT_MS = 2500
 CALL_TIMEOUT_MS = 5000
 FIRST_FRAME_S = 5
 JPEG_QUALITY = 70
@@ -126,6 +131,11 @@ def keysym(char):
     if 0x20 <= code <= 0x7e or 0xa0 <= code <= 0xff:
         return code
     return 0x01000000 | code
+
+
+def person_chord(keys):
+    """The keys of the confirm or the stop shortcut, in any order and with any other key: GNOME acts once they are down together."""
+    return 'ctrl' in keys and 'alt' in keys and any(isinstance(key, str) and key.lower() in PERSON_KEYS for key in keys)
 
 
 def printable(text):
@@ -454,6 +464,8 @@ class Pilot:
         self.capture = None
         self.shortcut = False
         self.confirm_shortcut = False
+        # GNOME's time of the last Activated of the confirm shortcut, None once its keys are up.
+        self.confirm_at = None
         self.consenting = False
         self.started = False
         self.ended = False
@@ -564,6 +576,7 @@ class Pilot:
         self.bus.signal_subscribe('org.gnome.ScreenSaver', 'org.gnome.ScreenSaver', 'ActiveChanged', '/org/gnome/ScreenSaver', None,
                                   Gio.DBusSignalFlags.NONE, self.screensaver)
         self.bus.signal_subscribe(DESKTOP, SHORTCUTS, 'Activated', DESKTOP_PATH, None, Gio.DBusSignalFlags.NONE, self.activated)
+        self.bus.signal_subscribe(DESKTOP, SHORTCUTS, 'Deactivated', DESKTOP_PATH, None, Gio.DBusSignalFlags.NONE, self.deactivated)
         try:
             self.get(DESKTOP, DESKTOP_PATH, SHORTCUTS, 'version')
         except GLib.Error:
@@ -595,13 +608,21 @@ class Pilot:
         self.create_remote()
 
     def activated(self, _conn, _sender, _path, _iface, _signal, params):
-        session, shortcut = params.unpack()[:2]
+        session, shortcut, at = params.unpack()[:3]
         if self.shortcut_session is None or session != self.shortcut_session:
             return
         if shortcut == STOP_SHORTCUT:
             self.end('shortcut')
-        elif shortcut == CONFIRM_SHORTCUT and self.pause == HELD:
-            event('confirm')
+        elif shortcut == CONFIRM_SHORTCUT:
+            last, self.confirm_at = self.confirm_at, at
+            pressed = last is None or (at - last) % 2**32 > REPEAT_MS
+            if pressed and self.pause == HELD:
+                event('confirm', at=at)
+
+    def deactivated(self, _conn, _sender, _path, _iface, _signal, params):
+        session, shortcut = params.unpack()[:2]
+        if session == self.shortcut_session and shortcut == CONFIRM_SHORTCUT:
+            self.confirm_at = None
 
     def screensaver(self, _conn, _sender, _path, _iface, _signal, params):
         if params.unpack()[0]:
@@ -844,7 +865,7 @@ class Pilot:
             return moved + ([('axis', (VERTICAL, dy))] if dy else []) + ([('axis', (HORIZONTAL, dx))] if dx else [])
         if kind == 'keys' and set(gesture) == {'kind', 'keys'}:
             keys = gesture.get('keys')
-            if not isinstance(keys, list) or not 1 <= len(keys) <= MAX_KEYS:
+            if not isinstance(keys, list) or not 1 <= len(keys) <= MAX_KEYS or person_chord(keys):
                 return None
             syms = [KEYSYMS.get(key) if isinstance(key, str) and len(key) > 1 else keysym(key) if isinstance(key, str) and len(key) == 1 and printable(key) else None
                     for key in keys]

@@ -25,8 +25,11 @@ export type PilotLink = {
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
 
 const SUMMARY_MAX = 160;
-/** One line of plain text: no control, no invisible or direction-changing character that could disguise what the person reads. */
-const SUMMARY = /^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+$/u;
+/**
+ * One line the person can read, with at least one letter or digit. No control, invisible or direction-changing character could
+ * disguise it: U+3164 is a letter that shows nothing. The same rules hold in server/src/desktop-pilot.ts.
+ */
+const readable = (text: string) => /^[^\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]+$/u.test(text) && /[\p{L}\p{N}]/u.test(text);
 
 type Message = Record<string, unknown>;
 
@@ -34,7 +37,7 @@ type Message = Record<string, unknown>;
 export function parseConfirm({ id, gesture, effect, summary }: Message): ConfirmRequest | null {
   const parsed = parseGesture(gesture);
   if (typeof id !== 'string' || !parsed || typeof effect !== 'string' || !Object.hasOwn(EFFECTS, effect)) return null;
-  if (typeof summary !== 'string' || !SUMMARY.test(summary) || summary.trim() === '' || [...summary].length > SUMMARY_MAX) return null;
+  if (typeof summary !== 'string' || !readable(summary) || [...summary].length > SUMMARY_MAX) return null;
   return { id, gesture: parsed, effect: effect as Effect, summary };
 }
 

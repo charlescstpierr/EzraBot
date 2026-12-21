@@ -8,8 +8,8 @@
  * docs/desktop.md#agir-sur-mon-bureau
  */
 import { randomBytes } from 'node:crypto';
-import { createDriverLease, systemClock, type Clock, type DriverLease, type LeaseRefusal, type StopAuthority, type StopKind } from './driver-lease';
-import { createPilotQuestion, usesKeyboard, type ConfirmAnswer, type ConfirmRequest, type PilotQuestion } from './pilot-confirm';
+import { createDriverLease, type Clock, type DriverLease, type LeaseRefusal, type StopAuthority, type StopKind } from './driver-lease';
+import { createPilotQuestion, isPersonChord, usesKeyboard, type ConfirmAnswer, type ConfirmRequest, type PilotQuestion } from './pilot-confirm';
 import type {
   DesktopGesture, GestureOutcome, PilotEndReason, PilotHelper, PilotHelperCallbacks, PilotHelperMessage, PilotStarted, Point,
 } from './pilot-helper';
@@ -277,7 +277,7 @@ function onMessage(owner: Owner, current: Active, message: PilotHelperMessage): 
   }
   if (!live(owner, current)) return;
   if (message.event === 'confirm') {
-    current.question.shortcut();
+    current.question.shortcut(message.at);
   } else if (message.event === 'consenting' && current.step === 'helper') {
     current.step = 'dialog';
     owner.deps.log({ event: 'pilot-step', step: 'dialog' });
@@ -346,6 +346,9 @@ function command(owner: Owner, instance: string, build: (id: number) => Paramete
   });
 }
 
+/** The clock of GNOME's input events: CLOCK_MONOTONIC, counted from the start of the PC, unlike `performance.now()`. */
+const inputClock: Pick<Clock, 'now'> = { now: () => Number(process.hrtime.bigint()) / 1e6 };
+
 /** The question of one session. Its pause and its end are commands to the helper, like a gesture. */
 function questionOf(owner: Owner, current: () => Active): PilotQuestion {
   const { deps } = owner;
@@ -367,25 +370,28 @@ function questionOf(owner: Owner, current: () => Active): PilotQuestion {
       current().indicator?.asking(question.pending());
       deps.onQuestion();
     },
-    clock: deps.clock ?? systemClock,
+    clock: deps.clock ?? inputClock,
     log: event => deps.log(event),
   });
   return question;
 }
 
-const outside = (session: PilotSession, gesture: DesktopGesture): boolean =>
-  'x' in gesture && (gesture.x >= session.width || gesture.y >= session.height);
+/** Why this session never sends this gesture, asked for or not, or null. */
+function neverSent(session: PilotSession, gesture: DesktopGesture): string | null {
+  if ('x' in gesture && (gesture.x >= session.width || gesture.y >= session.height)) return 'outside';
+  return isPersonChord(gesture) ? 'reserved' : null;
+}
 
 /** Why this gesture may not leave now, or null. It spends the approval, even when the gesture is then refused. */
 function gestureRefusal(owner: Owner, instance: string, gesture: DesktopGesture, approval: string | null): string | null {
   const current = owner.active;
   // Without this session, `command` refuses and says why.
   if (!current?.session || !live(owner, current) || current.session.instance !== instance) return null;
-  if (outside(current.session, gesture)) return 'outside';
-  const refusal = current.question.take(gesture, approval);
+  const untaken = current.question.take(gesture, approval);
+  const refusal = neverSent(current.session, gesture) ?? untaken;
   if (refusal) return refusal;
-  // A click on the widget took the keyboard: the keys would go to the widget, not to the window the person saw.
-  return approval !== null && usesKeyboard(gesture) && owner.deps.keyboardHere() ? 'focus' : null;
+  // The keys would go to EzraBot, such as to the widget the person just clicked, not to the window the Bot saw.
+  return usesKeyboard(gesture) && owner.deps.keyboardHere() ? 'focus' : null;
 }
 
 function start(owner: Owner): void {
@@ -433,7 +439,8 @@ export function createDesktopPilot(deps: DesktopPilotDeps): DesktopPilot {
     async confirm(instance, request) {
       const current = owner.active;
       if (!current?.session || current.session.instance !== instance) return { outcome: 'refused', reason: 'no_session' };
-      if (outside(current.session, request.gesture)) return { outcome: 'refused', reason: 'outside' };
+      const refusal = neverSent(current.session, request.gesture);
+      if (refusal) return { outcome: 'refused', reason: refusal };
       return current.question.ask(request);
     },
     question: {

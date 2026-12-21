@@ -520,12 +520,58 @@ test('a mouse that never rests after the answer ends the session at the limit, a
   assert.equal(notifies(desktop!.calls()).length, 1);
 });
 
+test('the helper itself never presses the keys of the person’s shortcuts', async t => {
+  if (skip) return t.skip(skip);
+  for (const keys of [['alt', 'ctrl', 'o'], ['ctrl', 'alt', 'B', 'x']]) {
+    const pilot = await run('accept');
+    await pilot.next('started');
+    pilot.launch({ kind: 'keys', keys });
+    assert.equal(await ended(pilot), 'protocol');
+    assert.deepEqual(notifies(desktop!.calls()), [], keys.join('+'));
+  }
+});
+
+test('the confirm shortcut gives the time of the press; GNOME repeats it with fresh times while the keys stay down: that is no new press', async t => {
+  if (skip) return t.skip(skip);
+  const { pilot } = await paused();
+  const heard = () => pilot.messages.flatMap(m => (m.event === 'confirm' ? [m.at] : []));
+  const confirm = async (at: number) => { desktop!.act(`confirm ${at % 2 ** 32}`); await sleep(60); };
+  const start = Math.floor(now() * 1000);
+  await confirm(start);
+  for (let held = 2_000; held < 4_000; held += 500) await confirm(start + held);
+  assert.deepEqual(heard(), [start % 2 ** 32], 'one press, however long it lasts');
+  desktop!.act('confirm-release');
+  await confirm(start + 4_000);
+  assert.equal(heard().length, 2, 'a press after the release');
+  await confirm(start + 7_000);
+  assert.equal(heard().length, 3, 'GNOME says no release when Ctrl goes up first: after a long silence, it is a new press');
+  pilot.closeInput();
+  await ended(pilot);
+});
+
+test('keys held since before the pause say nothing during it, even repeated', async t => {
+  if (skip) return t.skip(skip);
+  const pilot = await run('accept');
+  await pilot.next('started');
+  desktop!.act('confirm');
+  await sleep(100);
+  await pilot.hold();
+  for (let i = 0; i < 5; i++) { desktop!.act('confirm'); await sleep(40); }
+  assert.equal(pilot.messages.some(m => m.event === 'confirm'), false);
+  desktop!.act('confirm-release');
+  desktop!.act('confirm');
+  await pilot.next('confirm');
+  pilot.closeInput();
+  await ended(pilot);
+});
+
 test('the confirm shortcut speaks only during a pause; GNOME may refuse it and keep the stop shortcut', async t => {
   if (skip) return t.skip(skip);
   const { pilot } = await paused();
   assert.deepEqual(desktop!.calls().find(c => c.call === 'bound')?.args, ['stop', 'confirm']);
   desktop!.act('confirm');
   await pilot.next('confirm');
+  desktop!.act('confirm-release');
   const resumed = pilot.resume();
   await pilot.next('armed', m => m.id === resumed);
   desktop!.act('confirm');
@@ -553,16 +599,16 @@ for (const [label, stop, reason] of [
   });
 }
 
-test('the whole question on a desktop: the person moves and confirms with their mouse, one gesture lands, then their next move ends the session', async t => {
-  if (skip) return t.skip(skip);
+/** The whole pilot with the real helper, after the Bot's first gesture. The widget is a double: the test answers for it. */
+async function wholePilot() {
   await desktop!.pilotPortal('accept');
-  let ended: PilotStop | null = null;
+  const seen: { ended: PilotStop | null } = { ended: null };
   let indicator: IndicatorEvents | null = null;
   const pilot = createDesktopPilot({
     authority: createStopAuthority(), unsupported: () => null, onChange: () => {}, onQuestion: () => {}, keyboardHere: () => false, log: () => {},
     openIndicator: events => { indicator = events; return { acting: () => {}, asking: () => {}, close: () => {} }; },
     spawnHelper: callbacks => spawnPilotHelper({ file: '/usr/bin/python3', args: ['-I', HELPER] }, desktop!.env, callbacks),
-    onEnded: reason => { ended = reason; },
+    onEnded: reason => { seen.ended = reason; },
   });
   const until = async (what: string, test: () => boolean) => {
     for (const limit = now() + 10; !test(); await sleep(20)) assert.ok(now() < limit, what);
@@ -573,6 +619,36 @@ test('the whole question on a desktop: the person moves and confirms with their 
   const { instance } = pilot.session()!;
   await pilot.gesture(instance, { kind: 'move', x: 600, y: 300 });
   await sleep(150);
+  return { pilot, instance, until, seen };
+}
+
+test('the shortcut on a desktop: an activation from before the opening, heard after it, does not confirm; the person’s own press does', async t => {
+  if (skip) return t.skip(skip);
+  const { pilot, instance, until } = await wholePilot();
+  const keys: DesktopGesture = { kind: 'keys', keys: ['ctrl', 'enter'] };
+  const before = Math.floor(now() * 1000) % 2 ** 32;
+  const answer = pilot.confirm(instance, { id: 'q1', gesture: keys, effect: 'send', summary: 'Envoyer le courriel fictif' });
+  await until('the question', () => pilot.question.view() !== null);
+  pilot.question.shown('q1');
+  await sleep(SETTLE_MS - 300);
+  const settling = Math.floor(now() * 1000) % 2 ** 32;
+  await until('the opening', () => pilot.question.view()?.stage.kind === 'open');
+  for (const at of [before, settling]) {
+    desktop!.act(`confirm ${at}`);
+    desktop!.act('confirm-release');
+    await sleep(150);
+    assert.equal(pilot.question.view()?.stage.kind, 'open', 'the question still waits');
+  }
+  desktop!.act('confirm');
+  assert.equal((await answer).outcome, 'approved');
+  assert.deepEqual(await pilot.gesture(instance, keys, 'q1'), { outcome: 'done', reason: 'sent' });
+  assert.equal(notifies(desktop!.calls()).filter(c => c.call === 'RemoteDesktop.NotifyKeyboardKeysym').length, 4);
+  await pilot.dispose();
+});
+
+test('the whole question on a desktop: the person moves and confirms with their mouse, one gesture lands, then their next move ends the session', async t => {
+  if (skip) return t.skip(skip);
+  const { pilot, instance, until, seen } = await wholePilot();
   const send = { kind: 'click', x: 200, y: 60, button: 'left', count: 1 } as const;
   const answer = pilot.confirm(instance, { id: 'q1', gesture: send, effect: 'send', summary: 'Envoyer le courriel fictif' });
   await until('the question', () => pilot.question.view() !== null);
@@ -594,8 +670,8 @@ test('the whole question on a desktop: the person moves and confirms with their 
   await sleep(150);
   assert.equal(notifies(desktop!.calls()).filter(c => c.call === 'RemoteDesktop.NotifyPointerButton' && c.args?.[1] === 1).length, 1, 'one press');
   desktop!.act('human 300 40');
-  await until('the end', () => ended !== null);
-  assert.equal(ended, 'human');
+  await until('the end', () => seen.ended !== null);
+  assert.equal(seen.ended, 'human');
 });
 
 test('every helper is gone after the tests: no process keeps the private desktop', async t => {

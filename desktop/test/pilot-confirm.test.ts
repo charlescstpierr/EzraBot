@@ -10,17 +10,19 @@ import { PILOT_MESSAGES, servePilotLink } from '../src/pilot-link';
 
 const SEND = { kind: 'click', x: 40, y: 50, button: 'left', count: 1 } as const;
 const KEYS = { kind: 'keys', keys: ['ctrl', 'enter'] } as const;
+const START = 5_000;
 const SUMMARY = 'Envoyer le courriel fictif à Léa';
 
 type Message = Record<string, unknown>;
 
-function setup(t: TestContext) {
+function setup(t: TestContext, start = START) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const sent: PilotCommand[] = [];
   const told: Message[] = [];
   const logs: Message[] = [];
   const ended: PilotStop[] = [];
-  let now = 0;
+  // The clock of the input events, as GNOME stamps them.
+  let now = start;
   let helper: PilotHelperCallbacks | null = null;
   let indicator: IndicatorEvents | null = null;
   let hear: (raw: unknown) => void = () => {};
@@ -45,6 +47,11 @@ function setup(t: TestContext) {
     helperDies: () => helper!.onExit({ code: null, protocol: false }),
     closeIndicator: () => indicator!.stop('indicator-closed'),
     async tick(ms: number) { now += ms; t.mock.timers.tick(ms); await flush(); },
+    now: () => now,
+    /** Time goes by while the process is stuck: no timer runs. */
+    stuck(ms: number) { now += ms; },
+    /** The confirm shortcut, with the time GNOME gave to the key press. */
+    async chord(at = Math.floor(now)) { say({ event: 'confirm', at }); await flush(); },
     /** GNOME's consent, up to the open session. */
     open() {
       pilot.start();
@@ -155,7 +162,7 @@ test('a click or a shortcut that comes too early, or names another question, con
   const instance = h.open();
   const press = () => {
     h.pilot.question.decide('q1', true);
-    h.say({ event: 'confirm' });
+    h.say({ event: 'confirm', at: h.now() });
   };
   await h.ask(instance);
   press();
@@ -172,8 +179,7 @@ test('a click or a shortcut that comes too early, or names another question, con
   h.pilot.question.decide('autre', true);
   await h.flush();
   assert.equal(h.sent.at(-1)!.op, 'hold');
-  h.say({ event: 'confirm' });
-  await h.flush();
+  await h.chord();
   await h.armed();
   assert.equal(h.answer()?.outcome, 'approved', 'the shortcut confirms once the question is open');
   h.finish();
@@ -282,8 +288,7 @@ test('a keyboard gesture is confirmed by the shortcut only, and never leaves whi
     h.pilot.question.decide('q1', true);
     await h.flush();
     assert.equal(h.sent.at(-1)!.op, 'hold', 'a click on the widget would take the keyboard');
-    h.say({ event: 'confirm' });
-    await h.flush();
+    await h.chord();
     await h.armed();
   };
   await confirmed();
@@ -302,12 +307,154 @@ test('a keyboard gesture is confirmed by the shortcut only, and never leaves whi
   h.finish();
 });
 
+test('an activation of the shortcut from before the question opened never confirms, even when it arrives after', async t => {
+  const h = setup(t);
+  const instance = h.open();
+  const before = h.now();
+  await h.ask(instance, { gesture: KEYS });
+  await h.held();
+  h.pilot.question.shown('q1');
+  await h.tick(SETTLE_MS - 1);
+  const settling = h.now();
+  await h.tick(1);
+  const opened = h.now();
+  await h.tick(200);
+  for (const [label, at] of [
+    ['the Bot’s own keys, sent before the pause', before], ['a press of the first second', settling], ['a time still to come', h.now() + 1],
+    ['no time at all', 0], ['a clock of another kind', 1_790_000_000_000],
+  ] as const) {
+    await h.chord(at);
+    assert.equal(h.sent.at(-1)!.op, 'hold', label);
+  }
+  await h.chord(opened);
+  await h.armed();
+  assert.equal(h.answer()?.outcome, 'approved', 'a press since the opening confirms');
+  h.finish();
+});
+
+test('an activation meant for one question never confirms the next one', async t => {
+  const h = setup(t);
+  const instance = h.open();
+  await h.waiting(instance, { gesture: KEYS });
+  const late = h.now();
+  h.pilot.question.decide('q1', false);
+  await h.flush();
+  await h.armed();
+  await h.ask(instance, { gesture: KEYS }, 'q2');
+  await h.held();
+  h.pilot.question.shown('q2');
+  await h.tick(SETTLE_MS);
+  await h.chord(late);
+  assert.equal(h.sent.at(-1)!.op, 'hold');
+  assert.equal(h.answer('q2'), undefined);
+  h.finish();
+});
+
+test('GNOME cuts the time of a press to 32 bits: the shortcut still works on a PC on for more than 49 days, and only since the opening', async t => {
+  const WRAP = 2 ** 32;
+  for (const [label, start] of [['before the wrap', WRAP - 100_000], ['the wrap falls during the question', WRAP - SETTLE_MS - 100], ['after it', 3 * WRAP + 7_000]] as const) {
+    const h = setup(t, start);
+    const instance = h.open();
+    await h.waiting(instance, { gesture: KEYS });
+    const opened = h.now();
+    await h.tick(300);
+    await h.chord((opened - 1) % WRAP);
+    assert.equal(h.sent.at(-1)!.op, 'hold', `${label}: just before the opening`);
+    await h.chord((h.now() + 5) % WRAP);
+    assert.equal(h.sent.at(-1)!.op, 'hold', `${label}: in the future`);
+    await h.chord((opened + 200) % WRAP);
+    await h.armed();
+    assert.equal(h.answer()?.outcome, 'approved', label);
+    h.finish();
+    t.mock.timers.reset();
+  }
+});
+
+test('the Bot never presses the keys that confirm or stop: refused in any order, with other keys, asked for or not', async t => {
+  const h = setup(t);
+  const instance = h.open();
+  for (const keys of [['ctrl', 'alt', 'o'], ['alt', 'ctrl', 'o'], ['o', 'ctrl', 'alt'], ['ctrl', 'alt', 'O'], ['ctrl', 'alt', 'o', 'x'], ['shift', 'ctrl', 'alt', 'o'],
+    ['ctrl', 'alt', 'b'], ['alt', 'B', 'ctrl']]) {
+    assert.deepEqual(await h.gesture(instance, { kind: 'keys', keys }), ['refused', 'reserved'], keys.join('+'));
+    await h.ask(instance, { gesture: { kind: 'keys', keys } }, 'r1');
+    assert.equal(h.answer('r1')?.reason, 'reserved', keys.join('+'));
+    h.told.length = 0;
+  }
+  assert.deepEqual(h.sent, []);
+  for (const keys of [['ctrl', 'o'], ['alt', 'b'], ['ctrl', 'alt', 't']]) assert.deepEqual(await h.gesture(instance, { kind: 'keys', keys }), ['done', 'sent'], keys.join('+'));
+  h.finish();
+});
+
+test('no key and no text of the Bot leaves while EzraBot has the keyboard, approved or not; the mouse still may', async t => {
+  const h = setup(t);
+  const instance = h.open();
+  h.screen.keyboardHere = true;
+  for (const gesture of [{ kind: 'keys', keys: ['enter'] }, KEYS, { kind: 'type', text: 'bonjour' }]) {
+    assert.deepEqual(await h.gesture(instance, gesture), ['refused', 'focus'], JSON.stringify(gesture));
+  }
+  assert.deepEqual(h.gestures(), []);
+  assert.deepEqual(await h.gesture(instance, SEND), ['done', 'sent']);
+  h.screen.keyboardHere = false;
+  assert.deepEqual(await h.gesture(instance, KEYS), ['done', 'sent']);
+  h.finish();
+});
+
+test('an answer that arrives after the minute is a silence, even when no timer could run', async t => {
+  const h = setup(t);
+  const instance = h.open();
+  for (const [label, answer] of [
+    ['the button', async () => h.pilot.question.decide('q1', true)], ['the shortcut', () => h.chord()],
+    ['the shortcut pressed in time and heard too late', () => h.chord(h.now() - ANSWER_MS)],
+  ] as const) {
+    h.told.length = 0;
+    await h.waiting(instance);
+    h.stuck(ANSWER_MS);
+    await answer();
+    await h.flush();
+    await h.armed();
+    assert.equal(h.answer()?.reason, 'silence', label);
+  }
+  h.told.length = 0;
+  await h.ask(instance);
+  await h.held();
+  h.stuck(SHOWN_MS);
+  h.pilot.question.shown('q1');
+  await h.flush();
+  await h.armed();
+  assert.equal(h.answer()?.reason, 'not_shown', 'a drawing that comes too late');
+  h.finish();
+});
+
+test('the first gesture that names the approval spends it, whatever refuses it; the server can also drop it', async t => {
+  const h = setup(t);
+  const instance = h.open();
+  const drops: [string, () => Promise<unknown>][] = [
+    ['a point off the screen', async () => assert.deepEqual(await h.gesture(instance, { ...SEND, x: 1920 }, 'q1'), ['refused', 'outside'])],
+    ['the keys of the person', async () => assert.deepEqual(await h.gesture(instance, { kind: 'keys', keys: ['ctrl', 'alt', 'o'] }, 'q1'), ['refused', 'reserved'])],
+    ['a withdrawal', async () => h.hear({ type: PILOT_MESSAGES.withdraw, id: 'q1' })],
+  ];
+  for (const [label, drop] of drops) {
+    h.told.length = 0;
+    await h.approved(instance);
+    await drop();
+    assert.deepEqual(await h.gesture(instance, SEND, 'q1'), ['refused', 'approval'], label);
+  }
+  assert.deepEqual(h.gestures(), []);
+  h.told.length = 0;
+  await h.approved(instance);
+  h.hear({ type: PILOT_MESSAGES.withdraw, id: 'autre' });
+  assert.deepEqual(await h.gesture(instance, SEND, 'q1'), ['done', 'sent'], 'the withdrawal of another question changes nothing');
+  h.finish();
+});
+
 test('a malformed question pauses nothing: unknown effect, hidden characters, too long, off the screen, another session', async t => {
   const h = setup(t);
   const instance = h.open();
   const wrong: [Message, string][] = [
     [{ effect: 'mine' }, 'invalid'], [{ summary: '' }, 'invalid'], [{ summary: ' ' }, 'invalid'], [{ summary: 'a'.repeat(161) }, 'invalid'],
-    [{ summary: 'Annuler\u202e reyovnE' }, 'invalid'], [{ summary: 'deux\nlignes' }, 'invalid'], [{ gesture: { kind: 'shell' } }, 'invalid'],
+    [{ summary: 'Annuler\u202e reyovnE' }, 'invalid'], [{ summary: 'deux\nlignes' }, 'invalid'], [{ summary: '\u2800\u2800' }, 'invalid'],
+    [{ summary: '\u3164' }, 'invalid'], [{ summary: '…!' }, 'invalid'], [{ summary: 'Envoyer\u3164 à Léa' }, 'invalid'], [{ summary: 'Envoyer\ud800' }, 'invalid'],
+    [{ gesture: { kind: 'shell' } }, 'invalid'],
     [{ gesture: { ...SEND, x: 1920 } }, 'outside'], [{ instance: 'ancienne' }, 'no_session'],
   ];
   for (const [n, [patch, reason]] of wrong.entries()) {
