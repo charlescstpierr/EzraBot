@@ -86,7 +86,7 @@ const SlackMessage = z.object({
     bot_id: z.string().optional(),
     user: z.string().max(64),
     channel: z.string().max(64),
-    channel_type: z.string().max(32).optional(),
+    channel_type: z.unknown().optional(),
     text: z.string(),
     ts: z.string().max(64),
     thread_ts: z.string().max(64).optional(),

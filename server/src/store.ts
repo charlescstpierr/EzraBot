@@ -2439,7 +2439,7 @@ export function openStore(options: StoreOptions): Store {
       lane, frozen?.step ?? null, frozen?.taskRevision ?? null, frozen?.baseVersionId ?? null, frozen?.eventsThrough ?? null,
       frozen?.handoffId ?? null, frozen?.continued ? 1 : 0, purpose.kind === 'receipt' ? purpose.executionId : null, engine,
     );
-    memory.freeze(attemptId, {
+    if (!fromRoom) memory.freeze(attemptId, {
       threadBotId: prepared.threadBotId,
       recalled: prepared.recalled?.sourceIds ?? [],
       recall: { state: source.recall?.state ?? 'none', category: prepared.recalled?.category ?? null, omitted: source.recall?.omitted ?? 0 },
@@ -2523,10 +2523,16 @@ export function openStore(options: StoreOptions): Store {
     return plan;
   }
 
-  function claimChat(recall: RecallOutcome | undefined): Claim | 'replan' | null {
+  function claimChat(recall: RecallOutcome | undefined): Claim | 'replan' | 'suppressed' | null {
     const recalledFor = recall && 'workId' in recall ? recall.workId : null;
     const next = peekChat(recalledFor);
     const report = next && str(next, 'work_id') === recalledFor ? null : nextReport();
+    if (report && roomRequest(report.requestMessageId)) {
+      // Its turn would get no receipt and invent one: the receipt stays on the PC, and the room gets nothing.
+      tools.beginReport(report.executionId);
+      tools.endReport(report.executionId, 'suppressed');
+      return 'suppressed';
+    }
     if (report) return claimReport(report);
     if (!next) return null;
     if (str(next, 'origin_kind') === 'checkin') return claimCheckin(next);
@@ -2668,6 +2674,10 @@ export function openStore(options: StoreOptions): Store {
       }
       for (;;) {
         const candidate = lane === 'chat' ? claimChat(recall) : claimDoc();
+        if (candidate === 'suppressed') {
+          refused = true;
+          continue;
+        }
         if (!candidate || candidate === 'replan') return candidate;
         const moved = holdOf(candidate.attemptId);
         const unrunnable = moved ? engineFailure(moved) : engineRefusal(candidate);
@@ -2817,7 +2827,9 @@ export function openStore(options: StoreOptions): Store {
         const fromEvent = origin === 'event';
         const checkin = origin === 'checkin';
         const inDesktopMode = desktopWork(claim.workId);
-        const handoff = reportOf === null && !fromEvent && !checkin && !inDesktopMode && str(work, 'bot_id') === MINO_ID && threadBot === MINO_ID ? outcome.reply.handoff ?? null : null;
+        // A room's turn was offered its reply and a document only: anything else an engine returns stays unread.
+        const fromRoom = roomRequest(str(work, 'request_message_id'));
+        const handoff = reportOf === null && !fromEvent && !checkin && !inDesktopMode && !fromRoom && str(work, 'bot_id') === MINO_ID && threadBot === MINO_ID ? outcome.reply.handoff ?? null : null;
         run(`INSERT INTO messages(id, bot_id, role, text, attempt_id, created_at, handoff) VALUES (?, ?, 'assistant', ?, ?, ?, ?)`,
           newId('m'), str(work, 'bot_id'), outcome.reply.reply, claim.attemptId, at, handoff ? JSON.stringify(handoff) : null);
         if (checkin) {
@@ -2830,7 +2842,7 @@ export function openStore(options: StoreOptions): Store {
           setWorkState(work, 'done');
           return { kind: 'recorded', state: 'done' };
         }
-        if (serviceTools() && reportOf === null && !fromEvent && outcome.reply.connection) {
+        if (serviceTools() && reportOf === null && !fromEvent && !fromRoom && outcome.reply.connection) {
           connections.offer({ botId: str(work, 'bot_id'), workId: claim.workId, attemptId: claim.attemptId }, outcome.reply.connection.service);
         }
         if (reportOf !== null) return { kind: 'recorded', state: tools.endReport(reportOf, 'done') };
@@ -3442,10 +3454,11 @@ export function openStore(options: StoreOptions): Store {
     finishJob,
     recoverInterrupted,
     missionOrigin(messageId) {
-      const row = get(`SELECT request.text FROM messages reply JOIN attempts a ON a.id = reply.attempt_id JOIN works w ON w.id = a.work_id
+      const row = get(`SELECT request.id AS request_id, request.text
+        FROM messages reply JOIN attempts a ON a.id = reply.attempt_id JOIN works w ON w.id = a.work_id
         JOIN messages request ON request.id = w.request_message_id
         WHERE reply.id = ? AND reply.role = 'assistant' AND reply.handoff IS NOT NULL AND reply.bot_id = ? AND request.bot_id = ?`, messageId, MINO_ID, MINO_ID);
-      return row ? { text: str(row, 'text') } : null;
+      return row && !roomRequest(str(row, 'request_id')) ? { text: str(row, 'text') } : null;
     },
     leadCandidate(botId) {
       const bot = get('SELECT id, name, shape, color FROM bots WHERE id = ? AND deleted_at IS NULL', botId);
@@ -3457,7 +3470,7 @@ export function openStore(options: StoreOptions): Store {
     },
     liveConversation(botId, threadId) {
       const row = get(`SELECT b.name, b.shape, b.color, b.engine, t.title FROM threads t JOIN bots b ON b.id = t.bot_id AND b.deleted_at IS NULL
-        WHERE t.id = ? AND t.bot_id = ? AND t.archived_at IS NULL`, threadId, botId);
+        WHERE t.id = ? AND t.bot_id = ? AND t.archived_at IS NULL AND t.channel_room IS NULL`, threadId, botId);
       return row ? {
         botName: str(row, 'name'), botShape: str(row, 'shape'), botColor: str(row, 'color'), threadTitle: str(row, 'title'),
         engine: oneOfOrNull(row, 'engine', ENGINE_KINDS) ?? engines.default,

@@ -425,7 +425,7 @@ const refusalOf = (code: string) => `${REFUSALS[code] ?? 'Message refusé : le B
  * request, then the finished reply goes back once. A replayed command starts no new turn. Its reply goes through the
  * outbox guard again, which keeps the first result of a sent key and blocks an `unknown` one: only a key the operator
  * released sends the reply already written. A replay whose origin or content differs, or whose first receipt names no
- * account, is refused: it throws, so the channel shows why, and nothing is sent. So is any message the store refuses.
+ * account, is refused: it throws, so the channel shows why, and nothing is sent.
  */
 export function createThreadReplyHandler(options: {
   store: ReplyStore;
