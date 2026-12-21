@@ -42,10 +42,20 @@ const STATES: Record<ChannelStatus["state"], string> = {
 
 type ChannelAction = "configuration" | "account";
 
-function channelActionError(kind: ChannelStatus["kind"], action: ChannelAction, failure: unknown) {
-  const invalidInput = action === "configuration" && failure instanceof ChannelRequestRefused && failure.status === 400;
+type ActionError = {
+  target: ChannelStatus["kind"] | "configuration" | "session";
+  message: string;
+};
+
+function channelActionError(kind: ChannelStatus["kind"], action: ChannelAction, failure: unknown): ActionError {
+  if (failure instanceof ChannelRequestRefused && (failure.status === 401 || failure.status === 403)) {
+    return { target: "session", message: failure.message };
+  }
+  if (action === "configuration" && failure instanceof TypeError) {
+    return { target: "configuration", message: "Le PC n’a pas confirmé l’enregistrement." };
+  }
   return {
-    target: invalidInput ? "configuration" as const : kind,
+    target: action === "configuration" ? "configuration" : kind,
     message: failure instanceof Error ? failure.message : "Échec.",
   };
 }
@@ -68,7 +78,7 @@ export function Channels({
   const [integrations, setIntegrations] =
     useState<IntegrationsConfigView | null>(null);
   const [configError, setConfigError] = useState("");
-  const [actionError, setActionError] = useState<ReturnType<typeof channelActionError> | null>(null);
+  const [actionError, setActionError] = useState<ActionError | null>(null);
   const [readError, setReadError] = useState("");
   const credentialsRevision = useRef({ telegram: 0, slack: 0 });
   const [busy, setBusy] = useState<"sending" | "credentialsChanged" | null>(null);
@@ -122,7 +132,7 @@ export function Channels({
     credentialsRevision.current = { ...previous, [kind]: previous[kind] + 1 };
     setBusy((current) => current === null ? null : "credentialsChanged");
     setIntegrations(view);
-    setActionError((error) => error?.target === kind ? null : error);
+    setActionError((error) => error?.target === kind || error?.target === "session" ? null : error);
     setReadError("");
     setRead((current) => ({ ...current, mode: "now" }));
   }
@@ -146,14 +156,14 @@ export function Channels({
       else refresh();
     } catch (failure) {
       const error = channelActionError(kind, action, failure);
-      if (error.target === "configuration" || revision[kind] === credentialsRevision.current[kind]) {
-        setActionError(error);
-      }
-      if (!(failure instanceof ChannelRequestRefused) || failure.status === 409) {
-        refresh();
-      } else if (revision === credentialsRevision.current && (failure.status === 401 || failure.status === 403)) {
+      if (error.target === "session") {
+        if (revision !== credentialsRevision.current) return;
         setRead((current) => ({ ...current, mode: "refused" }));
       }
+      if (error.target !== kind || revision[kind] === credentialsRevision.current[kind]) {
+        setActionError(error);
+      }
+      if (!(failure instanceof ChannelRequestRefused) || failure.status === 409) refresh();
     } finally {
       setBusy(null);
     }
