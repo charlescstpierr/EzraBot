@@ -143,17 +143,23 @@ Un seul geste à la fois : un second geste pendant le premier est refusé, pas m
 
 Un reçu `unknown` bloque les gestes de ce travail sur le bureau jusqu'à ce que la personne vérifie l'écran et débloque sur le PC. Le reçu garde seulement le type du geste (`move`, `click`, `double_click`, `right_click`, `scroll`, `keys`, `type`), jamais le texte, les touches, la position ni l'image. Un geste nomme la session GNOME pour laquelle il a été décidé : après un nouvel accord, l'ancien est refusé. Lire l'image ne bouge rien et ne laisse pas de reçu. Elle reste en mémoire, jamais dans un fichier, le journal ou le fil.
 
-**Les clics du Bot ne valent pas l'accord de la personne (#443).** Les gestes du pilote sont de vraies entrées du système. Ils atteignent toute la session GNOME : la fenêtre d'EzraBot, et aussi un navigateur ouvert sur EzraBot. `isTrusted` ne les distingue pas des gestes de la personne. Le serveur refuse donc, tant que le pilote n'est pas au repos, les décisions venues du PC. Le refus dit : « Le Bot agit sur le bureau. Arrêtez-le, puis décidez. » La page du PC l'affiche à l'endroit de la décision. Rien n'est gardé : après l'arrêt, la personne refait sa décision. La liste est dans `server/src/pc-decisions.ts` :
+**Les clics du Bot ne valent pas l'accord de la personne (#443).** Les gestes du pilote sont de vraies entrées du système. Ils atteignent toute la session GNOME : la fenêtre d'EzraBot, et aussi un navigateur ouvert sur EzraBot. `isTrusted` ne les distingue pas des gestes de la personne. Le serveur refuse donc, tant que le pilote n'est pas au repos, les décisions venues du PC. Le refus dit : « Le Bot agit sur le bureau. Arrêtez-le, puis décidez. » La page du PC l'affiche à l'endroit de la décision. Le panneau « Navigateur des Bots » reçoit en plus le code `pilot_busy`. Rien n'est gardé : après l'arrêt, la personne refait sa décision.
 
-- répondre à une proposition, oui ou non : action d'un service (`tools.approve`, `tools.refuse`, `tools.report.retry`), publication, document proposé, geste de « Navigateur des Bots » en attente du PC ;
+Les listes sont dans `server/src/pc-decisions.ts`. Chaque type de commande et chaque route du PC est dans une seule liste : décision ou ouverte. Un test échoue si un nouveau type ou une nouvelle route n'est dans aucune, ou dans les deux. La règle choisie est la sûreté d'abord : est ouvert seulement ce qui ne donne au Bot rien de plus que le texte tapé par la personne. Tout le reste est une décision :
+
+- répondre à une proposition, oui ou non : action d'un service (`tools.approve`, `tools.refuse`, `tools.report.retry`), publication, document proposé, geste de « Navigateur des Bots » en attente du PC ; demander une publication ; accepter le travail d'un Bot ;
 - débloquer un geste à l'effet inconnu, ou les messages inconnus d'un canal ;
-- changer un droit dans un sens ou dans l'autre : accès d'un Bot à un service, règle d'approbation, compétence, session de navigateur donnée à un fil ou contrôle rendu au Bot, droit de lecture d'un abonnement ;
+- changer un droit dans un sens ou dans l'autre : accès d'un Bot à un service, règle d'approbation, compétence, session de navigateur donnée à un fil, droit de lecture d'un abonnement, dossier retiré à un Bot ;
 - tout changement de Gouvernance : budgets, clés, fournisseurs, modèle de décision, intégrations, canaux (sauf leur arrêt), téléphones et clés d'accès, réglages du bureau ;
-- ce qui lance ou élargit le travail d'un Bot sans message : activer ou reprendre une routine, les bilans ou un abonnement ; créer, relancer, accepter ou financer une mission ; ajouter un dossier ou changer sa commande de contrôle ;
+- la configuration d'un Bot : le créer, changer son nom, ses consignes, son moteur ou son modèle (le modèle choisit le budget dépensé), ses souvenirs et sa mémoire Honcho ;
+- ce qui lance ou élargit le travail d'un Bot sans message : créer, modifier, activer ou reprendre une routine (modifier une routine active change son texte, ses dates et son plafond, et la garde active) ; activer ou reprendre les bilans ou un abonnement ; créer, relancer, accepter ou financer une mission ; ajouter un dossier ou changer sa commande de contrôle ; faire continuer un document (`task.continue`) ;
 - activer ou reprendre la mémoire Honcho d'un Bot ;
-- une suppression confirmée par un nom tapé : Bot, données, mémoire.
+- une suppression : Bot, données, mémoire, souvenir, routine ;
+- le profil et les préférences de la personne : son nom, sa photo, les visuels dans les réponses.
 
-Restent possibles : écrire et envoyer un message, joindre un fichier, lire, et tout arrêt, pause ou annulation.
+Restent possibles : écrire et envoyer un message, modifier le texte d'un document, joindre un fichier, lire, créer, renommer ou archiver un fil, relancer la même demande après un échec (`work.retry` relance seulement un travail dont la suite est une relance), et tout arrêt, pause ou annulation. Rendre la main au Bot dans « Navigateur des Bots » reste aussi possible : fermer le panneau ou changer de session la rend déjà, et chaque geste du Bot y attend encore l'accord du PC, qui est une décision.
+
+Le menu de la zone de notification suit la même règle. Ses cases « Rester en arrière-plan à la fermeture », « Notifications système » et « Démarrer à la connexion » changent les réglages du bureau : tant que le pilote n'est pas au repos, un clic ne change rien et la case reprend la valeur enregistrée.
 
 L'application dit au serveur l'état du pilote sur le canal privé, à chaque changement et à chaque nouveau canal : `desktop:pilot:state { kind, instance }`. Le pilote compte comme actif dans les états `consenting` (accord de GNOME en attente), `acting` et `stopping`. `idle` arrive seulement après la sortie de l'auxiliaire : plus aucune entrée ne peut partir. Règle de sûreté :
 
