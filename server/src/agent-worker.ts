@@ -147,9 +147,13 @@ export function createAgentWorker(options: {
     else deferredObservations.add(attemptId);
   }
 
+  function closeBeforeCheck(claim: AttemptClaim): void {
+    if (claim.kind === 'final') guarded(() => missions.verified(claim, { check: null, observed: null, end: 'cancelled' }));
+  }
+
   /** The project check, then the observation after it: the attempt stays active and stoppable until both are over. */
   async function verify(claim: AttemptClaim, signal: AbortSignal): Promise<void> {
-    if (closed) return;
+    if (closed) return closeBeforeCheck(claim);
     const checked = await projectCheck(claim, signal);
     const { check } = checked;
     guarded(() => missions.recordCheck(claim, check));

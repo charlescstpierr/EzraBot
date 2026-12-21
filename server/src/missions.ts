@@ -338,7 +338,8 @@ export function openMissions(options: {
     if (last && s(last, 'mission_id') === id && s(last, 'kind') === 'final' && s(last, 'state') === 'completed') {
       return { status: n(last, 'goal_rev') === n(root, 'goal_rev') ? 'review' : 'outdated', waiting: null };
     }
-    const current = rows.findLast(row => s(row, 'mission_id') === id || currentChild(row, root));
+    const current = rows.findLast(row => s(row, 'mission_id') === id
+      || (currentChild(row, root) && !(s(row, 'state') === 'stopped' && row.started_at === null)));
     const reason = last && s(last, 'state') === 'interrupted' ? last : current;
     return { status: 'waiting', waiting: waitingReason(root, reason, unknown) };
   }
@@ -352,12 +353,16 @@ export function openMissions(options: {
       ? ` Accordez-en ${AGENT_LIMITS.coordinatedStep} de plus pour réveiller le responsable.` : '');
     const revised = used >= max ? `Objectif modifié (version ${goalRev}). ${budget}`
       : `Objectif modifié : réveillez le responsable pour la version ${goalRev}.`;
-    if (unknown) return `« ${s(unknown, 'title')} » s’est arrêtée sans résultat confirmé. Vérifiez ce que Mino a constaté dans le dossier, puis reprenez-la.`;
+    if (unknown) {
+      const issue = `« ${s(unknown, 'title')} » s’est arrêtée sans résultat confirmé.`;
+      return used >= max ? `${issue} ${budget}` : `${issue} Vérifiez ce que Mino a constaté dans le dossier, puis reprenez-la.`;
+    }
     if (!last) return 'Le responsable attend un réveil.';
     const state = pick(last, 'state', ATTEMPT_STATES);
     if (s(last, 'mission_id') !== id) {
-      if (state !== 'completed') return 'Une étape s’est arrêtée sans résultat confirmé. Reprenez-la, ou réveillez le responsable.';
-      return used >= max ? budget : 'Une étape est terminée. Réveillez le responsable pour la suite.';
+      if (used >= max) return budget;
+      if (state !== 'completed') return 'Une étape n’est pas terminée. Reprenez-la, ou réveillez le responsable.';
+      return 'Une étape est terminée. Réveillez le responsable pour la suite.';
     }
     if (state !== 'interrupted' && n(last, 'goal_rev') !== goalRev) return revised;
     const kind = s(last, 'kind');
@@ -369,7 +374,9 @@ export function openMissions(options: {
       if (s(decision, 'kind') === 'ask') return `Question du responsable : ${payload?.question ?? ''}`;
     }
     if (kind === 'final' && state !== 'completed') return sn(last, 'error_message') ?? 'Le contrôle final du dossier n’a pas abouti.';
-    return used >= max ? budget : 'Le responsable attend un réveil.';
+    if (used >= max) return budget;
+    if (kind === 'final') return 'Une ancienne étape a été rouverte après le contrôle final. Réveillez le responsable pour vérifier à nouveau le dossier.';
+    return 'Le responsable attend un réveil.';
   }
 
   function summary(row: Row, attempts = attemptsOf(s(row, 'id'))): MissionSummary {
@@ -907,7 +914,7 @@ export function openMissions(options: {
     const lastReview = standing?.kind === 'review' ? standing : undefined;
     const interruptedReview = lastReview?.state === 'interrupted' ? lastReview : undefined;
     const acted = work.findLast(mayHaveActed);
-    const resumed = acted ?? work.findLast(a => a.errorCode === 'turn_refused') ?? work.findLast(a => a.startedAt !== null);
+    const resumed = acted ?? work.findLast(a => a.errorCode === 'turn_refused') ?? work.findLast(a => a.startedAt !== null && a.observed !== null);
     return { work, lastWork, lastReview, interruptedReview, acted, resumed };
   }
 
