@@ -55,7 +55,6 @@ const answers = new Map<string | number, { count: number; settle: (answer: Recor
 /** Report turns already failed once, for a request that asks for a fragile report. */
 const fragileReports = new Set<string>();
 const unsubscribed = new Set<string>();
-/** Returned by a request this fake leaves unanswered. */
 const NO_ANSWER = Symbol('no answer');
 
 const MODELS = [
