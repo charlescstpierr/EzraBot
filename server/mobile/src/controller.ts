@@ -154,8 +154,7 @@ const blank = (): Local => ({
 });
 const UNREADABLE = "Accès aux données locales impossible. Relancez l’application.";
 const INVALID = "Données locales invalides. Associez à nouveau.";
-/** Replaces the main cache when the credential could not be erased: the next start only finishes the erase. */
-const UNFINISHED_ERASE = "mino:effacement-a-terminer";
+const PENDING_WIPE_MARKER = "mino:effacement-a-terminer";
 export const scope = (s: Session) => `mino:${s.spaceId}:${s.deviceId}`;
 const draftsOf = (key: string) => `${key}:drafts`;
 export const draftsScope = (s: Session) => draftsOf(scope(s));
@@ -325,7 +324,7 @@ type Restored =
   | { kind: "ready"; local: Local; dropDrafts: boolean; purgedOnDisk: string[] }
   | { kind: "held"; held: HeldUntilSpaceView; dropDrafts: boolean };
 function restoreLocal(spaceId: string, cached: string | null, typed: string | null): Restored {
-  if (cached === UNFINISHED_ERASE)
+  if (cached === PENDING_WIPE_MARKER)
     return { kind: "reset", message: "Déconnexion terminée. Associez à nouveau cet appareil." };
   const main = cached === null ? blank() : readJson(cached);
   const typedDrafts = draftsRecord(typed);
@@ -481,7 +480,7 @@ export class Controller {
     try {
       await this.storage.writeSecret(null);
     } catch (error) {
-      if (old) await this.storage.write(old, UNFINISHED_ERASE).catch(() => {});
+      if (old) await this.storage.write(old, PENDING_WIPE_MARKER).catch(() => {});
       throw error;
     }
     if (old) {
@@ -490,8 +489,7 @@ export class Controller {
     }
     this.wipe = null;
   }
-  /** A revocation found while refreshing: an erase that fails stays pending and is reported, not thrown. */
-  private async revoke(message: string) {
+  private async resetAfterRevocation(message: string) {
     try {
       await this.reset(message);
     } catch {
@@ -504,13 +502,13 @@ export class Controller {
   }
   private async fail(error: unknown) {
     if (error instanceof RemoteError && this.secret?.claim && error.status >= 400 && error.status < 500 && error.status !== 429) {
-      await this.revoke(error.message); return;
+      await this.resetAfterRevocation(error.message); return;
     }
     if (
       error instanceof RemoteError &&
       (error.status === 401 || error.code === "space_mismatch")
     ) {
-      await this.revoke(
+      await this.resetAfterRevocation(
         error.code === "space_mismatch"
           ? "Base PC différente. Associez à nouveau cet appareil."
           : "Association révoquée ou expirée.",
@@ -526,7 +524,6 @@ export class Controller {
   boot() {
     return this.serial(() => this.load());
   }
-  /** Reads the local state again only after a failed start or erase, in the same turn as that check. */
   recover() {
     return this.serial(async () => {
       if (this.bootFailure || this.wipe) await this.load();
@@ -795,7 +792,7 @@ export class Controller {
           )
             throw new RemoteError(409, "space_mismatch", "Association différente");
           if (status.state === "revoked" || status.state === "expired") {
-            await this.revoke("Association révoquée ou expirée.");
+            await this.resetAfterRevocation("Association révoquée ou expirée.");
             return false;
           }
           if (status.state !== "active") {
