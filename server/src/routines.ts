@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { Missions } from './missions.js';
+import { standingAttempt, type Missions } from './missions.js';
 import type { MissionStatus } from './agent-protocol.js';
 import {
   ROUTINE_LIMITS,
@@ -145,7 +145,7 @@ export function missionOrigins(registry: Pick<Missions, 'view' | 'detail'>): Mis
       if (!detail) continue;
       if (id === m.id) latestAttemptId = detail.attempts.at(-1)?.id ?? null;
       for (const attempt of detail.attempts) if (attempt.state === 'interrupted') interruptions.add(attempt.id);
-      uncertain ||= detail.status === 'interrupted' || detail.attempts.at(-1)?.state === 'interrupted';
+      uncertain ||= detail.status === 'interrupted' || standingAttempt(detail.attempts)?.state === 'interrupted';
       pending.push(...detail.children.map(child => child.id));
     }
     const status = uncertain && OPEN_MISSIONS.includes(m.status) ? 'interrupted' : m.status;

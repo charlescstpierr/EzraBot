@@ -15,7 +15,7 @@ import type { Admission, Departure, Evidence } from './admission.js';
 
 /** Allowed attempt transitions. Everything else is refused, which keeps late or duplicate writes harmless. */
 const TRANSITIONS: Record<AttemptState, readonly AttemptState[]> = {
-  queued: ['running', 'stopped', 'failed'],
+  queued: ['running', 'stopped', 'failed', 'interrupted'],
   running: ['verifying', 'stopping', 'failed', 'stopped', 'interrupted'],
   verifying: ['completed', 'stopping', 'interrupted'],
   stopping: ['failed', 'stopped', 'interrupted'],
@@ -31,6 +31,17 @@ const ACTIVE_SQL = [...ACTIVE].map(state => `'${state}'`).join(',');
  * before acting; that is an instruction, not a barrier, so a step may still be repeated.
  */
 const RESUMABLE: ReadonlySet<AttemptState> = new Set(['interrupted', 'stopped', 'failed']);
+
+/**
+ * The attempt a mission's result stands on: the last one, unless it never reached Codex (stopped in the queue,
+ * refused before its turn). Such an attempt changed nothing, so an earlier unknown result still stands.
+ */
+export function standingAttempt<T extends Pick<AttemptView, 'state' | 'turnId'>>(attempts: readonly T[]): T | undefined {
+  const last = attempts.at(-1);
+  if (!last || ACTIVE.has(last.state)) return last;
+  const acted = attempts.findLast(a => a.turnId !== null || a.state === 'completed' || a.state === 'interrupted');
+  return acted?.state === 'interrupted' ? acted : last;
+}
 
 export class MissionsLockedError extends Error {
   constructor() { super('Une autre instance de Mino utilise déjà le registre des missions.'); }
@@ -253,9 +264,9 @@ export function openMissions(options: {
   const treeUsed = (rootId: string) => n(get(`SELECT COUNT(*) AS n FROM attempts a JOIN missions m ON m.id=a.mission_id WHERE (m.id=? OR m.parent_id=?) AND ${COUNTED_SQL}`, rootId, rootId) ?? { n: 0 }, 'n');
   const treeBusy = (rootId: string, except: string | null = null) =>
     get(`SELECT 1 AS x FROM attempts a JOIN missions m ON m.id=a.mission_id WHERE (m.id=? OR m.parent_id=?) AND a.state IN (${ACTIVE_SQL}) AND a.id IS NOT ?`, rootId, rootId, except) !== undefined;
-  /** A step whose latest attempt ended without a confirmed result. It blocks every new attempt of the tree but its own explicit resume. */
+  /** A step whose standing attempt ended without a confirmed result. It blocks every new attempt of the tree but its own explicit resume. */
   const unknownChildOf = (rootId: string): Row | undefined =>
-    childrenOf(rootId).find(child => get('SELECT state FROM attempts WHERE mission_id=? ORDER BY n DESC LIMIT 1', s(child, 'id'))?.state === 'interrupted');
+    childrenOf(rootId).find(child => standingAttempt(attemptsOf(s(child, 'id')))?.state === 'interrupted');
   const currentChild = (child: Row, root: Row) => child.parent_rev !== null && n(child, 'parent_rev') === n(root, 'goal_rev');
   const goalText = (missionId: string, rev: number) => s(get('SELECT text FROM goals WHERE mission_id=? AND rev=?', missionId, rev) ?? {}, 'text');
 
@@ -270,7 +281,7 @@ export function openMissions(options: {
   }
 
   function status(mission: Row, attempts: AttemptView[]): MissionStatus {
-    const last = attempts.at(-1);
+    const last = standingAttempt(attempts);
     if (!last) return 'stopped';
     if (ACTIVE.has(last.state)) return (last.state === 'verifying' ? 'running' : last.state) as MissionStatus;
     if (last.state === 'interrupted') return 'interrupted';
@@ -295,7 +306,8 @@ export function openMissions(options: {
     if (sn(root, 'accepted_attempt_id')) return { status: 'accepted', waiting: null };
     const unknown = unknownChildOf(id);
     if (n(root, 'halted') === 1) return { status: unknown ? 'interrupted' : 'stopped', waiting: null };
-    const last = rows.at(-1);
+    const standing = standingAttempt(rows.map(attemptView));
+    const last = rows.find(row => s(row, 'id') === standing?.id);
     if (last && s(last, 'mission_id') === id && s(last, 'kind') === 'final' && s(last, 'state') === 'completed') {
       return { status: n(last, 'goal_rev') === n(root, 'goal_rev') ? 'review' : 'outdated', waiting: null };
     }
@@ -361,7 +373,7 @@ export function openMissions(options: {
   function admission(mission: Row, attempts: AttemptView[], action: Action): string | null {
     if (isRoot(mission)) return rootAdmission(mission, action);
     const parentId = sn(mission, 'parent_id');
-    const last = attempts.at(-1);
+    const last = standingAttempt(attempts);
     const own = last !== undefined && ACTIVE.has(last.state);
     const active = parentId ? treeBusy(parentId) : own;
     const work = [...attempts].reverse().find(a => a.kind !== 'review');
@@ -426,7 +438,7 @@ export function openMissions(options: {
     const none = { id: null, blocked: null };
     if (isRoot(mission)) return rootAcceptable(mission);
     if (sn(mission, 'accepted_attempt_id')) return none;
-    const last = attempts.at(-1);
+    const last = standingAttempt(attempts);
     if (!last || ACTIVE.has(last.state) || last.state === 'interrupted') return none;
     const work = [...attempts].reverse().find(a => a.kind !== 'review');
     if (!work || work.state !== 'completed' || work.goalRev !== n(mission, 'goal_rev')) return none;
@@ -459,8 +471,8 @@ export function openMissions(options: {
         const attempts = attemptsOf(s(child, 'id'));
         return {
           id: s(child, 'id'), title: s(child, 'title'), current: currentChild(child, root),
-          unknown: attempts.at(-1)?.state === 'interrupted',
-          citable: attempts.at(-1)?.state === 'interrupted' ? null : sn(child, 'accepted_attempt_id') ?? acceptable(child, attempts).id,
+          unknown: standingAttempt(attempts)?.state === 'interrupted',
+          citable: standingAttempt(attempts)?.state === 'interrupted' ? null : sn(child, 'accepted_attempt_id') ?? acceptable(child, attempts).id,
           refuses: { continue: admission(child, attempts, 'continue'), review: admission(child, attempts, 'review') },
         };
       }),
@@ -538,7 +550,21 @@ export function openMissions(options: {
     const ended = ACTIVE.has(to) ? null : now();
     run('UPDATE attempts SET state=?, ended_at=COALESCE(?, ended_at), error_code=COALESCE(?, error_code), error_message=COALESCE(?, error_message) WHERE id=? AND state=?',
       to, ended, extra.errorCode ?? null, extra.errorMessage ?? null, attemptId, from);
+    if (to === 'interrupted') holdWakes(attemptId);
     return true;
+  }
+
+  /**
+   * A lead wake queued before the lead's turn or Mino's final check ended with an unknown result would start over it.
+   * It stops now; only a request made after this end wakes the lead.
+   */
+  function holdWakes(attemptId: string): void {
+    const attempt = get("SELECT mission_id, kind FROM attempts WHERE id=? AND kind IN ('lead','final')", attemptId);
+    if (!attempt) return;
+    const what = s(attempt, 'kind') === 'final' ? 'le contrôle final de Mino' : 'le tour précédent du responsable';
+    const message = `Réveil non démarré : ${what} a un résultat inconnu. Vérifiez ce que Mino a constaté, puis réveillez le responsable.`;
+    run("UPDATE attempts SET state='stopped', ended_at=?, error_message=? WHERE mission_id=? AND kind='lead' AND state='queued'",
+      now(), message, s(attempt, 'mission_id'));
   }
 
   /** Stops the whole tree: nothing queued starts, every active attempt is asked to stop. Nothing is undone. */
@@ -712,7 +738,8 @@ export function openMissions(options: {
         }
         const parentId = sn(mission, 'parent_id');
         // A step of an older goal is only inspected, never replayed: its resume reads the folder against the current goal.
-        const retryReview = action === 'resume' && attemptsOf(command.missionId).at(-1)?.kind === 'review' && attemptsOf(command.missionId).at(-1)?.state === 'interrupted';
+        const standing = standingAttempt(attemptsOf(command.missionId));
+        const retryReview = action === 'resume' && standing?.kind === 'review' && standing.state === 'interrupted';
         const reconcile = action === 'resume' && parentId !== null && !currentChild(mission, requireMission(parentId));
         return enqueue(mission, retryReview ? 'review' : action, note, reconcile ? { sandbox: 'read-only' } : {});
       }
@@ -795,9 +822,10 @@ export function openMissions(options: {
     const goalRev = n(attempt, 'goal_rev');
     const goal = goalText(s(mission, 'id'), goalRev);
     const kind = pick(attempt, 'kind', ATTEMPT_KINDS);
-    const previous = all('SELECT * FROM attempts WHERE mission_id=? AND n<? ORDER BY n DESC', s(mission, 'id'), n(attempt, 'n')).map(attemptView);
-    const lastWork = previous.find(a => a.kind !== 'review');
-    const lastReview = previous[0]?.kind === 'review' ? previous[0] : undefined;
+    const previous = all('SELECT * FROM attempts WHERE mission_id=? AND n<? ORDER BY n', s(mission, 'id'), n(attempt, 'n')).map(attemptView);
+    const lastWork = standingAttempt(previous.filter(a => a.kind !== 'review'));
+    const standing = standingAttempt(previous);
+    const lastReview = standing?.kind === 'review' ? standing : undefined;
     const retryReview = kind === 'review' && lastReview?.state === 'interrupted';
     const parentId = sn(mission, 'parent_id');
     const reconcile = parentId !== null && (kind === 'resume' || retryReview) && !currentChild(mission, requireMission(parentId));
@@ -862,7 +890,7 @@ export function openMissions(options: {
         goal: { rev: n(goal, 'rev'), text: s(goal, 'text'), origin: s(goal, 'origin') === 'lead' ? 'lead' : 'person' },
         current: currentChild(child, root), state: STATE_WORDS[status(child, attempts)],
         report: report === null ? null : clip(report, 3000), check: work?.check ?? null,
-        citable: attempts.at(-1)?.state === 'interrupted' ? null : sn(child, 'accepted_attempt_id') ?? acceptable(child, attempts).id,
+        citable: standingAttempt(attempts)?.state === 'interrupted' ? null : sn(child, 'accepted_attempt_id') ?? acceptable(child, attempts).id,
         notes: attempts.filter(a => a.note && a.trigger === null).map(a => a.note ?? ''),
       };
     });
@@ -1016,7 +1044,11 @@ export function openMissions(options: {
               target: { kind: 'mission', id: s(attempt, 'id'), revision: String(n(attempt, 'goal_rev')) },
             });
             if (!reserved.ok) {
-              setState(s(attempt, 'id'), 'failed', { errorCode: 'admission_refused', errorMessage: `Tentative non démarrée : ${reserved.message}` });
+              if (reserved.code === 'already_departed') {
+                setState(s(attempt, 'id'), 'interrupted', { errorCode: 'unknown_result',
+                  errorMessage: 'Cette tentative est peut-être déjà partie : son permis de départ a déjà servi. '
+                    + 'Le résultat est inconnu : vérifiez les changements observés, puis reprenez explicitement.' });
+              } else setState(s(attempt, 'id'), 'failed', { errorCode: 'admission_refused', errorMessage: `Tentative non démarrée : ${reserved.message}` });
               refused = true;
               continue;
             }
@@ -1101,7 +1133,12 @@ export function openMissions(options: {
           run('UPDATE attempts SET final_text=? WHERE id=?', outcome.finalText, claim.attemptId);
           return setState(claim.attemptId, 'verifying') ? 'verifying' : null;
         }
-        if (outcome.kind === 'stopped') return setState(claim.attemptId, 'stopped', { errorMessage: 'Arrêt confirmé par Codex. Les changements déjà faits restent dans le dossier.' }) ? 'stopped' : null;
+        if (outcome.kind === 'stopped') {
+          const errorMessage = claim.kind === 'final'
+            ? 'Arrêté avant le contrôle de Mino : la commande de contrôle n’a pas été lancée.'
+            : 'Arrêt confirmé par Codex. Les changements déjà faits restent dans le dossier.';
+          return setState(claim.attemptId, 'stopped', { errorMessage }) ? 'stopped' : null;
+        }
         if (outcome.kind === 'interrupted') return setState(claim.attemptId, 'interrupted', { errorCode: 'unknown_result', errorMessage: outcome.message }) ? 'interrupted' : null;
         const message = outcome.effects ? `${outcome.message} Des actions ont pu avoir lieu avant l’échec.` : `${outcome.message} Aucune action n’a été lancée.`;
         return setState(claim.attemptId, 'failed', { errorCode: outcome.code, errorMessage: message }) ? 'failed' : null;
@@ -1148,9 +1185,16 @@ export function openMissions(options: {
     },
     /** A previous server run that stopped mid-attempt leaves an unknown result, never a silent retry. */
     recoverInterrupted(): number {
-      const count = run(`UPDATE attempts SET state='interrupted', ended_at=?, error_code='unknown_result',
-        error_message='Mino s’est arrêté pendant cette tentative. Le résultat est inconnu : vérifiez les changements observés, puis reprenez explicitement.'
-        WHERE state IN ('running','verifying','stopping') AND (generation IS NULL OR generation<>?)`, now(), generation);
+      const count = tx(() => {
+        const lost = all("SELECT id FROM attempts WHERE state IN ('running','verifying','stopping') AND (generation IS NULL OR generation<>?)", generation);
+        const message = 'Mino s’est arrêté pendant cette tentative. '
+          + 'Le résultat est inconnu : vérifiez les changements observés, puis reprenez explicitement.';
+        for (const row of lost) {
+          run("UPDATE attempts SET state='interrupted', ended_at=?, error_code='unknown_result', error_message=? WHERE id=?", now(), message, s(row, 'id'));
+          holdWakes(s(row, 'id'));
+        }
+        return lost.length;
+      });
       gate.reconcileMissions(departureOf);
       if (count) changed();
       return count;

@@ -152,6 +152,13 @@ Les missions vivent dans `missions.sqlite`. Le registre des missions rapproche l
 
 Rien ne repart seul. Une reprise demande une action de la personne et crée une nouvelle tentative, avec une nouvelle réservation.
 
+Un résultat inconnu reste en place tant qu’une tentative partie vers Codex ne l’a pas remplacé :
+
+- Une reprise arrêtée dans la file ou refusée avant son tour ne lève pas l’incertitude. La mission reste au résultat inconnu et la reprise suivante reçoit le constat de la tentative interrompue.
+- Quand le contrôle final de Mino ou un tour du responsable finit sans résultat confirmé, un réveil du responsable déjà en file ne part pas. Une demande faite après ce constat réveille le responsable.
+- Si Mino se ferme pendant un tour et que Codex confirme l’arrêt avant la fermeture, la tentative est arrêtée et son permis est réglé. Sans confirmation, elle devient inconnue au démarrage suivant.
+- Si seule `missions.sqlite` est restaurée d’avant un départ, la tentative revient en file alors que son permis a servi. Elle devient au résultat inconnu et ne part pas une seconde fois.
+
 Quand la mission ou son responsable a déjà un fil Codex, la reprise demande ce même fil. Si son identifiant enregistré est vide ou ne contient que des espaces, Mino refuse la reprise avant de contacter Codex. À l’ouverture, Codex doit fournir un identifiant non vide. À la reprise, il doit renvoyer exactement l’identifiant demandé.
 
 Si cette vérification échoue, la tentative s’arrête avec `thread_refused` avant `turn/start`. Le fil enregistré reste intact et le permis est libéré. La tentative compte dans la limite de la mission. La personne peut redemander une reprise tant que cette limite le permet. Mino n’ouvre pas un autre fil à la place d’une session disparue.

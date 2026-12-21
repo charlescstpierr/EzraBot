@@ -35,6 +35,8 @@ export function createAgentWorker(options: {
   const log = options.log ?? (() => {});
   const now = options.now ?? (() => new Date().toISOString());
   let closed = false;
+  /** A registry write failed: nothing more is written, and the next start recovers from what was recorded. */
+  let fatal = false;
   /** Requests cancellation of observations outside an attempt when Mino closes. */
   const closing = new AbortController();
   let draining: Promise<void> | null = null;
@@ -82,9 +84,10 @@ export function createAgentWorker(options: {
   };
 
   const guarded = (write: () => void) => {
-    if (closed) return;
+    if (fatal) return;
     try { write(); } catch (error) {
       log({ event: 'agents.error', message: error instanceof Error ? error.message : 'unknown' });
+      fatal = true;
       closed = true;
       options.onFatal?.();
     }
@@ -150,8 +153,7 @@ export function createAgentWorker(options: {
       let departed = false;
       const ran: Parameters<Missions['finish']>[1] = before.kind === 'unknown'
         ? { kind: 'interrupted', message: `Le constat initial n’a pas confirmé sa fin. ${before.message}` }
-        // Mino's final check of a coordinated mission has no model turn: it goes straight to the check and the observation.
-        : claim.kind === 'final' ? { kind: 'completed', finalText: null, threadId: '', turnId: '' }
+        : claim.kind === 'final' ? finalCheck(controller.signal)
         : await engine.run({
           cwd: claim.cwd,
           sandbox: claim.sandbox,
@@ -236,6 +238,11 @@ export function createAgentWorker(options: {
       log({ event: 'agents.sandbox_closed', sweep: await sandbox.sweep() });
     },
   };
+}
+
+/** Mino's final check of a coordinated mission has no model turn: it goes straight to the check and the observation, unless a stop came first. */
+function finalCheck(signal: AbortSignal): Parameters<Missions['finish']>[1] {
+  return signal.aborted ? { kind: 'stopped', threadId: null, turnId: null } : { kind: 'completed', finalText: null, threadId: '', turnId: '' };
 }
 
 function isLinkedWorktree(path: string): boolean {
