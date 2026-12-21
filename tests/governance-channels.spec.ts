@@ -345,6 +345,8 @@ test("arrêter le canal conserve le diagnostic du coffre", async ({ page }) => {
   await telegram.getByRole("button", { name: "Arrêter" }).click();
   await expect(telegram.getByText("Arrêté")).toBeVisible();
   await expect(page.getByRole("alert")).toHaveText(vault);
+  await telegram.getByRole("button", { name: "Démarrer" }).click();
+  await expect(telegram.getByText("En marche")).toBeVisible();
 });
 
 test("une réponse d’arrêt incomplète déclenche une lecture, sans répéter l’arrêt", async ({

@@ -54,29 +54,30 @@ export function Channels({
   const [channels, setChannels] = useState<ChannelStatus[] | null>(null);
   const [integrations, setIntegrations] =
     useState<IntegrationsConfigView | null>(null);
-  const [error, setError] = useState("");
+  const [configError, setConfigError] = useState("");
+  const [actionError, setActionError] = useState("");
   const [readError, setReadError] = useState("");
-  const [readNow, setReadNow] = useState(true);
+  const [readMode, setReadMode] = useState<"now" | "follow" | "refused">("now");
   const [busy, setBusy] = useState<ChannelStatus["kind"] | null>(null);
   useEffect(() => {
     const controller = new AbortController();
     const failed = (failure: unknown) => {
       if (!controller.signal.aborted)
-        setError(failure instanceof Error ? failure.message : "Échec.");
+        setConfigError(failure instanceof Error ? failure.message : "Échec.");
     };
     fetchIntegrationsConfig(controller.signal).then(setIntegrations, failed);
     return () => controller.abort();
   }, []);
   const showChannels = useCallback((status: ChannelStatus[]) => {
     setChannels(status);
-    setReadNow(false);
+    setReadMode("follow");
     setReadError("");
   }, []);
   useEffect(() => {
     const identifying = channels?.some(
       (channel) => channel.running && channel.accountRef === null,
     );
-    if (busy || (!readNow && !identifying)) return;
+    if (busy || readMode === "refused" || (readMode === "follow" && !identifying)) return;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     async function readAccount() {
@@ -86,6 +87,7 @@ export function Channels({
       } catch (failure) {
         if (controller.signal.aborted) return;
         if (failure instanceof ChannelRequestRefused) {
+          setReadMode("refused");
           setReadError(failure.message);
           return;
         }
@@ -93,40 +95,43 @@ export function Channels({
         timer = setTimeout(readAccount, IDENTIFYING_READ_MS);
       }
     }
-    if (readNow) void readAccount();
+    if (readMode === "now") void readAccount();
     else timer = setTimeout(readAccount, IDENTIFYING_READ_MS);
     return () => {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [busy, channels, readNow, showChannels]);
-  const notice = [error, readError].filter(Boolean).join(" ");
+  }, [busy, channels, readMode, showChannels]);
+  const notice = [...new Set([configError, actionError, readError])].filter(Boolean).join(" ");
   /** New tokens start or stop a channel: its status is read again at once. */
   function credentialsSaved(view: IntegrationsConfigView) {
     setIntegrations(view);
-    setReadNow(true);
+    setActionError("");
+    setReadError("");
+    setReadMode("now");
   }
   async function act(
     kind: ChannelStatus["kind"],
     request: () => Promise<ChannelStatus[]>,
-  ): Promise<boolean> {
+  ): Promise<void> {
     setBusy(kind);
-    setReadError("");
-    setError("");
+    if (readMode !== "refused") setReadError("");
+    setActionError("");
     try {
       showChannels(await request());
-      return true;
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : "Échec.");
-      return false;
+      setActionError(failure instanceof Error ? failure.message : "Échec.");
+      if (!(failure instanceof ChannelRequestRefused) || failure.status === 409) {
+        if (readMode !== "refused") setReadMode("now");
+      } else if (failure.status === 401 || failure.status === 403) {
+        setReadMode("refused");
+      }
     } finally {
       setBusy(null);
     }
   }
   async function release({ kind, accountRef }: ChannelStatus) {
-    const released =
-      accountRef && (await act(kind, () => releaseUnknownSends(kind, accountRef)));
-    if (!released) setReadNow(true);
+    if (accountRef) await act(kind, () => releaseUnknownSends(kind, accountRef));
   }
   async function replaceAllowlist(
     event: FormEvent<HTMLFormElement>,

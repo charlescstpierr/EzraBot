@@ -629,7 +629,11 @@ export async function checkDecisionModel(): Promise<DecisionCheck> {
       : `Service indisponible (${response.status}).`,
   );
 }
-export class ChannelRequestRefused extends Error {}
+export class ChannelRequestRefused extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
 
 async function channelsFetch(
   url: string,
@@ -660,7 +664,7 @@ async function channelsFetch(
       : `Service indisponible (${response.status}).`;
   if (response.status >= 500 || response.status === 408 || response.status === 429)
     throw Error(message);
-  throw new ChannelRequestRefused(message);
+  throw new ChannelRequestRefused(message, response.status);
 }
 const isAppCode = (code: unknown): code is RefusalCode =>
   typeof code === "string" && Object.hasOwn(appCodes, code);
