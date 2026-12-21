@@ -15,13 +15,18 @@ const LOCK = {
 const TITLE = "Enregistrer le brouillon du rapport";
 
 /** A request of the shown conversation whose desktop gesture had no reliable answer. Fictional data only. */
-async function withLockedGesture(page: Page) {
+async function withLockedGesture(page: Page, options: { gate?: Promise<void>; earlier?: number } = {}) {
   const asked: string[] = [];
   const unlocks: { body: unknown; csrf: string | undefined }[] = [];
   await page.route("**/api/view*", async (route) => {
     const view = await (await route.fetch()).json();
     const botId: string = view.activeBotId;
     const at = new Date().toISOString();
+    for (let n = 0; n < (options.earlier ?? 0); n++)
+      view.messages.push({
+        id: `m_avant_${n}`, botId, threadBotId: botId, role: "user", text: `Message plus ancien ${n}`, workId: null, mentions: [], attachments: [],
+        createdAt: at, stamp: null, taskStep: null, trigger: null, handoff: null, visualsAllowed: false,
+      });
     view.messages.push({
       id: "m_bureau", botId, threadBotId: botId, role: "user", text: "Clique sur Enregistrer dans l’éditeur.", workId: LOCK.workId,
       mentions: [], attachments: [], createdAt: at, stamp: null, taskStep: null, trigger: null, handoff: null, visualsAllowed: false,
@@ -37,8 +42,10 @@ async function withLockedGesture(page: Page) {
   await page.route("**/api/desktop/gestures**", async (route) => {
     const request = route.request();
     asked.push(`${request.method()} ${new URL(request.url()).pathname}`);
-    if (request.method() === "GET")
+    if (request.method() === "GET") {
+      await options.gate;
       return route.fulfill({ json: { ok: true, receipts: locked ? [LOCK] : [] } });
+    }
     unlocks.push({ body: request.postDataJSON(), csrf: request.headers()["x-mino-csrf"] });
     locked = false;
     await route.fulfill({ json: { ok: true, receipt: { ...LOCK, locked: false }, receipts: [] } });
@@ -101,5 +108,26 @@ test("un déblocage refusé par le serveur le dit et garde le bouton", async ({ 
   await unlockButton(page).click();
   await expect(page.getByRole("alert").filter({ hasText: "Ce reçu ne bloque aucun geste du bureau." })).toBeVisible();
   await expect(unlockButton(page)).toBeEnabled();
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+});
+
+test("dans l’application de bureau, une personne qui lit plus haut n’est pas ramenée en bas quand le geste bloqué arrive", async ({ page }) => {
+  let open = () => {};
+  const gate = new Promise<void>((resolve) => (open = resolve));
+  const { asked } = await withLockedGesture(page, { gate, earlier: 30 });
+  await desktopWindow(page);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await expect(page.locator('[data-message-id="m_bureau"]')).toBeInViewport();
+  await expect.poll(() => asked.length).toBeGreaterThan(0);
+  const thread = page.locator(".ez-chat-scroll");
+  await thread.evaluate((node) => (node.scrollTop -= 600));
+  await expect(page.getByRole("button", { name: /Derniers messages/ })).toBeVisible();
+  const reading = await thread.evaluate((node) => node.scrollTop);
+  open();
+  await expect(card(page)).toHaveCount(1);
+  await page.waitForTimeout(300);
+  expect(await thread.evaluate((node) => node.scrollTop)).toBe(reading);
+  await expect(card(page)).not.toBeInViewport();
   await page.unrouteAll({ behavior: "ignoreErrors" });
 });

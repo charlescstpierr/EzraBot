@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Monitor } from "lucide-react";
 import type { WorkView } from "../../server/src/protocol";
 import {
@@ -139,6 +139,27 @@ function ReceiptRow({
   );
 }
 
+/** How near the bottom the chat still follows new content (`src/chat/index.tsx`, `onScroll`). */
+const FOLLOW_PX = 100;
+
+/**
+ * The card comes after the thread is already pinned to its bottom. A late scroll event of that pin can then reach the chat
+ * once the card has grown the thread, and read as the person moving up. So when the card appears, it keeps the bottom
+ * itself, but only for a person who was at the bottom before it came.
+ */
+function useKeepBottom(shown: boolean) {
+  const box = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const node = box.current;
+    const thread = node?.closest<HTMLElement>(".ez-chat-scroll");
+    if (!shown || !node || !thread) return;
+    const height = node.offsetHeight + parseFloat(getComputedStyle(node).marginTop);
+    const before = thread.scrollHeight - height - thread.scrollTop - thread.clientHeight;
+    if (before < FOLLOW_PX) thread.scrollTop = thread.scrollHeight;
+  }, [shown]);
+  return box;
+}
+
 /**
  * In the chat of the desktop app, a gesture of this conversation on the desktop whose effect is unknown. Its work stays
  * locked on the desktop until the person checks the screen and unlocks it here. The unlock keeps the receipt and sends
@@ -168,9 +189,10 @@ export function DesktopGestureLocks({
     ...locks,
     ...freed.filter((receipt) => !locks.some((lock) => lock.id === receipt.id)),
   ].filter((receipt) => here.has(receipt.workId));
+  const box = useKeepBottom(shown.length > 0);
   if (!shown.length) return null;
   return (
-    <div className="ez-desktop-receipts">
+    <div ref={box} className="ez-desktop-receipts">
       {shown.map((receipt) => (
         <ReceiptRow
           key={receipt.id}
