@@ -10,7 +10,7 @@ import {
   type BrowserSessionRegistry, type SessionCode, type SessionDriver, type SessionPage,
 } from '../src/browser-session.js';
 import { createBrowserSessionHttpHandler, FAILED_MESSAGE, type BrowserSessionHttpOptions } from '../src/browser-session-http.js';
-import { MAX_STREAM_VIEWERS, type BrowserSessionApproval, type BrowserSessionView } from '../src/browser-session-protocol.js';
+import { MAX_STREAM_VIEWERS, type BrowserSessionApproval, type BrowserSessionReceipt, type BrowserSessionView } from '../src/browser-session-protocol.js';
 import { BROWSER_STREAM_BINARY, BROWSER_STREAM_PATCH } from '../src/browser-session-transport.js';
 import { NOT_SENT, askClick, bindAny, noReveal, noTargets } from './fixtures/fake-session-driver.js';
 
@@ -28,7 +28,7 @@ const png = (width: number, height: number, fill = 0) => {
 type Reply = { ok: boolean; code?: string; error?: string; session?: BrowserSessionView };
 /** Every field of `BrowserSessionView`, sorted: the panel reads a reply's `session` without a schema and shows it. */
 const SESSION_FIELDS = Object.keys({
-  id: 1, mode: 1, generation: 1, url: 1, viewerCount: 1, lastActivityAt: 1, hasFrame: 1, frameSeq: 1, approval: 1, origin: 1, thread: 1, instance: 1,
+  id: 1, mode: 1, generation: 1, url: 1, viewerCount: 1, lastActivityAt: 1, hasFrame: 1, frameSeq: 1, approval: 1, origin: 1, thread: 1, instance: 1, receipt: 1,
 } satisfies Record<keyof BrowserSessionView, 1>).sort();
 const APPROVAL_FIELDS = Object.keys({ id: 1, action: 1, detail: 1, requestedAt: 1, target: 1 } satisfies Record<keyof BrowserSessionApproval, 1>).sort();
 const SHOWN_TARGET = { role: 'button', name: 'Valider', context: 'Commande 42', box: { x: 10, y: 20, width: 100, height: 40 } };
@@ -38,12 +38,13 @@ class Refusal extends Error {
   constructor(readonly status: number, message: string) { super(message); }
 }
 
-async function serve(registry: BrowserSessionRegistry, logger?: BrowserSessionHttpOptions['logger']) {
+async function serve(registry: BrowserSessionRegistry, logger?: BrowserSessionHttpOptions['logger'], receipts?: BrowserSessionHttpOptions['receipts']) {
   let origins = new Set<string>();
   const sameToken = (req: IncomingMessage) => { if (req.headers['x-mino-csrf'] !== CSRF) throw new Refusal(403, 'Session expirée. Rechargez la page.'); };
   const handle = createBrowserSessionHttpHandler({
     registry,
     ...(logger ? { logger } : {}),
+    ...(receipts ? { receipts } : {}),
     conversation: (botId, threadId) => (botId === 'nova' ? { spaceId: 'espace-test', botId, threadId } : null),
     checkLocalGet: sameToken,
     checkLocalPost: req => {
@@ -193,7 +194,7 @@ function fakeDriver(faults: Faults = {}) {
   return { driver, calls, frames, reached: () => calls.filter(call => !call.startsWith('start') && !call.startsWith('navigate')) };
 }
 
-async function setup(faults: Faults = {}, logger?: BrowserSessionHttpOptions['logger']) {
+async function setup(faults: Faults = {}, logger?: BrowserSessionHttpOptions['logger'], receipts?: BrowserSessionHttpOptions['receipts']) {
   const fake = fakeDriver(faults);
   const registry = createBrowserSessionRegistry({ driver: fake.driver, lookup: PUBLIC });
   let subscriptions = 0;
@@ -204,7 +205,7 @@ async function setup(faults: Faults = {}, logger?: BrowserSessionHttpOptions['lo
     let done = false;
     return () => { if (!done) { done = true; subscriptions -= 1; unsubscribe(); } };
   };
-  const http = await serve(registry, logger);
+  const http = await serve(registry, logger, receipts);
   const open = async (id: string) => {
     const opened = await registry.open(id, 'https://example.com/');
     assert.ok(opened.ok, JSON.stringify(opened));
@@ -478,6 +479,53 @@ test('POST /:id/approval answers the agent step shown on the page; the session v
   } finally {
     // A failed check must not leave the step waiting on its 120-second timer: closing the sessions settles it at once.
     stream?.close();
+    await registry.closeAll();
+    await http.close();
+  }
+});
+
+test('the session view carries its last gesture receipt, never a page text; POST /:id/unlock lifts an unknown one once', async () => {
+  const receipt: BrowserSessionReceipt = { id: 'rcp_1', action: 'click', state: 'unknown', sentAt: '2026-12-20T10:00:00.000Z', endedAt: '2026-12-20T10:00:01.000Z', locked: true };
+  const asked: string[] = [];
+  const { registry, http, open } = await setup({}, undefined, {
+    latest: (sessionId, instance) => { asked.push(`${sessionId} ${instance}`); return sessionId === 's1' ? receipt : null; },
+    clear: (sessionId, receiptId) => {
+      if (sessionId !== 's1' || receiptId !== receipt.id || !receipt.locked) return false;
+      receipt.locked = false;
+      return true;
+    },
+  });
+  try {
+    await open('s1');
+    await open('s2');
+    const listed = (await (await http.call('GET', '/api/browser-sessions')).json() as { sessions: BrowserSessionView[] }).sessions;
+    const first = listed.find(session => session.id === 's1')!;
+    assert.deepEqual(first.receipt, { ...receipt, locked: true }, 'the PC sees the state, the times and the lock');
+    assert.equal(listed.find(session => session.id === 's2')?.receipt, null);
+    assert.ok(asked.includes(`s1 ${first.instance}`), 'the receipt is read for the instance the PC sees');
+    assert.equal((await http.call('POST', '/api/browser-sessions/s1/unlock', { body: { receiptId: 7 } })).status, 400);
+    assert.equal((await http.call('POST', '/api/browser-sessions/s1/unlock', { headers: { origin: 'http://evil.example' }, body: { receiptId: 'rcp_1' } })).status, 403);
+    assert.equal(receipt.locked, true, 'a refused call lifts nothing');
+    const unlocked = await http.call('POST', '/api/browser-sessions/s1/unlock', { body: { receiptId: 'rcp_1' } });
+    const reply = await body(unlocked);
+    assert.deepEqual([unlocked.status, reply.ok, Object.keys(reply.session ?? {}).sort(), reply.session?.receipt?.locked], [200, true, SESSION_FIELDS, false]);
+    const again = await http.call('POST', '/api/browser-sessions/s1/unlock', { body: { receiptId: 'rcp_1' } });
+    assert.deepEqual([again.status, (await body(again)).code], [404, 'not_found'], 'a receipt that locks nothing any more');
+    assert.equal((await http.call('POST', '/api/browser-sessions/inconnue/unlock', { body: { receiptId: 'rcp_1' } })).status, 404);
+  } finally {
+    await registry.closeAll();
+    await http.close();
+  }
+});
+
+test('without a receipt store, the view says no receipt and the unlock route finds nothing', async () => {
+  const { registry, http, open } = await setup();
+  try {
+    await open('s1');
+    const listed = (await (await http.call('GET', '/api/browser-sessions')).json() as { sessions: BrowserSessionView[] }).sessions;
+    assert.equal(listed[0]?.receipt, null);
+    assert.equal((await http.call('POST', '/api/browser-sessions/s1/unlock', { body: { receiptId: 'rcp_1' } })).status, 404);
+  } finally {
     await registry.closeAll();
     await http.close();
   }
