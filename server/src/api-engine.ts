@@ -816,16 +816,15 @@ export function createApiEngine(options: ApiEngineOptions, now: () => number = D
     if (signal.aborted) return { kind: 'cancelled' };
     const threadId = randomUUID();
     onThread(threadId);
-    const departure = depart();
-    if (!departure.ok) return engineFailure('admission_refused', departure.reason);
     const turnId = randomUUID();
-    onTurn(turnId);
 
     const history: unknown[] = [];
     const total: TokenCounts = { input: 0, cachedInput: 0, cacheWriteInput: 0, output: 0, reasoningOutput: 0, total: 0 };
     let usageKnown = true;
     let writing = false;
     for (let roundNo = 0; ; roundNo += 1) {
+      const takePermit = roundNo === 0 ? depart : continueTurn;
+      if (!takePermit) return engineFailure('admission_refused', `Mino n’a aucun permis pour continuer ce tour chez ${label.name}. La demande suivante n’est pas partie.`);
       const itemId = `${turnId}:${roundNo}`;
       const roundInput: RoundInput = {
         model: used, instructions: turn.baseInstructions, input: turn.input, images: turn.images ?? [], schema: turn.outputSchema,
@@ -839,22 +838,24 @@ export function createApiEngine(options: ApiEngineOptions, now: () => number = D
         },
         onThinking: () => onStage('thinking'),
       };
-      if (roundNo > 0) {
-        const permit = continueTurn?.(roundNo) ?? { ok: false, reason: `Mino n’a aucun permis pour continuer ce tour chez ${label.name}. La demande suivante n’est pas partie.` };
-        if (!permit.ok) return engineFailure('admission_refused', permit.reason);
-      }
       let apiKey: string;
       try {
         apiKey = await keyOf(signal);
       } catch {
         if (signal.aborted) return { kind: 'cancelled' };
-        return engineFailure('unauthorized', `${label.name} n’a pas pu renouveler sa connexion. Reconnectez-vous dans Fournisseurs IA. Mino n’a rien envoyé.`);
+        const unsent = roundNo === 0 ? 'Mino n’a rien envoyé.' : 'La demande suivante n’est pas partie.';
+        return engineFailure('unauthorized', `${label.name} n’a pas pu renouveler sa connexion. Reconnectez-vous dans Fournisseurs IA. ${unsent}`);
       }
+      if (signal.aborted) return { kind: 'cancelled' };
       const request = provider.request(roundInput, maxTokens, apiKey);
+      const body = JSON.stringify(request.body);
+      const permit = takePermit(roundNo);
+      if (!permit.ok) return engineFailure('admission_refused', permit.reason);
+      if (roundNo === 0) onTurn(turnId);
       const response = await fetch(request.url, {
         method: 'POST',
         headers: { ...request.headers, 'content-type': 'application/json', accept: 'text/event-stream' },
-        body: JSON.stringify(request.body),
+        body,
         redirect: 'error',
         signal,
       });
