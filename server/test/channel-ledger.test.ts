@@ -164,3 +164,27 @@ test('une raison d’envoi ne garde jamais un secret configuré en SQLite', () =
   assert.ok(!rows.includes(secret), rows);
   assert.match(rows, /\[secret\]/);
 });
+
+test('un curseur Telegram inchangé depuis 24 h n’est plus rendu : Telegram a oublié tout ce qui le précède', () => {
+  const path = fresh();
+  let clock = Date.parse('2026-12-21T10:00:00.000Z');
+  const now = () => new Date(clock).toISOString();
+  let store = openStore({ path, mascots, now });
+  try {
+    store.channels.saveCursor('telegram', '987654321', '941');
+    clock += 24 * 3_600_000 - 1;
+    assert.equal(store.channels.cursor('telegram', '987654321'), '941');
+  } finally {
+    store.close();
+  }
+  store = openStore({ path, mascots, now });
+  try {
+    assert.equal(store.channels.cursor('telegram', '987654321'), '941', 'la réouverture garde un curseur récent');
+    clock += 1;
+    assert.equal(store.channels.cursor('telegram', '987654321'), null, 'à 24 h, le curseur ne confirme plus rien');
+    store.channels.saveCursor('telegram', '987654321', '38');
+    assert.equal(store.channels.cursor('telegram', '987654321'), '38');
+  } finally {
+    store.close();
+  }
+});

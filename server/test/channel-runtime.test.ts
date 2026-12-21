@@ -5,13 +5,14 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo, Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { after, test } from 'node:test';
+import { after, test, type TestContext } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import type { ChannelInboundMessage, ChannelSendResult } from '../src/channel-adapter.js';
 import { ChannelConfigError } from '../src/channel-adapter.js';
 import { ChannelsReplySchema } from '../src/channel-protocol.js';
 import {
+  channelRequestId,
   createChannelRuntime,
   createThreadReplyHandler,
   parseChannelAllowlist,
@@ -70,15 +71,23 @@ function closeServer(server: Server): Promise<void> {
   return new Promise((r) => server.close(() => r()));
 }
 
-const tgUpdate = (updateId: number, user: string, text: string) => ({
+const tgUpdate = (updateId: number, user: string, text: string, chat = user) => ({
   update_id: updateId,
-  message: { message_id: updateId * 10, from: { id: Number(user), is_bot: false, username: 'ada' }, chat: { id: Number(user), type: 'private' }, text },
+  message: { message_id: updateId * 10, from: { id: Number(user), is_bot: false, username: 'ada' }, chat: { id: Number(chat), type: chat === user ? 'private' : 'group' }, text },
 });
 
 type TgCall = { token: string; method: string; body: Record<string, unknown> };
 
-/** A local Bot API: hands out `updates` once per poll cursor, then empty batches, and answers `sendMessage` with `send`. */
-async function fakeTelegram(options: { updates?: unknown[]; send?: (call: TgCall, res: ServerResponse) => void; getUpdates?: (res: ServerResponse) => boolean } = {}) {
+/**
+ * A local Bot API: hands out `updates` once per poll cursor, then empty batches, and answers `sendMessage` with `send`.
+ * `getMe` names the bot after the token's prefix unless `getMe` answers first.
+ */
+async function fakeTelegram(options: {
+  updates?: unknown[];
+  send?: (call: TgCall, res: ServerResponse) => void;
+  getUpdates?: (res: ServerResponse) => boolean;
+  getMe?: (call: TgCall, res: ServerResponse) => boolean;
+} = {}) {
   const calls: TgCall[] = [];
   let next = 1;
   const server = createServer(async (req, res) => {
@@ -87,6 +96,10 @@ async function fakeTelegram(options: { updates?: unknown[]; send?: (call: TgCall
     const match = /^\/bot([^/]+)\/(\w+)$/.exec(req.url ?? '');
     const call = { token: decodeURIComponent(match?.[1] ?? ''), method: match?.[2] ?? '', body: JSON.parse(Buffer.concat(parts).toString() || '{}') as Record<string, unknown> };
     calls.push(call);
+    if (call.method === 'getMe') {
+      if (options.getMe?.(call, res)) return;
+      return reply(res, 200, { ok: true, result: { id: Number(call.token.split(':')[0]), is_bot: true, first_name: 'Synthétique' } });
+    }
     if (call.method === 'getUpdates') {
       if (options.getUpdates?.(res)) return;
       const offset = typeof call.body.offset === 'number' ? call.body.offset : 0;
@@ -110,7 +123,7 @@ function frame(opcode: number, payload: Buffer): Buffer {
 }
 
 /** A local Slack Web API plus a minimal RFC 6455 Socket Mode peer (short frames only). */
-async function fakeSlack(onSocket: (send: (value: unknown) => void) => void) {
+async function fakeSlack(onSocket: (send: (value: unknown) => void) => void, postStatus: (attempt: number) => number = () => 200) {
   const posts: Array<Record<string, unknown>> = [];
   const acks: string[] = [];
   const authorizations: string[] = [];
@@ -122,6 +135,8 @@ async function fakeSlack(onSocket: (send: (value: unknown) => void) => void) {
     if (method === 'apps.connections.open') return reply(res, 200, { ok: true, url: `${url.replace('http', 'ws')}/socket?ticket=secret-ticket` });
     if (method === 'chat.postMessage') {
       posts.push(JSON.parse(Buffer.concat(parts).toString()) as Record<string, unknown>);
+      const status = postStatus(posts.length);
+      if (status !== 200) return reply(res, status, { ok: false, error: 'internal_error' });
       return reply(res, 200, { ok: true, ts: `1700000001.00010${posts.length}` });
     }
     reply(res, 404, { ok: false, error: 'unknown_method' });
@@ -664,4 +679,294 @@ test('release-unknown puis changement de Bot : le doublon renvoie la réponse d�
   await worker.close();
   store.close();
   await tg.close();
+});
+
+const OTHER_TOKEN = '123456780:AUTRE-secret_token-ne-doit-jamais-fuir';
+const ROTATED_TOKEN = '987654321:ROTATION-secret_token-ne-doit-jamais-fuir';
+const ROOM_ONE = '-100102';
+const ROOM_TWO = '-100511';
+
+/** Closes what a test opened, last first, even when an assertion fails. */
+function closing(t: TestContext) {
+  const steps: Array<() => unknown> = [];
+  t.after(async () => { for (const step of steps.reverse()) await step(); });
+  return <T>(value: T, close: (value: T) => unknown): T => {
+    steps.push(() => close(value));
+    return value;
+  };
+}
+
+/** The real store and worker, with an engine that counts its turns. */
+function threadSetup(store = openLocalStore()) {
+  const engine = echoEngine();
+  const counter = { turns: 0 };
+  const counted: Engine = { ...engine, run: (input) => { counter.turns += 1; return engine.run(input); } };
+  const worker = createWorker({ store, engines: { chat: counted, doc: counted } });
+  return { store, worker, counter };
+}
+
+/** Counts the messages the handler finished with, whether it answered, refused or threw. */
+function counting(handler: ChannelInboundHandler) {
+  const handled = { count: 0 };
+  const onMessage: ChannelInboundHandler = async (message, reply, signal) => {
+    try {
+      await handler(message, reply, signal);
+    } finally {
+      handled.count += 1;
+    }
+  };
+  return { onMessage, handled };
+}
+
+/** The store's channel ledger, whose first cursor write fails as if the server stopped before it. */
+function cursorCut(channels: ReturnType<typeof ledger>) {
+  let cut = true;
+  return {
+    ...channels,
+    saveCursor(...args: Parameters<typeof channels.saveCursor>) {
+      if (cut) {
+        cut = false;
+        throw new Error('coupure avant l’écriture du curseur');
+      }
+      channels.saveCursor(...args);
+    },
+  };
+}
+
+test('Telegram : un autre compte ne reprend pas le curseur du premier, même après réouverture de la base', async (t) => {
+  const keep = closing(t);
+  const updates: unknown[] = [tgUpdate(940, TG_USER, 'premier')];
+  const tg = keep(await fakeTelegram({ updates }), (server) => server.close());
+  const path = join(mkdtempSync(join(tmpdir(), 'mino-channels-')), 'mino.sqlite');
+  const mascotsFile = loadMascots(join(root, 'assets/mascots.json'));
+  const received: string[] = [];
+  const onMessage: ChannelInboundHandler = async (message, answer) => {
+    received.push(message.text);
+    await answer(`Réponse ${message.text}`);
+  };
+  const run = (store: ReturnType<typeof openStore>, token: string) =>
+    createChannelRuntime({ config: config({ telegram: { ...telegram(tg.url).telegram!, token } }), onMessage, ...FAST, ledger: store.channels });
+  let store = openStore({ path, mascots: mascotsFile });
+  let runtime = run(store, TG_TOKEN);
+  keep(null, async () => {
+    await runtime.stop();
+    store.close();
+  });
+  await runtime.start();
+  await until(() => tg.sends().length === 1 && tg.calls.some((c) => c.body.offset === 941), 'premier curseur confirmé');
+  await runtime.stop();
+  store.close();
+
+  store = openStore({ path, mascots: mascotsFile });
+  updates.splice(0, updates.length, tgUpdate(37, TG_USER, 'suivant'));
+  runtime = run(store, OTHER_TOKEN);
+  await runtime.start();
+  const polls = () => tg.calls.filter((c) => c.token === OTHER_TOKEN && c.method === 'getUpdates');
+  await until(() => received.includes('suivant') || polls().length >= 4, 'sondages du second compte');
+  assert.equal(polls()[0]?.body.offset, undefined, 'le second compte ne reçoit pas le curseur du premier');
+  assert.deepEqual(received, ['premier', 'suivant'], 'la demande 37 du second compte est traitée');
+  await until(() => tg.sends().length === 2, 'réponse au second compte');
+  assert.equal(tg.sends()[1]?.body.text, 'Réponse suivant');
+});
+
+test('Telegram : une rotation du secret du même compte garde le curseur et ne crée aucune seconde demande', async (t) => {
+  const keep = closing(t);
+  const update = tgUpdate(940, TG_USER, 'premier');
+  let redeliver = false;
+  const tg = keep(await fakeTelegram({ updates: [update], getUpdates: (res) => (redeliver ? (reply(res, 200, { ok: true, result: [update] }), true) : false) }), (server) => server.close());
+  const { store, worker, counter } = threadSetup(keep(openLocalStore(), (opened) => opened.close()));
+  keep(worker, (opened) => opened.close());
+  const { onMessage, handled } = counting(createThreadReplyHandler({ store, worker }));
+  const runtime = keep(createChannelRuntime({ config: config({ telegram: telegram(tg.url).telegram }), onMessage, ...FAST, ledger: store.channels }), (opened) => opened.stop());
+  await runtime.start();
+  await until(() => tg.sends().length === 1 && tg.calls.some((c) => c.body.offset === 941), 'premier curseur confirmé');
+  await runtime.stopChannel('telegram');
+  redeliver = true;
+  await runtime.setCredentials({ kind: 'telegram', token: ROTATED_TOKEN });
+  await runtime.startChannel('telegram');
+  const polls = () => tg.calls.filter((c) => c.token === ROTATED_TOKEN && c.method === 'getUpdates');
+  await until(() => polls().length >= 3, 'sondages après rotation');
+  assert.equal(polls()[0]?.body.offset, 941, 'le même compte garde son curseur');
+  await worker.idle();
+  assert.equal(handled.count, 1, 'la mise à jour déjà traitée est ignorée');
+  assert.equal(counter.turns, 1);
+  assert.equal(tg.sends().length, 1, 'aucune seconde réponse');
+});
+
+test('Telegram : après un envoi incertain libéré, un autre compte au même numéro ne reçoit jamais la réponse du premier salon', async (t) => {
+  const keep = closing(t);
+  const updates: unknown[] = [tgUpdate(940, TG_USER, 'QUESTION_UN', ROOM_ONE)];
+  let attempts = 0;
+  const tg = keep(await fakeTelegram({
+    updates,
+    send: (_call, res) => (attempts++ === 0 ? reply(res, 502, { ok: false, description: 'Bad Gateway' }) : reply(res, 200, { ok: true, result: { message_id: 300 + attempts } })),
+  }), (server) => server.close());
+  const { store, worker, counter } = threadSetup(keep(openLocalStore(), (opened) => opened.close()));
+  keep(worker, (opened) => opened.close());
+  const { onMessage, handled } = counting(createThreadReplyHandler({ store, worker }));
+  const runtime = keep(createChannelRuntime({ config: config({ telegram: telegram(tg.url).telegram }), onMessage, ...FAST, ledger: cursorCut(store.channels) }), (opened) => opened.stop());
+  await runtime.start();
+  await until(() => runtime.status()[0]?.unknownOutboxCount === 1 && handled.count === 1, 'envoi incertain');
+  runtime.releaseUnknown('telegram');
+  await runtime.stopChannel('telegram');
+  updates.splice(0, updates.length, tgUpdate(940, TG_USER, 'QUESTION_DEUX', ROOM_TWO));
+  await runtime.setCredentials({ kind: 'telegram', token: OTHER_TOKEN });
+  await runtime.startChannel('telegram');
+  await until(() => handled.count === 2, 'demande du second compte');
+  await worker.idle();
+  await until(() => tg.sends().length === 2, 'réponse au second salon');
+  const posts = tg.sends().map((c) => [String(c.body.chat_id), String(c.body.text)] as const);
+  assert.ok(!posts.some(([chat, text]) => chat === ROOM_TWO && text.includes('QUESTION_UN')), `aucune réponse du premier salon dans le second : ${JSON.stringify(posts)}`);
+  assert.match(posts[1]?.[1] ?? '', /QUESTION_DEUX/);
+  assert.equal(posts[1]?.[0], ROOM_TWO);
+  assert.equal(counter.turns, 2, 'la demande du second compte a son propre tour');
+});
+
+test('Telegram : le même numéro rejoué vers un autre salon après libération est refusé, sans envoi ni nouveau tour', async (t) => {
+  const keep = closing(t);
+  const updates: unknown[] = [tgUpdate(940, TG_USER, 'QUESTION_UN', ROOM_ONE)];
+  let attempts = 0;
+  const tg = keep(await fakeTelegram({
+    updates,
+    send: (_call, res) => (attempts++ === 0 ? reply(res, 502, { ok: false, description: 'Bad Gateway' }) : reply(res, 200, { ok: true, result: { message_id: 300 + attempts } })),
+  }), (server) => server.close());
+  const { store, worker, counter } = threadSetup(keep(openLocalStore(), (opened) => opened.close()));
+  keep(worker, (opened) => opened.close());
+  const { onMessage, handled } = counting(createThreadReplyHandler({ store, worker }));
+  const runtime = keep(createChannelRuntime({ config: config({ telegram: telegram(tg.url).telegram }), onMessage, ...FAST, ledger: cursorCut(store.channels) }), (opened) => opened.stop());
+  await runtime.start();
+  await until(() => runtime.status()[0]?.unknownOutboxCount === 1 && handled.count === 1, 'envoi incertain');
+  runtime.releaseUnknown('telegram');
+  await runtime.stopChannel('telegram');
+  updates.splice(0, updates.length, tgUpdate(940, TG_USER, 'QUESTION_UN', ROOM_TWO));
+  await runtime.startChannel('telegram');
+  await until(() => handled.count === 2, 'rejeu contradictoire traité');
+  await worker.idle();
+  await new Promise((r) => setTimeout(r, 100));
+  assert.deepEqual(tg.sends().map((c) => String(c.body.chat_id)), [ROOM_ONE], 'rien ne part vers le second salon');
+  assert.equal(counter.turns, 1, 'aucun nouveau tour');
+  assert.match(runtime.status()[0]?.lastError ?? '', /Rejeu refusé/);
+});
+
+test('Telegram : une ancienne base sans identité de compte refuse le rejeu au lieu de répondre', async (t) => {
+  const keep = closing(t);
+  const tg = keep(await fakeTelegram({ updates: [tgUpdate(940, TG_USER, 'QUESTION_UN', ROOM_TWO)] }), (server) => server.close());
+  const { store, worker, counter } = threadSetup(keep(openLocalStore(), (opened) => opened.close()));
+  keep(worker, (opened) => opened.close());
+  const legacy = channelRequestId({ adapter: 'telegram', accountId: 'default', updateId: '940' } as ChannelInboundMessage);
+  const outcome = store.dispatch({ type: 'message.send', requestId: legacy, botId: store.view().activeBotId, text: '[Telegram · ada] QUESTION_UN', attachments: [] },
+    { activeWorkIds: [], channelKind: 'telegram', entry: 'channel' });
+  assert.equal(outcome.ok, true);
+  worker.sync();
+  await worker.idle();
+  assert.equal(counter.turns, 1);
+  const { onMessage, handled } = counting(createThreadReplyHandler({ store, worker }));
+  const runtime = keep(createChannelRuntime({ config: config({ telegram: telegram(tg.url).telegram }), onMessage, ...FAST, ledger: store.channels }), (opened) => opened.stop());
+  await runtime.start();
+  await until(() => handled.count === 1, 'mise à jour héritée traitée');
+  await worker.idle();
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(tg.sends().length, 0, 'aucune réponse ancienne ne part');
+  assert.equal(counter.turns, 1, 'aucun nouveau tour');
+  assert.match(runtime.status()[0]?.lastError ?? '', /Rejeu refusé/);
+});
+
+test('Telegram : getMe identifie le compte avant tout sondage, et un refus ou une identité illisible arrête le canal', async (t) => {
+  const keep = closing(t);
+  const cases: Array<[string, (res: ServerResponse) => void]> = [
+    ['401', (res) => reply(res, 401, { ok: false, description: `Unauthorized ${TG_TOKEN}` })],
+    ['humain', (res) => reply(res, 200, { ok: true, result: { id: 987654321, is_bot: false, first_name: 'Ada' } })],
+    ['id absent', (res) => reply(res, 200, { ok: true, result: { is_bot: true, first_name: 'Bot' } })],
+    ['id flottant', (res) => reply(res, 200, { ok: true, result: { id: 527.5, is_bot: true, first_name: 'Bot' } })],
+    ['id hors limite', (res) => reply(res, 200, { ok: true, result: { id: Number.MAX_SAFE_INTEGER + 1, is_bot: true, first_name: 'Bot' } })],
+    ['id négatif', (res) => reply(res, 200, { ok: true, result: { id: -5, is_bot: true, first_name: 'Bot' } })],
+    ['illisible', (res) => res.writeHead(200, { 'content-type': 'application/json' }).end('{')],
+  ];
+  for (const [label, answer] of cases) {
+    const tg = keep(await fakeTelegram({ updates: [tgUpdate(5, TG_USER, 'bonjour')], getMe: (_call, res) => (answer(res), true) }), (server) => server.close());
+    const runtime = keep(createChannelRuntime({ config: config({ telegram: telegram(tg.url).telegram }), onMessage: () => assert.fail('aucun message attendu'), ...FAST, ledger: ledger() }), (opened) => opened.stop());
+    await runtime.start();
+    await until(() => runtime.status()[0]?.state === 'error', `erreur ${label}`);
+    assert.ok(tg.calls.some((c) => c.method === 'getMe'), label);
+    assert.ok(!tg.calls.some((c) => c.method === 'getUpdates'), `${label} : aucun sondage sans identité`);
+    assert.ok(!(runtime.status()[0]?.lastError ?? '').includes(TG_TOKEN), label);
+    await runtime.stop();
+    await tg.close();
+  }
+});
+
+test('Telegram : getMe réessaie après une erreur passagère, et un arrêt pendant l’identification ne sonde jamais', async (t) => {
+  const keep = closing(t);
+  let failures = 1;
+  const tg = keep(await fakeTelegram({ getMe: (_call, res) => (failures-- > 0 ? (reply(res, 503, { ok: false, description: 'Service Unavailable' }), true) : false) }), (server) => server.close());
+  const runtime = keep(createChannelRuntime({ config: config({ telegram: telegram(tg.url).telegram }), onMessage: () => {}, ...FAST, ledger: ledger() }), (opened) => opened.stop());
+  await runtime.start();
+  await until(() => tg.calls.some((c) => c.method === 'getUpdates'), 'sondage après le second getMe');
+  assert.deepEqual(tg.calls.slice(0, 3).map((c) => c.method), ['getMe', 'getMe', 'getUpdates']);
+  assert.equal(runtime.status()[0]?.state, 'running');
+  await runtime.stop();
+  await tg.close();
+
+  const hanging = keep(await fakeTelegram({ getMe: () => true }), (server) => server.close());
+  const stopped = keep(createChannelRuntime({ config: config({ telegram: telegram(hanging.url).telegram }), onMessage: () => {}, ...FAST, ledger: ledger() }), (opened) => opened.stop());
+  await stopped.start();
+  await until(() => hanging.calls.some((c) => c.method === 'getMe'), 'identification en cours');
+  const started = Date.now();
+  await stopped.stop();
+  assert.ok(Date.now() - started < 1_000, 'l’arrêt n’attend pas la fin de getMe');
+  await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual(hanging.calls.map((c) => c.method), ['getMe'], 'aucun sondage après l’arrêt');
+  assert.equal(stopped.status()[0]?.state, 'stopped');
+  await hanging.close();
+});
+
+test('Telegram : un curseur inchangé depuis 24 h n’est plus envoyé, même sans redémarrage', async (t) => {
+  const keep = closing(t);
+  const updates: unknown[] = [tgUpdate(940, TG_USER, 'premier')];
+  const tg = keep(await fakeTelegram({ updates }), (server) => server.close());
+  let clock = Date.parse('2026-12-21T10:00:00.000Z');
+  const store = keep(openStore({ path: join(mkdtempSync(join(tmpdir(), 'mino-channels-')), 'mino.sqlite'), mascots: loadMascots(join(root, 'assets/mascots.json')), now: () => new Date(clock).toISOString() }), (opened) => opened.close());
+  const received: string[] = [];
+  const runtime = keep(createChannelRuntime({
+    config: config({ telegram: telegram(tg.url).telegram }),
+    onMessage: async (message, answer) => { received.push(message.updateId); await answer('reçu'); },
+    ...FAST, ledger: store.channels,
+  }), (opened) => opened.stop());
+  await runtime.start();
+  await until(() => tg.calls.some((c) => c.body.offset === 941), 'curseur confirmé');
+  clock += 24 * 3_600_000 - 1;
+  const fresh = tg.calls.length;
+  await until(() => tg.calls.length >= fresh + 2, 'sondages avant 24 h');
+  assert.ok(tg.calls.slice(fresh).every((c) => c.method !== 'getUpdates' || c.body.offset === 941), 'avant 24 h, le curseur reste');
+  clock += 1;
+  updates.splice(0, updates.length, tgUpdate(37, TG_USER, 'après une semaine'));
+  await until(() => received.includes('37'), 'mise à jour renumérotée reçue');
+  await until(() => tg.calls.some((c) => c.body.offset === 38), 'nouveau curseur confirmé');
+  assert.deepEqual(received, ['940', '37']);
+});
+
+test('Slack : un événement rejoué vers un autre salon après libération est refusé, sans envoi ni nouveau tour', async (t) => {
+  const keep = closing(t);
+  let channel = SLACK_CHANNEL;
+  const event = () => ({ ...slackEvent(1, SLACK_USER, 'QUESTION_UN'), payload: { ...slackEvent(1, SLACK_USER, 'QUESTION_UN').payload, event: { ...slackEvent(1, SLACK_USER, 'QUESTION_UN').payload.event, channel } } });
+  const slack = keep(await fakeSlack((send) => send(event()), (attempt) => (attempt === 1 ? 500 : 200)), (server) => server.close());
+  const { store, worker, counter } = threadSetup(keep(openLocalStore(), (opened) => opened.close()));
+  keep(worker, (opened) => opened.close());
+  const { onMessage, handled } = counting(createThreadReplyHandler({ store, worker }));
+  const runtime = keep(createChannelRuntime({
+    config: config({ slack: takeChannelConfig({ EZRABOT_SLACK_APP_TOKEN: APP_TOKEN, EZRABOT_SLACK_BOT_TOKEN: BOT_TOKEN, EZRABOT_SLACK_ALLOWLIST: SLACK_USER, EZRABOT_SLACK_API_BASE: slack.api }).slack }),
+    onMessage, ...FAST, ledger: store.channels,
+  }), (opened) => opened.stop());
+  await runtime.start();
+  await until(() => runtime.status()[1]?.unknownOutboxCount === 1 && handled.count === 1, 'envoi incertain');
+  runtime.releaseUnknown('slack');
+  await runtime.stopChannel('slack');
+  channel = 'C0AUTRESALON';
+  await runtime.startChannel('slack');
+  await until(() => handled.count === 2, 'rejeu contradictoire traité');
+  await worker.idle();
+  await new Promise((r) => setTimeout(r, 100));
+  assert.deepEqual(slack.posts.map((p) => p.channel), [SLACK_CHANNEL], 'rien ne part vers l’autre salon');
+  assert.equal(counter.turns, 1, 'aucun nouveau tour');
+  assert.match(runtime.status()[1]?.lastError ?? '', /Rejeu refusé/);
 });
