@@ -81,7 +81,11 @@ export const AgentCommandSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('mission.inspect'), requestId, missionId: id, unknownId: id }),
   /** The person's accord to write again after reading this inspection. Checked when given and again when the attempt departs. */
   z.strictObject({ type: z.literal('mission.authorize'), requestId, missionId: id, inspectionId: id }),
-  z.strictObject({ type: z.literal('mission.continue'), requestId, missionId: id, attemptId: id.optional(), treeUsed: z.int().nonnegative().optional(), note: z.string().trim().max(AGENT_LIMITS.noteChars) }),
+  z.strictObject({
+    type: z.literal('mission.continue'), requestId, missionId: id,
+    attemptId: id.optional(), treeUsed: z.int().nonnegative().optional(),
+    note: z.string().trim().max(AGENT_LIMITS.noteChars)
+  }),
   z.strictObject({ type: z.literal('mission.revise'), requestId, missionId: id, goal: text(AGENT_LIMITS.goalChars), start: z.boolean() }),
   z.strictObject({ type: z.literal('mission.review'), requestId, missionId: id }),
   z.strictObject({ type: z.literal('mission.accept'), requestId, missionId: id, attemptId: id }),
