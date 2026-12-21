@@ -9,11 +9,14 @@ and reads its standard output, a stream of messages framed as a 4-byte big-endia
        {"event": "started", "width", "height", "logicalWidth", "logicalHeight", "shortcut"}
        {"event": "frame", "id", "width", "height", "pointer": [x, y] or null, "ageMs"}, always followed by one F
        {"event": "done", "id", "outcome": "done" | "refused" | "cut", "reason"}
+       {"event": "held", "id", "shortcut"}              the pause started; "shortcut": GNOME accepted the confirm shortcut
+       {"event": "confirm"}                             the person pressed the confirm shortcut during a pause
+       {"event": "armed", "id"}                         the pause is over, a hand is seen again
        {"event": "ended", "reason"}                     always the last event
   F  one JPEG image of the shared screen
 
-Commands: {"op": "frame", "id"}, {"op": "gesture", "id", "gesture": {...}}, {"op": "stop"}. The end of standard input,
-SIGTERM, or anything malformed stops the helper.
+Commands: {"op": "frame", "id"}, {"op": "gesture", "id", "gesture": {...}}, {"op": "hold", "id"}, {"op": "resume", "id"},
+{"op": "stop"}. The end of standard input, SIGTERM, or anything malformed stops the helper.
 
 The helper asks the RemoteDesktop portal for a keyboard and a pointer and the ScreenCast portal for one monitor with the
 pointer as metadata (persist_mode=0: no restore token is ever asked for or kept). It reads the PipeWire stream itself,
@@ -23,7 +26,9 @@ position that is neither where it was sent nor where it was before is a person's
 releases what it pressed, and sends nothing more. A pointer that leaves the shared screen for another monitor is a hand
 too: the Bot never sends it there. It also stops on the stop shortcut (GlobalShortcuts portal, when
 GNOME accepts it), when GNOME closes the session, when GNOME Shell or the portal leaves, when the screen locks, and on
-any doubt. Nothing is written to disk; text, screen content and window titles are never printed.
+any doubt. Between "hold" and "armed", the person answers a question of EzraBot with their own mouse and keyboard: a hand
+does not end the session, and no gesture or image leaves. Nothing is written to disk; text, screen content and window
+titles are never printed.
 """
 import ctypes
 import io
@@ -55,12 +60,19 @@ SOURCE_MONITOR = 1
 CURSOR_METADATA = 4
 STOP_SHORTCUT = 'stop'
 STOP_TRIGGER = 'CTRL+ALT+B'
+CONFIRM_SHORTCUT = 'confirm'
+CONFIRM_TRIGGER = 'CTRL+ALT+O'
 CALL_TIMEOUT_MS = 5000
 FIRST_FRAME_S = 5
 JPEG_QUALITY = 70
 MAX_LINE = 8192
 # A pointer this close to where it was sent counts as there: Mutter rounds positions to whole pixels.
 NEAR_PX = 2
+# After a pause, the watch starts again once the pointer stayed at one place this long. A hand still moving at the limit
+# is a person using the mouse: the session ends, as for any hand.
+STILL_S = 0.7
+RESUME_LIMIT_S = 5
+RESUME_POLL_MS = 50
 BTN = {'left': 0x110, 'right': 0x111}
 VERTICAL, HORIZONTAL = 0, 1
 MAX_TEXT = 200
@@ -418,6 +430,8 @@ def jpeg(snapshot):
 
 # The pointer position when it is on another monitor than the shared one.
 OFF = 'off'
+# `Pilot.pause` while the person answers.
+HELD = 'held'
 
 
 def near(a, b):
@@ -439,18 +453,24 @@ class Pilot:
         self.logical = None
         self.capture = None
         self.shortcut = False
+        self.confirm_shortcut = False
         self.consenting = False
         self.started = False
         self.ended = False
         self.current = None
         self.pressed = []
         self.pending = b''
+        # The pause for a question to the person: None, HELD, or the resume command that waits for a still pointer.
+        self.pause = None
         # Written by the PipeWire thread, read by the main loop.
         self.watch = threading.Lock()
         self.pointer = None
         # None until the first command: from then on, the pointer may only be where the Bot put it.
         self.allowed = None
         self.hand = False
+        # Where the pointer rests, and since when.
+        self.rest = None
+        self.rest_since = 0.0
 
     def token(self):
         self.tokens += 1
@@ -561,19 +581,27 @@ class Pilot:
             return
         self.shortcut_session = session
         self.consent_asked()
-        self.ask(SHORTCUTS, 'BindShortcuts', lambda token: GLib.Variant('(oa(sa{sv})sa{sv})', (session, [(STOP_SHORTCUT, {
-            'description': GLib.Variant('s', 'Arrêter le Bot sur le bureau'), 'preferred_trigger': GLib.Variant('s', STOP_TRIGGER),
-        })], '', {'handle_token': GLib.Variant('s', token)})), self.shortcuts_bound, lambda _reason: self.create_remote())
+        self.ask(SHORTCUTS, 'BindShortcuts', lambda token: GLib.Variant('(oa(sa{sv})sa{sv})', (session, [(name, {
+            'description': GLib.Variant('s', description), 'preferred_trigger': GLib.Variant('s', trigger),
+        }) for name, description, trigger in (
+            (STOP_SHORTCUT, 'Arrêter le Bot sur le bureau', STOP_TRIGGER),
+            (CONFIRM_SHORTCUT, 'Confirmer le geste que le Bot demande', CONFIRM_TRIGGER),
+        )], '', {'handle_token': GLib.Variant('s', token)})), self.shortcuts_bound, lambda _reason: self.create_remote())
 
     def shortcuts_bound(self, results):
         bound = results.get('shortcuts')
-        self.shortcut = isinstance(bound, list) and any(entry[0] == STOP_SHORTCUT for entry in bound)
+        names = [entry[0] for entry in bound] if isinstance(bound, list) else []
+        self.shortcut, self.confirm_shortcut = STOP_SHORTCUT in names, CONFIRM_SHORTCUT in names
         self.create_remote()
 
     def activated(self, _conn, _sender, _path, _iface, _signal, params):
         session, shortcut = params.unpack()[:2]
-        if self.shortcut_session is not None and session == self.shortcut_session and shortcut == STOP_SHORTCUT:
+        if self.shortcut_session is None or session != self.shortcut_session:
+            return
+        if shortcut == STOP_SHORTCUT:
             self.end('shortcut')
+        elif shortcut == CONFIRM_SHORTCUT and self.pause == HELD:
+            event('confirm')
 
     def screensaver(self, _conn, _sender, _path, _iface, _signal, params):
         if params.unpack()[0]:
@@ -660,6 +688,8 @@ class Pilot:
     def seen(self, position):
         with self.watch:
             self.pointer = position
+            if not near(self.rest, position):
+                self.rest, self.rest_since = position, time.monotonic()
             if self.allowed is None or self.hand:
                 return
             if not self.allowed:
@@ -683,6 +713,44 @@ class Pilot:
         """Until Mutter shows the pointer at `target`, its last known place still counts as the Bot's."""
         with self.watch:
             self.allowed = (self.allowed + [target])[-3:]
+
+    # -- the pause for a question to the person
+
+    def hold(self, ident):
+        """No gesture runs, and none starts until `armed`. The person's hand is free: the watch stops."""
+        if self.current is not None or not self.started or self.pause is not None:
+            self.end('protocol')
+            return
+        with self.watch:
+            # A hand already seen ends the session: its end is on its way.
+            if self.hand:
+                return
+            self.allowed = None
+        self.pause = HELD
+        event('held', id=ident, shortcut=self.confirm_shortcut)
+
+    def resume(self, ident):
+        if self.pause != HELD:
+            self.end('protocol')
+            return
+        self.pause = ident
+        GLib.timeout_add(RESUME_POLL_MS, self.rearm, time.monotonic())
+
+    def rearm(self, asked):
+        """Arms the watch where the pointer rests, in the same step that sees it rest: no gesture can leave in between."""
+        if self.ended:
+            return False
+        now = time.monotonic()
+        with self.watch:
+            still = now - max(asked, self.rest_since) >= STILL_S
+            if still:
+                self.allowed = [self.pointer] if self.pointer else []
+        if still:
+            ident, self.pause = self.pause, None
+            event('armed', id=ident)
+        elif now - asked >= RESUME_LIMIT_S:
+            self.end('human')
+        return not (still or self.ended)
 
     # -- commands
 
@@ -718,6 +786,16 @@ class Pilot:
         ident = message.get('id') if isinstance(message, dict) else None
         if op == 'stop' and len(message) == 1:
             self.end('stopped')
+            return
+        if op == 'hold' and isinstance(ident, int) and len(message) == 2:
+            self.hold(ident)
+            return
+        if op == 'resume' and isinstance(ident, int) and len(message) == 2:
+            self.resume(ident)
+            return
+        # EzraBot sends nothing else during a pause. This is the last guard: the watch is off, so nothing may leave.
+        if self.pause is not None and op in ('frame', 'gesture') and isinstance(ident, int):
+            event('done', id=ident, outcome='refused', reason='busy')
             return
         self.watching()
         if op == 'frame' and isinstance(ident, int) and len(message) == 2:
