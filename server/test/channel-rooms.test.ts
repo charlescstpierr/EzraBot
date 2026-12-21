@@ -449,6 +449,28 @@ for (const open of [telegramKit, slackKit]) {
 }
 
 for (const adapter of ['telegram', 'slack'] as const) {
+  test(`${adapter} : un même numéro de salon sur deux comptes garde deux historiques`, async (t) => {
+    const model = await startFakeProvider(echoModel(() => model.requests));
+    t.after(model.close);
+    const path = join(mkdtempSync(join(tmpdir(), 'mino-salons-')), 'mino.sqlite');
+    const space = await openSpace(t, path, model, createFakeProvider());
+    command(space.store, { type: 'bot.configure', requestId: randomUUID(), botId: BOT, model: null, effort: null, speed: 'standard', engine: 'openai' });
+    const handler = createThreadReplyHandler({ store: space.store, worker: space.worker, botFor: () => BOT });
+    const accounts = adapter === 'telegram' ? ['987654321', '123456789'] : ['T0SALONS', 'T0VOISIN'];
+    const deliveries: string[] = [];
+    const reply = (text: string) => (deliveries.push(text), Promise.resolve({ ok: true as const, remoteMessageIds: ['1'] }));
+    for (const [account, marker, number] of [[0, 'roomA', '1'], [1, 'roomB', '1'], [1, 'followB', '2']] as const) {
+      await handler({
+        adapter, accountId: accounts[account]!, updateId: number, messageId: number,
+        chatId: adapter === 'telegram' ? TG_ROOM_A : SLACK_ROOM_A, senderId: adapter === 'telegram' ? TG_USER : SLACK_USER,
+        senderName: null, threadKey: null, text: MARK[marker], receivedAt: new Date(0).toISOString(), conversation: 'room', untrusted: true,
+      }, reply, new AbortController().signal);
+    }
+    const expected = [['roomA'], ['roomB'], ['roomB', 'followB']];
+    assert.deepEqual(model.requests.map(request => markersIn((request.body as ModelBody).messages)), expected);
+    assert.deepEqual(deliveries.map(text => markersIn(text)), expected);
+  });
+
   test(`${adapter} : une redélivrance qui change la nature de la conversation est refusée`, async (t) => {
     const model = await startFakeProvider(echoModel(() => model.requests));
     t.after(model.close);
