@@ -98,6 +98,8 @@ const foreignError = (threadId: string) =>
 const reroute = (threadId: string, turnId?: string) =>
   notify('model/rerouted', { threadId, ...(turnId === undefined ? {} : { turnId }), fromModel: 'fake-sol', toModel: 'fake-other', reason: 'highRiskCyberActivity' });
 let afterForeignApproval: (() => void) | null = null;
+/** `turn-order-*`: what this fake does once Mino answered one of its requests, keyed by request id, with that answer. */
+const afterAnswer = new Map<number | string, (answer: { result?: unknown; error?: unknown }) => void>();
 
 function runTurn(threadId: string, turnId: string, cwd: string, text: string) {
   notify('turn/started', { threadId, turn: { id: turnId, status: 'inProgress', items: [] } });
@@ -123,6 +125,56 @@ function finishTurn(threadId: string, turnId: string, cwd: string, text: string,
   usage(threadId, turnId, 50);
   notify('turn/completed', { threadId, turn: { id: turnId, status: 'completed', error: null, items: [] } });
   active = null;
+}
+
+/**
+ * Turns whose events reach Mino in a set order around the answer to turn/start. A request this fake sends waits for
+ * Mino's answer before the next step, so each step shows what Mino did with the one before.
+ */
+function orderedTurn(startId: number | string, threadId: string, turnId: string, cwd: string, text: string) {
+  const answer = () => send({ id: startId, result: { turn: { id: turnId, status: 'inProgress', items: [] } } });
+  const ask = (id: string, method: string, params: Record<string, unknown>, then: (reply: { result?: unknown; error?: unknown }) => void) => {
+    afterAnswer.set(id, then);
+    send({ id, method, params });
+  };
+  const declined = (then: () => void) => (reply: { result?: unknown }) => { if (/decline|denied/.test(JSON.stringify(reply.result ?? null))) then(); };
+  const refused = (then: () => void) => (reply: { error?: unknown }) => { if (reply.error !== undefined) then(); };
+  const endEarly = () => {
+    notify('turn/started', { threadId, turn: { id: turnId, status: 'inProgress', items: [] } });
+    item('item/completed', threadId, turnId, { type: 'agentMessage', id: 'a1', text: 'AVANT_FIN' });
+    notify('turn/completed', { threadId, turn: { id: turnId, status: 'completed', error: null, items: [] } });
+    active = null;
+  };
+  const unoffered = (callTurn: string) => ({ threadId, turnId: callTurn, callId: 'call-unoffered', namespace: 'ezrabot_services', tool: 'unoffered_tool', arguments: {} });
+  switch (scenario) {
+    case 'turn-order-approval-refused':
+      return ask('approval-unscoped', 'execCommandApproval', { threadId, command: 'curl https://exemple.invalid', reason: 'SANS_TOUR_REFUSE' },
+        declined(() => send({ id: startId, error: { code: -32600, message: 'refused' } })));
+    case 'turn-order-approval-after-end':
+      endEarly();
+      return ask('approval-unscoped', 'execCommandApproval', { threadId, command: 'echo tard', reason: 'APRES_FIN' }, declined(answer));
+    case 'turn-order-approval-threads':
+      answer();
+      return ask('approval-other-thread', 'item/commandExecution/requestApproval', { threadId: 'thread-autre', itemId: 'c0', command: 'rm -rf /tmp/x', reason: 'AUTRE_FIL' }, declined(() =>
+        ask('approval-unscoped', 'execCommandApproval', { threadId, command: 'curl https://exemple.invalid', reason: 'SANS_TOUR_LEGITIME' }, declined(() => runTurn(threadId, turnId, cwd, text)))));
+    case 'turn-order-blocked-then-text':
+      notify('turn/started', { threadId, turn: { id: turnId, status: 'inProgress', items: [] } });
+      item('item/started', threadId, turnId, { type: 'mcpToolCall', id: 'm1' });
+      item('item/started', threadId, turnId, { type: 'agentMessage', id: 'a1' });
+      notify('item/agentMessage/delta', { threadId, turnId, itemId: 'a1', delta: 'TEXTE_APRES_BLOCAGE' });
+      item('item/completed', threadId, turnId, { type: 'agentMessage', id: 'a1', text: 'TEXTE_APRES_BLOCAGE' });
+      usage(threadId, turnId, 210);
+      return answer();
+    case 'turn-order-foreign-tool-after-end':
+      endEarly();
+      return ask('call-unoffered', 'item/tool/call', unoffered(STALE_TURN), refused(answer));
+    case 'turn-order-foreign-tool':
+      answer();
+      return ask('call-unoffered', 'item/tool/call', unoffered(STALE_TURN), refused(() => runTurn(threadId, turnId, cwd, text)));
+    case 'turn-order-own-tool':
+      answer();
+      return ask('call-unoffered', 'item/tool/call', unoffered(turnId), () => {});
+  }
 }
 
 const toolAnswers = new Map<number | string, (answer: unknown) => void>();
@@ -173,6 +225,12 @@ input.on('line', line => {
       answered(message.error === undefined ? message.result : { error: message.error });
       return;
     }
+    const next = message.id === undefined ? undefined : afterAnswer.get(message.id);
+    if (next && message.id !== undefined) {
+      afterAnswer.delete(message.id);
+      next(message);
+      return;
+    }
     if (message.id === 'approval-stale' && JSON.stringify(message.result ?? null).includes('decline')) {
       afterForeignApproval?.();
       return;
@@ -211,6 +269,7 @@ input.on('line', line => {
       turnCwd.set(threadId, cwd);
       active = { threadId, turnId };
       if (scenario === 'turn-late-close') return;
+      if (scenario.startsWith('turn-order-')) return orderedTurn(message.id ?? 0, threadId, turnId, cwd, JSON.stringify((params.input as unknown[])[0] ?? ''));
       if (scenario.startsWith('turn-stale') || scenario === 'turn-early-end' || scenario === 'turn-blank') {
         const text = JSON.stringify((params.input as unknown[])[0] ?? '');
         if (scenario === 'turn-early-end' || scenario === 'turn-blank') {

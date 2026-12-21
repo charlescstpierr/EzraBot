@@ -505,16 +505,18 @@ test('late turn notifications cannot release an ambiguous run before its connect
   } finally { await h.close(); h.box.cleanup(); }
 });
 
-async function runAlone(scenario: string, options: { stopOnTurn?: true; tools?: TurnTools } = {}) {
+async function runAlone(scenario: string, options: { stopOnTurn?: true; stopAtDepart?: true; lingerMs?: number; tools?: TurnTools } = {}) {
   const h = harness(scenario, sandbox(), 'missions.sqlite', 300, { turnTimeoutMs: 3000, ...(options.tools ? { dynamicTools: true } : {}) });
-  const seen = { turns: [] as string[], events: [] as string[], usage: [] as number[] };
+  const seen = { turns: [] as string[], events: [] as string[], usage: [] as number[], activities: [] as string[] };
   const controller = new AbortController();
   try {
     const outcome = await h.engine.run({
       cwd: h.box.project, sandbox: 'workspace-write', threadId: null, model: null, effort: null, developerInstructions: '', input: 'Travail',
-      signal: controller.signal, depart: () => ({ ok: true }), ...(options.tools ? { tools: options.tools } : {}),
-      onThread() {}, onTurn: id => { seen.turns.push(id); if (options.stopOnTurn) controller.abort(); }, onEvent: event => seen.events.push(JSON.stringify(event)), onActivity() {}, onUsage: usage => seen.usage.push(usage.total),
+      signal: controller.signal, depart: () => { if (options.stopAtDepart) controller.abort(); return { ok: true }; }, ...(options.tools ? { tools: options.tools } : {}),
+      onThread() {}, onTurn: id => { seen.turns.push(id); if (options.stopOnTurn) controller.abort(); }, onEvent: event => seen.events.push(JSON.stringify(event)),
+      onActivity: (activity, text) => seen.activities.push(`${activity ?? ''}|${text}`), onUsage: usage => seen.usage.push(usage.total),
     });
+    if (options.lingerMs) await pause(options.lingerMs);
     return { outcome, seen };
   } finally { await h.close(); h.box.cleanup(); }
 }
@@ -608,14 +610,71 @@ test('an error, a declined approval or a model change announced for another turn
   }
 });
 
-test('a read requested by another turn before the answer to turn/start is never run', async () => {
+function readNote() {
   const calls: unknown[] = [];
   const tools: TurnTools = {
     specs: [{ name: 'read_note', description: 'Lecture synthétique de test.', inputSchema: { type: 'object', properties: {} } }],
     async call(call) { calls.push(call); return { success: true, text: 'LECTURE' }; },
   };
+  return { calls, tools };
+}
+
+test('a read requested by another turn before the answer to turn/start is never run', async () => {
+  const { calls, tools } = readNote();
   const { outcome } = await runAlone('turn-stale-read', { tools });
   assert.equal(outcome.kind, 'completed', JSON.stringify(outcome));
+  assert.deepEqual(calls, []);
+});
+
+test('an approval is declined at once but journaled only for the confirmed turn of this thread, in order and before its end', async () => {
+  const refused = await runAlone('turn-order-approval-refused');
+  assert.equal(refused.outcome.kind === 'failed' && refused.outcome.code, 'turn_refused', JSON.stringify(refused.outcome));
+  assert.deepEqual(refused.seen.events, []);
+
+  const late = await runAlone('turn-order-approval-after-end');
+  assert.equal(late.outcome.kind, 'completed', JSON.stringify(late.outcome));
+  assert.equal(late.outcome.kind === 'completed' && late.outcome.finalText, 'AVANT_FIN');
+  assert.ok(late.seen.events.every(event => !event.includes('APRES_FIN')), late.seen.events.join('\n'));
+
+  const threads = await runAlone('turn-order-approval-threads');
+  assert.equal(threads.outcome.kind, 'completed', JSON.stringify(threads.outcome));
+  assert.ok(threads.seen.events.every(event => !event.includes('AUTRE_FIL')), threads.seen.events.join('\n'));
+  assert.ok(threads.seen.events.some(event => event.includes('SANS_TOUR_LEGITIME')), 'an approval of this thread without a turn id is still journaled');
+});
+
+test('after a blocked item the attempt shows no more text or writing, keeps the usage of its turn, and asks that turn to stop once', async () => {
+  const probe = join(mkdtempSync(join(tmpdir(), 'mino-interrupt-')), 'interrupts.log');
+  process.env.MINO_TEST_INTERRUPT_PROBE = probe;
+  try {
+    const { outcome, seen } = await runAlone('turn-order-blocked-then-text');
+    assert.equal(outcome.kind === 'failed' && outcome.code, 'blocked_tool', JSON.stringify(outcome));
+    assert.deepEqual(seen.events.map(event => (JSON.parse(event) as { kind: string }).kind), ['blocked_tool']);
+    assert.ok(seen.activities.every(activity => !/TEXTE_APRES_BLOCAGE|^Rédaction/.test(activity)), seen.activities.join('\n'));
+    assert.deepEqual(seen.usage, [220]);
+    assert.deepEqual(readFileSync(probe, 'utf8').trim().split('\n'), seen.turns);
+  } finally { delete process.env.MINO_TEST_INTERRUPT_PROBE; }
+});
+
+test('a stop asked before the answer to turn/start sends no interrupt once the replayed end of the turn settled it', async () => {
+  const probe = join(mkdtempSync(join(tmpdir(), 'mino-interrupt-')), 'interrupts.log');
+  process.env.MINO_TEST_INTERRUPT_PROBE = probe;
+  try {
+    const { outcome } = await runAlone('turn-early-end', { stopAtDepart: true, lingerMs: 100 });
+    assert.equal(outcome.kind, 'stopped', JSON.stringify(outcome));
+    assert.equal(existsSync(probe), false, 'the turn had already ended');
+  } finally { delete process.env.MINO_TEST_INTERRUPT_PROBE; }
+});
+
+test('a tool that was not offered is refused at once and never runs; it stops the attempt only when it names the confirmed turn', async () => {
+  const { calls, tools } = readNote();
+  for (const scenario of ['turn-order-foreign-tool-after-end', 'turn-order-foreign-tool']) {
+    const { outcome, seen } = await runAlone(scenario, { tools });
+    assert.equal(outcome.kind, 'completed', `${scenario}: ${JSON.stringify(outcome)}`);
+    assert.ok(seen.events.every(event => !event.includes('blocked_tool')), `${scenario}: ${seen.events.join('\n')}`);
+  }
+  const own = await runAlone('turn-order-own-tool', { tools });
+  assert.equal(own.outcome.kind === 'failed' && own.outcome.code, 'blocked_tool', JSON.stringify(own.outcome));
+  assert.ok(own.seen.events.some(event => event.includes('unoffered_tool')), own.seen.events.join('\n'));
   assert.deepEqual(calls, []);
 });
 

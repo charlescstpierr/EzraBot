@@ -143,6 +143,14 @@ function replyBeforeStandardTurn(threadId: string, turnId: string): { turn: { id
       agentMessage(threadId, turnId, REPLY);
       notify('turn/completed', { threadId, turn: { id: turnId } });
       return answer(turnId);
+    case 'malformed-end-after-end':
+      agentMessage(threadId, turnId, REPLY);
+      complete(threadId, turnId, 'completed');
+      notify('turn/completed', { threadId, turn: { id: turnId } });
+      return answer(turnId);
+    case 'malformed-foreign-end-early':
+      notify('turn/completed', { threadId, turn: { id: STALE_TURN } });
+      return null;
     case 'blocked-then-text':
       notify('item/started', { threadId, turnId, item: { type: 'commandExecution', id: 'c1', command: 'ls' } });
       agentMessage(threadId, turnId, REPLY);
@@ -340,6 +348,11 @@ function startTurn(params: Record<string, unknown>) {
         return reroute(threadId, turnId);
       case 'reroute-unscoped':
         return reroute(threadId);
+      case 'malformed-foreign-end-midturn':
+        notify('turn/completed', { threadId, turn: { id: STALE_TURN } });
+        agentMessage(threadId, turnId, REPLY);
+        return complete(threadId, turnId, 'completed');
+      case 'malformed-foreign-end-early':
       case 'stale-turn':
       case 'blank-thread':
       case 'reply':
@@ -409,6 +422,8 @@ function startTurn(params: Record<string, unknown>) {
         }, 10);
         return;
       }
+      case 'malformed-end-on-interrupt':
+      case 'malformed-foreign-end-on-interrupt':
       case 'stale-turn-hang':
       case 'foreign-end-deaf':
       case 'foreign-end-on-interrupt':
@@ -482,6 +497,10 @@ function handle(method: string, params: Record<string, unknown>): unknown {
       if (scenario === 'usage-then-refuse' || scenario === 'usage-then-exit') usage(String(params.threadId), 'turn-unanswered', 400);
       if (scenario === 'usage-then-exit') process.exit(3);
       if (scenario === 'reject-turn' || scenario === 'usage-then-refuse') throw new Error('turn refused');
+      if (scenario === 'turn-start-silent') {
+        if (process.env.MINO_TEST_PID_PROBE) writeFileSync(process.env.MINO_TEST_PID_PROBE, String(process.pid));
+        return NO_ANSWER;
+      }
       const sandbox = isRecord(params.sandboxPolicy) ? params.sandboxPolicy : {};
       if (sandbox.type !== 'readOnly' || sandbox.networkAccess !== false || !isRecord(params.outputSchema)) throw new Error('unsafe turn');
       return startTurn(params);
@@ -490,6 +509,10 @@ function handle(method: string, params: Record<string, unknown>): unknown {
       if (process.env.MINO_TEST_INTERRUPT_PROBE) appendFileSync(process.env.MINO_TEST_INTERRUPT_PROBE, `${String(params.turnId)}\n`);
       if (scenario === 'foreign-end-on-interrupt') notify('turn/completed', { threadId: String(params.threadId), turn: { id: STALE_TURN, status: 'completed', error: null, items: [] } });
       if (scenario === 'foreign-end-deaf' || scenario === 'foreign-end-on-interrupt') return {};
+      if (scenario === 'malformed-end-on-interrupt' || scenario === 'malformed-foreign-end-on-interrupt') {
+        notify('turn/completed', { threadId: String(params.threadId), turn: { id: scenario === 'malformed-end-on-interrupt' ? String(params.turnId) : STALE_TURN } });
+        return {};
+      }
       const turn = activeTurn;
       if (turn) {
         setTimeout(() => {
