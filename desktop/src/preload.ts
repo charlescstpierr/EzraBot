@@ -10,6 +10,14 @@ const MODE_TOGGLE_EVENT = 'ez-desktop-mode-toggle';
 const MODE_ENTER = 'desktop:mode:enter';
 const MODE_LEAVE = 'desktop:mode:leave';
 const MODE_ENDED = 'desktop:mode:ended';
+const MODE_REPORT = 'desktop:mode:report';
+const MODE_SUMMON = 'desktop:mode:summon';
+const MODE_DICTATED = 'desktop:mode:dictated';
+const MODE_DICTATED_RESULT = 'desktop:mode:dictated:result';
+const MODE_DRAFT = 'desktop:mode:draft';
+const MODE_DRAFT_TAKEN = 'desktop:mode:draft:taken';
+const DRAFT_MAX = 20_000;
+const REPLY_MAX = 600;
 const MODE_REFUSED = Object.freeze({ ok: false, message: 'Ouvrez le mode bureau avec le bouton du chat.' });
 const MODE_REF = /^[A-Za-z0-9_-]{43}$/;
 let trustedModeGesture = false;
@@ -41,14 +49,61 @@ const mode = Object.freeze({
     return ipcRenderer.invoke(MODE_ENTER, botId, threadId);
   },
   leave: (target?: unknown): Promise<unknown> => ipcRenderer.invoke(MODE_LEAVE, cleanLeaveTarget(target)),
+  /** What the thread does now, for the widget. Main keeps it only for the open session of this window. */
+  report(raw: unknown): void {
+    if (!raw || typeof raw !== 'object') return;
+    const { generation, activity, reply } = raw as Record<string, unknown>;
+    if (typeof generation !== 'number' || !Number.isSafeInteger(generation) || typeof activity !== 'string' || typeof reply !== 'string') return;
+    ipcRenderer.send(MODE_REPORT, { generation, activity: activity.slice(0, 16), reply: reply.slice(0, REPLY_MAX) });
+  },
   onEnded(listener: (ended: unknown) => void): () => void {
     const relay = (_event: unknown, ended: unknown) => listener(ended);
     ipcRenderer.on(MODE_ENDED, relay);
     return () => { ipcRenderer.off(MODE_ENDED, relay); };
   },
+  /** « Envoyer » in the widget: main sends the draft the person read, with its requestId. Only main sends this. */
+  onDictated(listener: (send: unknown) => void): () => void {
+    const relay = (_event: unknown, send: unknown) => listener(send);
+    ipcRenderer.on(MODE_DICTATED, relay);
+    return () => { ipcRenderer.off(MODE_DICTATED, relay); };
+  },
+  dictatedResult(raw: unknown): void {
+    if (!raw || typeof raw !== 'object') return;
+    const { generation, requestId, outcome, message } = raw as Record<string, unknown>;
+    if (typeof generation !== 'number' || typeof requestId !== 'string' || typeof outcome !== 'string' || typeof message !== 'string') return;
+    ipcRenderer.send(MODE_DICTATED_RESULT, { generation, requestId: requestId.slice(0, 120), outcome: outcome.slice(0, 16), message: message.slice(0, 300) });
+  },
+  /** The draft of a mode that ended. Kept here until the page listens, so a reload loses nothing; main hears when it is taken. */
+  onDraftReturned(listener: (draft: unknown) => void): () => void {
+    draftListener = listener;
+    for (const draft of heldDrafts.splice(0)) deliverDraft(draft);
+    return () => { if (draftListener === listener) draftListener = null; };
+  },
 });
 
+let draftListener: ((draft: unknown) => void) | null = null;
+const heldDrafts: Record<string, unknown>[] = [];
+/** Main sends a draft again until this page confirms it: each one reaches the composer once. */
+const deliveredDrafts = new Set<string>();
+function deliverDraft(draft: Record<string, unknown>): void {
+  if (!draftListener) {
+    heldDrafts.push(draft);
+    return;
+  }
+  draftListener({ botId: draft.botId, threadId: draft.threadId, text: draft.text, requestId: draft.requestId });
+  deliveredDrafts.add(String(draft.id));
+  ipcRenderer.send(MODE_DRAFT_TAKEN, draft.id);
+}
+
 contextBridge.exposeInMainWorld('ezrabotDesktop', Object.freeze({ version, platform: process.platform, mode }));
+ipcRenderer.on(MODE_DRAFT, (_event, raw: unknown) => {
+  if (!raw || typeof raw !== 'object') return;
+  const { id, botId, threadId, text, requestId } = raw as Record<string, unknown>;
+  if (typeof id !== 'string' || typeof botId !== 'string' || typeof threadId !== 'string' || typeof text !== 'string') return;
+  if (requestId !== undefined && requestId !== null && typeof requestId !== 'string') return;
+  if (deliveredDrafts.has(id) || heldDrafts.some(held => held.id === id)) return;
+  deliverDraft({ id, botId, threadId, text: text.slice(0, DRAFT_MAX), requestId: typeof requestId === 'string' ? requestId.slice(0, 120) : null });
+});
 
 const MODE_STYLE = `
 :host { display: inline-flex; align-items: center; }
@@ -93,6 +148,23 @@ function buildModeIcon(): SVGSVGElement {
   svg.append(rect, path1, path2, path3);
   return svg;
 }
+
+/**
+ * The tray or the keyboard shortcut asked for the widget while no mode is open: main alone sends this, so it
+ * counts as the person's gesture on the mode button of the thread shown now. Without a thread, nothing opens.
+ */
+function summonMode(): void {
+  const slot = modeHost;
+  if (!slot?.isConnected || document.getElementById(MODE_SLOT_ID) !== slot) return;
+  if (slot.dataset.active === '1' || slot.dataset.opening === '1') return;
+  trustedModeGesture = true;
+  try {
+    slot.dispatchEvent(new CustomEvent(MODE_TOGGLE_EVENT));
+  } finally {
+    trustedModeGesture = false;
+  }
+}
+ipcRenderer.on(MODE_SUMMON, summonMode);
 
 function attachMode(): void {
   const slot = document.getElementById(MODE_SLOT_ID);

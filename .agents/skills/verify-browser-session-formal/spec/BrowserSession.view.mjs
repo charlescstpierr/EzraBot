@@ -30,6 +30,7 @@ export function state(v) {
   else if (v.gesturePc === 'approved') tags.push('jeton approuve');
   else if (v.gesturePc === 'checking') tags.push('derniere verification du noeud');
   else if (v.gesturePc === 'on_page') tags.push('geste du Bot envoye');
+  if (v.receipt && v.receipt !== 'none') tags.push(`recu ${v.receipt}`);
   if (!v.deskValid) tags.push('garde du bureau tombee');
   if (v.staleGesture) tags.push('GESTE PERIME ENVOYE');
   if (v.serialActive?.[0] === 'perform' && (v.mode === 'paused' || v.container === 'frozen')) tags.push('CONTENEUR DEGELE PAR UN GESTE');

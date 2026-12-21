@@ -35,7 +35,7 @@ type Answers = Record<string, Record<Method, Record<string, string>>>;
  * The routes of `createHttpServer`, with the routes it hands to the agents, tools, channels and browser sessions modules.
  * `:name` is a sample. `:id80` probes the length limit of a route pattern on a record that does not exist.
  */
-const PC_ROUTES = [
+export const PC_ROUTES = [
   '/api/agents/catalog',
   '/api/agents/commands',
   '/api/agents/missions/:mission',
@@ -60,6 +60,7 @@ const PC_ROUTES = [
   '/api/browser-sessions/:session/stream?controllerId=!',
   '/api/browser-sessions/:session/suspend',
   '/api/browser-sessions/:session/takeover',
+  '/api/browser-sessions/:session/unlock',
   // Not a route: a path that only starts like one belongs to no module.
   '/api/browser-sessionsx',
   '/api/catalog',
@@ -73,6 +74,8 @@ const PC_ROUTES = [
   '/api/channels/telegram/start',
   '/api/channels/telegram/stop',
   '/api/commands',
+  '/api/desktop/gestures',
+  '/api/desktop/gestures/unlock',
   '/api/desktop/logs/open',
   '/api/desktop/settings',
   '/api/devices',
@@ -273,7 +276,7 @@ const PC_VIEWS: Record<string, View> = {
   '/api/skills': {}, '/api/skills/:skill': {},
   '/api/browser-sessions': {},
   '/api/tools/rules': {}, '/api/tools/audit': {},
-  '/api/desktop/settings': {},
+  '/api/desktop/settings': {}, '/api/desktop/gestures': {},
   '/api/providers/config': { standIn: true }, '/api/integrations/config': { standIn: true },
 };
 const PHONE_VIEWS: Record<string, View> = {

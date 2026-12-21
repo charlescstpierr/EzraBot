@@ -28,6 +28,7 @@ import {
 } from "../../server/src/browser-session-protocol";
 import { LIST_REFRESH_MS } from ".";
 import { TargetContext, TargetMark } from "./preview";
+import { GestureReceipt } from "./receipt";
 import { SessionFrame } from "./frame";
 import { watchSession, type StreamFrame } from "./stream";
 import "../ui/item.css";
@@ -296,6 +297,17 @@ export function BrowserSessionPanel({
       if (!reply.ok) report(reply.error);
     });
 
+  const unlock = (id: string, receiptId: string) =>
+    run(async () => {
+      const reply = await call(
+        "POST",
+        `${PATH}/${encodeURIComponent(id)}/unlock`,
+        { receiptId },
+      );
+      if (!reply.ok) return report(reply.error);
+      keep(reply.session);
+    });
+
   const wake = (id: string) =>
     run(async () => {
       const reply = await call(
@@ -509,6 +521,7 @@ export function BrowserSessionPanel({
                     <small>
                       <span className="ez-bss-url">{session.url}</span> ·{" "}
                       {viewers(session.viewerCount)}
+                      {session.receipt?.locked && " · geste à vérifier"}
                     </small>
                   </span>
                   <span className={`ez-bss-badge ${session.mode}`}>
@@ -594,6 +607,13 @@ export function BrowserSessionPanel({
                 <span>{viewers(shown.viewerCount ?? 0)}</span>
                 <span className="ez-bss-url">{shown.url}</span>
               </div>
+            )}
+            {shown?.receipt && selectedId && (
+              <GestureReceipt
+                receipt={shown.receipt}
+                pending={pending}
+                onUnlock={(receiptId) => void unlock(selectedId, receiptId)}
+              />
             )}
             <div className="ez-bss-actions">
               {lease ? (

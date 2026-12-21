@@ -109,8 +109,16 @@ export type Revealed = ({ found: true } & RevealedPoint) | { found: false; reaso
 /** Called once the target is found and before the view moves, with what surrounds the target. False stops the reveal there. */
 export type RevealVet = (facts: TargetFacts) => boolean;
 export type Scrolled = { from: number; to: number; max: number; targets: VisibleTarget[]; truncated: boolean };
-/** `sent: false`: the gesture stopped before anything reached the page. */
-export type Gestured = { sent: true; scrolled?: Scrolled } | { sent: false; reason: string };
+/**
+ * `sent: false`: the gesture stopped before anything reached the page. `changed`: the page or the element read differently
+ * just after the act, in the same command. `href`: the page address just before the act.
+ */
+export type Gestured = { sent: true; scrolled?: Scrolled; changed?: true; href?: string } | { sent: false; reason: string };
+/**
+ * What a gesture that left did, as its own command saw it. `changed`: the act changed the page or the element at once.
+ * `href`: the address before the act, null when the driver does not give it. A later change, such as a new page, shows only on the next read.
+ */
+export type Acted = { scrolled: Scrolled | null; changed: boolean; href: string | null };
 /**
  * A step bound to one node, made after any wake. The person approves it at most once. `facts`: what the inspection read around a
  * click or typing target, which raised no local signal; `null` for a scroll. The bridge asks the decision model's second opinion on them.
@@ -138,6 +146,8 @@ export type SessionInfo = {
  * instance and that it still belongs to the conversation: a closed id opened again is another instance, which it never reaches.
  */
 export type AgentSession = {
+  /** The session instance every step is bound to. */
+  readonly instance: string;
   navigate(url: string): Promise<SessionResult>;
   snapshot(input?: { maxBytes?: number }): Promise<SessionResult<PageText>>;
   /** Reads the buttons and links of the whole page, in the session's turn. Nothing reaches the page. */
@@ -152,7 +162,7 @@ export type AgentSession = {
   /** Shows the bound node on the PC and waits for the person. `ok` carries the only token that can act. */
   askApproval(proposal: Proposal, signal?: AbortSignal): Promise<SessionResult<ApprovalToken>>;
   /** Acts once on the approved node, if nothing changed since the proposal and `guard` still agrees. */
-  perform(token: ApprovalToken, guard: FinalGuard, signal?: AbortSignal): Promise<SessionResult<Scrolled | null>>;
+  perform(token: ApprovalToken, guard: FinalGuard, signal?: AbortSignal): Promise<SessionResult<Acted>>;
 };
 
 type Done<T> = { ok: true; value: T } | { ok: false; code: 'failed' | 'timeout'; message: string };
@@ -499,7 +509,7 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
     return ok(info(session));
   }
 
-  async function perform(session: Session, token: ApprovalToken, guard: FinalGuard, signal?: AbortSignal): Promise<SessionResult<Scrolled | null>> {
+  async function perform(session: Session, token: ApprovalToken, guard: FinalGuard, signal?: AbortSignal): Promise<SessionResult<Acted>> {
     const bound = tokens.get(token);
     tokens.delete(token);
     if (!bound || bound.session !== session) return SPENT;
@@ -509,7 +519,7 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
     session.inFlightActions += 1;
     session.lastActivityAt = now();
     try {
-      return await serial(session, async (): Promise<SessionResult<Scrolled | null>> => {
+      return await serial(session, async (): Promise<SessionResult<Acted>> => {
         const late = staleness(bound);
         if (late) return late;
         if (signal?.aborted) return STOPPED;
@@ -523,11 +533,15 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
         };
         const done = await session.page.gesture(bound.target, bound.request, go);
         if (!done.ok) {
-          if (done.code === 'timeout' && stop.asked && stop.why === null) noteUncertain(session, bound.request.action);
+          // The command may have reached the page: no answer, or no answer that reads, leaves it uncertain.
+          if (stop.asked && stop.why === null) noteUncertain(session, bound.request.action);
           return done;
         }
-        if (done.value.sent) return ok(done.value.scrolled ?? null);
-        return stop.why ?? fail('stale_target', `${bound.request.action === 'scroll' ? 'La page' : 'La cible'} ${done.value.reason}. Rien n’a été fait.`);
+        const { value } = done;
+        if (value.sent) {
+          return ok({ scrolled: value.scrolled ?? null, changed: value.changed === true || value.scrolled !== undefined, href: value.href ?? null });
+        }
+        return stop.why ?? fail('stale_target', `${bound.request.action === 'scroll' ? 'La page' : 'La cible'} ${value.reason}. Rien n’a été fait.`);
       });
     } finally {
       session.inFlightActions -= 1;
@@ -886,6 +900,7 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
       return current.ok ? run(current.value) : Promise.resolve(current);
     };
     return ok({
+      instance: bound.instance,
       navigate: url => step(session => navigate(session, url)),
       snapshot: input => step(session => snapshot(session, input)),
       targets: () => step(targets),
@@ -925,6 +940,11 @@ export function createBrowserSessionRegistry(options: BrowserSessionRegistryOpti
     onChange(listener: (sessionId: string, kind: SessionChangeKind) => void): () => void {
       listeners.add(listener);
       return () => { listeners.delete(listener); };
+    },
+    /** Tells the listeners that a session view changed outside the registry, such as its gesture receipt. An unknown id is ignored. */
+    touch(sessionId: string): void {
+      const session = sessions.get(sessionId);
+      if (session) changed(session);
     },
     info(sessionId: string): SessionInfo | null {
       const session = sessions.get(sessionId);
@@ -1015,7 +1035,10 @@ const UNSUPPORTED_ROLE = 'Chromium ne donne pas le rôle de cet élément : il n
 /** The in-page code threw: a page can break it, for example with a form control named like a form method. */
 const Threw = z.object({ exceptionDetails: z.object({}) });
 const NodeObject = z.object({ object: z.object({ objectId: z.string() }) });
-const Sent = z.union([z.object({ sent: z.literal(true) }), z.object({ sent: z.literal(false), reason: z.string() })]);
+const Sent = z.union([
+  z.object({ sent: z.literal(true), changed: z.literal(true).optional(), href: z.string().optional() }),
+  z.object({ sent: z.literal(false), reason: z.string() }),
+]);
 const GestureReply = z.object({ result: z.object({ value: Sent }) });
 const VISIBLE_MAX = 20;
 const NAME_MAX = 80;
@@ -1694,9 +1717,14 @@ const changed = () => problem(this, action, hint)
   ?? (print(this, cardText(this, depth, Boolean(hint.expect))) === expected ? null : 'a changé depuis la demande au PC');
 const why = changed();
 if (why) return { sent: false, reason: why };
+const href = location.href;
+const seen = () => [location.href, document.body ? document.body.innerText : '', this.isConnected, this.checked, this.value,
+  this.getAttribute('aria-pressed'), this.getAttribute('aria-expanded'), this.getAttribute('aria-checked'), this.getAttribute('aria-selected')].join('\u0001');
+const sent = before => before === seen() ? { sent: true, href } : { sent: true, changed: true, href };
 if (action === 'click') {
+  const before = seen();
   this.click();
-  return { sent: true };
+  return sent(before);
 }
 this.focus({ preventScroll: true });
 if (document.activeElement !== this) return { sent: false, reason: 'a envoyé le focus ailleurs : la saisie ne part pas' };
@@ -1704,7 +1732,8 @@ const afterFocus = changed();
 if (afterFocus) return { sent: false, reason: afterFocus };
 if (this.maxLength >= 0 && this.value.length + text.length > this.maxLength) return { sent: false, reason: 'ne peut pas recevoir tout le texte' };
 if (this.selectionStart !== null) this.setSelectionRange(this.value.length, this.value.length);
-if (document.execCommand('insertText', false, text)) return { sent: true };
+const before = seen();
+if (document.execCommand('insertText', false, text)) return sent(before);
 return { sent: false, reason: 'refuse la saisie contrôlée : prenez la main pour la faire' };
 }`;
 
@@ -1947,7 +1976,9 @@ async function actOnNode(send: Send, refs: WeakMap<object, NodeRef>, target: Pag
       { value: ref.print }, { value: request.action }, { value: request.action === 'type' ? request.text : '' }, { value: request.hint }, { value: ref.depth },
     ],
   });
-  return expect(GestureReply, await sent).result.value;
+  const reply = expect(GestureReply, await sent).result.value;
+  if (!reply.sent) return reply;
+  return { sent: true, ...(reply.changed ? { changed: true as const } : {}), ...(reply.href === undefined ? {} : { href: reply.href }) };
 }
 
 export type PodmanSessionDriverOptions = {

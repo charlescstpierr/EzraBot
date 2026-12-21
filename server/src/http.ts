@@ -26,14 +26,19 @@ import type { BrowserSessionRegistry, SessionOwner } from './browser-session.js'
 import type { BrowserSessionLogEntry } from './browser-session-http.js';
 import { createFileCache } from './browser-static.js';
 import { matchesEtag } from './etag.js';
-import { BROWSER_SESSIONS_PATH } from './browser-session-protocol.js';
+import { BROWSER_SESSIONS_PATH, type BrowserSessionReceipt } from './browser-session-protocol.js';
 import type { ProviderDesk, XaiOAuthDesk } from './provider-config-protocol.js';
+import type { DesktopPilotGateway } from './desktop-pilot.js';
+import { PILOT_BUSY, PILOT_BUSY_CODE, decisionBody, decisionCommand, decisionRoute } from './pc-decisions.js';
 import { DesktopSettingsPatchSchema, type IntegrationsDesk } from './integrations-config-protocol.js';
 import { DesktopBridgeError, type DesktopBridge } from './desktop-bridge.js';
 import { inlineVisuals } from './lazy-visuals.js';
 import { samePcAccount } from './pc-peer.js';
 import type { PcSessions } from './pc-session.js';
 import type { DesktopModeRegistry, DesktopModeTicket } from './desktop-mode.js';
+import { DESKTOP_SESSION_ID } from './desktop-pilot.js';
+import { DESKTOP_GESTURES_PATH, DESKTOP_GESTURES_UNLOCK_PATH, type DesktopGestureReceipt } from './desktop-gestures-protocol.js';
+import type { WorkReceiptView } from './gesture-receipts.js';
 
 export type HttpOptions = {
   store: Store;
@@ -69,6 +74,8 @@ export type HttpOptions = {
   desktopBridge?: DesktopBridge;
   /** The desktop mode sessions the desktop app opened. Without it every message sent in desktop mode is refused. */
   desktopMode?: DesktopModeRegistry;
+  /** The desktop app's pilot. While it may click on this desktop, the person's decisions on the PC are refused (pc-decisions.ts). */
+  desktopPilot?: Pick<DesktopPilotGateway, 'busy'>;
   longPollMs?: number;
   log?: (entry: { event: 'command'; type: string; ok: boolean; code?: RefusalCode | MemoryRefusalCode }) => void;
   /** Server-side log of the « Navigateur des Bots » routes. Its detail never reaches the page. */
@@ -177,8 +184,11 @@ export function storeViewSoon(store: Store, schedule: 'immediate' | 'microtask' 
   return next;
 }
 
+const UnlockSchema = z.strictObject({ receiptId: z.string().min(1).max(64) });
+
 class HttpRefusal extends Error {
-  constructor(readonly status: number, message: string) {
+  /** `code` reaches only the « Navigateur des Bots » panel, which reads codes. */
+  constructor(readonly status: number, message: string, readonly code?: typeof PILOT_BUSY_CODE) {
     super(message);
   }
 }
@@ -357,6 +367,11 @@ export function createHttpServer(options: HttpOptions): Server {
     if ((req.headers['content-type'] ?? '').split(';')[0]!.trim().toLowerCase() !== 'application/json') throw new HttpRefusal(415, 'Format refusé.');
   }
 
+  /** #443: a decision waits while the desktop pilot may click on this desktop. Nothing is kept to replay. */
+  function refuseWhilePilot(decision: boolean): void {
+    if (decision && options.desktopPilot?.busy()) throw new HttpRefusal(409, PILOT_BUSY, PILOT_BUSY_CODE);
+  }
+
   /** A same-origin GET carries no `Origin`, so the page proves itself with the token; a foreign `Origin` is refused. */
   function requireLocalGet(req: IncomingMessage): void {
     const origin = req.headers.origin;
@@ -373,11 +388,53 @@ export function createHttpServer(options: HttpOptions): Server {
     return threads.some(thread => thread.id === threadId && thread.archivedAt === null) ? { spaceId: store.spaceId, botId, threadId } : null;
   }
 
+  const browserAction = (action: string): action is BrowserSessionReceipt['action'] => action === 'click' || action === 'type' || action === 'scroll';
+  /** The browser gesture receipts the PC sees and unlocks. */
+  const receipts = {
+    latest(sessionId: string, instance: string): BrowserSessionReceipt | null {
+      const found = store.gestures.latest('browser', sessionId, instance);
+      if (!found || !browserAction(found.action)) return null;
+      const { id, action, state, sentAt, endedAt, locked } = found;
+      return { id, action, state, sentAt, endedAt, locked };
+    },
+    clear: (sessionId: string, receiptId: string): boolean => store.gestures.clear('browser', sessionId, receiptId),
+  };
+
+  const desktopReceipt = ({ surface: _surface, ...receipt }: WorkReceiptView): DesktopGestureReceipt => receipt;
+  const desktopLocks = () => store.gestures.locks('desktop', DESKTOP_SESSION_ID).map(desktopReceipt);
+  /**
+   * The desktop gestures with no reliable answer, and their unlock (#444). Only the PC page reaches them: its origin and its
+   * session header. The unlock lifts the lock and keeps the receipt as it is. Nothing goes to the desktop again.
+   */
+  async function desktopGestures(req: IncomingMessage, res: ServerResponse, path: string): Promise<void> {
+    const read = path === DESKTOP_GESTURES_PATH;
+    if (req.method !== (read ? 'GET' : 'POST')) throw new HttpRefusal(405, 'Méthode refusée.');
+    if (read) {
+      requireLocalGet(req);
+      return sendJson(res, 200, { ok: true, receipts: desktopLocks() });
+    }
+    requireLocalPost(req);
+    const parsed = UnlockSchema.safeParse(await readJson(req));
+    if (!parsed.success) throw new HttpRefusal(422, 'Donnez « receiptId », le reçu du geste à débloquer.');
+    const { receiptId } = parsed.data;
+    const cleared = store.gestures.clear('desktop', DESKTOP_SESSION_ID, receiptId);
+    options.log?.({ event: 'command', type: 'desktop.gesture.unlock', ok: cleared });
+    const receipt = cleared ? store.gestures.find('desktop', DESKTOP_SESSION_ID, receiptId) : null;
+    if (!receipt) throw new HttpRefusal(404, 'Ce reçu ne bloque aucun geste du bureau.');
+    store.touch();
+    return sendJson(res, 200, { ok: true, receipt: desktopReceipt(receipt), receipts: desktopLocks() });
+  }
+
   /** The « Navigateur des Bots » routes load at their first request, and only on a server that has the sessions. A new registry gets a new handler. */
   function browserSessions(registry: BrowserSessionRegistry): Promise<BrowserSessionHandler> {
     if (browserSessionHandler?.registry === registry) return browserSessionHandler.handler;
     const handler = import('./browser-session-http.js').then(({ createBrowserSessionHttpHandler }) => createBrowserSessionHttpHandler({
-      registry, checkLocalGet: requireLocalGet, checkLocalPost: requireLocalCaller, conversation,
+      registry, checkLocalGet: requireLocalGet, conversation, receipts,
+      // The panel reads its own refusal shape: the pilot's refusal goes through the handler's check.
+      checkLocalPost: req => {
+        requireLocalCaller(req);
+        refuseWhilePilot(decisionRoute(req.method, new URL(req.url ?? '/', 'http://127.0.0.1').pathname));
+      },
       ...(options.browserSessionLog ? { logger: options.browserSessionLog } : {}),
     }), error => {
       if (browserSessionHandler?.handler === handler) browserSessionHandler = undefined;
@@ -426,6 +483,7 @@ export function createHttpServer(options: HttpOptions): Server {
   async function command(req: IncomingMessage, res: ServerResponse): Promise<void> {
     requireLocalPost(req);
     const input = await readJson(req);
+    refuseWhilePilot(decisionBody(input));
     let checkedEngine: EngineKind | null | undefined;
     if (input !== null && typeof input === 'object' && 'type' in input && input.type === 'bot.configure') {
       const checked = await checkConfigure(input);
@@ -589,6 +647,7 @@ export function createHttpServer(options: HttpOptions): Server {
     }
     if (!await samePcAccount(req.socket)) throw new HttpRefusal(403, 'Impossible de confirmer le compte Linux de cette connexion locale.');
     if (signingIn) return openSession(req, res);
+    if (!path.startsWith(BROWSER_SESSIONS_PATH)) refuseWhilePilot(decisionRoute(req.method, path));
     if (path === '/api/session') throw new HttpRefusal(405, 'Méthode refusée.');
     if (path === '/devices' && req.method === 'GET') return send(res, 200, 'text/html; charset=utf-8', readFileSync(join(root, 'web/devices.html'), 'utf8').replace('__MINO_CSRF__', csrfToken));
     if (path.startsWith('/api/devices')) {
@@ -646,7 +705,7 @@ export function createHttpServer(options: HttpOptions): Server {
       if (!options.agents) throw new HttpRefusal(503, 'Les missions ne sont pas disponibles.');
       if (req.method === 'POST') requireLocalPost(req);
       else if (req.method !== 'GET') throw new HttpRefusal(405, 'Méthode refusée.');
-      if (await options.agents.handle(req, res, url, 'pc')) return;
+      if (await options.agents.handle(req, res, url, 'pc', type => refuseWhilePilot(decisionCommand(type)))) return;
     }
     if (path.startsWith('/api/tools/')) {
       if (req.method === 'POST') requireLocalPost(req);
@@ -655,7 +714,9 @@ export function createHttpServer(options: HttpOptions): Server {
       else if (path !== '/api/tools/callback' && !sameSecret(typeof req.headers['x-mino-csrf'] === 'string' ? req.headers['x-mino-csrf'] : undefined, csrfToken)) {
         throw new HttpRefusal(403, 'Session expirée. Rechargez la page.');
       }
-      const reply = await options.actions?.route({ method: req.method, route: path.slice('/api/tools/'.length), query: url.searchParams, body: req.method === 'POST' ? await readJson(req) : null });
+      const body = req.method === 'POST' ? await readJson(req) : null;
+      refuseWhilePilot(path === '/api/tools/commands' && decisionBody(body));
+      const reply = await options.actions?.route({ method: req.method, route: path.slice('/api/tools/'.length), query: url.searchParams, body });
       if (!reply) throw new HttpRefusal(404, 'Introuvable.');
       if ('page' in reply) return send(res, reply.status, 'text/html; charset=utf-8', reply.page, { 'content-security-policy': "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" });
       if ('outcome' in reply) return sendWithView(res, reply.status, reply.outcome);
@@ -711,6 +772,7 @@ export function createHttpServer(options: HttpOptions): Server {
         : path === '/api/integrations/config/remove' ? await desk.remove(body) : await desk.checkPodman();
       return sendJson(res, reply.status, reply.body);
     }
+    if (path === DESKTOP_GESTURES_PATH || path === DESKTOP_GESTURES_UNLOCK_PATH) return desktopGestures(req, res, path);
     if (path === '/api/desktop/settings' || path === '/api/desktop/logs/open') {
       if (req.method === 'GET' && path === '/api/desktop/settings') requireLocalGet(req);
       else if (req.method === 'POST') requireLocalPost(req);
@@ -736,6 +798,7 @@ export function createHttpServer(options: HttpOptions): Server {
     if (path === '/api/memory/commands' && req.method === 'POST') {
       requireLocalPost(req);
       const parsed = MemoryCommandSchema.safeParse(await readJson(req));
+      refuseWhilePilot(parsed.success && decisionCommand(parsed.data.type));
       const outcome = parsed.success ? store.memory.apply(parsed.data)
         : { ok: false as const, code: 'invalid_command' as const, message: 'Cette commande est incomplète ou invalide.' };
       options.log?.({ event: 'command', type: parsed.success ? parsed.data.type : 'unknown', ok: outcome.ok, ...(outcome.ok ? {} : { code: outcome.code }) });

@@ -1,7 +1,7 @@
 // docs/desktop.md#mode-bureau
 import type { ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import type { BrowserWindow, IpcMain, IpcMainInvokeEvent, PowerMonitor } from 'electron';
+import type { BrowserWindow, IpcMain, IpcMainEvent, IpcMainInvokeEvent, PowerMonitor } from 'electron';
 
 export const MODE_ENDS = ['left', 'replaced', 'expired', 'conversation', 'engine', 'link'] as const;
 export type ModeEnd = (typeof MODE_ENDS)[number];
@@ -13,6 +13,9 @@ export type ModeSession = {
   botId: string;
   threadId: string;
   botName: string;
+  botShape: string;
+  botColor: string;
+  threadTitle: string;
   expiresAt: string;
   rights: { observe: 'off'; guide: 'off'; act: 'off' };
 };
@@ -53,11 +56,15 @@ const MAX_ABANDONED = 128;
 
 function parseSession(value: unknown): ModeSession | null {
   if (!isRecord(value) || !isRecord(value.rights)) return null;
-  const { ref, generation, spaceId, botId, threadId, botName, expiresAt, rights } = value;
+  const { ref, generation, spaceId, botId, threadId, botName, botShape, botColor, threadTitle, expiresAt, rights } = value;
   if (typeof ref !== 'string' || !Number.isSafeInteger(generation) || typeof spaceId !== 'string' || typeof botId !== 'string'
     || typeof threadId !== 'string' || typeof botName !== 'string' || typeof expiresAt !== 'string') return null;
+  if (typeof botShape !== 'string' || typeof botColor !== 'string' || typeof threadTitle !== 'string') return null;
   if (rights.observe !== 'off' || rights.guide !== 'off' || rights.act !== 'off') return null;
-  return { ref, generation: generation as number, spaceId, botId, threadId, botName, expiresAt, rights: { observe: 'off', guide: 'off', act: 'off' } };
+  return {
+    ref, generation: generation as number, spaceId, botId, threadId, botName, botShape, botColor, threadTitle, expiresAt,
+    rights: { observe: 'off', guide: 'off', act: 'off' },
+  };
 }
 
 function validModeId(value: unknown): value is string {
@@ -149,6 +156,7 @@ function resolveOpenReply(
   state: ModeState,
   raw: ModeReply,
   log?: (entry: Record<string, unknown>) => void,
+  onEntered?: (session: ModeSession) => void,
 ): void {
   if (state.abandoned.delete(raw.request)) {
     const late = raw.ok ? parseSession(raw.session) : null;
@@ -191,6 +199,7 @@ function resolveOpenReply(
     slot.settled = true;
     if (state.settling === slot) state.settling = null;
     log?.({ event: 'desktop-mode-entered', ok: true, generation: session.generation });
+    onEntered?.(session);
     opening.resolve({ ok: true, session });
   });
 }
@@ -237,6 +246,8 @@ function applyLeaveTarget(
 
 export function createDesktopMode(options: {
   onEnded(generation: number, reason: ModeEnd): void;
+  /** The session the page gets back, once it is sure to stand. */
+  onEntered?(session: ModeSession): void;
   log?: (entry: Record<string, unknown>) => void;
   timeoutMs?: number;
 }): DesktopMode {
@@ -260,11 +271,12 @@ export function createDesktopMode(options: {
     if (state.settling?.generation === generation && !state.settling.settled) state.settling.fail(reason);
   };
 
+  /** The end is heard first: the stop it brings reaches the server while its mode still lives, then the leave. */
   const leaveActive = () => {
     const session = state.active;
     if (!session) return;
-    if (state.link) leaveOn(state.link, session.ref);
     ended(session.generation, 'left');
+    if (state.link) leaveOn(state.link, session.ref);
   };
 
   const onMessage = (raw: unknown) => {
@@ -274,7 +286,7 @@ export function createDesktopMode(options: {
       if (reason) ended(raw.generation as number, reason);
       return;
     }
-    if (isReply(raw)) resolveOpenReply(state, raw, options.log);
+    if (isReply(raw)) resolveOpenReply(state, raw, options.log, session => options.onEntered?.(session));
   };
 
   const leave = (target?: ModeLeaveTarget) => applyLeaveTarget(state, target, failPending, leaveActive);
@@ -310,10 +322,13 @@ export function createDesktopMode(options: {
   };
 }
 
-export function childModeLink(child: ChildProcess): ModeLink {
+/** The server's private channel. The desktop mode and the stops (desktop-stop.ts) share it, so it sends any message. */
+export type ChildLink = ModeLink & { send(message: object, onError?: (error: Error | null) => void): boolean };
+
+export function childModeLink(child: ChildProcess): ChildLink {
   return {
     connected: () => child.connected,
-    send(message, onError) {
+    send(message: object, onError?: (error: Error | null) => void) {
       if (!child.connected) return false;
       try {
         child.send(message, error => { if (error) onError?.(error); });
@@ -328,16 +343,21 @@ export function childModeLink(child: ChildProcess): ModeLink {
 }
 
 /** Repeated in preload.ts, which cannot load another file under the sandbox. */
-export const MODE_CHANNELS = { enter: 'desktop:mode:enter', leave: 'desktop:mode:leave', ended: 'desktop:mode:ended' } as const;
+export const MODE_CHANNELS = {
+  enter: 'desktop:mode:enter', leave: 'desktop:mode:leave', ended: 'desktop:mode:ended', report: 'desktop:mode:report', summon: 'desktop:mode:summon',
+} as const;
 const REFUSED: ModeOutcome = { ok: false, message: 'Le mode bureau s’ouvre seulement depuis le chat de cette fenêtre.' };
 
-export function serveModeWindow(mode: DesktopMode, electron: {
-  ipcMain: Pick<IpcMain, 'handle'>;
+export function serveModeWindow(mode: Pick<DesktopMode, 'enter' | 'leave'>, electron: {
+  ipcMain: Pick<IpcMain, 'handle' | 'on'>;
   powerMonitor: Pick<PowerMonitor, 'on'>;
   window: BrowserWindow;
-  trusted: (event: IpcMainInvokeEvent) => boolean;
+  trusted: (event: IpcMainInvokeEvent | IpcMainEvent) => boolean;
+  /** What the page says its thread does, for the widget. */
+  report?: (raw: unknown) => void;
 }): void {
-  const { ipcMain, powerMonitor, window, trusted } = electron;
+  const { ipcMain, powerMonitor, window, trusted, report } = electron;
+  ipcMain.on(MODE_CHANNELS.report, (event, raw: unknown) => { if (trusted(event)) report?.(raw); });
   const closeAll = () => mode.leave();
   ipcMain.handle(MODE_CHANNELS.enter, (event, botId: unknown, threadId: unknown) =>
     trusted(event) && validModeId(botId) && validModeId(threadId)

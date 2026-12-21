@@ -25,9 +25,11 @@ import { createActionDesk } from '../src/tool-desk.js';
 import { createWebSearch } from '../src/web-search.js';
 import { ACCOUNT_A, SEND_EMAIL, createFakeProvider } from './fixtures/fake-composio.js';
 import { UNDO_V30 } from './fixtures/undo-v30.js';
+import { UNDO_V32 } from './fixtures/undo-v32.js';
 
 const mascots = loadMascots(new URL('../../assets/mascots.json', import.meta.url));
 const rid = () => randomUUID();
+const FACE = { botName: 'Pixel', botShape: 'sprout', botColor: '#8de343', threadTitle: 'Agenda' } as const;
 const answered = (reply: string): EngineOutcome =>
   ({ kind: 'succeeded', reply: { reply, deliverable: null }, used: { model: 'fake', effort: 'low', speed: 'standard' }, threadId: 'fil', turnId: 'tour' });
 
@@ -88,7 +90,9 @@ const opened = (registry: DesktopModeRegistry, botId: string, threadId: string) 
   if (!result.ok) throw new Error('not opened');
   return result.session;
 };
-const say = (store: Store, ticket: DesktopModeTicket, fields: { botId: string; threadId?: string; text: string; requestId?: string; entry?: RequestEntry; mentions?: never[] }) => {
+const say = (store: Store, ticket: DesktopModeTicket, fields: {
+  botId: string; threadId?: string; text: string; requestId?: string; entry?: RequestEntry; mentions?: never[]; dictated?: true;
+}) => {
   const { entry = 'pc', requestId = rid(), ...message } = fields;
   return store.dispatch({ type: 'message.say', requestId, attachments: [], desktopMode: true, ...message }, { activeWorkIds: [], entry, desktopMode: ticket });
 };
@@ -96,7 +100,7 @@ const say = (store: Store, ticket: DesktopModeTicket, fields: { botId: string; t
 const origin = (path: string, workId: string) => {
   const db = new DatabaseSync(path, { readOnly: true });
   try {
-    return db.prepare(`SELECT o.desktop_mode AS mode, o.entry AS origin, w.entry AS route
+    return db.prepare(`SELECT o.desktop_mode AS mode, o.entry AS origin, w.entry AS route, o.input AS input
       FROM works w JOIN origins o ON o.message_id = w.request_message_id WHERE w.id = ?`).get(workId);
   } finally {
     db.close();
@@ -105,7 +109,7 @@ const origin = (path: string, workId: string) => {
 const inThread = (store: Store, threadId: string) => store.view().messages.filter(m => (m.threadId ?? m.threadBotId) === threadId).map(m => [m.role, m.text]);
 
 test('the registry keeps one mode, on a live conversation only, ended by leave, a new mode, idle time, a drift or a lost link', async () => {
-  let live: LiveConversation | null = { botName: 'Pixel', engine: 'codex' };
+  let live: LiveConversation | null = { ...FACE, engine: 'codex' };
   const ended: [number, DesktopModeEnd][] = [];
   const registry = createDesktopModeRegistry({ spaceId: 's', conversation: (botId, threadId) => (botId === 'pixel' && threadId === 'th_a' ? live : null), onEnd: (g, r) => ended.push([g, r]), idleMs: 40 });
   assert.equal(registry.open('pixel', 'th_inconnu').ok, false, 'an unknown or archived thread opens nothing');
@@ -113,6 +117,7 @@ test('the registry keeps one mode, on a live conversation only, ended by leave, 
   const first = opened(registry, 'pixel', 'th_a');
   assert.match(first.ref, DESKTOP_MODE_REF);
   assert.deepEqual([first.generation, first.botName, first.rights], [1, 'Pixel', { observe: 'off', guide: 'off', act: 'off' }]);
+  assert.deepEqual([first.threadTitle, first.botShape, first.botColor], ['Agenda', 'sprout', '#8de343'], 'the widget shows the thread title and the Bot’s face');
   assert.equal('id' in first || 'engine' in first, false, 'the window never sees the durable mark or the engine');
   const ticket = registry.ticket(first.ref);
   assert.equal(ticket.state, 'live');
@@ -137,15 +142,15 @@ test('the registry keeps one mode, on a live conversation only, ended by leave, 
   assert.deepEqual(ended.at(-1), [3, 'expired']);
 
   const fourth = opened(registry, 'pixel', 'th_a');
-  live = { botName: 'Pixel', engine: 'claude' };
+  live = { ...FACE, engine: 'claude' };
   assert.deepEqual(registry.ticket(fourth.ref), { state: 'closed' }, 'an engine change ends the mode at the next use');
   assert.deepEqual(ended.at(-1), [4, 'engine']);
-  live = { botName: 'Pixel', engine: 'claude' };
+  live = { ...FACE, engine: 'claude' };
   opened(registry, 'pixel', 'th_a');
   live = null;
   registry.sweep();
   assert.deepEqual(ended.at(-1), [5, 'conversation']);
-  live = { botName: 'Pixel', engine: 'codex' };
+  live = { ...FACE, engine: 'codex' };
   const last = opened(registry, 'pixel', 'th_a');
   registry.end('link');
   assert.deepEqual([ended.at(-1), registry.ticket(last.ref)], [[6, 'link'], { state: 'closed' }]);
@@ -156,7 +161,7 @@ test('the IPC channel answers mode requests by `request`, ignores every other me
   const sent: (DesktopModeIpcReply | DesktopModeIpcEnded)[] = [];
   const channel: DesktopModeChannel = { send: message => sent.push(message) > 0, on: (event, listener) => { emitter.on(event, listener); } };
   const registry = createDesktopModeRegistry({
-    spaceId: 's', conversation: (botId, threadId) => (botId === 'pixel' && threadId === 'pixel' ? { botName: 'Pixel', engine: 'codex' } : null),
+    spaceId: 's', conversation: (botId, threadId) => (botId === 'pixel' && threadId === 'pixel' ? { ...FACE, engine: 'codex' } : null),
     onEnd: (generation, reason) => channel.send({ type: 'desktop:mode:ended', generation, reason }),
   });
   serveDesktopModeIpc(channel, registry);
@@ -231,6 +236,9 @@ test('a fake reference, a closed mode, another route, another thread, an implici
   try {
     const second = newThread(s.store, 'pixel');
     const session = opened(s.registry, 'pixel', second);
+    const pixel = s.store.view().bots.find(b => b.id === 'pixel');
+    assert.deepEqual([session.threadTitle, session.botShape, session.botColor], [pixel?.threads.find(t => t.id === second)?.title, pixel?.shape, pixel?.color],
+      'the store gives the thread title and the Bot’s face');
     const live = () => s.registry.ticket(session.ref);
     const before = s.store.view().messages.length;
     const cases: [string, () => DispatchOutcome][] = [
@@ -388,7 +396,7 @@ test('a v29 database gains an empty desktop mode mark on every request, and the 
   store.close();
   const raw = new DatabaseSync(path);
   try {
-    assert.equal(raw.prepare('PRAGMA user_version').get()?.user_version, 30);
+    assert.equal(raw.prepare('PRAGMA user_version').get()?.user_version, 32);
     assert.deepEqual(raw.prepare('SELECT desktop_mode FROM origins').all().map(row => row.desktop_mode), [null]);
     const insert = (entry: string, mark: string) => raw.prepare(`INSERT INTO origins(message_id, bot_id, kind, occurrence, fingerprint, created_at, entry, desktop_mode)
       SELECT id, bot_id, 'human', ?, 'f', created_at, ?, ? FROM messages LIMIT 1`).run(rid(), entry, mark);
@@ -405,7 +413,7 @@ test('the registry expires immediately at the injected clock deadline before the
   const registry = createDesktopModeRegistry({
     spaceId: 's',
     now: () => clock,
-    conversation: () => ({ botName: 'Pixel', engine: 'codex' }),
+    conversation: () => ({ ...FACE, engine: 'codex' }),
     onEnd: (g, r) => ended.push([g, r]),
   });
   const first = opened(registry, 'pixel', 'pixel');
@@ -487,5 +495,124 @@ test('unexpected engine outputs in desktop mode (connection, deliverable, handof
     assert.equal(s.store.tools.view({ state: 'ready' }).connections.length, 1);
   } finally {
     await s.close();
+  }
+});
+
+test('a dictated message of the mode makes one work for the Bot and thread of the mode, with its personality, and keeps its dictation provenance', async () => {
+  const s = space();
+  let workId = '';
+  let typedId = '';
+  try {
+    ok(s.store.dispatch({ type: 'bot.update', requestId: rid(), botId: 'pixel', instructions: 'Réponds comme un jardinier patient.' }));
+    const threadId = newThread(s.store, 'pixel');
+    const session = opened(s.registry, 'pixel', threadId);
+    const ticket = s.registry.ticket(session.ref);
+    const requestId = rid();
+    const first = ok(say(s.store, ticket, { botId: 'pixel', threadId, text: 'Prends rendez-vous avec Maëlle demain', requestId, dictated: true }));
+    const again = ok(say(s.store, ticket, { botId: 'pixel', threadId, text: 'Prends rendez-vous avec Maëlle demain', requestId, dictated: true }));
+    assert(first.kind === 'message' && again.kind === 'message');
+    assert.equal(again.workId, first.workId, 'the same requestId replays the same work');
+    workId = first.workId;
+    assert.equal(s.store.view().works.filter(w => w.requestMessageId === first.messageId).length, 1, 'exactly one work');
+    assert.equal(refusal(say(s.store, ticket, { botId: 'pixel', threadId, text: 'Prends rendez-vous avec Maëlle demain', requestId })), 'request_conflict',
+      'the same requestId typed instead of dictated is another command');
+    const typed = ok(say(s.store, ticket, { botId: 'pixel', threadId, text: 'Tapé au clavier' }));
+    assert(typed.kind === 'message');
+    typedId = typed.workId;
+    const claim = s.store.claimNext('chat');
+    assert(claim && claim.workId === workId);
+    assert.deepEqual([claim.botId, claim.chatThreadId], ['pixel', threadId], 'the Bot and the thread of the mode');
+    assert.match(claim.turn.baseInstructions, /jardinier patient/, 'the Bot answers with its own personality');
+    assert.deepEqual([claim.toolGrants, claim.readTools], [[], []], 'a dictated message gets no tool');
+    assert.equal(s.store.browserTurn(claim), false);
+    s.store.finishJob(claim, answered('Noté.'));
+    assert.deepEqual(inThread(s.store, threadId), [['user', 'Prends rendez-vous avec Maëlle demain'], ['user', 'Tapé au clavier'], ['assistant', 'Noté.']]);
+  } finally {
+    await s.close();
+  }
+  const { mode, ...mark } = { ...origin(s.path, workId) };
+  assert.deepEqual(mark, { origin: 'pc', route: 'pc', input: 'dictation' });
+  assert.match(String(mode), /^dm_/);
+  assert.equal(origin(s.path, typedId)?.input, null, 'a typed message of the mode has no dictation mark');
+});
+
+test('a dictation mark outside the mode, or without a live mode, sends nothing', async () => {
+  const s = space();
+  try {
+    const plain = s.store.dispatch({ type: 'message.say', requestId: rid(), botId: 'pixel', text: 'oui', attachments: [], dictated: true }, { activeWorkIds: [], entry: 'pc' });
+    assert.equal(refusal(plain), 'invalid_command');
+    const session = opened(s.registry, 'pixel', 'pixel');
+    s.registry.leave(session.ref);
+    assert.equal(refusal(say(s.store, s.registry.ticket(session.ref), { botId: 'pixel', text: 'oui', dictated: true })), 'invalid_transition');
+    assert.equal(s.store.view().works.length, 0);
+  } finally {
+    await s.close();
+  }
+});
+
+test('a dictated « oui » is a message of the conversation: it approves no pending action and grants nothing', async () => {
+  const s = space();
+  try {
+    ok(s.store.dispatch({ type: 'message.say', requestId: rid(), botId: 'pixel', text: 'Écris à Léon', attachments: [] }, { activeWorkIds: [], entry: 'pc' }));
+    const plain = s.store.claimNext('chat');
+    assert(plain);
+    const proposed = s.store.tools.propose(plain, { callId: 'appel-1', tool: 'GMAIL_SEND_EMAIL', arguments: { to: 'leon@exemple.invalid', subject: 'Bonjour', body: 'Texte.' } });
+    assert.equal(proposed.success, true);
+    s.store.finishJob(plain, answered('Je propose cet envoi.'));
+    const before = s.store.tools.view({ state: 'ready' });
+    assert.equal(before.proposals.length, 1);
+    const session = opened(s.registry, 'pixel', 'pixel');
+    const said = ok(say(s.store, s.registry.ticket(session.ref), { botId: 'pixel', text: 'oui', dictated: true }));
+    assert(said.kind === 'message');
+    const claim = s.store.claimNext('chat');
+    assert(claim && claim.workId === said.workId);
+    assert.deepEqual([claim.toolGrants, claim.readTools], [[], []]);
+    s.store.finishJob(claim, answered('D’accord.'));
+    assert.deepEqual(s.store.tools.view({ state: 'ready' }), before, 'the proposal waits as before: no decision, no execution, no new grant');
+    assert.equal(s.calls(), 0);
+  } finally {
+    await s.close();
+  }
+});
+
+test('an automatic voice turn stays out of the PC work: no browser session tool and no browser turn', async () => {
+  const s = space();
+  try {
+    assert.equal(s.store.admit({ botId: 'pixel', text: 'Dictée automatique', origin: { kind: 'voice', callId: 'appel_1', utteranceId: 'u1' } }).ok, true);
+    const voice = s.store.claimNext('chat');
+    assert(voice);
+    assert.equal(s.store.browserTurn(voice), false, 'an automatic voice turn is no PC work');
+    assert.deepEqual(voice.readTools.filter(name => s.sessionTools.includes(name)), [], 'no « Navigateur des Bots » tool');
+    s.store.finishJob(voice, answered('Vu.'));
+    ok(s.store.dispatch({ type: 'message.say', requestId: rid(), botId: 'pixel', text: 'Tapé au PC', attachments: [] }, { activeWorkIds: [], entry: 'pc' }));
+    const typed = s.store.claimNext('chat');
+    assert(typed);
+    assert.equal(s.store.browserTurn(typed), true, 'the same Bot, typed at the PC, is PC work');
+  } finally {
+    await s.close();
+  }
+});
+
+test('a v31 database gains an empty input mark, and the mark accepts only a human request of the PC', () => {
+  const path = join(mkdtempSync(join(tmpdir(), 'mino-desktop-v32-')), 'mino.sqlite');
+  let store = openStore({ path, mascots });
+  ok(store.dispatch({ type: 'message.say', requestId: rid(), botId: 'pixel', text: 'Avant', attachments: [] }, { activeWorkIds: [], entry: 'pc' }));
+  store.close();
+  const old = new DatabaseSync(path);
+  old.exec(`${UNDO_V32} PRAGMA user_version = 31;`);
+  old.close();
+  store = openStore({ path, mascots });
+  store.close();
+  const raw = new DatabaseSync(path);
+  try {
+    assert.equal(raw.prepare('PRAGMA user_version').get()?.user_version, 32);
+    assert.deepEqual(raw.prepare('SELECT input FROM origins').all().map(row => row.input), [null]);
+    const insert = (kind: string, entry: string, input: string) => raw.prepare(`INSERT INTO origins(message_id, bot_id, kind, occurrence, fingerprint, created_at, entry, input)
+      SELECT id, bot_id, ?, ?, 'f', created_at, ?, ? FROM messages LIMIT 1`).run(kind, rid(), entry, input);
+    assert.throws(() => insert('human', 'device', 'dictation'), /CHECK/, 'a phone request never carries the mark');
+    assert.throws(() => insert('voice', 'pc', 'dictation'), /CHECK/, 'an automatic voice turn never carries the mark');
+    assert.throws(() => insert('human', 'pc', 'voice'), /CHECK/);
+  } finally {
+    raw.close();
   }
 });

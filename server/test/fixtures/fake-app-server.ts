@@ -64,8 +64,10 @@ const unsubscribed = new Set<string>();
 const NO_ANSWER = Symbol('no answer');
 let lastTurnStartId: unknown = null;
 
+/** What the default model takes as input, such as `["text","image"]`. Unset, it says nothing, like an older Codex. */
+const modalities = process.env.MINO_TEST_MODALITIES;
 const MODELS = [
-  { id: 'fake-sol', displayName: 'Fake Sol', hidden: false, isDefault: true, supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'high' }], defaultReasoningEffort: 'low', serviceTiers: [{ id: 'priority', name: 'Fast', description: '2x' }] },
+  { id: 'fake-sol', displayName: 'Fake Sol', hidden: false, isDefault: true, ...(modalities ? { inputModalities: JSON.parse(modalities) as string[] } : {}), supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'high' }], defaultReasoningEffort: 'low', serviceTiers: [{ id: 'priority', name: 'Fast', description: '2x' }] },
   { id: 'fake-hidden', displayName: 'Hidden', hidden: true, isDefault: false, supportedReasoningEfforts: [{ reasoningEffort: 'low' }], defaultReasoningEffort: 'low', serviceTiers: [] },
 ];
 
@@ -206,8 +208,15 @@ function replyBeforeStandardTurn(threadId: string, turnId: string): { turn: { id
   }
 }
 
-function ask(id: string | number, method: string, params: unknown): Promise<Record<string, unknown>> {
-  return new Promise(settle => {
+/** With MINO_TEST_TOOL_ANSWERS, each tool answer is appended to that file with its call id, as Mino sent it. */
+const answersProbe = process.env.MINO_TEST_TOOL_ANSWERS;
+
+function ask(id: string | number, method: string, params: Record<string, unknown>): Promise<Record<string, unknown>> {
+  return new Promise(resolve => {
+    const settle = (answer: Record<string, unknown>) => {
+      if (answersProbe && method === 'item/tool/call') appendFileSync(answersProbe, JSON.stringify({ callId: params.callId, result: answer.result }) + '\n');
+      resolve(answer);
+    };
     answers.set(id, { count: 0, settle });
     send({ id, method, params });
   });

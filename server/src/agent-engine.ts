@@ -9,7 +9,7 @@ import { census, reap, type Census, type Liveness, type Proc } from './process-t
 import { childEnv } from './child-env.js';
 import { McpServersEnabled, mcpMaskArgs, requireMasked } from './codex-mcp.js';
 import type { Departure } from './admission.js';
-import { EndedTurnStatusSchema, NonBlankCodexIdSchema, DYNAMIC_TOOL_ITEM, SERVICE_TOOL_CONFIG_ARGS, SERVICE_TOOL_NAMESPACE, TOOL_CALL, ToolCallSchema, TurnStartReplySchema, endedTurn, namesOtherTurn, serviceNamespace, type ToolReply, type TurnTools } from './engine.js';
+import { EndedTurnStatusSchema, NonBlankCodexIdSchema, DYNAMIC_TOOL_ITEM, SERVICE_TOOL_CONFIG_ARGS, SERVICE_TOOL_NAMESPACE, TOOL_CALL, ToolCallSchema, TurnStartReplySchema, endedTurn, namesOtherTurn, serviceNamespace, shownReply, toolAnswer, type ToolReply, type TurnTools } from './engine.js';
 
 /**
  * Executor sessions on the official `codex app-server`.
@@ -317,7 +317,8 @@ class Connection {
   private serverRequest(id: number | string, method: string, params: unknown): void {
     if (method === TOOL_CALL && this.onToolCall) {
       this.onToolCall(params, reply => {
-        if (reply) this.respond(id, { contentItems: [{ type: 'inputText', text: reply.text }], success: reply.success });
+        // A mission's thread is kept, and Codex writes its tool answers in the thread's file: no image goes there.
+        if (reply) this.respond(id, toolAnswer(shownReply(reply, false)));
         else this.respondError(id, 'Mino refuse cet appel d’outil.');
       });
       return;

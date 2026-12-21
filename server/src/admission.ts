@@ -67,7 +67,18 @@ export const MCP_READ = 'mcp.read';
 /** One sourced web search, and one page read by the isolated browser. Each has its own budget, declared only when the tool is configured. */
 export const WEB_SEARCH = 'web.search';
 export const BROWSER_READ = 'browser.read';
+/**
+ * One gesture of a « Navigateur des Bots » session after the PC approved it: a click, a typing or a scroll. It is a right
+ * of its own, never a read, and it takes a slot of the same `browser` budget as the reads.
+ */
+export const BROWSER_ACT = 'browser.act';
 const READ_BUDGETS = { web: { callsPerDay: 100 }, browser: { callsPerDay: 50 } } as const;
+/**
+ * One gesture of the GNOME desktop pilot, in the session the person approved in GNOME: a pointer move, a click, a scroll,
+ * a key combination or a typing. A right of its own with its own ceiling, declared only beside the desktop app.
+ */
+export const DESKTOP_ACT = 'desktop.act';
+const DESKTOP_BUDGET = { callsPerDay: 2000 } as const;
 
 const NO_PRICE = 'Abonnement ChatGPT : Codex n’annonce aucun prix par appel.';
 
@@ -93,7 +104,10 @@ export const DEFAULT_POLICY: AdmissionPolicy = {
 export function withReadCapabilities(policy: AdmissionPolicy, offered: { webSearch: boolean; browser: boolean }): AdmissionPolicy {
   const declared = [
     ...(offered.webSearch ? [{ capability: WEB_SEARCH, budget: 'web', reason: 'Le moteur de recherche n’annonce aucun prix à ce serveur.' } as const] : []),
-    ...(offered.browser ? [{ capability: BROWSER_READ, budget: 'browser', reason: 'Le navigateur isolé tourne sur ce PC, sans prix par page.' } as const] : []),
+    ...(offered.browser ? [
+      { capability: BROWSER_READ, budget: 'browser', reason: 'Le navigateur isolé tourne sur ce PC, sans prix par page.' } as const,
+      { capability: BROWSER_ACT, budget: 'browser', reason: 'Le navigateur isolé tourne sur ce PC, sans prix par geste.' } as const,
+    ] : []),
   ];
   if (!declared.length) return policy;
   return {
@@ -101,6 +115,18 @@ export function withReadCapabilities(policy: AdmissionPolicy, offered: { webSear
     capabilities: {
       ...policy.capabilities,
       ...Object.fromEntries(declared.map(({ capability, budget, reason }) => [capability, { budget, cost: { kind: 'unavailable' as const, reason } }])),
+    },
+  };
+}
+
+/** Declares the desktop pilot's right to act when `available`. A `desktop` budget that `MINO_BUDGETS` already names keeps its ceiling. */
+export function withDesktopCapability(policy: AdmissionPolicy, available = true): AdmissionPolicy {
+  if (!available) return policy;
+  return {
+    budgets: { desktop: DESKTOP_BUDGET, ...policy.budgets },
+    capabilities: {
+      ...policy.capabilities,
+      [DESKTOP_ACT]: { budget: 'desktop', cost: { kind: 'unavailable', reason: 'Le pilote du bureau tourne sur ce PC, sans prix par geste.' } },
     },
   };
 }
@@ -174,6 +200,7 @@ export function shippedBudget(budget: string): Budget | null {
   const shipped = DEFAULT_POLICY.budgets[budget];
   if (shipped) return shipped;
   if (budget === 'web' || budget === 'browser') return READ_BUDGETS[budget];
+  if (budget === 'desktop') return DESKTOP_BUDGET;
   if (budget === 'local') return { ...API_BUDGET, spendPerDay: LOCAL_COST };
   return API_ENGINE_KINDS.some(kind => kind === budget) ? API_BUDGET : null;
 }
@@ -240,7 +267,7 @@ export type Admission = {
   setBudget(budget: string, ceiling: Budget): void;
   /** Puts back the given ceiling, or removes the budget when there is none: its calls are then refused again. */
   resetBudget(budget: string, fallback: Budget | null): void;
-  /** Declares a built-in read configured while the server runs. A budget already set keeps its ceiling. */
+  /** Declares a built-in read configured while the server runs, and for the browser its gestures. A budget already set keeps its ceiling. */
   enableReadCapability(kind: 'web' | 'browser'): void;
   /** Declares the Honcho capabilities. Their budget stays absent until a person names it: no call is admitted by default. */
   enableMemoryCapabilities(): void;
@@ -396,7 +423,7 @@ export function createAdmission(
       policy = { ...policy, budgets: fallback ? { ...rest, [budget]: fallback } : rest };
     },
     enableReadCapability(kind) {
-      if (policy.capabilities[kind === 'web' ? WEB_SEARCH : BROWSER_READ]) return;
+      if (kind === 'web' ? policy.capabilities[WEB_SEARCH] : policy.capabilities[BROWSER_READ] && policy.capabilities[BROWSER_ACT]) return;
       policy = withReadCapabilities(policy, { webSearch: kind === 'web', browser: kind === 'browser' });
     },
     enableMemoryCapabilities() {

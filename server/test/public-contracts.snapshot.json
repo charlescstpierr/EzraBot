@@ -278,18 +278,19 @@
     "browser-session-protocol.ts": {
       "types": {
         "BrowserSessionApproval": "export type BrowserSessionApproval = { id: string; action: \"click\" | \"type\" | \"scroll\"; detail: string; requestedAt: number; target: BrowserSessionTarget; };",
-        "BrowserSessionErrorCode": "export type BrowserSessionErrorCode = \"not_found\" | \"exists\" | \"closed\" | \"observe_only\" | \"busy\" | \"limit\" | \"bad_url\" | \"other_host\" | \"bad_input\" | \"failed\" | \"timeout\" | \"takeover_pending\" | \"human_control\" | \"conflict\" | \"pause_timeout\" | \"pause_failed\" | \"stale_lease\" | \"stale_session\" | \"clipboard_disabled\" | \"forbidden\" | \"unsupported\" | \"method\" | \"viewers\" | \"denied\" | \"bad_target\" | \"stale_target\";",
+        "BrowserSessionErrorCode": "export type BrowserSessionErrorCode = \"not_found\" | \"exists\" | \"closed\" | \"observe_only\" | \"busy\" | \"limit\" | \"bad_url\" | \"other_host\" | \"bad_input\" | \"failed\" | \"timeout\" | \"takeover_pending\" | \"human_control\" | \"conflict\" | \"pause_timeout\" | \"pause_failed\" | \"stale_lease\" | \"stale_session\" | \"clipboard_disabled\" | \"forbidden\" | \"unsupported\" | \"method\" | \"viewers\" | \"denied\" | \"bad_target\" | \"stale_target\" | \"pilot_busy\";",
         "BrowserSessionFrameEvent": "export type BrowserSessionFrameEvent = { frameSeq: number; width: number; height: number; capturedAt: number; png: string; };",
         "BrowserSessionLease": "export type BrowserSessionLease = { leaseId: string; generation: number; acquiredAt: string; };",
         "BrowserSessionMode": "export type BrowserSessionMode = \"observing\" | \"pausing_agent\" | \"control\" | \"paused\" | \"closed\";",
         "BrowserSessionOrigin": "export type BrowserSessionOrigin = { workId: string; };",
+        "BrowserSessionReceipt": "export type BrowserSessionReceipt = { id: string; action: \"click\" | \"type\" | \"scroll\"; state: \"sent\" | \"refused\" | \"unverified\" | \"observed\" | \"unknown\"; sentAt: string; endedAt: string | null; locked: boolean; };",
         "BrowserSessionReply": "export type BrowserSessionReply = { ok: true; session?: BrowserSessionView; sessions?: BrowserSessionView[]; lease?: BrowserSessionLease; snapshot?: BrowserSessionSnapshot | null; uncertainActions?: BrowserSessionUncertainAction[]; } | { ok: false; code: BrowserSessionErrorCode; error: string; };",
         "BrowserSessionSnapshot": "export type BrowserSessionSnapshot = { url: string; text: string; truncated: boolean; };",
         "BrowserSessionStreamState": "export type BrowserSessionStreamState = Pick<BrowserSessionView, \"id\" | \"mode\"> & Partial<BrowserSessionView> & { error?: string; code?: BrowserSessionErrorCode; };",
         "BrowserSessionTarget": "export type BrowserSessionTarget = { role: string; name: string; context: string; box: { x: number; y: number; width: number; height: number; }; };",
         "BrowserSessionThread": "export type BrowserSessionThread = { botId: string; threadId: string; };",
         "BrowserSessionUncertainAction": "export type BrowserSessionUncertainAction = { action: \"navigate\" | \"click\" | \"type\" | \"scroll\"; at: number; generation: number; status: \"unknown\"; };",
-        "BrowserSessionView": "export type BrowserSessionView = { id: string; mode: BrowserSessionMode; generation: number; url: string; viewerCount: number; lastActivityAt: number; hasFrame: boolean; frameSeq: number; approval: BrowserSessionApproval | null; origin: BrowserSessionOrigin | null; thread: BrowserSessionThread | null; instance: string; };"
+        "BrowserSessionView": "export type BrowserSessionView = { id: string; mode: BrowserSessionMode; generation: number; url: string; viewerCount: number; lastActivityAt: number; hasFrame: boolean; frameSeq: number; approval: BrowserSessionApproval | null; origin: BrowserSessionOrigin | null; thread: BrowserSessionThread | null; instance: string; receipt: BrowserSessionReceipt | null; };"
       },
       "values": {
         "BROWSER_KEYS": {
@@ -1612,6 +1613,7 @@
         ".session.lastActivityAt": "number",
         ".session.mode": "string",
         ".session.origin": "null",
+        ".session.receipt": "null",
         ".session.thread": "null",
         ".session.url": "string",
         ".session.viewerCount": "number"
@@ -1643,6 +1645,7 @@
         ".session.lastActivityAt": "number",
         ".session.mode": "string",
         ".session.origin": "null",
+        ".session.receipt": "null",
         ".session.thread": "null",
         ".session.url": "string",
         ".session.viewerCount": "number",
@@ -1669,6 +1672,7 @@
         ".session.lastActivityAt": "number",
         ".session.mode": "string",
         ".session.origin": "null",
+        ".session.receipt": "null",
         ".session.thread": "null",
         ".session.url": "string",
         ".session.viewerCount": "number"
@@ -1690,6 +1694,7 @@
         ".session.lastActivityAt": "number",
         ".session.mode": "string",
         ".session.origin": "null",
+        ".session.receipt": "null",
         ".session.thread": "null",
         ".session.url": "string",
         ".session.viewerCount": "number"
@@ -1714,6 +1719,7 @@
         ".session.lastActivityAt": "number",
         ".session.mode": "string",
         ".session.origin": "null",
+        ".session.receipt": "null",
         ".session.thread": "null",
         ".session.url": "string",
         ".session.viewerCount": "number"
@@ -5073,6 +5079,170 @@
         "session-inconnue": "401"
       }
     },
+    "/api/browser-sessions/:session/unlock": {
+      "DELETE": {
+        "anonyme": "403 forbidden",
+        "autre-site": "403 forbidden",
+        "cadre": "403 forbidden",
+        "cadre-autre-site": "403 forbidden",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "403 forbidden",
+        "jeton-sans-origine": "403 forbidden",
+        "navigation": "403 forbidden",
+        "page": "404 not_found « Route de session inconnue. »",
+        "page-localhost": "404 not_found « Route de session inconnue. »",
+        "page-texte": "404 not_found « Route de session inconnue. »",
+        "sans-jeton": "403 forbidden",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "GET": {
+        "anonyme": "403 forbidden",
+        "autre-site": "403 forbidden",
+        "cadre": "403 forbidden",
+        "cadre-autre-site": "403 forbidden",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "403 forbidden",
+        "jeton-sans-origine": "404 not_found « Route de session inconnue. »",
+        "navigation": "403 forbidden",
+        "page": "404 not_found « Route de session inconnue. »",
+        "page-localhost": "404 not_found « Route de session inconnue. »",
+        "page-texte": "404 not_found « Route de session inconnue. »",
+        "sans-jeton": "403 forbidden",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "PATCH": {
+        "anonyme": "405 method",
+        "autre-site": "405 method",
+        "cadre": "405 method",
+        "cadre-autre-site": "405 method",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405 method",
+        "jeton-sans-origine": "405 method",
+        "navigation": "405 method",
+        "page": "405 method",
+        "page-localhost": "405 method",
+        "page-texte": "405 method",
+        "sans-jeton": "405 method",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "POST": {
+        "anonyme": "403 forbidden",
+        "autre-site": "403 forbidden",
+        "cadre": "403 forbidden",
+        "cadre-autre-site": "403 forbidden",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "403 forbidden",
+        "jeton-sans-origine": "403 forbidden",
+        "navigation": "403 forbidden",
+        "page": "400 bad_input",
+        "page-localhost": "400 bad_input",
+        "page-texte": "415 unsupported",
+        "sans-jeton": "403 forbidden",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "PUT": {
+        "anonyme": "405 method",
+        "autre-site": "405 method",
+        "cadre": "405 method",
+        "cadre-autre-site": "405 method",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405 method",
+        "jeton-sans-origine": "405 method",
+        "navigation": "405 method",
+        "page": "405 method",
+        "page-localhost": "405 method",
+        "page-texte": "405 method",
+        "sans-jeton": "405 method",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      }
+    },
+    "/api/browser-sessions/:session/unlock (sans navigateur)": {
+      "DELETE": {
+        "anonyme": "403 « Origine refusée. »",
+        "autre-site": "403 « Origine refusée. »",
+        "cadre": "403 « Origine refusée. »",
+        "cadre-autre-site": "403 « Origine refusée. »",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "403 « Origine refusée. »",
+        "jeton-sans-origine": "403 « Origine refusée. »",
+        "navigation": "403 « Origine refusée. »",
+        "page": "503 failed",
+        "page-localhost": "503 failed",
+        "page-texte": "503 failed",
+        "sans-jeton": "403 « Session expirée. Rechargez la page. »",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "GET": {
+        "anonyme": "403 « Session expirée. Rechargez la page. »",
+        "autre-site": "403 « Origine refusée. »",
+        "cadre": "403 « Session expirée. Rechargez la page. »",
+        "cadre-autre-site": "403 « Session expirée. Rechargez la page. »",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "403 « Origine refusée. »",
+        "jeton-sans-origine": "503 failed",
+        "navigation": "403 « Session expirée. Rechargez la page. »",
+        "page": "503 failed",
+        "page-localhost": "503 failed",
+        "page-texte": "503 failed",
+        "sans-jeton": "403 « Session expirée. Rechargez la page. »",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "PATCH": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "POST": {
+        "anonyme": "403 « Origine refusée. »",
+        "autre-site": "403 « Origine refusée. »",
+        "cadre": "403 « Origine refusée. »",
+        "cadre-autre-site": "403 « Origine refusée. »",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "403 « Origine refusée. »",
+        "jeton-sans-origine": "403 « Origine refusée. »",
+        "navigation": "403 « Origine refusée. »",
+        "page": "503 failed",
+        "page-localhost": "503 failed",
+        "page-texte": "503 failed",
+        "sans-jeton": "403 « Session expirée. Rechargez la page. »",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "PUT": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      }
+    },
     "/api/browser-sessionsx": {
       "DELETE": {
         "anonyme": "405",
@@ -6117,6 +6287,170 @@
         "navigation": "403 « Origine refusée. »",
         "page": "422 invalid_command",
         "page-localhost": "422 invalid_command",
+        "page-texte": "415",
+        "sans-jeton": "403 « Session expirée. Rechargez la page. »",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "PUT": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      }
+    },
+    "/api/desktop/gestures": {
+      "DELETE": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "GET": {
+        "anonyme": "403 « Session expirée. Rechargez la page. »",
+        "autre-site": "403 « Origine refusée. »",
+        "cadre": "403 « Session expirée. Rechargez la page. »",
+        "cadre-autre-site": "403 « Session expirée. Rechargez la page. »",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "403 « Origine refusée. »",
+        "jeton-sans-origine": "200",
+        "navigation": "403 « Session expirée. Rechargez la page. »",
+        "page": "200",
+        "page-localhost": "200",
+        "page-texte": "200",
+        "sans-jeton": "403 « Session expirée. Rechargez la page. »",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "PATCH": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "POST": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "PUT": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      }
+    },
+    "/api/desktop/gestures/unlock": {
+      "DELETE": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "GET": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "PATCH": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "POST": {
+        "anonyme": "403 « Origine refusée. »",
+        "autre-site": "403 « Origine refusée. »",
+        "cadre": "403 « Origine refusée. »",
+        "cadre-autre-site": "403 « Origine refusée. »",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "403 « Origine refusée. »",
+        "jeton-sans-origine": "403 « Origine refusée. »",
+        "navigation": "403 « Origine refusée. »",
+        "page": "422",
+        "page-localhost": "422",
         "page-texte": "415",
         "sans-jeton": "403 « Session expirée. Rechargez la page. »",
         "sans-session": "401",
@@ -16065,6 +16399,10 @@
               "const": true,
               "type": "boolean"
             },
+            "dictated": {
+              "const": true,
+              "type": "boolean"
+            },
             "files": {
               "items": {
                 "pattern": "^[A-Za-z0-9_-]{1,80}$",
@@ -18785,6 +19123,9 @@
         "keepInBackground": {
           "type": "boolean"
         },
+        "localDictation": {
+          "type": "boolean"
+        },
         "notifications": {
           "type": "boolean"
         },
@@ -18835,6 +19176,9 @@
         "keepInBackground": {
           "type": "boolean"
         },
+        "localDictation": {
+          "type": "boolean"
+        },
         "notifications": {
           "type": "boolean"
         },
@@ -18844,6 +19188,7 @@
       },
       "required": [
         "keepInBackground",
+        "localDictation",
         "notifications",
         "startAtLogin"
       ],
@@ -25319,6 +25664,7 @@
         ".sessions[].lastActivityAt": "number",
         ".sessions[].mode": "string",
         ".sessions[].origin": "null",
+        ".sessions[].receipt": "null",
         ".sessions[].thread": "null",
         ".sessions[].url": "string",
         ".sessions[].viewerCount": "number"
@@ -25346,6 +25692,17 @@
         ".channels[].state": "string",
         ".channels[].unknownOutboxCount": "number",
         ".ok": "boolean true"
+      },
+      "status": 200
+    },
+    "/api/desktop/gestures": {
+      "items": {
+        "receipts": 0
+      },
+      "shape": {
+        ".": "object",
+        ".ok": "boolean true",
+        ".receipts": "array"
       },
       "status": 200
     },

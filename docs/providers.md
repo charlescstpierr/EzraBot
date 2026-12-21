@@ -261,6 +261,35 @@ Les lectures gouvernées (`web_search`, `browser_read`, lectures MCP, actions Co
 
 Le moteur Claude Code reçoit les outils de son tour par un serveur MCP propre à ce tour. Ce serveur écoute sur la boucle locale (`127.0.0.1`) et exige un jeton aléatoire du tour. Le CLI reçoit ce jeton par son environnement (`EZRABOT_MCP_TOKEN`), jamais dans ses arguments. Le serveur liste seulement les outils que le tour offre. `--strict-mcp-config` écarte les serveurs MCP personnels de Claude Code, et `--allowedTools mcp__ezrabot` autorise seulement ce serveur. Le message `init` doit annoncer exactement `StructuredOutput`, les outils offerts et ce seul serveur, connecté. Sinon, le tour s’arrête (`unsafe_config`). Un appel à un outil non offert arrête le tour (`tool_blocked`). Un appel qui arrive avant ce message `init` n’atteint aucun outil. Chaque appel passe par le même bureau que pour Codex : mêmes permis, même journal d’audit, même limite de 5 lectures par tour. Claude Code n’a pas de limite de tours d’outils propre : la limite de 5 lectures et la limite de 5 minutes du tour le bornent. À la fin du tour, le serveur ferme et les appels en cours reçoivent le signal d’arrêt. Une lecture Composio ne reçoit pas ce signal : elle va jusqu’au bout, et sa réponse est perdue. Les documents ne reçoivent aucun outil.
 
+### Image rendue par un outil
+
+Un outil du serveur peut rendre une image avec son texte. Aucun outil n’en rend encore : cette section décrit le contrat des moteurs.
+
+- **Forme.** Une image est un fichier JPEG ou PNG entier, de 4 Mio et 8 000 pixels par côté au plus. Au-delà, elle est refusée avec sa raison. Mesure : une capture 3840 × 2160 en JPEG qualité 70, couverte de petit texte, pèse 3,7 Mio. Une capture remplie de bruit coloré peut dépasser 4 Mio.
+- **Capacité.** Le moteur indique à chaque appel si le modèle du tour voit les images (`seesImages`). L’outil le vérifie avant d’agir. Sinon, il refuse sans rien faire.
+- **Image non vue.** Si un outil rend quand même une image à un modèle qui ne la voit pas, l’appel échoue et le Bot lit que l’image n’a pas été transmise.
+- **Réponse en échec.** Seule une réponse réussie peut porter une image.
+
+| Moteur | Modèles qui voient l’image | Forme envoyée |
+| --- | --- | --- |
+| Codex | ceux dont `model/list` annonce l’entrée `image` | `inputImage` dans la réponse de l’appel |
+| Claude Code | Sonnet 5.5, Opus 5.5, Haiku 5.5 | contenu MCP `image` dans la réponse de l’appel |
+| OpenAI | `gpt-5.1`, `gpt-5`, `gpt-5-mini`, `gpt-5-nano` | message `user` après les réponses des outils, avec l’identifiant de l’appel |
+| xAI | `grok-4.7` et son alias `grok-4.7-latest` | comme OpenAI |
+| Anthropic | Sonnet 5.5, Opus 5.5, Haiku 5.5, Fable 5.2 | bloc `image` dans le `tool_result` |
+| Gemini | `gemini-3.8-flash`, `gemini-3.5-flash-lite`, `gemini-2.5-pro`, `gemini-2.5-flash` | `inlineData` dans la `functionResponse` |
+| Modèle local, passerelle | aucun | refus |
+
+Un modèle absent de ce tableau ne voit pas les images. Son nom daté (par exemple `gpt-5.1-2025-11-13`) compte comme lui. Depuis le 1er décembre 2026, Google répond à `gemini-2.5-pro` avec 3.8 Flash et à `gemini-2.5-flash` avec 3.5 Flash-Lite, qui voient l’image. `gemini-2.5-flash-lite` reste lui-même et ne la voit pas.
+
+**Modèle qui répond.** Avec les API et Claude Code, Mino lit le nom du modèle qui répond avant chaque appel. Si ce modèle est inconnu, l’outil reçoit la réponse « ne voit pas ». Avec les API, aucune image d’un outil ne part plus jusqu’à la fin du tour, même une ancienne. Les images jointes par la personne partent toujours. Codex annonce un changement de modèle, et Mino arrête alors le tour.
+
+**Tour long.** Avec les API, Mino renvoie tout l’échange à chaque requête. Il garde les 2 images les plus récentes et remplace les autres par un court texte. Si une étape en montre plus de 2, le modèle les reçoit toutes une fois. Codex et Claude Code gèrent eux-mêmes leur échange : Mino ne peut pas en retirer une image. La limite de 5 lectures par tour borne leur nombre.
+
+**Confidentialité.** L’image va au fournisseur du modèle. Mino ne l’écrit ni dans sa base, ni dans ses journaux, ni dans l’audit, ni dans la conversation. Le chat utilise un fil Codex éphémère et `--no-session-persistence` pour Claude Code, qui ne gardent pas l’image dans un fichier. Une mission garde son fil Codex dans un fichier, images comprises : elle ne reçoit donc jamais d’image d’un outil.
+
+**Taille vue par le modèle.** Claude Code réduit une grande image. Une capture 3840 × 2160 arrive en 2000 × 1125. Un outil qui reçoit des coordonnées lues sur l’image doit en tenir compte.
+
 Pour le chat et les documents, Codex ouvre un fil éphémère par appel dans un processus App Server réutilisé. Quand Mino reçoit l’identifiant du fil, il envoie `thread/unsubscribe` en fin d’appel sur la connexion qui a ouvert ce fil. Il le fait aussi quand l’appel échoue, quand il refuse le départ ou le modèle, et quand le tour est interrompu. Les missions gardent leur fil.
 
 Le résultat, l’appel suivant et la fermeture n’attendent pas la réponse au désabonnement. Sans réponse, la demande expire après le délai des requêtes (30 secondes par défaut). Après un désabonnement réussi, App Server peut décharger le fil inactif qui n’a plus d’abonné.
@@ -365,6 +394,7 @@ Si un épinglage est illisible dans le cache du téléphone, l’application gar
 - Les prix d’OpenAI et de Gemini viennent des grilles publiques connues à cette date. Ceux de `grok-4.7` et de `gemini-3.8-flash` viennent en partie de sources tierces. Vérifiez-les avant de vous fier aux coûts.
 - OpenAI annonce souvent un nom de modèle daté (par exemple `gpt-5.1-2026-11-13`). Ce nom n’est pas dans la table : ces requêtes ont un coût inconnu.
 - Les trois API sont vérifiées avec des serveurs SSE factices, pas avec les vrais fournisseurs.
+- Les images rendues par un outil sont vérifiées avec les vraies commandes Codex 0.177.4 et Claude Code 2.1.353, branchées sur un faux service local. Pour les API, la forme vient des documentations officielles et les essais utilisent des serveurs factices. Aucun vrai modèle n’a reçu d’image d’un outil.
 - La connexion xAI et les préréglages de passerelle sont vérifiés avec des serveurs factices. Aucun vrai compte xAI ni aucune vraie passerelle n’a servi aux tests automatiques.
 - Le modèle de décision est vérifié avec un faux service local. Aucune vraie clé OpenRouter n’a servi aux tests automatiques.
 - Le moteur `local` est vérifié avec un faux serveur compatible Ollama (liste des modèles, HTTP 400 sur `reasoning_effort`, appel d’outil en un seul morceau, compteur de jetons tardif ou absent). Aucun vrai Ollama ni vLLM ne tournait sur la machine pendant les tests automatiques.

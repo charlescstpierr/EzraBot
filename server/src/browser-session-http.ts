@@ -3,8 +3,8 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { z } from 'zod';
 import { SESSION_ID, type BrowserSessionRegistry, type Frame, type SessionCode, type SessionInfo, type SessionOwner } from './browser-session.js';
 import {
-  BROWSER_SESSIONS_PATH, MAX_STREAM_VIEWERS, type BrowserSessionErrorCode, type BrowserSessionFrameEvent, type BrowserSessionReply, type BrowserSessionStreamState,
-  type BrowserSessionView,
+  BROWSER_SESSIONS_PATH, MAX_STREAM_VIEWERS, type BrowserSessionErrorCode, type BrowserSessionFrameEvent, type BrowserSessionReceipt, type BrowserSessionReply,
+  type BrowserSessionStreamState, type BrowserSessionView,
 } from './browser-session-protocol.js';
 import {
   BROWSER_PATCH_MAX_RANGES, BROWSER_STREAM_BINARY, BROWSER_STREAM_HEADER_MAX_BYTES, BROWSER_STREAM_PATCH, type BrowserStreamHeader,
@@ -16,7 +16,10 @@ const PATCH_BLOCK_BYTES = 16 * 1024;
 const PATCH_MAX_CHANGED_SHARE = 0.75;
 const HEADERS = { 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'cache-control': 'no-store' };
 
-/** A guard from `http.ts`: it returns when the caller is the local page and throws, with an optional `status`, when it is not. */
+/**
+ * A guard from `http.ts`: it returns when the caller is the local page and may decide, and throws, with an optional `status`, when
+ * not. A `code` of `pilot_busy` says the desktop pilot may click (#443); any other refusal answers `forbidden`.
+ */
 export type LocalCheck = (req: IncomingMessage) => void;
 
 /** Server-side only. `detail` carries the registry's own message for a `failed` refusal; it never reaches the page. */
@@ -28,6 +31,13 @@ export type BrowserSessionHttpOptions = {
   checkLocalPost: LocalCheck;
   /** The open conversation `threadId` of the Bot `botId` in this data space, or null when there is none. */
   conversation: (botId: string, threadId: string) => SessionOwner | null;
+  /** The gesture receipts of the sessions. Without it no view carries a receipt and nothing can be unlocked. */
+  receipts?: {
+    /** The receipt that locks the session, else the last one of this instance. */
+    latest(sessionId: string, instance: string): BrowserSessionReceipt | null;
+    /** The person checked the page: lifts the lock of one unknown receipt. False when it locks nothing. */
+    clear(sessionId: string, receiptId: string): boolean;
+  };
   logger?: (entry: BrowserSessionLogEntry) => void;
 };
 
@@ -35,6 +45,7 @@ const STATUS: Record<BrowserSessionErrorCode, number> = {
   not_found: 404, closed: 409, busy: 409, exists: 409, observe_only: 403, forbidden: 403, bad_input: 400, bad_url: 400, other_host: 409, limit: 429,
   viewers: 429, failed: 502, timeout: 504, unsupported: 415, method: 405, takeover_pending: 409, human_control: 409, conflict: 409, pause_timeout: 504,
   pause_failed: 409, stale_lease: 409, stale_session: 409, clipboard_disabled: 403, denied: 403, bad_target: 422, stale_target: 409,
+  pilot_busy: 409,
 };
 
 /** A `failed` message from the registry names the container. The page gets this fixed text instead. */
@@ -52,13 +63,16 @@ const ReleaseSchema = z.strictObject({ leaseId: z.string().min(1).max(64).option
 const OpenSchema = z.strictObject({ url: z.string().min(1).max(2048), sessionId: z.string().regex(SESSION_ID).optional() });
 const ApprovalSchema = z.strictObject({ approvalId: z.string().min(1).max(64), approve: z.boolean() });
 const AttachSchema = z.strictObject({ botId: z.string().min(1).max(200), threadId: z.string().min(1).max(200), instance: z.string().min(1).max(64) });
+const UnlockSchema = z.strictObject({ receiptId: z.string().min(1).max(64) });
+/** The routes that read a JSON body. */
+const JSON_ACTIONS: ReadonlySet<string> = new Set(['input', 'takeover', 'release', 'approval', 'attach', 'unlock']);
 
 /** The exact media type, so `application/jsonx` is refused while `application/json; charset=utf-8` passes. */
 const isJson = (req: IncomingMessage) => (req.headers['content-type'] ?? '').split(';')[0]!.trim().toLowerCase() === 'application/json';
-const view = (info: SessionInfo): BrowserSessionView => ({
+const sessionView = (info: SessionInfo, receipt: BrowserSessionReceipt | null): BrowserSessionView => ({
   id: info.sessionId, mode: info.mode, generation: info.generation, url: info.url, viewerCount: info.viewers.length, lastActivityAt: info.lastActivityAt,
   hasFrame: info.frameSeq > 0, frameSeq: info.frameSeq, approval: info.approval, origin: info.origin,
-  thread: info.owner && { botId: info.owner.botId, threadId: info.owner.threadId }, instance: info.instance,
+  thread: info.owner && { botId: info.owner.botId, threadId: info.owner.threadId }, instance: info.instance, receipt,
 });
 
 const frameMeta = (frame: Frame) => ({ frameSeq: frame.seq, width: frame.width, height: frame.height, capturedAt: frame.at });
@@ -152,7 +166,8 @@ async function readInput(req: IncomingMessage): Promise<unknown> {
  * Keyboard and mouse input reach the page only with the current lease; otherwise `403 observe_only` or `409 stale_lease`.
  */
 export function createBrowserSessionHttpHandler(options: BrowserSessionHttpOptions) {
-  const { registry, checkLocalGet, checkLocalPost, conversation, logger } = options;
+  const { registry, checkLocalGet, checkLocalPost, conversation, logger, receipts } = options;
+  const view = (info: SessionInfo) => sessionView(info, receipts?.latest(info.sessionId, info.instance) ?? null);
 
   return async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Promise<boolean> {
     const path = url.pathname;
@@ -185,7 +200,9 @@ export function createBrowserSessionHttpHandler(options: BrowserSessionHttpOptio
       check(req);
     } catch (error) {
       const status = error instanceof Error && 'status' in error && typeof error.status === 'number' ? error.status : 403;
-      return refuse('forbidden', error instanceof Error ? error.message : 'Appel local refusé.', status);
+      // The desktop pilot may click (#443): the panel shows why, with a code of its own.
+      const code = error instanceof Error && 'code' in error && error.code === 'pilot_busy' ? 'pilot_busy' : 'forbidden';
+      return refuse(code, error instanceof Error ? error.message : 'Appel local refusé.', status);
     }
 
     if (id === undefined) {
@@ -230,7 +247,7 @@ export function createBrowserSessionHttpHandler(options: BrowserSessionHttpOptio
       log(200);
       return true;
     }
-    const json = req.method === 'POST' && (action === 'input' || action === 'takeover' || action === 'release' || action === 'approval' || action === 'attach');
+    const json = req.method === 'POST' && JSON_ACTIONS.has(action);
     if (json && !isJson(req)) return refuse('unsupported', 'Format refusé.');
     if (json && action === 'input') {
       const parsed = HumanInputSchema.safeParse(await readInput(req));
@@ -268,6 +285,14 @@ export function createBrowserSessionHttpHandler(options: BrowserSessionHttpOptio
       const owner = conversation(parsed.data.botId, parsed.data.threadId);
       if (!owner) return refuse('not_found', 'Ce fil n’existe pas, est archivé ou son Bot a été supprimé.');
       return outcome(registry.attach(id, parsed.data.instance, owner));
+    }
+    if (json && action === 'unlock') {
+      const parsed = UnlockSchema.safeParse(await readInput(req));
+      if (!parsed.success) return refuse('bad_input', 'Donnez « receiptId », le reçu du geste à débloquer.');
+      const found = registry.info(id);
+      if (!found || !receipts?.clear(id, parsed.data.receiptId)) return refuse('not_found', 'Ce reçu ne bloque aucun geste de cette session.');
+      registry.touch(id);
+      return reply(200, { ok: true, session: view(found) });
     }
     if (req.method === 'POST' && action === 'suspend') return outcome(await registry.suspend(id));
     if (req.method === 'POST' && action === 'resume') return outcome(await registry.resume(id));
