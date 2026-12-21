@@ -296,3 +296,71 @@ test("la carte oublie la panne de lecture quand le canal redémarre", async ({
   expect(await retry.count()).toBe(0);
   await control("/qa/identify");
 });
+
+test("après un refus de lecture, un arrêt refusé ne relance pas la lecture", async ({
+  page,
+}) => {
+  await page.clock.install();
+  await control("/qa/hold");
+  const expired = "Session PC expirée.";
+  const refusal = { status: 403, json: { ok: false, message: expired } };
+  let reads = 0;
+  await page.route("**/api/channels", (route) =>
+    ++reads === 1 ? route.continue() : route.fulfill(refusal),
+  );
+  let finishStop!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    finishStop = resolve;
+  });
+  await page.route("**/api/channels/telegram/stop", async (route) => {
+    await pending;
+    await route.fulfill(refusal);
+  });
+  await openChannels(page);
+  const alert = page.getByRole("alert");
+  await expect(alert).toContainText(expired);
+  const telegram = page.getByRole("article", { name: "Canal Telegram" });
+  const stop = telegram.getByRole("button", { name: "Arrêter" });
+  await stop.click();
+  await expect(stop).toBeDisabled();
+  const whileStopping = await alert.allTextContents();
+  finishStop();
+  await expect(stop).toBeEnabled();
+  await expect(alert).toContainText(expired);
+  await page.clock.fastForward(2_000);
+  await control("/qa/identify");
+  expect(reads).toBe(2);
+  expect((await alert.innerText()).split(expired)).toHaveLength(2);
+  expect(whileStopping.join(" ")).toContain(expired);
+});
+
+test("arrêter le canal conserve le diagnostic du coffre", async ({ page }) => {
+  const vault = "Le coffre de test est indisponible.";
+  await page.route("**/api/integrations/config", (route) =>
+    route.fulfill({ status: 503, json: { ok: false, message: vault } }),
+  );
+  await openChannels(page);
+  const telegram = page.getByRole("article", { name: "Canal Telegram" });
+  await expect(page.getByRole("alert")).toHaveText(vault);
+  await telegram.getByRole("button", { name: "Arrêter" }).click();
+  await expect(telegram.getByText("Arrêté")).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveText(vault);
+});
+
+test("une réponse d’arrêt incomplète déclenche une lecture, sans répéter l’arrêt", async ({
+  page,
+}) => {
+  await openChannels(page);
+  const telegram = page.getByRole("article", { name: "Canal Telegram" });
+  await expect(telegram.getByText("En marche")).toBeVisible();
+  let stops = 0;
+  await page.route("**/api/channels/telegram/stop", async (route) => {
+    stops++;
+    const response = await route.fetch();
+    expect(response.ok()).toBe(true);
+    await route.fulfill({ response, body: '{"channels":' });
+  });
+  await telegram.getByRole("button", { name: "Arrêter" }).click();
+  await expect(telegram.getByText("Arrêté")).toBeVisible();
+  expect(stops).toBe(1);
+});

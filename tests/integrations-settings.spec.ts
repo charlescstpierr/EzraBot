@@ -277,3 +277,30 @@ test("la fenêtre Ordinateur cache les réglages de bureau hors de l’applicati
     }),
   ).toBeVisible();
 });
+
+test("un nouvel enregistrement du jeton relit le canal après un refus de lecture", async ({
+  page,
+}) => {
+  await governance(page, "Canaux");
+  const telegram = page.getByRole("article", { name: "Canal Telegram" });
+  await expect(telegram.getByText("Non configuré")).toBeVisible();
+  let reads = 0;
+  await page.route("**/api/channels", (route) =>
+    ++reads === 1
+      ? route.fulfill({
+          status: 403,
+          json: { ok: false, message: "Session PC expirée." },
+        })
+      : route.continue(),
+  );
+  const field = telegram.getByLabel("Jeton du bot");
+  await field.fill(TOKEN);
+  await telegram.getByRole("button", { name: "Enregistrer le jeton" }).click();
+  await expect(page.getByRole("alert")).toHaveText("Session PC expirée.");
+  if (errors.length) expect(errors.shift()).toMatch(/^console: .*403 .*\/api\/channels$/);
+  await field.fill(TOKEN + "-bis");
+  await telegram.getByRole("button", { name: "Mettre à jour le jeton" }).click();
+  await expect(telegram.getByText("Non configuré")).toHaveCount(0);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  expect(reads).toBe(2);
+});
