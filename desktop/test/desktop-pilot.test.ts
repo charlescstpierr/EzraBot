@@ -2,10 +2,11 @@ import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import {
   COMMAND_MS, createDesktopPilot, HELPER_START_MS, INDICATOR_READY_MS, parseGesture, pilotEndedMessage, pilotUnsupported, STOP_GRACE_MS,
-  type IndicatorEvents, type IndicatorStop, type PilotSession, type PilotStop,
+  type IndicatorEvents, type IndicatorStop, type PilotKind, type PilotSession, type PilotStop,
 } from '../src/desktop-pilot';
+import { createStopAuthority, LEASE_MS, type Clock, type StopAuthority } from '../src/driver-lease';
 import type { PilotCommand, PilotHelperCallbacks, PilotHelperMessage } from '../src/pilot-helper';
-import { PILOT_MESSAGES, servePilotLink } from '../src/pilot-link';
+import { holdServerLink, PILOT_MESSAGES, pilotState, servePilotLink, type ServerLink } from '../src/pilot-link';
 
 const JPEG = Buffer.from([0xff, 0xd8, 1, 2, 0xff, 0xd9]);
 const STARTED: PilotHelperMessage = { event: 'started', width: 1920, height: 1080, logicalWidth: 1280, logicalHeight: 720, shortcut: true };
@@ -14,7 +15,14 @@ const CLICK = { kind: 'click', x: 10, y: 20, button: 'left', count: 1 } as const
 const timed = new WeakSet<TestContext>();
 
 /** A pilot wired to doubles that record what reaches the indicator, the helper and the person. */
-function harness(t: TestContext, options: { unsupported?: PilotStop; spawnThrows?: boolean; indicatorThrows?: boolean; sendFails?: boolean } = {}) {
+type Authority = Pick<StopAuthority, 'attach' | 'answer' | 'confirm'>;
+type HarnessOptions = {
+  unsupported?: PilotStop; spawnThrows?: boolean; indicatorThrows?: boolean; sendFails?: boolean; sendThrows?: boolean; authority?: Authority; clock?: Clock;
+  /** Also hears each change, as the app's link to the server does. */
+  onChange?: (kind: PilotKind, session: PilotSession | null) => void;
+};
+
+function harness(t: TestContext, options: HarnessOptions = {}) {
   if (!timed.has(t)) {
     t.mock.timers.enable({ apis: ['setTimeout'] });
     timed.add(t);
@@ -25,7 +33,11 @@ function harness(t: TestContext, options: { unsupported?: PilotStop; spawnThrows
   };
   let helper: PilotHelperCallbacks | null = null;
   let indicator: IndicatorEvents | null = null;
+  // The person's stop point: the pilot is its `desktop` driver (docs/desktop.md#arrêt-et-reprise-de-la-main).
+  const authority = options.authority ?? createStopAuthority();
   const pilot = createDesktopPilot({
+    authority,
+    ...(options.clock ? { clock: options.clock } : {}),
     unsupported: () => options.unsupported ?? null,
     openIndicator: events => {
       if (options.indicatorThrows) throw new Error('window');
@@ -40,6 +52,7 @@ function harness(t: TestContext, options: { unsupported?: PilotStop; spawnThrows
       return {
         send: command => {
           if (options.sendFails) return false;
+          if (options.sendThrows) throw new Error('stdin closed');
           seen.sent.push(command);
           return true;
         },
@@ -47,7 +60,7 @@ function harness(t: TestContext, options: { unsupported?: PilotStop; spawnThrows
         kill: () => { seen.kills++; },
       };
     },
-    onChange: (kind, session) => { seen.kinds.push(kind); seen.sessions.push(session); },
+    onChange: (kind, session) => { seen.kinds.push(kind); seen.sessions.push(session); options.onChange?.(kind, session); },
     onEnded: reason => seen.ended.push(reason),
     log: event => seen.logs.push(event),
   });
@@ -222,6 +235,15 @@ test('a command the helper cannot receive is refused, since nothing left, and st
   image.exit();
 });
 
+test('a command whose send throws stops the session instead of leaving it busy', async t => {
+  const h = harness(t, { sendThrows: true });
+  const instance = h.acting();
+  assert.deepEqual(await h.pilot.gesture(instance, CLICK), { outcome: 'refused', reason: 'stopped' });
+  assert.equal(h.pilot.kind(), 'stopping');
+  h.exit();
+  assert.deepEqual(h.seen.ended, ['helper-exit']);
+});
+
 test('closing the window, a broken window or a failed spawn stop before any gesture', t => {
   for (const reason of ['indicator-closed', 'indicator-failed'] as const) {
     const h = harness(t);
@@ -276,7 +298,7 @@ test('the server link runs a gesture on the named session, answers once, and its
   const logs: Record<string, unknown>[] = [];
   const instance = h.acting();
   const detach = servePilotLink(h.pilot, { send: message => sent.push(message), on: l => { listener = l; }, off: () => { listener = null; } }, event => logs.push(event));
-  assert.deepEqual(sent.shift(), { type: PILOT_MESSAGES.state, instance, width: 1920, height: 1080 }, 'the server hears of the open session at once');
+  assert.deepEqual(sent.shift(), { type: PILOT_MESSAGES.state, kind: 'acting', instance, width: 1920, height: 1080 }, 'the server hears of the open session at once');
   listener!({ type: PILOT_MESSAGES.gesture, id: 'g1', instance, gesture: { kind: 'type', text: 'Montréal' } });
   listener!({ type: PILOT_MESSAGES.gesture, id: 'g2', instance, gesture: { kind: 'shell', command: 'rm -rf /' } });
   h.send({ event: 'done', id: 1, outcome: 'done', reason: 'sent' });
@@ -292,6 +314,48 @@ test('the server link runs a gesture on the named session, answers once, and its
   assert.equal(listener, null);
   h.press();
   h.exit();
+});
+
+// #443: while the pilot is not idle, the server refuses the person's decisions on the PC. It must hear every state.
+test('the server hears each state of the pilot, the consent included, and idle only once the helper is gone', async t => {
+  const h = harness(t);
+  h.pilot.start();
+  h.ready();
+  h.send({ event: 'consenting' });
+  const sent: Record<string, unknown>[] = [];
+  servePilotLink(h.pilot, { send: message => sent.push(message), on: () => undefined, off: () => undefined }, () => undefined);
+  assert.deepEqual(sent, [{ type: PILOT_MESSAGES.state, kind: 'consenting', instance: null }], 'a link opened during the consent says so at once');
+  h.send(STARTED);
+  h.press();
+  const told = () => h.seen.kinds.map((kind, n) => pilotState(kind as Parameters<typeof pilotState>[0], h.seen.sessions[n] ?? null));
+  assert.deepEqual(told().map(state => state.kind), ['consenting', 'acting', 'stopping'], 'the helper may still send input: not idle yet');
+  assert.equal(told()[1]?.instance, h.seen.sessions[1]?.instance);
+  h.exit();
+  assert.deepEqual(told().at(-1), { type: PILOT_MESSAGES.state, kind: 'idle', instance: null });
+});
+
+// The app's own wiring (desktop-pilot-app.ts): the server must hear every state on the link it holds, and only on that one.
+test('the app tells the server the pilot’s state at once on each new link, then each change, and nothing once the link is gone', async t => {
+  let server: ServerLink | null = null;
+  const h = harness(t, { onChange: (kind, session) => server?.changed(kind, session) });
+  server = holdServerLink(() => h.pilot, () => undefined);
+  const first: Record<string, unknown>[] = [];
+  const second: Record<string, unknown>[] = [];
+  const sink = (sent: Record<string, unknown>[]) => ({ send: (message: Record<string, unknown>) => { sent.push(message); }, on: () => undefined, off: () => undefined });
+  server.attach(sink(first));
+  assert.deepEqual(first, [{ type: PILOT_MESSAGES.state, kind: 'idle', instance: null }], 'idle at once: the server may take decisions');
+  const instance = h.acting();
+  assert.deepEqual(first.map(state => state.kind), ['idle', 'consenting', 'acting']);
+  assert.equal(first.at(-1)?.instance, instance);
+  server.attach(sink(second));
+  assert.deepEqual(second, [{ type: PILOT_MESSAGES.state, kind: 'acting', instance, width: 1920, height: 1080 }], 'a new link hears the open session at once');
+  h.press();
+  h.exit();
+  assert.deepEqual(second.map(state => state.kind), ['acting', 'stopping', 'idle']);
+  assert.equal(first.length, 3, 'the old link hears nothing more');
+  server.attach(null);
+  h.pilot.start();
+  assert.equal(second.length, 3, 'without a link nothing is sent');
 });
 
 test('the server link reads the newest image of the session with its scale, and nothing of another session', async t => {
@@ -311,6 +375,129 @@ test('the server link reads the newest image of the session with its scale, and 
     { type: PILOT_MESSAGES.image, id: 'f2', ok: true, jpeg: JPEG.toString('base64'), width: 1920, height: 1080, logicalWidth: 1280, logicalHeight: 720, pointer: { x: 5, y: 6 }, ageMs: 40 },
   ]);
   assert.deepEqual(h.seen.sent, [{ op: 'frame', id: 1 }], 'the request for another session never reached the helper');
+  h.press();
+  h.exit();
+});
+
+// The stop contract (docs/desktop.md#arrêt-et-reprise-de-la-main): the pilot is the `desktop` driver of the person's stop point.
+
+for (const kind of ['interrupt', 'takeover', 'quit'] as const) {
+  test(`a ${kind} revokes an acting pilot at once: the gesture in flight is cut, nothing new leaves, the pilot confirms`, async t => {
+    const authority = createStopAuthority();
+    const h = harness(t, { authority });
+    const instance = h.acting();
+    const typing = h.pilot.gesture(instance, { kind: 'type', text: 'Montréal' });
+    const record = authority.stop(kind);
+    assert.equal(h.pilot.kind(), 'stopping', 'the session stops in the same turn');
+    assert.equal(h.seen.stops, 1, 'the helper is told to cut the gesture in flight');
+    assert.equal((await h.pilot.gesture(instance, CLICK)).outcome, 'refused');
+    assert.equal((await h.pilot.frame(instance)).ok, false);
+    h.send({ event: 'done', id: 1, outcome: 'cut', reason: 'stopped' });
+    assert.deepEqual(await typing, { outcome: 'cut', reason: 'stopped' });
+    h.exit();
+    assert.equal(h.seen.sent.length, 1, 'only the gesture that was in flight ever left');
+    assert.deepEqual(h.seen.ended, [kind]);
+    assert.equal(pilotEndedMessage(kind), null, 'the person asked for it: no dialog');
+    const desktop = record?.drivers.desktop;
+    assert.ok(desktop?.confirmedAt, 'the pilot confirmed the revocation');
+    assert.equal(typeof desktop?.lastDepartureAt, 'number', 'with the time its last command left');
+    assert.ok(desktop!.lastDepartureAt! <= desktop!.confirmedAt!);
+    assert.notEqual(record?.settledAt, null, '« Arrêt demandé » ends once the pilot confirmed');
+  });
+}
+
+test('a command the helper cannot receive is no departure: the next stop reports no command that left', async t => {
+  const authority = createStopAuthority();
+  const h = harness(t, { authority, sendFails: true });
+  const instance = h.acting();
+  assert.deepEqual(await h.pilot.gesture(instance, CLICK), { outcome: 'refused', reason: 'stopped' });
+  h.exit();
+  const record = authority.stop('interrupt');
+  await h.flush();
+  assert.ok(record?.drivers.desktop?.confirmedAt);
+  assert.equal(record?.drivers.desktop?.lastDepartureAt, null, 'the refused command never left');
+});
+
+test('a revocation also stops a pilot still waiting for GNOME’s consent', async t => {
+  const authority = createStopAuthority();
+  const h = harness(t, { authority });
+  h.pilot.start();
+  h.ready();
+  h.send({ event: 'consenting' });
+  const record = authority.stop('interrupt');
+  assert.equal(h.pilot.kind(), 'stopping');
+  h.exit();
+  assert.deepEqual(h.seen.ended, ['interrupt']);
+  assert.deepEqual(h.seen.sent, []);
+  await h.flush();
+  assert.equal(record?.drivers.desktop?.lastDepartureAt, null, 'no command ever left');
+  assert.ok(record?.drivers.desktop?.confirmedAt);
+});
+
+test('while the person has the hand, the pilot neither starts nor sends anything; « Rendre la main au Bot » allows it again', async t => {
+  const authority = createStopAuthority();
+  const h = harness(t, { authority });
+  const instance = h.acting();
+  authority.stop('takeover');
+  h.exit();
+  assert.deepEqual(await h.pilot.gesture(instance, CLICK), { outcome: 'refused', reason: 'held' });
+  assert.deepEqual(await h.pilot.frame(instance), { ok: false, reason: 'held' });
+  h.pilot.start();
+  assert.equal(h.pilot.kind(), 'idle', 'no new session');
+  assert.deepEqual([h.seen.indicators, h.seen.spawned], [1, 1], 'no window, no helper, no GNOME dialog');
+  assert.deepEqual(h.seen.ended, ['takeover', 'held']);
+  assert.equal(pilotEndedMessage('held'), 'Vous avez repris la main sur le PC. Choisissez « Rendre la main au Bot » dans le widget pour qu’il agisse de nouveau.');
+  assert.equal(h.seen.sent.length, 0, 'nothing reached the helper');
+
+  authority.restore();
+  const next = h.acting();
+  const click = h.pilot.gesture(next, CLICK);
+  assert.deepEqual(h.seen.sent, [{ op: 'gesture', id: 1, gesture: CLICK }], 'given back, a new session acts');
+  h.send({ event: 'done', id: 1, outcome: 'done', reason: 'sent' });
+  assert.deepEqual(await click, { outcome: 'done', reason: 'sent' });
+  h.press();
+  h.exit();
+});
+
+test('no command leaves past the lease deadline: an answer that comes after 500 ms renews nothing', async t => {
+  let now = 1_000;
+  const clock: Clock = { now: () => now, wall: () => now };
+  const real = createStopAuthority({ clock });
+  let blocked = false;
+  // The main loop blocked between the challenge and its answer: the answer arrives past the lease's deadline.
+  const authority: Authority = {
+    attach: (driver, revoke) => real.attach(driver, revoke),
+    confirm: confirmation => real.confirm(confirmation),
+    answer: (driver, challenge) => {
+      if (blocked) now += LEASE_MS;
+      return real.answer(driver, challenge);
+    },
+  };
+  const h = harness(t, { authority, clock });
+  const instance = h.acting();
+  blocked = true;
+  assert.deepEqual(await h.pilot.gesture(instance, CLICK), { outcome: 'refused', reason: 'expired' });
+  assert.deepEqual(await h.pilot.frame(instance), { ok: false, reason: 'expired' });
+  assert.deepEqual(h.seen.sent, [], 'nothing reached the helper');
+  blocked = false;
+  const click = h.pilot.gesture(instance, CLICK);
+  assert.equal(h.seen.sent.length, 1, 'a timely answer renews the lease');
+  h.send({ event: 'done', id: 1, outcome: 'done', reason: 'sent' });
+  await click;
+  h.press();
+  h.exit();
+});
+
+test('mute reaches no driver: the pilot keeps acting', async t => {
+  const authority = createStopAuthority();
+  const h = harness(t, { authority });
+  const instance = h.acting();
+  assert.equal(authority.stop('mute'), null);
+  assert.equal(h.pilot.kind(), 'acting');
+  const click = h.pilot.gesture(instance, CLICK);
+  assert.equal(h.seen.sent.length, 1);
+  h.send({ event: 'done', id: 1, outcome: 'done', reason: 'sent' });
+  assert.deepEqual(await click, { outcome: 'done', reason: 'sent' });
   h.press();
   h.exit();
 });

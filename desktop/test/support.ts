@@ -5,6 +5,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { startBackend, type BackendOptions } from '../src/backend';
+import { pilotState } from '../src/pilot-link';
 import { serverEnvironment } from '../src/env';
 import type { SafeStoragePort } from '../src/secret-vault';
 
@@ -50,6 +51,9 @@ export async function launch(dataDir: string, port: number, extra: Partial<Backe
     ...extra,
   });
   sessions.set(port, `${backend.session.name}=${backend.session.value}`);
+  // As the app does when it attaches the pilot's link: no pilot runs, so the server takes the person's decisions (#443).
+  // A fake server entry reads every message as its own: only the real server hears it.
+  if (!extra.serverEntry) backend.pilot?.send(pilotState('idle', null));
   return backend;
 }
 

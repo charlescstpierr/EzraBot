@@ -1,10 +1,13 @@
 // docs/desktop.md#widget-du-mode-bureau
-import { app, Menu, type MenuItemConstructorOptions, type WebContents } from 'electron';
+import { app, ipcMain, Menu, type IpcMainEvent, type MenuItemConstructorOptions, type WebContents } from 'electron';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { createDesktopMode, MODE_CHANNELS, type DesktopMode } from './desktop-mode';
+import { MODE_CHANNELS } from './desktop-mode';
+import type { DesktopPilot } from './desktop-pilot';
+import { dictationElectron } from './desktop-dictation';
 import { shareMenuItems, shareUnavailable } from './desktop-share';
-import { createModeWidget, widgetMenuItems, type ModeWidget } from './mode-widget';
+import { createModeStops, type ModeStops } from './mode-stops';
+import type { ModeWidget } from './mode-widget';
 import { openWidgetWindow } from './widget-window';
 import type { WindowShare } from './window-share';
 
@@ -18,6 +21,17 @@ function symbols(): string {
   return symbolSheet;
 }
 
+/**
+ * In the window's menu bar and the tray: without AppIndicator, GNOME shows no tray icon. With no mode open,
+ * « Afficher le widget » opens the mode on the thread shown in the window, as its button would.
+ */
+export function widgetMenuItems(active: boolean, handlers: { show(): void; stop(): void }): MenuItemConstructorOptions[] {
+  return [
+    { label: '&Afficher le widget', accelerator: 'Ctrl+Alt+W', click: () => handlers.show() },
+    { label: 'A&rrêter le mode bureau', enabled: active, click: () => handlers.stop() },
+  ];
+}
+
 export type DesktopWidget = ModeWidget & {
   /** For the tray and the menu bar: « Afficher le widget » and « Arrêter le mode bureau ». */
   menu: { show(): void; stop(): void };
@@ -25,41 +39,46 @@ export type DesktopWidget = ModeWidget & {
   setMenu(share: WindowShare, pilot: MenuItemConstructorOptions[]): void;
 };
 
-/** The desktop mode of the main window and its widget: the widget opens with each session and closes with it. */
+/** The desktop mode of the main window (mode-stops.ts), with Electron: the widget's window, the menus and the page. */
 export function createModeAndWidget(options: {
   icon: string;
   env: NodeJS.ProcessEnv;
   headless: boolean;
-  share(): WindowShare | null;
+  /** The window share and the desktop pilot, once they exist. */
+  tools(): { share: WindowShare; pilot: DesktopPilot } | null;
   /** The main window's page, while it exists. */
   page(): WebContents | null;
   showWindow(via: string): void;
   /** The mode opened or closed: the menus follow. */
   onChange(): void;
+  /** The person's consent to the local dictation, from the settings. */
+  consent(): boolean;
+  /** Only the application's own page sends the result of « Envoyer » and takes a returned draft. */
+  trusted(event: IpcMainEvent): boolean;
   log: (event: Record<string, unknown>) => void;
-}): { mode: DesktopMode; widget: DesktopWidget } {
-  const { log } = options;
-  const mode = createDesktopMode({
-    log,
-    onEntered: session => {
-      widget.entered(session);
-      options.onChange();
+}): Omit<ModeStops, 'widget'> & { widget: DesktopWidget } {
+  const electron = dictationElectron({
+    env: options.env, packaged: app.isPackaged, desktopDir: resolve(__dirname, '../..'), consent: () => options.consent(),
+    page: () => options.page(), trusted: event => options.trusted(event), ipcMain, log: options.log,
+  });
+  const tools = () => options.tools();
+  const { mode, widget, stops, dictation } = createModeStops({
+    log: options.log,
+    dictation: electron.deps,
+    widget: {
+      open: (face, events) => openWidgetWindow({ icon: options.icon, symbols: symbols(), face, events }),
+      share: { kind: () => tools()?.share.kind() ?? 'idle', start: () => tools()?.share.start(), stop: reason => tools()?.share.stop(reason) },
+      pilot: { kind: () => tools()?.pilot.kind() ?? 'idle', stop: reason => tools()?.pilot.stop(reason) },
+      shareAvailable: () => shareUnavailable(options.headless, options.env) === null,
+      openThread: () => options.showWindow('widget'),
     },
+    onEntered: () => options.onChange(),
     onEnded: (generation, reason) => {
-      log({ event: 'desktop-mode-ended', generation, reason });
-      widget.ended(generation);
       options.onChange();
       options.page()?.send(MODE_CHANNELS.ended, { generation, reason });
     },
   });
-  const widget = createModeWidget({
-    open: (face, events) => openWidgetWindow({ icon: options.icon, symbols: symbols(), face, events }),
-    share: { kind: () => options.share()?.kind() ?? 'idle', start: () => options.share()?.start(), stop: reason => options.share()?.stop(reason) },
-    shareAvailable: () => shareUnavailable(options.headless, options.env) === null,
-    leave: generation => mode.leave({ generation }),
-    openThread: () => options.showWindow('widget'),
-    log,
-  });
+  electron.serve(result => dictation.sent(result));
   /** The open widget comes back to the corner; with no mode, the thread shown in the window opens one. */
   const menu = {
     show() {
@@ -70,9 +89,9 @@ export function createModeAndWidget(options: {
       options.showWindow('widget-menu');
       options.page()?.send(MODE_CHANNELS.summon);
     },
-    stop: () => mode.leave(),
+    stop: () => { if (!widget.quit()) mode.leave(); },
   };
-  return { mode, widget: {
+  return { stops, mode, dictation, widget: {
     ...widget,
     menu,
     setMenu(share, pilot) {
