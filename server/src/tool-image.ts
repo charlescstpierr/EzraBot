@@ -6,7 +6,7 @@ export type ToolImageType = 'image/jpeg' | 'image/png';
 export const MAX_TOOL_IMAGE_SIDE = 8000;
 
 /**
- * True when `id` is one of `models`, also under the dated name a provider announces (`gpt-5.1-2026-11-13`) or its `-latest` alias.
+ * True when `id` is one of `models`, also under the dated name a provider announces (`gpt-5.1-2025-11-13`) or its `-latest` alias.
  * Any other name is a model we do not know: it counts as blind.
  */
 export const sighted = (models: Iterable<string>, id: string): boolean =>

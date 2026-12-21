@@ -78,6 +78,7 @@ const SIGHTED_MODELS: Partial<Record<ApiEngineKind, readonly string[]>> = {
  */
 const MAX_TOOL_IMAGES = 2;
 const LEFT = '[Image retirée de l’échange. Rappelle l’outil si tu as besoin de la revoir.]';
+const BLINDED = '[Image retirée de l’échange : le Bot ne voit plus les images dans ce tour.]';
 
 export const MAX_SSE_LINE_BYTES = 1 << 20;
 export const MAX_SSE_BODY_BYTES = 16 << 20;
@@ -197,7 +198,7 @@ function dropOldImages(exchanges: readonly { replies: Answered[] }[], seesImages
   const unseen = exchanges.at(-1)?.replies.filter(({ reply }) => reply.image).length ?? 0;
   const kept = seesImages ? Math.max(MAX_TOOL_IMAGES, unseen) : 0;
   const old = shown.slice(0, Math.max(0, shown.length - kept));
-  for (const answered of old) answered.reply = { success: true, text: `${answered.reply.text}\n\n${LEFT}` };
+  for (const answered of old) answered.reply = { success: true, text: `${answered.reply.text}\n\n${seesImages ? LEFT : BLINDED}` };
 }
 
 const emptyUsage = (): Usage => ({ input: null, output: null, cachedInput: 0, cacheWriteInput: 0, reasoningOutput: 0 });

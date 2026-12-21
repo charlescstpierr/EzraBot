@@ -280,9 +280,9 @@ Un outil du serveur peut rendre une image avec son texte. Aucun outil n’en ren
 | Gemini | `gemini-3.8-flash`, `gemini-3.5-flash-lite`, `gemini-2.5-pro`, `gemini-2.5-flash` | `inlineData` dans la `functionResponse` |
 | Modèle local, passerelle | aucun | refus |
 
-Un modèle absent de ce tableau ne voit pas les images. Son nom daté (par exemple `gpt-5.1-2026-11-13`) compte comme lui. Depuis le 1er décembre 2026, Google répond à `gemini-2.5-pro` avec 3.8 Flash et à `gemini-2.5-flash` avec 3.5 Flash-Lite, qui voient l’image. `gemini-2.5-flash-lite` reste lui-même et ne la voit pas.
+Un modèle absent de ce tableau ne voit pas les images. Son nom daté (par exemple `gpt-5.1-2025-11-13`) compte comme lui. Depuis le 1er décembre 2026, Google répond à `gemini-2.5-pro` avec 3.8 Flash et à `gemini-2.5-flash` avec 3.5 Flash-Lite, qui voient l’image. `gemini-2.5-flash-lite` reste lui-même et ne la voit pas.
 
-**Modèle qui répond.** Avec les API et Claude Code, Mino lit le nom du modèle qui répond avant chaque appel. Si ce modèle est inconnu, l’outil reçoit la réponse « ne voit pas ». Avec les API, aucune image ne part plus jusqu’à la fin du tour, même une ancienne. Codex annonce un changement de modèle, et Mino arrête alors le tour.
+**Modèle qui répond.** Avec les API et Claude Code, Mino lit le nom du modèle qui répond avant chaque appel. Si ce modèle est inconnu, l’outil reçoit la réponse « ne voit pas ». Avec les API, aucune image d’un outil ne part plus jusqu’à la fin du tour, même une ancienne. Les images jointes par la personne partent toujours. Codex annonce un changement de modèle, et Mino arrête alors le tour.
 
 **Tour long.** Avec les API, Mino renvoie tout l’échange à chaque requête. Il garde les 2 images les plus récentes et remplace les autres par un court texte. Si une étape en montre plus de 2, le modèle les reçoit toutes une fois. Codex et Claude Code gèrent eux-mêmes leur échange : Mino ne peut pas en retirer une image. La limite de 5 lectures par tour borne leur nombre.
 

@@ -252,7 +252,7 @@ test('every image of one round reaches the model once, even past the two that a 
 
 test('the model that answers decides, under its dated name or its alias: an unknown one gets no image, not even an earlier one', async () => {
   const dated: [ApiEngineKind, string, string][] = [
-    ['openai', 'gpt-5.1', 'gpt-5.1-2026-11-13'], ['anthropic', 'claude-sonnet-5-5', 'claude-sonnet-5-5-20260929'], ['xai', 'grok-4.7', 'grok-4.7-latest'],
+    ['openai', 'gpt-5.1', 'gpt-5.1-2025-11-13'], ['anthropic', 'claude-sonnet-5-5', 'claude-sonnet-5-5-20260929'], ['xai', 'grok-4.7', 'grok-4.7-latest'],
     ['gemini', 'gemini-2.5-pro', 'gemini-3.8-flash'], ['gemini', 'gemini-2.5-flash', 'gemini-3.5-flash-lite'],
   ];
   for (const [provider, model, name] of dated) {
@@ -265,7 +265,7 @@ test('the model that answers decides, under its dated name or its alias: an unkn
     const exchange = JSON.stringify(await lastExchange(provider, model, [['a'], ['b'], ['c']], tools, [model, 'modele-inconnu', model]));
     assert.deepEqual([calls.map(call => call.seesImages), done.length], [[true, undefined, undefined], 1], provider);
     assert.ok(!exchange.includes(screen('e1').toString('base64')), `${provider}: the first image left the exchange`);
-    assert.ok(exchange.includes(`Écran 1.\\n\\n${LEFT}`), provider);
+    assert.ok(exchange.includes('Écran 1.\\n\\n[Image retirée de l’échange : le Bot ne voit plus les images dans ce tour.]'), provider);
   }
   process.env.MINO_TEST_SERVED = 'claude-inconnu';
   answersFile();
