@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { BrowserSessionSchema, BrowserSessionStatusSchema } from './generated/mobile-protocol';
-import { PendingEraseSchema, RemoteError, erasePairing, safeBase, scope, type Erasure, type Storage } from './controller';
+import { PendingEraseSchema, RemoteError, erasePairing, removePairingData, safeBase, scope, type Erasure, type Storage } from './controller';
 
 const key = 'mino-browser-identity-v1';
 const identitySchema = z.strictObject({ session: BrowserSessionSchema, claim: z.null() });
@@ -56,11 +56,13 @@ export function createBrowserAccess(cache: Cache, origin: string, fetcher: typeo
   }
   return {
     async readSecret(): Promise<string | null> {
-      if (pendingErase) {
-        if (await cache.read(key) === null) await erase(pendingErase.owner);
+      const prior = await saved();
+      if (pendingErase?.owner) {
+        if (!prior) await erase(pendingErase.owner);
+        else if (scope('erase' in prior ? prior.erase : prior.session) !== scope(pendingErase.owner))
+          await removePairingData(cache, pendingErase.owner);
         pendingErase = null;
       }
-      const prior = await saved();
       if (prior && ('erase' in prior || !sameOrigin(prior.session.url))) return currentIdentity(prior);
       let value: unknown;
       try { value = await request('/m/browser/session'); }

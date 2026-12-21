@@ -190,10 +190,15 @@ export async function erasePairing(
         }
       }
     }
-    await cache.remove(draftsOf(old));
-    await cache.remove(old);
+    await removePairingData(cache, owner);
   }
   await writeIdentity(null);
+}
+
+export async function removePairingData(cache: Pick<Storage, "remove">, owner: PairingScope) {
+  const old = scope(owner);
+  await cache.remove(draftsOf(old));
+  await cache.remove(old);
 }
 
 export const scope = (s: PairingScope) => `mino:${s.spaceId}:${s.deviceId}`;
@@ -396,6 +401,7 @@ function restoreLocal(spaceId: string, cached: string | null, typed: string | nu
   return { kind: "ready", local, dropDrafts, purgedOnDisk };
 }
 class HeldBySignOut extends Error {}
+class ViewWriteError extends Error {}
 type RefreshFlight = {
   secret: Secret;
   controller: AbortController;
@@ -436,7 +442,7 @@ export class Controller {
     const wanted = this.local.snapshot?.profile?.photo ?? null;
     if (this.photo && this.photo.sha256 === wanted?.sha256) return;
     this.dropPhoto();
-    if (!wanted || !this.secret || !this.loadPhoto) return;
+    if (!wanted || !this.secret || !this.loadPhoto || this.browserTask?.kind === "logout") return;
     const entry = { sha256: wanted.sha256, url: null as string | null, abort: new AbortController() };
     this.photo = entry;
     this.loadPhoto(this.secret.session, wanted, entry.abort.signal).then(
@@ -561,7 +567,7 @@ export class Controller {
     }
     this.connection = {
       kind: "offline",
-      message: error instanceof RemoteError ? error.message : "PC injoignable. Les données affichées sont anciennes.",
+      message: error instanceof RemoteError || error instanceof ViewWriteError ? error.message : "PC injoignable. Les données affichées sont anciennes.",
     };
     this.emit();
   }
@@ -602,7 +608,13 @@ export class Controller {
     await this.finishWipe();
     this.bootFailure = null;
     const stored = await this.readStored();
-    if (!stored) return;
+    if (!stored) {
+      if (this.connection.kind === "offline") {
+        this.connection = { kind: "unpaired" };
+        this.emit();
+      }
+      return;
+    }
     if (stored.kind !== "identity") {
       await this.resetStored(stored);
       return;
@@ -729,6 +741,7 @@ export class Controller {
   async forget(message = "Appareil déconnecté. Révoquez aussi cet appareil sur le PC.") {
     return this.serial(() => {
       this.refuseUnreadableSecret();
+      if (this.wipe) return this.finishWipe();
       return this.reset(message);
     });
   }
@@ -748,7 +761,7 @@ export class Controller {
   private async persistView(snapshot: MobileSnapshot) {
     this.unsavedView = true;
     const writes = await Promise.allSettled([this.save(), this.saveDrafts(snapshot.purged.botIds)]);
-    for (const write of writes) if (write.status === "rejected") throw write.reason;
+    for (const write of writes) if (write.status === "rejected") throw new ViewWriteError(UNREADABLE, { cause: write.reason });
     this.unsavedView = false;
   }
   private async apply(snapshot: MobileSnapshot) {
@@ -836,7 +849,9 @@ export class Controller {
         try {
           await this.load();
         } catch (error) {
-          this.connection = { kind: "offline", message: error instanceof Error ? error.message : UNREACHABLE };
+          this.connection = this.wipe
+            ? { kind: "revoked", message: UNREADABLE }
+            : { kind: "offline", message: error instanceof Error ? error.message : UNREACHABLE };
           this.emit();
           return null;
         }
@@ -978,6 +993,7 @@ export class Controller {
         throw Error("Le moteur de ce Bot a changé. Rouvrez ses réglages.");
       return secret;
     };
+    if (this.browserTask?.kind === "logout") throw Error(SIGNING_OUT);
     const url = `/m/catalog/pinned?botId=${encodeURIComponent(botId)}&engine=${engine}`;
     const reply = await this.transport(current().session, url, undefined, signal);
     current();
