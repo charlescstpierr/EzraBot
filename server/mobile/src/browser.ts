@@ -36,6 +36,7 @@ export function createBrowserAccess(cache: Cache, origin: string, fetcher: typeo
       });
       const value: unknown = await response.json().catch((error: unknown) => {
         if (!(error instanceof SyntaxError)) throw error;
+        if (!response.ok) return null;
         throw new RemoteError(response.status, 'invalid_reply', 'La réponse du PC est illisible.');
       });
       if (!response.ok) {
@@ -68,7 +69,7 @@ export function createBrowserAccess(cache: Cache, origin: string, fetcher: typeo
     return status.data;
   }
   return {
-    async readSecret(): Promise<string | null> {
+    async readSecret(mode?: 'local'): Promise<string | null> {
       const prior = await saved();
       if (pendingErase?.owner) {
         if (!prior || ('session' in prior && scope(prior.session) === scope(pendingErase.owner))) {
@@ -82,7 +83,7 @@ export function createBrowserAccess(cache: Cache, origin: string, fetcher: typeo
         }
         pendingErase = null;
       }
-      if (prior && ('erase' in prior || !sameOrigin(prior.session.url))) return currentIdentity(prior);
+      if (mode === 'local' || (prior && ('erase' in prior || !sameOrigin(prior.session.url)))) return currentIdentity(prior);
       let value: unknown;
       try { value = await request('/m/browser/session'); }
       catch (error) {

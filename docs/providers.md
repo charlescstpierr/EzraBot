@@ -385,7 +385,7 @@ Dans Safari, une demande d’accès après une panne relit l’état local. Si l
 
 Pour se déconnecter, Safari termine d’abord tout effacement en attente, même hors ligne. Il relit une association illisible sans charger la conversation. Si la lecture échoue encore, Safari signale la panne de stockage et ne demande pas la déconnexion au PC.
 
-- La déconnexion suspend les nouveaux départs. Une commande retenue retrouve son état précédent en mémoire. Si cet état ne peut pas être enregistré, elle peut afficher un résultat inconnu au redémarrage. Une approbation au résultat inconnu reste bloquée.
+- La déconnexion suspend les nouveaux départs. Si la sauvegarde préalable à un envoi échoue, le téléphone garde la commande dans son état précédent et ne l’envoie pas. Une commande retenue par la déconnexion retrouve aussi son état précédent en mémoire. Si cet état ne peut pas être enregistré, elle peut afficher un résultat inconnu sur le disque. Après un redémarrage, le téléphone classe toute commande sans décision comme incertaine. Une approbation incertaine attend un nouvel accord.
 - Pour une commande déjà envoyée, le téléphone enregistre la décision du PC avec la vue. Si seul le nettoyage des brouillons échoue, la commande ne repart pas au redémarrage. Si l’enregistrement de la décision échoue, la prochaine vue valide tente de l’enregistrer, même à la même révision. Un arrêt avant cet enregistrement peut laisser le résultat inconnu sur le disque.
 - Si le PC refuse la déconnexion ou reste inaccessible, une association valide reste en place. Si le navigateur a dû la relire, il reprend le chargement. Après une panne transitoire du réseau ou du PC, il la vérifie au plus une fois par actualisation. Un refus ou une panne de stockage arrête ces vérifications.
 
@@ -397,7 +397,7 @@ Au démarrage, l’instruction sert uniquement à terminer cet effacement, sans 
 
 Le navigateur relit l’identité locale après la réponse du PC et vérifie l’espace et l’appareil avant l’effacement. Si un autre onglet a déjà enregistré une autre association, il conserve celle qu’il vient de lire. Ces lectures et écritures ne constituent pas une transaction entre onglets.
 
-Si l’instruction ne peut pas être écrite, le téléphone tente de retirer l’association directement. En cas d’échec, il remplace le cache principal par une marque d’effacement sans secret. Les anciennes marques restent reconnues. Tant que l’application reste ouverte, elle garde aussi l’espace et l’appareil à nettoyer. Une révocation reste affichée avec le diagnostic de stockage. La prochaine reprise, déconnexion ou association termine le nettoyage avant de continuer.
+Si l’instruction ne peut pas être écrite, le téléphone tente de retirer l’association directement. En cas d’échec, il remplace le cache principal par une marque d’effacement sans secret. Les anciennes marques restent reconnues. Tant que l’application reste ouverte, elle garde aussi l’espace et l’appareil à nettoyer. Une révocation reste affichée avec le diagnostic de stockage. La prochaine reprise, déconnexion ou association termine le nettoyage avant de continuer. La reprise vérifie sur place si une nouvelle association a été enregistrée. Elle peut ainsi terminer hors ligne. Le téléphone n’annonce la fin de l’effacement qu’après le retrait des clés.
 
 ## Limites connues
 

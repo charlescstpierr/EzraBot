@@ -92,7 +92,7 @@ type Stored =
   | { kind: "invalid"; owner: PairingScope | null };
 export type Erasure = { owner: PairingScope | null; instructionOnDisk: boolean };
 export type Storage = {
-  readSecret(): Promise<string | null>;
+  readSecret(mode?: "local"): Promise<string | null>;
   writeSecret(value: string | null, owner?: PairingScope | null): Promise<void>;
   read(key: string): Promise<string | null>;
   write(key: string, value: string): Promise<void>;
@@ -526,7 +526,7 @@ export class Controller {
     this.unsavedView = false;
     this.bootFailure = null;
     this.wipe = { owner: old, instructionOnDisk, message };
-    this.connection = { kind: "revoked", message };
+    this.connection = { kind: "revoked", message: "Effacement en cours." };
     this.emit();
     await this.finishWipe();
   }
@@ -536,6 +536,8 @@ export class Controller {
     try {
       await erasePairing(this.storage, wipe, (raw, owner) => this.storage.writeSecret(raw, owner));
     } catch {
+      this.connection = { kind: "revoked", message: UNREADABLE };
+      this.emit();
       throw Error(UNREADABLE);
     }
     this.wipe = null;
@@ -584,10 +586,10 @@ export class Controller {
       if (this.bootFailure || this.wipe) await this.load();
     });
   }
-  private async readStored(): Promise<Stored | null> {
+  private async readStored(mode?: "local"): Promise<Stored | null> {
     let raw: string | null;
     try {
-      raw = await this.storage.readSecret();
+      raw = await this.storage.readSecret(mode);
     } catch (error) {
       const remote = error instanceof RemoteError;
       this.bootFailure = { kind: "secret", transient: remote && (error.status === 0 || error.status === 429 || error.status >= 500) };
@@ -624,9 +626,10 @@ export class Controller {
     return stored.kind === "erase" ? this.reset(ERASED, stored.owner, true) : this.reset(INVALID, stored.owner);
   }
   private async load() {
+    const finishingErase = this.wipe !== null;
     await this.finishWipe();
     this.bootFailure = null;
-    const stored = await this.readStored();
+    const stored = await this.readStored(finishingErase ? "local" : undefined);
     if (!stored) return;
     if (stored.kind !== "identity") {
       await this.resetStored(stored);
@@ -1089,7 +1092,8 @@ export class Controller {
           return null;
         previous = first.state;
         first.state = "unknown";
-        await this.save();
+        try { await this.save(); }
+        catch (error) { first.state = previous; throw error; }
         this.emit();
         return first;
       });
