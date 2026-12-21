@@ -176,23 +176,29 @@ async function helperPid(file: string): Promise<number> {
   throw new Error('the fake CLI started no helper');
 }
 
-test('an abandoned helper stops when its own test ends, even without a usable PID', async t => {
-  const file = helperFile(t, 'abandoned');
-  const child = spawn(process.execPath, [fixture, 'helper', 'orphan'], {
-    env: { ...process.env, MINO_TEST_CLAUDE_HELPER: file }, stdio: 'ignore',
+for (const when of ['before', 'after'] as const) {
+  test(`an abandoned helper exits cleanly if its file disappears ${when} the PID announcement`, async t => {
+    const file = helperFile(t, 'abandoned-' + when);
+    if (when === 'before') rmSync(file);
+    const child = spawn(process.execPath, [fixture, 'helper', 'orphan'], {
+      env: { ...process.env, MINO_TEST_CLAUDE_HELPER: file }, stdio: 'ignore',
+    });
+    const exit = once(child, 'exit');
+    try {
+      assert.ok(child.pid);
+      if (when === 'after') {
+        assert.equal(await helperPid(file), child.pid);
+        writeFileSync(file, '');
+        rmSync(file);
+      }
+      assert.ok(await waitGone(child.pid));
+      assert.deepEqual(await exit, [0, null]);
+      assert.equal(existsSync(file), false);
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    }
   });
-  const exit = once(child, 'exit');
-  try {
-    const pid = await helperPid(file);
-    assert.equal(pid, child.pid);
-    writeFileSync(file, '');
-    rmSync(file);
-    assert.ok(await waitGone(pid));
-    assert.deepEqual(await exit, [0, null]);
-  } finally {
-    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
-  }
-});
+}
 
 function holdNextDeadline(t: TestContext, limit: number): () => void {
   const arm = globalThis.setTimeout;

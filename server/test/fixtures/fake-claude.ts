@@ -44,7 +44,12 @@ async function helper(): Promise<void> {
   setInterval(() => { if (file && !existsSync(file)) process.exit(0); }, 50);
   if (!file) return;
   await pause(Number(process.env.MINO_TEST_CLAUDE_HELPER_DELAY_MS ?? 0));
-  writeFileSync(file, String(process.pid), { flag: 'r+' });
+  try {
+    writeFileSync(file, String(process.pid), { flag: 'r+' });
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return;
+    throw error;
+  }
 }
 
 async function main(): Promise<void> {
