@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { Play, Square } from "lucide-react";
 import type { ChannelStatus } from "../../server/src/channel-protocol";
 import type {
@@ -60,6 +60,7 @@ export function Channels({
   const [configError, setConfigError] = useState("");
   const [actionError, setActionError] = useState("");
   const [readError, setReadError] = useState("");
+  const credentialsRevision = useRef(0);
   const [busy, setBusy] = useState<ChannelStatus["kind"] | null>(null);
   useEffect(() => {
     const controller = new AbortController();
@@ -106,6 +107,7 @@ export function Channels({
   const notice = [...new Set([configError, actionError, readError])].filter(Boolean).join(" ");
   /** New tokens start or stop a channel: its status is read again at once. */
   function credentialsSaved(view: IntegrationsConfigView) {
+    credentialsRevision.current++;
     setIntegrations(view);
     setActionError("");
     setReadError("");
@@ -115,12 +117,15 @@ export function Channels({
     kind: ChannelStatus["kind"],
     request: () => Promise<ChannelStatus[]>,
   ): Promise<void> {
+    const revision = credentialsRevision.current;
     setBusy(kind);
     if (read.mode !== "refused") setReadError("");
     setActionError("");
     try {
-      showChannels(await request());
+      const channels = await request();
+      if (revision === credentialsRevision.current) showChannels(channels);
     } catch (failure) {
+      if (revision !== credentialsRevision.current) return;
       setActionError(failure instanceof Error ? failure.message : "Échec.");
       if (!(failure instanceof ChannelRequestRefused) || failure.status === 409) {
         setRead((current) => ({ ...current, mode: "now" }));
