@@ -252,6 +252,29 @@ for (const adapter of ['telegram', 'slack'] as const) {
     }
   });
 
+  test(`${adapter} : retirer l’accès personnel ne coupe pas une réponse de salon en cours`, async (t) => {
+    let release = () => {};
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const model = await startFakeProvider(echoModel(() => model.requests, { marker: 'flight', gate }));
+    t.after(model.close);
+    const space = openSpace(t, freshPath(), model);
+    await personalSide(space);
+    designate(space.store, adapter, 0, ['owner']);
+    const { sent, reply } = recorder();
+    const message = inbound(adapter, 0, 'owner', MARK.flight, 'room');
+    const running = Promise.resolve(handlerOf(space)(message, reply, new AbortController().signal));
+    try {
+      await until(() => model.requests.some(request => markersIn((request.body as ModelBody).messages).includes('flight')), 'tour du salon');
+      designate(space.store, adapter, 0, []);
+    } finally {
+      release();
+    }
+    await running;
+    assert.equal(sent.length, 1);
+    assert.deepEqual(personalIn(sent), []);
+    assert.ok(markersIn(sent).includes('flight'));
+  });
+
   test(`${adapter} : un retrait pendant l’attente ou pendant le tour retient la réponse, et la demande en file ne voit rien de personnel`, async (t) => {
     let open = () => {};
     const gate = new Promise<void>(resolve => { open = resolve; });

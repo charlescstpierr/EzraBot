@@ -303,6 +303,8 @@ const SEAMS: [string, Record<string, unknown>][] = [
   ['/api/skills/approve', { slug: 'fictif' }],
   ['/api/devices/approve', {}],
   ['/api/channels/telegram/start', {}],
+  ['/api/channels/telegram/personal', { accountRef: 'test', senderIds: ['424242'] }],
+  ['/api/channels/slack/personal', { accountRef: 'test', senderIds: ['U100'] }],
   ['/api/providers/config', {}],
   ['/api/integrations/config/remove', { section: 'budget', budget: 'desktop' }],
   ['/api/desktop/settings', { autostart: true }],
