@@ -97,7 +97,6 @@ const foreignError = (threadId: string) =>
   notify('error', { threadId, turnId: STALE_TURN, willRetry: false, error: { message: 'ERREUR_AUTRE_TOUR', codexErrorInfo: 'usageLimitExceeded' } });
 const reroute = (threadId: string, turnId?: string) =>
   notify('model/rerouted', { threadId, ...(turnId === undefined ? {} : { turnId }), fromModel: 'fake-sol', toModel: 'fake-other', reason: 'highRiskCyberActivity' });
-/** Started by the decline of an approval that another turn asked for: the turn/start answer waits for it. */
 let afterForeignApproval: (() => void) | null = null;
 
 function runTurn(threadId: string, turnId: string, cwd: string, text: string) {

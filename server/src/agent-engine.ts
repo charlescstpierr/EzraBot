@@ -562,7 +562,6 @@ export function createAgentEngine(options: AgentEngineOptions): AgentEngine {
       let liveText = '';
       let spent: Usage = { input: 0, cachedInput: 0, output: 0, reasoningOutput: 0, total: 0 };
       let activity: string | null = 'Démarrage du tour';
-      /** Notifications of the thread, and requests that name a turn, received before the turn id, in arrival order. */
       const early: { method: string; params: unknown; request?: true }[] = [];
       /** Tool calls that arrived before the turn id: each is answered once the turn is known, or refused when it never is. */
       const waitingCalls: ((known: boolean) => void)[] = [];
@@ -699,8 +698,7 @@ export function createAgentEngine(options: AgentEngineOptions): AgentEngine {
         }
       };
 
-      /** The connection has already declined the request; the journal keeps it only for the requested turn. */
-      const declined = (method: string, params: unknown) => {
+      const logDeclinedApproval = (method: string, params: unknown) => {
         if (namesOtherTurn(params, turnId)) return;
         const command = params !== null && typeof params === 'object' && 'command' in params && typeof params.command === 'string' ? clip(params.command, 500) : null;
         const reason = params !== null && typeof params === 'object' && 'reason' in params && typeof params.reason === 'string' ? clip(params.reason, 500) : null;
@@ -713,7 +711,7 @@ export function createAgentEngine(options: AgentEngineOptions): AgentEngine {
         input.onTurn(id);
         for (const pending of early.splice(0)) {
           if (phase !== 'active') return;
-          if (pending.request) declined(pending.method, pending.params);
+          if (pending.request) logDeclinedApproval(pending.method, pending.params);
           else handle(pending.method, pending.params);
         }
         for (const waiting of waitingCalls.splice(0)) waiting(true);
@@ -747,7 +745,7 @@ export function createAgentEngine(options: AgentEngineOptions): AgentEngine {
 
       conn.onServerRequest = (method, params) => {
         if (turnId === null && namedTurn(params) !== null) early.push({ method, params, request: true });
-        else declined(method, params);
+        else logDeclinedApproval(method, params);
       };
       conn.onExit = () => {
         state = { state: 'idle' };

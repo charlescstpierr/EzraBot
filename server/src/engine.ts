@@ -171,7 +171,6 @@ export const namedTurn = (params: unknown): string | null => {
   const scoped = TurnScopedSchema.safeParse(params);
   return scoped.success ? scoped.data.turnId : null;
 };
-/** An event that names no turn stays subject to every check of the requested turn. */
 export const namesOtherTurn = (params: unknown, turnId: string | null): boolean => {
   const named = namedTurn(params);
   return named !== null && named !== turnId;
@@ -565,7 +564,6 @@ export function createCodexEngine(options: EngineOptions): Engine {
       let aborting: EngineOutcome | null = null;
       let graceTimer: NodeJS.Timeout | null = null;
       const received = new Map<string, string>();
-      /** Events of the thread received before the answer to turn/start, in arrival order. */
       const early: { method: string; params: unknown }[] = [];
       let resolveTurnKnownOrSettled = () => {};
       const turnKnownOrSettled = new Promise<void>(resolve => { resolveTurnKnownOrSettled = resolve; });

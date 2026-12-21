@@ -129,8 +129,7 @@ const foreignError = (threadId: string) =>
 const reroute = (threadId: string, turnId?: string) =>
   notify('model/rerouted', { threadId, ...(turnId === undefined ? {} : { turnId }), fromModel: 'fake-sol', toModel: 'fake-other', reason: 'highRiskCyberActivity' });
 
-/** Events Codex sends before its answer to turn/start, in the order of the scenario. Returns that answer when it is already decided. */
-function beforeTurnAnswer(threadId: string, turnId: string): { turn: { id: string; status: string; items: [] } } | null {
+function replyBeforeStandardTurn(threadId: string, turnId: string): { turn: { id: string; status: string; items: [] } } | null {
   const answer = (id: string) => ({ turn: { id, status: 'inProgress', items: [] as [] } });
   switch (scenario) {
     case 'after-end':
@@ -306,7 +305,7 @@ function startTurn(params: Record<string, unknown>) {
   if (scenario.startsWith('stale-')) emitStaleTurnBeforeReply(threadId, scenario === 'stale-turn' || scenario === 'stale-turn-refused');
   if (scenario === 'stale-tool-call') void ask('outil-périmé', 'item/tool/call', { threadId, turnId: STALE_TURN, callId: 'call-stale', namespace: 'ezrabot_services', tool: threadTools.get(threadId)?.[0], arguments: MAIL });
   if (scenario === 'stale-turn-refused') throw new Error('turn refused');
-  const decided = beforeTurnAnswer(threadId, turnId);
+  const decided = replyBeforeStandardTurn(threadId, turnId);
   if (decided) return decided;
   if (scenario === 'early-end' || scenario === 'blank-turn') {
     const answered = scenario === 'blank-turn' ? '  ' : turnId;
@@ -489,7 +488,6 @@ function handle(method: string, params: Record<string, unknown>): unknown {
     }
     case 'turn/interrupt': {
       if (process.env.MINO_TEST_INTERRUPT_PROBE) appendFileSync(process.env.MINO_TEST_INTERRUPT_PROBE, `${String(params.turnId)}\n`);
-      // The requested turn never confirms the stop; only another turn of the thread ends, before or after the interruption.
       if (scenario === 'foreign-end-on-interrupt') notify('turn/completed', { threadId: String(params.threadId), turn: { id: STALE_TURN, status: 'completed', error: null, items: [] } });
       if (scenario === 'foreign-end-deaf' || scenario === 'foreign-end-on-interrupt') return {};
       const turn = activeTurn;
