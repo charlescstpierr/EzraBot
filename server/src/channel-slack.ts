@@ -194,15 +194,9 @@ export function createSlackAdapter(options: SlackAdapterOptions): SlackAdapter {
   function toInbound(payload: unknown, envelopeId: string): ChannelInboundMessage | null {
     const parsed = SlackMessage.safeParse(payload);
     if (!parsed.success) return null;
-    const { event, authorizations, context_team_id, context_enterprise_id } = parsed.data;
+    const { event } = parsed.data;
     const own = options.installation;
-    if (own) {
-      if (event.user === own.userId) return null;
-      if (own.scope === 'enterprise' && context_enterprise_id === null && authorizations === undefined) return null;
-      if (context_enterprise_id != null && context_enterprise_id !== own.enterpriseId) return null;
-      if (own.scope === 'workspace' && context_team_id != null && context_team_id !== own.teamId) return null;
-      if (authorizations !== undefined && !authorizations.some((claim) => namesInstallation(claim, own))) return null;
-    }
+    if (own && (event.user === own.userId || !matchesInstallation(parsed.data, own))) return null;
     if (event.subtype !== undefined || event.bot_id !== undefined || event.user === options.botUserId) return null;
     if (!isAllowedChannelSender(allowlist, { chatId: event.channel, senderId: event.user })) return null;
     return {
@@ -382,6 +376,14 @@ function installationOf(me: z.infer<typeof AuthTest>, refuse: (missing: string) 
   }
   if (!me.team_id) return refuse('team_id absent pour une installation d’espace');
   return { scope: 'workspace', teamId: me.team_id, enterpriseId: me.enterprise_id ?? null, userId: me.user_id };
+}
+
+function matchesInstallation(message: z.infer<typeof SlackMessage>, own: SlackInstallation): boolean {
+  const { authorizations, context_team_id, context_enterprise_id } = message;
+  if (own.scope === 'enterprise' && context_enterprise_id === null && authorizations === undefined) return false;
+  if (context_enterprise_id != null && context_enterprise_id !== own.enterpriseId) return false;
+  if (own.scope === 'workspace' && context_team_id != null && context_team_id !== own.teamId) return false;
+  return authorizations === undefined || authorizations.some(claim => namesInstallation(claim, own));
 }
 
 function namesInstallation(claim: z.infer<typeof Authorization>, own: SlackInstallation): boolean {
