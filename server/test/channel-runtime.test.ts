@@ -78,10 +78,7 @@ const tgUpdate = (updateId: number, user: string, text: string, chat = user) => 
 
 type TgCall = { token: string; method: string; body: Record<string, unknown> };
 
-/**
- * A local Bot API: hands out `updates` once per poll cursor, then empty batches, and answers `sendMessage` with `send`.
- * `getMe` names the bot after the token's prefix unless `getMe` answers first.
- */
+/** A local Bot API: hands out `updates` once per poll cursor, then empty batches, and answers `sendMessage` with `send`. */
 async function fakeTelegram(options: {
   updates?: unknown[];
   send?: (call: TgCall, res: ServerResponse) => void;
@@ -686,7 +683,6 @@ const ROTATED_TOKEN = '987654321:ROTATION-secret_token-ne-doit-jamais-fuir';
 const ROOM_ONE = '-100102';
 const ROOM_TWO = '-100511';
 
-/** Closes what a test opened, last first, even when an assertion fails. */
 function closing(t: TestContext) {
   const steps: Array<() => unknown> = [];
   t.after(async () => { for (const step of steps.reverse()) await step(); });
@@ -696,7 +692,6 @@ function closing(t: TestContext) {
   };
 }
 
-/** The real store and worker, with an engine that counts its turns. */
 function threadSetup(store = openLocalStore()) {
   const engine = echoEngine();
   const counter = { turns: 0 };
@@ -705,7 +700,6 @@ function threadSetup(store = openLocalStore()) {
   return { store, worker, counter };
 }
 
-/** Counts the messages the handler finished with, whether it answered, refused or threw. */
 function counting(handler: ChannelInboundHandler) {
   const handled = { count: 0 };
   const onMessage: ChannelInboundHandler = async (message, reply, signal) => {
@@ -718,7 +712,6 @@ function counting(handler: ChannelInboundHandler) {
   return { onMessage, handled };
 }
 
-/** The store's channel ledger, whose first cursor write fails as if the server stopped before it. */
 function cursorCut(channels: ReturnType<typeof ledger>) {
   let cut = true;
   return {

@@ -25,7 +25,7 @@ process.on("exit", () => {
   rmSync(qaLoginFile(port), { force: true });
 });
 
-// getMe names a synthetic bot; getUpdates sends empty batches, a little late, as a long poll would answer.
+// Empty batches, a little late, as a long poll would answer.
 const fakeTelegram = createServer((req, res) => {
   req.resume();
   req.on("end", () => {

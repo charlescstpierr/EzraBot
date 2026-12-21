@@ -382,12 +382,10 @@ const FINISHED = new Set(['done', 'failed', 'cancelled', 'review']);
 export const channelRequestId = (message: Pick<ChannelInboundMessage, 'adapter' | 'accountId' | 'updateId'>) =>
   `ch-${createHash('sha256').update(JSON.stringify([message.adapter, message.accountId, message.updateId])).digest('hex').slice(0, 40)}`;
 
-/** Where the message came from and where its reply goes. Signed with the command, so a replay from elsewhere is refused. */
 const channelOrigin = (message: ChannelInboundMessage) =>
   JSON.stringify([message.adapter, message.accountId, message.chatId, message.threadKey, message.senderId, message.messageId]);
 
-/** Telegram's account before `getMe` identified it, which names no bot. Slack keeps it: its event ids are unique across workspaces. */
-const UNIDENTIFIED_ACCOUNT = 'default';
+const LEGACY_TELEGRAM_ACCOUNT = 'default';
 
 /**
  * The EzraBot side of a channel: the message enters the active character's first conversation as an ordinary chat
@@ -408,8 +406,8 @@ export function createThreadReplyHandler(options: {
   return async (message, reply, signal) => {
     const requestId = channelRequestId(message);
     const prior = options.store.commandResult(requestId);
-    const unidentified = channelRequestId({ ...message, accountId: UNIDENTIFIED_ACCOUNT });
-    if (!prior && message.accountId !== UNIDENTIFIED_ACCOUNT && options.store.commandResult(unidentified)) {
+    const unidentified = channelRequestId({ ...message, accountId: LEGACY_TELEGRAM_ACCOUNT });
+    if (message.adapter === 'telegram' && !prior && message.accountId !== LEGACY_TELEGRAM_ACCOUNT && options.store.commandResult(unidentified)) {
       throw new Error('Rejeu refusé : ce numéro a déjà été reçu avant l’identification du compte. Aucune réponse ni nouveau tour.');
     }
     // A message already admitted keeps its first work, even if the channel now aims at another character.

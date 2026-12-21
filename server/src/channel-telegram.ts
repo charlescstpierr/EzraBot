@@ -66,10 +66,8 @@ const Envelope = z.object({
 const Sent = z.object({ ok: z.literal(true), result: z.object({ message_id: z.number().int() }) });
 const Me = z.object({ ok: z.literal(true), result: z.object({ id: z.number().int().positive().max(Number.MAX_SAFE_INTEGER), is_bot: z.literal(true) }) });
 
-/** What reaches one bot's API, whatever its account. */
 export type TelegramConnection = Pick<TelegramAdapterOptions, 'botToken' | 'apiBaseUrl' | 'allowInsecureLoopbackForTest' | 'requestTimeoutMs'>;
 
-/** Refuses a malformed token or URL at once, with a message that never quotes them. */
 function telegramApi(options: TelegramConnection) {
   if (!TOKEN.test(options.botToken)) throw new ChannelConfigError('Le jeton du bot Telegram est mal formé.');
   const secrets = [options.botToken];
@@ -84,7 +82,6 @@ function telegramApi(options: TelegramConnection) {
     return parsed.success && parsed.data.description ? `Telegram : ${parsed.data.description}` : 'réponse Telegram illisible';
   };
 
-  /** A non-200 answer: 409, 429 and 5xx are retried, honoring `retry_after`. */
   const refused = (method: string, result: Extract<ChannelHttpResult, { kind: 'response' }>) => {
     const retryable = result.status === 409 || result.status === 429 || result.status >= 500;
     const bodyRetry = Envelope.safeParse(result.json).data?.parameters?.retry_after;
@@ -96,8 +93,7 @@ function telegramApi(options: TelegramConnection) {
 }
 
 /**
- * Asks `getMe` which bot the token opens. Its id keys the cursor, the receipts and the replies: a new token of the same bot
- * keeps them, another bot starts clean. The token's prefix proves nothing. A transient failure is retried with backoff; a
+ * Asks `getMe` which bot the token opens. A transient failure is retried with backoff; a
  * refusal or an identity it cannot read rejects. Resolves null when `signal` aborts first.
  */
 export function createTelegramIdentity(options: TelegramConnection & {
@@ -246,7 +242,7 @@ export function createTelegramAdapter(options: TelegramAdapterOptions): Telegram
 
 export interface PollingLoopOptions {
   adapter: Pick<TelegramAdapter, 'poll'>;
-  /** Read before each poll, so a cursor the ledger drops stops being sent without a restart. */
+  /** Read before each poll. */
   cursor: () => string | null;
   onMessage: ChannelMessageHandler;
   saveCursor: (cursor: string) => void | Promise<void>;
