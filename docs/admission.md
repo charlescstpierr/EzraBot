@@ -156,11 +156,11 @@ Rien ne repart seul. Une reprise demande une action de la personne et crée une 
 
 Annuler une reprise en file ou la refuser avant son tour laisse le résultat précédent inconnu. La demande suivante reprend le constat du dernier essai qui a pu agir et signale tout changement d’objectif depuis cet essai. Si Codex a reçu puis refusé la demande de tour, Mino indique les deux faits.
 
-Pendant la préparation de cette reprise, le responsable reste en attente. Vous pouvez enregistrer un nouvel objectif sans démarrer de tour. Mino indique alors que le responsable attend un réveil pour cette version. Une question ou une décision refusée sur l’ancienne version reste dans l’historique. Un résultat inconnu reste prioritaire, même après un arrêt de la mission.
+Pendant la préparation de cette reprise, le responsable reste en attente. Vous pouvez enregistrer un nouvel objectif sans démarrer de tour. Mino indique alors que le responsable attend un réveil pour cette version. L’historique conserve les questions, les refus et les arrêts de l’ancien objectif. Un résultat inconnu reste prioritaire, même après un arrêt de la mission.
 
 Si le tour du responsable ou le contrôle final se termine sans confirmation, Mino annule les réveils déjà en file. Vous pouvez demander un nouveau réveil. Le responsable reçoit le message de la tentative interrompue et le constat du dossier. Les autres étapes restent bloquées. Vous pouvez reprendre explicitement une étape dont le résultat est lui aussi inconnu. Une étape d’un ancien objectif se reprend uniquement en lecture seule.
 
-Au démarrage, Mino écarte sans permis les suites, étapes et relectures incompatibles avec un résultat inconnu. Pour reprendre une relecture interrompue, vous devez demander une nouvelle relecture. Elle reste en lecture seule. Une demande automatique du responsable ne suffit pas.
+Au démarrage, Mino écarte sans permis les suites, étapes et relectures incompatibles avec un résultat inconnu. Pour reprendre une relecture interrompue, vous devez demander une nouvelle relecture. Elle reste en lecture seule. Une demande automatique du responsable ne suffit pas. Mino écarte aussi les demandes en écriture restées en file pour une étape d’un ancien objectif.
 
 ### Fermer Mino et retrouver le constat
 
@@ -168,7 +168,7 @@ Au démarrage, Mino écarte sans permis les suites, étapes et relectures incomp
 - Si Codex confirme l’arrêt du tour pendant la fermeture, Mino enregistre l’arrêt et règle le permis. Sans confirmation, le résultat reste inconnu au démarrage suivant. Mino ne lance aucun nouveau contrôle pendant la fermeture. Un tour terminé dont la vérification manque reste lui aussi au résultat inconnu.
 - Mino conserve tout résultat de contrôle déjà connu. Au démarrage suivant, il examine le dossier si le constat manque après une interruption, ou après un arrêt ou un échec avec un tour identifié ou un résultat de contrôle. Il refait aussi les constats interrompus, sans relancer le contrôle.
 - Un constat différé décrit le dossier à la réouverture. D’autres personnes ou missions ont pu le modifier entre-temps. Mino n’attribue donc aucun fichier à l’essai. Il applique la même règle à un tour refusé avant exécution et à un contrôle final sans commande exécutée.
-- Si le constat reste inconnu, chaque reprise, relecture ou réveil qui le cite demande une nouvelle lecture, une seule, avant son départ. Les autres constats ne sont pas relus. Si l’écriture de la nouvelle consigne échoue, Mino arrête la file. Sur le téléphone, une tentative terminée sans constat indique « Constat du dossier indisponible. ».
+- Si le constat reste inconnu, chaque reprise, relecture ou réveil qui le cite demande une nouvelle lecture, une seule, avant son départ. Les autres constats ne sont pas relus. Si vous arrêtez la mission ou fermez Mino pendant cette lecture, Mino demande son annulation, rend le permis et ne lance pas le tour. Si l’écriture de la nouvelle consigne échoue, Mino arrête la file. Sur le téléphone, une tentative terminée sans constat indique « Constat du dossier indisponible. ».
 
 ### Rouvrir un ancien registre
 

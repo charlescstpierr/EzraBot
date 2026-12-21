@@ -1762,17 +1762,15 @@ test('while observations stay unknown, each resume reads again only the one it q
   assert.deepEqual(open.missions.depart(first), { ok: true });
   open.close();
   open = registries(box);
-  let closing: AbortSignal | undefined;
-  let deferred = 0;
+  let reads = 0;
+  let turns = 0;
   const worker = createAgentWorker({ missions: open.missions, sandbox: null, engine: {
     exec: async (input: ExecInput): Promise<ExecOutcome> => {
-      if (input.argv.includes('status')) {
-        closing ??= input.signal;
-        if (input.signal === closing) { deferred += 1; return { kind: 'unknown', message: 'git status non confirmé.' }; }
-      }
+      if (input.argv.includes('status') && ++reads !== 2) return { kind: 'unknown', message: 'git status non confirmé.' };
       return { kind: 'exited', exitCode: 0, stdout: input.argv.includes('rev-parse') ? 'abc\n' : '', stderr: '' };
     },
     run: async (input: AgentRunInput): Promise<AgentRunOutcome> => {
+      turns += 1;
       assert.equal(input.depart().ok, true);
       input.onTurn(`turn-${rid()}`);
       return { kind: 'stopped', threadId: 't', turnId: 'x' };
@@ -1781,17 +1779,19 @@ test('while observations stay unknown, each resume reads again only the one it q
   try {
     worker.kick();
     await worker.idle();
-    assert.equal(deferred, 1);
+    assert.equal(reads, 1);
     const perResume: number[] = [];
     for (let k = 1; k <= 4; k += 1) {
-      const before = deferred;
+      reads = 0;
       open.missions.dispatch({ type: 'mission.budget', requestId: rid(), missionId });
       assert.ok(open.missions.dispatch({ type: 'mission.resume', requestId: rid(), missionId }).ok);
       worker.kick();
       await worker.idle();
-      perResume.push(deferred - before);
+      perResume.push(reads);
+      assert.equal(turns, k);
+      assert.equal(lastAttempt(open.missions, missionId).observed, null);
     }
-    assert.deepEqual(perResume, [2, 2, 2, 2], 'the quoted observation once, then the resume’s own end');
+    assert.deepEqual(perResume, [3, 3, 3, 3], 'the quoted observation once, then the initial and final observations of this resume');
   } finally {
     await worker.close();
     open.close();
@@ -1839,7 +1839,7 @@ test('the resume of an unknown review re-reads that review’s observation befor
   }
 });
 
-test('a stop while Mino re-reads the quoted observation sends no turn and releases the permit', async () => {
+test('a stop with all three observation commands in flight keeps their completed read and sends no turn', async () => {
   const box = sandbox();
   let open = registries(box);
   const missionId = created(open.missions, box);
@@ -1855,7 +1855,11 @@ test('a stop while Mino re-reads the quoted observation sends no turn and releas
       if (input.argv.includes('status')) {
         reads += 1;
         if (reads === 1) return { kind: 'unknown', message: 'Premier git status non confirmé.' };
-        if (reads === 2) { assert.ok(open.missions.dispatch({ type: 'mission.stop', requestId: rid(), missionId }).ok); worker.sync(); }
+        if (reads === 2) {
+          await Promise.resolve();
+          assert.ok(open.missions.dispatch({ type: 'mission.stop', requestId: rid(), missionId }).ok);
+          worker.sync();
+        }
       }
       return { kind: 'exited', exitCode: 0, stdout: input.argv.includes('status') ? `${FOUND}\n` : '', stderr: '' };
     },
@@ -2088,13 +2092,14 @@ for (const action of ['stop', 'close'] as const) {
     let reads = 0;
     let turns = 0;
     let cancelled = false;
+    let callsAfterCancellation = 0;
     const worker = createAgentWorker({ missions: open.missions, sandbox: null, engine: {
       exec: async (input: ExecInput): Promise<ExecOutcome> => {
+        if (cancelled) callsAfterCancellation += 1;
         if (!input.argv.includes('status')) return gitAnswers(input);
         reads += 1;
         if (reads === 1) return { kind: 'unknown', message: 'Lecture sans réponse.' };
         if (reads === 2) {
-          await Promise.resolve();
           if (action === 'close') void worker.close();
           else {
             assert.ok(open.missions.dispatch({ type: 'mission.stop', requestId: rid(), missionId }).ok);
@@ -2112,6 +2117,7 @@ for (const action of ['stop', 'close'] as const) {
       await worker.idle();
       const resume = lastAttempt(open.missions, missionId);
       assert.deepEqual([cancelled, reads, turns, resume.state], [true, 2, 0, action === 'close' ? 'failed' : 'stopped']);
+      assert.equal(callsAfterCancellation, 0);
       assert.equal(open.missions.detail(missionId)?.attempts[0]?.observed, null);
     } finally {
       await worker.close();
@@ -2185,6 +2191,11 @@ for (const when of ['a refused turn', 'a final check'] as const) {
       assert.deepEqual(last.observed?.status, [FOUND]);
       assert.deepEqual(last.observed?.changedDuringAttempt, []);
       assert.equal(checks, 0);
+      if (when === 'a refused turn') {
+        assert.equal(last.errorCode, 'turn_refused');
+        assert.ok(open.missions.dispatch({ type: 'mission.resume', requestId: rid(), missionId }).ok);
+        assert.match(claimed(open.missions).input, /a envoyé sa demande de tour/);
+      }
     } finally {
       await worker.close();
       open.close();

@@ -23,6 +23,7 @@ type CheckEnd = 'done' | 'cancelled' | 'unknown';
 type Checked = { check: CheckView | null; end: CheckEnd; mayHaveChangedFolder: boolean; message?: string };
 
 function mayHaveChangedFolder(state: AttemptState, departed: boolean, outcome: AgentRunOutcome): boolean {
+  if (outcome.kind === 'stopped') return outcome.turnId !== null;
   return state === 'interrupted' || (departed && (outcome.kind !== 'failed' || outcome.effects));
 }
 
@@ -71,14 +72,12 @@ export function createAgentWorker(options: {
     return 'podman';
   }
 
-  async function exec(input: ExecInput): Promise<ExecOutcome> {
-    const chosen = await (runner ??= pickRunner());
-    return chosen === 'podman' && sandbox ? sandbox.exec(input) : engine.exec(input);
-  }
-
   /** A linked worktree keeps its git metadata outside the folder Podman mounts, so git runs in Codex there; the parent repository is never mounted. */
   async function gitExec(input: ExecInput): Promise<ExecOutcome> {
-    if (!isLinkedWorktree(input.cwd) || await (runner ??= pickRunner()) !== 'podman') return exec(input);
+    const chosen = await (runner ??= pickRunner());
+    if (input.signal.aborted) return { kind: 'cancelled' };
+    if (chosen !== 'podman' || !sandbox) return engine.exec(input);
+    if (!isLinkedWorktree(input.cwd)) return sandbox.exec(input);
     if (!linkedWorktrees.has(input.cwd)) {
       linkedWorktrees.add(input.cwd);
       log({ event: 'agents.exec_runner', runner: 'codex-fallback', reason: 'linked-git-worktree', cwd: input.cwd });
@@ -117,8 +116,11 @@ export function createAgentWorker(options: {
   async function projectCheck(claim: AttemptClaim, signal: AbortSignal): Promise<Checked> {
     const command = claim.checkCommand;
     if (!command) return { check: null, end: 'done', mayHaveChangedFolder: false };
+    const chosen = await (runner ??= pickRunner());
+    if (signal.aborted) return { check: null, end: 'cancelled', mayHaveChangedFolder: false };
+    const executor = chosen === 'podman' && sandbox ? sandbox : engine;
     missions.setLive(claim.attemptId, `Contrôle de Mino : ${clip(command.join(' '), 160)}`, '');
-    const result = await exec({ cwd: claim.cwd, argv: command, sandbox: 'workspace-write', signal, timeoutMs: AGENT_LIMITS.checkTimeoutMs });
+    const result = await executor.exec({ cwd: claim.cwd, argv: command, sandbox: 'workspace-write', signal, timeoutMs: AGENT_LIMITS.checkTimeoutMs });
     const at = now();
     if (result.kind === 'exited') {
       const output = clip(`${result.stdout}${result.stderr ? `\n${result.stderr}` : ''}`, AGENT_LIMITS.eventOutputChars);
@@ -136,8 +138,8 @@ export function createAgentWorker(options: {
     };
   }
 
-  async function observeAfterEnd(attemptId: string, path: string, baseline: string[] | null): Promise<void> {
-    const result = await observe(path, baseline, closing.signal);
+  async function observeAfterEnd(attemptId: string, path: string, baseline: string[] | null, signal = closing.signal): Promise<void> {
+    const result = await observe(path, baseline, signal);
     if (result.kind === 'complete') guarded(() => missions.setObserved(attemptId, result.observed));
     else deferredObservations.add(attemptId);
   }
@@ -168,11 +170,23 @@ export function createAgentWorker(options: {
     if (observation.kind !== 'complete' && !closed) await observeAfterEnd(claim.attemptId, claim.cwd, baseline);
   }
 
-  async function withQuotedObservations(claim: AttemptClaim): Promise<AttemptClaim> {
+  async function withQuotedObservations(claim: AttemptClaim, signal: AbortSignal): Promise<AttemptClaim> {
     const quoted = missions.unobservedQuotes(claim.attemptId);
-    for (const attemptId of quoted) await observeAfterEnd(attemptId, claim.cwd, NOTHING_ATTRIBUTED);
-    if (quoted.length) guarded(() => { claim = missions.requote(claim); });
+    for (const attemptId of quoted) {
+      if (signal.aborted || closed) break;
+      await observeAfterEnd(attemptId, claim.cwd, NOTHING_ATTRIBUTED, signal);
+    }
+    if (quoted.length && !signal.aborted && !closed) guarded(() => { claim = missions.requote(claim); });
     return claim;
+  }
+
+  function stoppedDuringPreparation(claim: AttemptClaim): boolean {
+    if (registryWriteFailed) return true;
+    if (!closed && !missions.stopRequested(claim.attemptId)) return false;
+    guarded(() => missions.finish(claim, closed
+      ? { kind: 'failed', code: 'admission_refused', message: NOT_LEFT_ON_CLOSE, effects: false }
+      : { kind: 'stopped', threadId: null, turnId: null }));
+    return true;
   }
 
   function failureBeforeDeparture(claim: AttemptClaim, before: Observation): Parameters<Missions['finish']>[1] | null {
@@ -189,8 +203,8 @@ export function createAgentWorker(options: {
     active = { claim, controller };
     try {
       log({ event: 'agents.claimed', missionId: claim.missionId, attempt: claim.n, kind: claim.kind });
-      claim = await withQuotedObservations(claim);
-      if (registryWriteFailed) return;
+      claim = await withQuotedObservations(claim, controller.signal);
+      if (stoppedDuringPreparation(claim)) return;
       const before = await observe(claim.cwd, null, controller.signal);
       guarded(() => missions.setBaseline(claim, before.observed.git && !before.observed.error ? before.observed.status : null));
       if (missions.stopRequested(claim.attemptId)) controller.abort();
