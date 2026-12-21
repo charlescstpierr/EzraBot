@@ -306,6 +306,7 @@ const SEAMS: [string, Record<string, unknown>][] = [
   ['/api/providers/config', {}],
   ['/api/integrations/config/remove', { section: 'budget', budget: 'desktop' }],
   ['/api/desktop/settings', { autostart: true }],
+  ['/api/desktop/gestures/unlock', { receiptId: 'r1' }],
   ['/api/browser-sessions/s1/approval', { approvalId: 'a1', approve: true }],
   ['/api/browser-sessions/s1/takeover', {}],
   ['/api/browser-sessions/s1/input', { kind: 'mouse', type: 'click', x: 1, y: 1, leaseId: 'bail-fictif', generation: 0 }],
