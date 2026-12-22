@@ -100,6 +100,31 @@ test('a request retried from the phone loses the desktop, and a new mode on the 
   assert.equal(r.actions.forClaim(byPc), undefined, 'another mode is not the one that sent the request');
 });
 
+test('a request acts in the GNOME session the person saw when they sent it, or in none', async t => {
+  const r = rig(t);
+  const ref = r.openMode();
+  const taken = (change: () => void) => {
+    r.app.open('session-gnome-1');
+    r.say(ref);
+    change();
+    const claim = r.next();
+    const tools = r.actions.forClaim(claim);
+    r.store.finishJob(claim, { kind: 'failed', code: 'timeout', message: 'Fini.' });
+    return [claim.desktop, tools !== undefined];
+  };
+  assert.deepEqual(taken(() => {}), ['session-gnome-1', true]);
+  assert.deepEqual(taken(() => r.app.open('session-gnome-2')), [undefined, false], 'a new session, opened while the request waited');
+  assert.deepEqual(taken(() => { r.app.open(null); r.app.open('session-gnome-1'); }), ['session-gnome-1', true]);
+  r.app.open(null);
+  r.say(ref);
+  r.app.open('session-gnome-3');
+  const early = r.next();
+  assert.deepEqual([early.desktop, r.actions.forClaim(early)], [undefined, undefined], 'no session when it was sent');
+  r.store.finishJob(early, { kind: 'failed', code: 'timeout', message: 'Fini.' });
+  assert.equal(r.store.dispatch({ type: 'work.retry', requestId: crypto.randomUUID(), workId: early.workId }, { activeWorkIds: [], entry: 'pc' }).ok, true);
+  assert.equal(r.next().desktop, undefined, 'a retry from the PC takes no new session either');
+});
+
 test('each condition lost during the turn stops it: zero gesture, before the call and while the person answers', async t => {
   type Live = Awaited<ReturnType<typeof turn>>;
   const losses: [string, (live: Live, stop: AbortController) => void, RegExp][] = [

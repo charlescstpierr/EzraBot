@@ -662,6 +662,14 @@ CREATE TRIGGER origins_channel_designation BEFORE INSERT ON origins
   BEGIN SELECT RAISE(ABORT, 'a private channel request keeps its designation'); END;
 `;
 
+/**
+ * The GNOME session open when the person sent a request from the desktop mode. Set once at admission and kept through every retry: the
+ * request acts in the session the person saw, or in none. NULL without one, and for every request made before this version.
+ */
+const DESKTOP_SESSION_MIGRATION = `
+ALTER TABLE origins ADD COLUMN desktop_session TEXT CHECK(desktop_session IS NULL OR (desktop_mode IS NOT NULL AND desktop_session <> ''));
+`;
+
 /** Migration backups Mino writes next to the database. Each holds the whole space at that time. */
 const MANAGED_BACKUPS = ['.pre-v2'] as const;
 
@@ -988,6 +996,7 @@ CREATE TRIGGER works_admitted BEFORE INSERT ON works
   { sql: CHANNEL_ROOMS_MIGRATION },
   { sql: CHANNEL_DESIGNATIONS_MIGRATION },
   { sql: REPLY_REUSE_MIGRATION },
+  { sql: DESKTOP_SESSION_MIGRATION },
 ];
 export const SQLITE_COMPANIONS = ['', '-wal', '-shm', '-journal'] as const;
 export const managedBackupPaths = (path: string): string[] =>
@@ -1108,8 +1117,8 @@ export type StoreOptions = {
   /** Names of the read tools the server offers now: MCP reads, `web_search`, `browser_read`. Without it no turn is told of any. */
   readTools?: () => readonly string[];
   /**
-   * The GNOME session a turn of this desktop mode may see and act in, or null: the mode closed, no session, or no right to act.
-   * Without it no turn is told of the desktop tools.
+   * The GNOME session a turn of this desktop mode may see and act in now, or null: the mode closed, no session, or no right to act.
+   * Read when the person sends a request and when its call starts. Without it no turn is told of the desktop tools.
    */
   desktopScreen?: (mode: string) => string | null;
   /** The approved skills block, read again for each chat request. Without it no turn receives a skill. */
@@ -1971,10 +1980,10 @@ export function openStore(options: StoreOptions): Store {
     let conversation: 'direct' | 'room' | null = null;
     if (channelKind !== undefined) conversation = direct ? 'direct' : 'room';
     run(`INSERT INTO origins(message_id, bot_id, kind, occurrence, fingerprint, created_at, channel_kind, entry, desktop_mode, input, channel_conversation,
-        channel_designation)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        channel_designation, desktop_session)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       messageId, request.botId, origin.kind, occurrence, print, at, channelKind ?? null, entry ?? null, desktopMode ?? null, input ?? null, conversation,
-      designation);
+      designation, desktopMode === undefined ? null : options.desktopScreen?.(desktopMode) ?? null);
     const personal = channelKind === undefined || conversation === 'direct';
     if (origin.kind === 'human' && personal) memory.observe({ id: messageId, threadBotId: request.botId });
     for (const file of request.attachments) {
@@ -2354,10 +2363,6 @@ export function openStore(options: StoreOptions): Store {
   const pcWork = (workId: string): boolean =>
     get(`SELECT 1 AS x FROM works w JOIN origins o ON o.message_id = w.request_message_id WHERE w.id = ? AND ${PC_WORK}`, workId) !== undefined;
   const markOf = (origin: Row | undefined): string | null => (origin ? strOrNull(origin, 'desktop_mode') : null);
-  /** The desktop mode that sent this work, or null once another route than the PC retried it. */
-  const modeOf = (workId: string): string | null =>
-    markOf(get(`SELECT o.desktop_mode FROM works w JOIN origins o ON o.message_id = w.request_message_id
-      WHERE w.id = ? AND ${FROM_PC}`, workId));
   /** The origin of the request this live chat turn answers, when it came from the PC. A forged claim finds none. */
   const pcTurn = (claim: Pick<Claim, 'attemptId' | 'workId' | 'botId' | 'chatThreadId'>): Row | undefined =>
     get(`SELECT o.desktop_mode FROM attempts a JOIN works w ON w.id = a.work_id JOIN messages m ON m.id = w.request_message_id
@@ -2471,10 +2476,16 @@ export function openStore(options: StoreOptions): Store {
       ? { ...file, data: Buffer.from(blob(get('SELECT bytes FROM uploads WHERE id = ?', file.id) ?? {}, 'bytes')).toString('base64') } : file);
   }
 
-  /** The GNOME session the desktop mode of this work may use now, or null. */
+  /**
+   * The GNOME session this work may use now, or null: the one open when the person sent it, as long as it is still open for the same
+   * desktop mode. Null too once another route than the PC retried the work.
+   */
   function screenFor(workId: string): string | null {
-    const mode = modeOf(workId);
-    return mode === null ? null : options.desktopScreen?.(mode) ?? null;
+    const origin = get(`SELECT o.desktop_mode, o.desktop_session FROM works w JOIN origins o ON o.message_id = w.request_message_id
+      WHERE w.id = ? AND ${FROM_PC}`, workId);
+    const mode = markOf(origin);
+    const session = origin ? strOrNull(origin, 'desktop_session') : null;
+    return mode !== null && session !== null && options.desktopScreen?.(mode) === session ? session : null;
   }
 
   function startAttempt(lane: Lane, given: Prepared, frozen: {
