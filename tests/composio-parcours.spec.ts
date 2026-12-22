@@ -533,6 +533,7 @@ test("un envoi vers les services garde sa commande exacte après un rechargement
       ok: true,
       replayed: false,
       result: { kind: "message" },
+      view: { works: expect.any(Array) },
     });
     const view: PcView = reply.view;
     const result: Extract<CommandResult, { kind: "message" }> = reply.result;
