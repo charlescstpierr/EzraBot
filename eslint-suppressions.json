@@ -399,7 +399,7 @@
   },
   "server/src/channel-ledger.ts": {
     "max-len": {
-      "count": 6
+      "count": 5
     },
     "max-lines-per-function": {
       "count": 1
@@ -417,9 +417,6 @@
     },
     "sonarjs/no-nested-conditional": {
       "count": 3
-    },
-    "sonarjs/no-nested-template-literals": {
-      "count": 1
     }
   },
   "server/src/channel-slack.ts": {

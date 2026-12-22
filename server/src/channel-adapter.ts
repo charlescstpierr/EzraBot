@@ -41,6 +41,9 @@ export interface ChannelInboundMessage {
   untrusted: true;
 }
 
+/** Where a message came from, so where its reply goes. Without its text or its sender's name. */
+export type ChannelOrigin = Omit<ChannelInboundMessage, 'senderName' | 'text' | 'receivedAt' | 'untrusted'>;
+
 export interface ChannelPollResult {
   items: ChannelInboundMessage[];
   nextCursor: string | null;

@@ -1,6 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { CHANNEL_LIMITS, boundedReason, type ChannelAllowlist, type ChannelInboundMessage, type ChannelKind, type ChannelOutboxEntry, type ChannelOutboxStore } from './channel-adapter.js';
-import { int, str, strOrNull } from './sql-rows.js';
+import {
+  CHANNEL_LIMITS, boundedReason, isAllowedChannelSender,
+  type ChannelAllowlist, type ChannelInboundMessage, type ChannelKind, type ChannelOrigin, type ChannelOutboxEntry, type ChannelOutboxStore,
+} from './channel-adapter.js';
+import { int, oneOf, str, strOrNull } from './sql-rows.js';
 import type { LedgerKit } from './tool-ledger.js';
 
 const KINDS = `'telegram','slack'`;
@@ -55,6 +58,23 @@ CREATE TABLE channel_designations(
 ) STRICT;
 `;
 
+/** v36: one row per admitted request whose reply is still owed, erased once the reply left, is uncertain or is withheld. */
+export const CHANNEL_DELIVERIES_MIGRATION = `
+CREATE TABLE channel_deliveries(
+  request_message_id TEXT PRIMARY KEY REFERENCES origins(message_id),
+  adapter TEXT NOT NULL CHECK(adapter IN (${KINDS})),
+  account_id TEXT NOT NULL,
+  update_id TEXT NOT NULL,
+  message_id TEXT NOT NULL,
+  chat_id TEXT NOT NULL,
+  thread_key TEXT,
+  sender_id TEXT NOT NULL,
+  conversation TEXT NOT NULL CHECK(conversation IN ('direct', 'room')),
+  UNIQUE(adapter, account_id, update_id)
+) STRICT;
+`;
+
+type ChannelUpdate = Pick<ChannelInboundMessage, 'adapter' | 'accountId' | 'updateId'>;
 type ChannelPrincipal = Pick<ChannelInboundMessage, 'adapter' | 'accountId' | 'senderId'>;
 
 export type ChannelSettings = {
@@ -80,6 +100,16 @@ export type ChannelLedger = {
   staleReceipt(message: Pick<ChannelInboundMessage, 'adapter' | 'accountId' | 'updateId'>): boolean;
   /** Keeps the newest `CHANNEL_LIMITS.receiptMemory` receipts of each account. */
   remember(message: Pick<ChannelInboundMessage, 'adapter' | 'accountId' | 'updateId'>): void;
+  /** Called inside the admission of the request, so a confirmed message never loses its destination. */
+  owe(requestMessageId: string, origin: ChannelOrigin): void;
+  /** The destinations of every account of this channel, oldest first. */
+  owed(kind: ChannelKind): ChannelOrigin[];
+  /** Null once the reply is settled. */
+  owedRequest(update: ChannelUpdate): { messageId: string; botId: string; text: string } | null;
+  /** Erases the destination: nothing resumes this reply any more. */
+  settle(update: ChannelUpdate): void;
+  /** Settles the owed replies `allowlist` refuses. Returns how many. */
+  withholdRefused(kind: ChannelKind, allowlist: ChannelAllowlist): number;
   /** Every stored reason is redacted against `secrets` first. */
   outbox(kind: ChannelKind, secrets?: readonly string[]): ChannelOutboxStore;
   unknownCount(kind: ChannelKind, accountId: string): number;
@@ -111,6 +141,14 @@ export function createChannelLedger(kit: Pick<LedgerKit, 'get' | 'all' | 'run' |
   const designations = (kind: ChannelKind, accountId: string) =>
     all('SELECT sender_id FROM channel_designations WHERE adapter = ? AND account_id = ? ORDER BY rowid', kind, accountId)
       .map((row) => str(row, 'sender_id'));
+  const owed = (kind: ChannelKind): ChannelOrigin[] =>
+    all('SELECT * FROM channel_deliveries WHERE adapter = ? ORDER BY rowid', kind).map((row) => ({
+      adapter: kind, accountId: str(row, 'account_id'), updateId: str(row, 'update_id'), messageId: str(row, 'message_id'), chatId: str(row, 'chat_id'),
+      threadKey: strOrNull(row, 'thread_key'), senderId: str(row, 'sender_id'), conversation: oneOf(row, 'conversation', ['direct', 'room']),
+    }));
+  const settle = ({ adapter, accountId, updateId }: ChannelUpdate) => {
+    run('DELETE FROM channel_deliveries WHERE adapter = ? AND account_id = ? AND update_id = ?', adapter, accountId, updateId);
+  };
   // A send the previous server never finished may have reached the platform: only an operator may retry it.
   run(`UPDATE channel_outbox SET state = 'unknown', reason = 'serveur arrêté pendant l’envoi ; une action de l’opérateur est requise', updated_at = ?
     WHERE state = 'sending'`, now());
@@ -152,6 +190,23 @@ export function createChannelLedger(kit: Pick<LedgerKit, 'get' | 'all' | 'run' |
       run(`DELETE FROM channel_receipts WHERE adapter = ?1 AND account_id = ?2 AND rowid <= (
         SELECT rowid FROM channel_receipts WHERE adapter = ?1 AND account_id = ?2 ORDER BY rowid DESC LIMIT 1 OFFSET ?3)`,
         message.adapter, message.accountId, CHANNEL_LIMITS.receiptMemory);
+    },
+    owe(requestMessageId, origin) {
+      run(`INSERT INTO channel_deliveries(request_message_id, adapter, account_id, update_id, message_id, chat_id, thread_key, sender_id, conversation)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, requestMessageId, origin.adapter, origin.accountId, origin.updateId, origin.messageId, origin.chatId,
+        origin.threadKey, origin.senderId, origin.conversation);
+    },
+    owed,
+    owedRequest({ adapter, accountId, updateId }) {
+      const row = get(`SELECT m.id, m.bot_id, m.text FROM channel_deliveries d JOIN messages m ON m.id = d.request_message_id
+        WHERE d.adapter = ? AND d.account_id = ? AND d.update_id = ?`, adapter, accountId, updateId);
+      return row ? { messageId: str(row, 'id'), botId: str(row, 'bot_id'), text: str(row, 'text') } : null;
+    },
+    settle,
+    withholdRefused(kind, allowlist) {
+      const refused = owed(kind).filter((origin) => !isAllowedChannelSender(allowlist, origin));
+      refused.forEach(settle);
+      return refused.length;
     },
     outbox(kind, secrets = []) {
       return {

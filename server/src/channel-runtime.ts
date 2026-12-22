@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import {
   ChannelConfigError,
   ChannelOutboxGuard,
@@ -9,27 +9,21 @@ import {
   type ChannelAllowlist,
   type ChannelInboundMessage,
   type ChannelKind,
+  type ChannelOrigin,
   type ChannelReply,
 } from './channel-adapter.js';
 import { channelReplyKey, type ChannelLedger } from './channel-ledger.js';
-import { channelEntry, maskChannelId, sendWhileAuthorized } from './channel-personal.js';
+import { maskChannelId } from './channel-personal.js';
 import type { ChannelState, ChannelStatus } from './channel-protocol.js';
+import { WITHHELD, type ChannelInboundHandler } from './channel-replies.js';
 import { createSlackAdapter, createSlackIdentity } from './channel-slack.js';
 import { createTelegramAdapter, createTelegramIdentity, runTelegramPollingLoop } from './channel-telegram.js';
-import { inlineVisuals } from './lazy-visuals.js';
-import { LIMITS, THREAD_LIMITS, type CommandResult, type DispatchOutcome, type StoreView } from './protocol.js';
-import type { DispatchContext } from './store.js';
 
 export type { ChannelState, ChannelStatus };
+export type { ChannelReply } from './channel-adapter.js';
+export { channelRequestId, createThreadReplyHandler, type ChannelInboundHandler } from './channel-replies.js';
 
 export const CHANNEL_KINDS = ['telegram', 'slack'] as const satisfies readonly ChannelKind[];
-
-/**
- * Sends the reply to one inbound message, through the outbox guard. A second call for the same message returns
- * the first result, and a send that ended `unknown` is never tried again.
- */
-export type { ChannelReply } from './channel-adapter.js';
-export type ChannelInboundHandler = (message: ChannelInboundMessage, reply: ChannelReply, signal: AbortSignal) => void | Promise<void>;
 
 type TelegramConfig = { kind: 'telegram'; token: string; allowlist: ChannelAllowlist; apiBaseUrl?: string };
 type SlackConfig = { kind: 'slack'; appToken: string; botToken: string; botUserId?: string; allowlist: ChannelAllowlist; apiBaseUrl?: string };
@@ -104,7 +98,13 @@ export function takeChannelConfig(env: NodeJS.ProcessEnv): ChannelEnvConfig {
 
 const secretsOf = (config: ChannelConfig) => (config.kind === 'telegram' ? [config.token] : [config.appToken, config.botToken]);
 
+const STALE_RECEIPT = 'Message refusé : ce numéro a déjà été reçu il y a plus de 24 h. Aucune réponse ni nouveau tour.';
+
+const OTHER_ACCOUNT = 'Une réponse attend sur un autre compte de ce canal. Elle reste lisible sur le PC et ne part que de ce compte.';
+
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+type Recorder = (error: unknown, fatal: boolean) => void;
 
 type Running = { controller: AbortController; done: Promise<void> };
 
@@ -177,8 +177,8 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
     return config && saved ? { ...config, allowlist: saved } : config;
   };
   const settingsOf = (kind: ChannelKind) => ledger.settings(kind) ?? { enabled: true, botId: null, allowlist: null };
-  const pending = new Set<Promise<void>>();
-  const inFlight = new Set<string>();
+  /** One reply at a time per received message: a resumed one waits for the one its channel's last stop cut. */
+  const inFlight = new Map<string, Promise<void>>();
   /** Set by `stop()`: from then on no channel starts again. */
   let closing = false;
 
@@ -236,7 +236,7 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
     };
   }
 
-  const recorder = (kind: ChannelKind, config: ChannelConfig, signal: AbortSignal) => (error: unknown, fatal: boolean) => {
+  const recorder = (kind: ChannelKind, config: ChannelConfig, signal: AbortSignal): Recorder => (error, fatal) => {
     if (signal.aborted) return;
     const slot = slots[kind];
     slot.lastError = boundedReason(errorText(error), secretsOf(config));
@@ -244,29 +244,36 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
     options.log?.({ event: 'channel', kind, state: fatal ? 'error' : 'retry', reason: slot.lastError });
   };
 
-  function deliver(adapter: ChannelAdapter, guard: ChannelOutboxGuard, allowlist: ChannelAllowlist, signal: AbortSignal, record: ReturnType<typeof recorder>) {
+  function answer(origin: ChannelOrigin, guard: ChannelOutboxGuard, signal: AbortSignal, record: Recorder, act: (reply: ChannelReply) => void | Promise<void>) {
+    const key = receiptKey(origin);
+    const target = { chatId: origin.chatId, threadKey: origin.threadKey, replyToMessageId: origin.messageId };
+    const reply: ChannelReply = (text, canSendNextPart) => guard.send(target, text, channelReplyKey(origin.updateId), signal, canSendNextPart);
+    const work = (inFlight.get(key) ?? Promise.resolve())
+      .then(() => act(reply))
+      .then(() => { if (!signal.aborted) ledger.remember(origin); })
+      .catch((error: unknown) => record(error, false))
+      .finally(() => { if (inFlight.get(key) === work) inFlight.delete(key); });
+    inFlight.set(key, work);
+  }
+
+  /** Resumes the replies this account still owes, then returns what receives its new messages. */
+  function serve(adapter: ChannelAdapter, guard: ChannelOutboxGuard, allowlist: ChannelAllowlist, signal: AbortSignal, record: Recorder) {
+    const { onMessage } = options;
+    const owed = ledger.owed(adapter.kind);
+    const own = owed.filter((origin) => origin.accountId === adapter.accountId);
+    if (own.length < owed.length) record(new Error(OTHER_ACCOUNT), false);
+    const { resume } = onMessage;
+    if (resume) for (const origin of own) answer(origin, guard, signal, record, (reply) => resume(origin, reply, signal));
     return (message: ChannelInboundMessage) => {
       // The adapter filters already; a second check keeps the runtime fail-closed whatever the adapter does.
       if (message.adapter !== adapter.kind || !isAllowedChannelSender(allowlist, message)) return;
-      const key = receiptKey(message);
-      if (inFlight.has(key)) return;
+      if (inFlight.has(receiptKey(message))) return;
       if (ledger.seen(message)) {
         if (ledger.staleReceipt(message)) record(new Error(STALE_RECEIPT), false);
         return;
       }
-      const target = { chatId: message.chatId, threadKey: message.threadKey, replyToMessageId: message.messageId };
-      const reply: ChannelReply = (text, canSendNextPart) => guard.send(target, text, channelReplyKey(message.updateId), signal, canSendNextPart);
-      inFlight.add(key);
       // The loop never waits for a reply: a slow turn must not block polling or the Slack acknowledgements.
-      const work = Promise.resolve()
-        .then(() => options.onMessage(message, reply, signal))
-        .then(() => { if (!signal.aborted) ledger.remember(message); })
-        .catch((error: unknown) => record(error, false))
-        .finally(() => {
-          inFlight.delete(key);
-          pending.delete(work);
-        });
-      pending.add(work);
+      answer(message, guard, signal, record, (reply) => onMessage(message, reply, signal));
     };
   }
 
@@ -292,7 +299,7 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
         });
         return runTelegramPollingLoop({
           adapter, cursor: () => ledger.cursor(kind, accountId), receiptOwner: 'runtime',
-          onMessage: deliver(adapter, new ChannelOutboxGuard(adapter, outbox), config.allowlist, signal, record),
+          onMessage: serve(adapter, new ChannelOutboxGuard(adapter, outbox), config.allowlist, signal, record),
           saveCursor: (cursor) => ledger.saveCursor(kind, accountId, cursor), signal, onError, ...backoff,
         });
       });
@@ -311,7 +318,7 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
           allowedChannelIds: config.allowlist.chatIds, allowedUserIds: config.allowlist.userIds,
           ...(config.botUserId ? { botUserId: config.botUserId } : {}),
         });
-        return adapter.connect(deliver(adapter, new ChannelOutboxGuard(adapter, outbox), config.allowlist, signal, record), signal);
+        return adapter.connect(serve(adapter, new ChannelOutboxGuard(adapter, outbox), config.allowlist, signal, record), signal);
       });
     }
     const running: Running = {
@@ -322,12 +329,21 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
     return running;
   }
 
+  /** A withdrawn authorization is final: allowing the sender or the room again revives no reply. */
+  function withholdRefused(kind: ChannelKind): void {
+    const allowlist = configOf(kind)?.allowlist ?? settingsOf(kind).allowlist;
+    if (!allowlist || ledger.withholdRefused(kind, allowlist) === 0) return;
+    slots[kind].lastError = WITHHELD;
+    options.log?.({ event: 'channel', kind, state: 'withheld', reason: WITHHELD });
+  }
+
   async function startNow(kind: ChannelKind): Promise<ChannelStatus> {
     const slot = slots[kind];
-    const config = configOf(kind);
-    if (closing || slot.running || !config || disabledReason(kind)) return statusOf(kind);
-    slot.failed = false;
-    slot.lastError = null;
+    if (closing || slot.running) return statusOf(kind);
+    const config = disabledReason(kind) === null ? configOf(kind) : null;
+    if (config) Object.assign(slot, { failed: false, lastError: null });
+    withholdRefused(kind);
+    if (!config) return statusOf(kind);
     try {
       slot.running = launch(kind, config);
       options.log?.({ event: 'channel', kind, state: 'running', allowlistCount: statusOf(kind).allowlistCount });
@@ -367,7 +383,7 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
     async stop() {
       closing = true;
       await Promise.all(CHANNEL_KINDS.map((kind) => serial(kind, () => stopNow(kind))));
-      await Promise.allSettled([...pending]);
+      await Promise.allSettled(inFlight.values());
     },
     startChannel: (kind) => serial(kind, () => { want(kind, true); return startNow(kind); }),
     stopChannel: (kind) => serial(kind, () => { want(kind, false); return stopNow(kind); }),
@@ -377,7 +393,9 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
       // The reply handler reads the character at each message: only a new allowlist needs a new adapter.
       if (!change.allowlist) return statusOf(kind);
       if (slots[kind].running) await stopNow(kind);
-      return settingsOf(kind).enabled ? startNow(kind) : statusOf(kind);
+      if (settingsOf(kind).enabled) return startNow(kind);
+      withholdRefused(kind);
+      return statusOf(kind);
     }),
     releaseUnknown: (kind, accountRef) => onCard(kind, accountRef, (accountId) => ledger.releaseUnknown(kind, accountId)),
     designate: (kind, accountRef, senderIds) => onCard(kind, accountRef, (accountId) => ledger.replaceDesignations(kind, accountId, senderIds)),
@@ -392,105 +410,4 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
     }),
     removeCredentials: (kind) => queueCredentialChange(kind, (slot) => { slot.config = null; return statusOf(kind); }),
   };
-}
-
-type ReplyStore = {
-  view(): StoreView;
-  channels: Pick<ChannelLedger, 'currentDesignationId'>;
-  /** `channelKind` marks the request's origin, so its reply never renders visuals. */
-  dispatch(input: unknown, context?: DispatchContext): DispatchOutcome;
-  commandResult(requestId: string): CommandResult | null;
-  onChange(listener: () => void): () => void;
-};
-
-const FINISHED = new Set(['done', 'failed', 'cancelled', 'review']);
-
-/** The command id is derived from the receipt, so a replayed update lands on the same message in the thread. */
-export const channelRequestId = (message: Pick<ChannelInboundMessage, 'adapter' | 'accountId' | 'updateId'>) =>
-  `ch-${createHash('sha256').update(JSON.stringify([message.adapter, message.accountId, message.updateId])).digest('hex').slice(0, 40)}`;
-
-const LEGACY_ACCOUNT = 'default';
-
-const STALE_RECEIPT = 'Message refusé : ce numéro a déjà été reçu il y a plus de 24 h. Aucune réponse ni nouveau tour.';
-
-const REFUSALS: Partial<Record<string, string>> = {
-  request_conflict: 'Rejeu refusé : cette demande a déjà été reçue avec une autre origine ou un autre contenu, ou avant la séparation des salons.',
-  limit_reached: `Message refusé : ce Bot a déjà ${THREAD_LIMITS.activePerBot} fils ouverts. Archivez-en un sur le PC pour recevoir une réponse ici.`,
-};
-const refusalOf = (code: string) => `${REFUSALS[code] ?? 'Message refusé : le Bot ne peut pas prendre cette demande.'} Aucune réponse ni nouveau tour.`;
-
-function firstChannelResult(store: ReplyStore, message: ChannelInboundMessage, requestId: string) {
-  const prior = store.commandResult(requestId);
-  const unidentified = channelRequestId({ ...message, accountId: LEGACY_ACCOUNT });
-  if (!prior && message.accountId !== LEGACY_ACCOUNT && store.commandResult(unidentified)) {
-    throw new Error('Rejeu refusé : ce numéro a déjà été reçu avant l’identification du compte. Aucune réponse ni nouveau tour.');
-  }
-  return prior;
-}
-
-export function createThreadReplyHandler(options: {
-  store: ReplyStore;
-  /** The character this channel is aimed at. Null, or absent: the active character. */
-  botFor?: (kind: ChannelKind) => string | null;
-  worker: { sync(): void };
-  log?: (entry: Record<string, unknown>) => void;
-  replyTimeoutMs?: number;
-}): ChannelInboundHandler {
-  const timeoutMs = options.replyTimeoutMs ?? 10 * 60_000;
-  return async (message, reply, signal) => {
-    const requestId = channelRequestId(message);
-    const prior = firstChannelResult(options.store, message, requestId);
-    // A message already admitted keeps its first work, even if the channel now aims at another character.
-    const botId = prior?.kind === 'message'
-      ? options.store.view().works.find((work) => work.id === prior.workId)?.botId
-      : options.botFor?.(message.adapter) ?? options.store.view().activeBotId;
-    if (!botId) return;
-    const label = message.adapter === 'telegram' ? 'Telegram' : 'Slack';
-    const prefix = `[${label}${message.senderName ? ` · ${message.senderName.slice(0, 60)}` : ''}] `;
-    const { conversation, transport, canSendNextPart } = channelEntry(message, options.store.channels);
-    const outcome = options.store.dispatch({
-      type: 'message.send', requestId, botId,
-      text: (prefix + message.text).slice(0, LIMITS.messageChars), attachments: [],
-    }, { activeWorkIds: [], channelKind: message.adapter, channelConversation: conversation, entry: 'channel', transport });
-    if (!outcome.ok) throw new Error(refusalOf(outcome.code));
-    if (outcome.result.kind !== 'message') return;
-    if (outcome.replayed) options.log?.({ event: 'channel-message', kind: message.adapter, ok: true, replayed: true });
-    else options.worker.sync();
-    const text = await waitForReply(options.store, outcome.result.workId, signal, timeoutMs);
-    if (text === null) return;
-    const sent = await sendWhileAuthorized(reply, text, canSendNextPart);
-    options.log?.({ event: 'channel-reply', kind: message.adapter, ok: sent.ok, ...(sent.ok ? {} : { outcome: sent.outcome }) });
-  };
-}
-
-function waitForReply(store: ReplyStore, workId: string, signal: AbortSignal, timeoutMs: number): Promise<string | null> {
-  const read = (): string | null | undefined => {
-    const view = store.view();
-    const work = view.works.find((w) => w.id === workId);
-    if (!work) return null;
-    if (!FINISHED.has(work.state)) return undefined;
-    if (work.state !== 'done' && work.state !== 'review') return 'La réponse n’a pas pu être produite. Réessayez depuis le PC.';
-    const answer = view.messages.filter((m) => m.workId === workId && m.role === 'assistant').at(-1);
-    // The turn was told to answer in plain text; a visual block it wrote anyway becomes a line naming it.
-    return answer?.text.trim() ? inlineVisuals().replaceInlineVisualsForChannel(answer.text) : null;
-  };
-  return new Promise((resolve) => {
-    let unsubscribe = () => {};
-    const finish = (value: string | null) => {
-      clearTimeout(timer);
-      unsubscribe();
-      signal.removeEventListener('abort', aborted);
-      resolve(value);
-    };
-    const aborted = () => finish(null);
-    const timer = setTimeout(() => finish(null), timeoutMs);
-    signal.addEventListener('abort', aborted, { once: true });
-    const check = () => {
-      const value = read();
-      if (value !== undefined) finish(value);
-    };
-    unsubscribe = store.onChange(check);
-    if (signal.aborted) aborted();
-    else check();
-  });
 }
