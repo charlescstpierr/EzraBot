@@ -50,8 +50,17 @@ type Bounds = { least: number; most: number };
 
 async function observedCalibration(t: TestContext, slowReads: readonly number[]): Promise<{ calibration: Trace['header']['calibration']; floor: Bounds[]; delayed: Bounds[] }> {
   const baselineReadMs = 3;
-  const timers = t.mock.method(globalThis, 'setTimeout');
-  const requested: number[][] = [];
+  const arm = globalThis.setTimeout;
+  const timers: { ms: number; start: bigint; fired?: bigint }[] = [];
+  const spy = t.mock.method(globalThis, 'setTimeout', (callback: (...args: unknown[]) => void, ms: number, ...args: unknown[]) => {
+    const timer: (typeof timers)[number] = { ms, start: process.hrtime.bigint() };
+    timers.push(timer);
+    return arm(function (this: NodeJS.Timeout) {
+      timer.fired = process.hrtime.bigint();
+      callback.apply(this, args);
+    }, ms);
+  });
+  const requested: (typeof timers)[] = [];
   const clocks: bigint[][] = [];
   const observed: RunOptions['product'] = {
     ...product,
@@ -65,10 +74,10 @@ async function observedCalibration(t: TestContext, slowReads: readonly number[])
         ...registry,
         snapshot: async (...args) => {
           const read = clock.length / 2;
-          const firstTimer = timers.mock.callCount();
+          const firstTimer = timers.length;
           clock.push(process.hrtime.bigint());
           const result = await registry.snapshot(...args);
-          if (delayed) requested.push(timers.mock.calls.slice(firstTimer).map(call => Number(call.arguments[1])));
+          if (delayed) requested.push(timers.slice(firstTimer));
           await sleep(baselineReadMs);
           if (delayed && slowReads.includes(read)) await sleep(35);
           clock.push(process.hrtime.bigint());
@@ -82,11 +91,18 @@ async function observedCalibration(t: TestContext, slowReads: readonly number[])
     },
   };
   const { trace } = await traceOf({ product: observed, scenarios: ['chromium.snapshot'], trials: 1 });
-  timers.mock.restore();
+  spy.mock.restore();
   assert.equal(requested.length, 35, 'all delayed reads, including warm-up');
   for (const [first, ...remaining] of requested) {
-    assert.equal(first, 20, 'the driver requests exactly the known delay');
-    assert.ok(remaining.every(ms => ms > 0 && ms < 20), 'a timer that woke early waits only for the remainder');
+    assert(first);
+    assert.equal(first.ms, 20, 'the driver requests exactly the known delay');
+    let previous = first;
+    for (const next of remaining) {
+      assert(previous.fired);
+      const elapsed = Number(previous.fired - first.start) / 1e6;
+      assert.ok(next.ms > 0 && next.ms <= Math.ceil(20 - elapsed), 'only the unelapsed time can be scheduled again');
+      previous = next;
+    }
   }
   const [floor, delayed] = clocks.slice(0, 2).map(clock => {
     assert.equal(clock.length, 2 * 35 + 1, '5 warm-up reads and 30 measured reads, then the close');
