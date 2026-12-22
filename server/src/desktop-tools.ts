@@ -47,7 +47,7 @@ const ACT_SPEC: ToolSpec = {
       action: { type: 'string', enum: ['click', 'double_click', 'right_click', 'type', 'keys', 'scroll'] },
       effect: {
         type: 'string', enum: ['none', ...DESKTOP_EFFECTS],
-        description: 'Ce que ce geste provoque. `none` : ouvrir, naviguer, chercher, écrire un brouillon. `send` : envoyer ou soumettre. '
+        description: 'Ce que ce geste provoque. `none` : ouvrir, naviguer, chercher, écrire ou enregistrer un document ou un brouillon. `send` : envoyer ou soumettre. '
           + '`publish` : publier ou partager. `pay` : payer, acheter, commander. `delete` : supprimer ou perdre un travail. `install` : installer '
           + 'ou mettre à jour. `password` : montrer, copier ou enregistrer un mot de passe. `setting` : changer un réglage ou un droit. '
           + '`other` : valider, accepter, lancer une commande. Dans le doute, `other`.',
