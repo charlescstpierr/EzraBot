@@ -12,7 +12,8 @@ Standard output is a stream of messages framed as a 4-byte big-endian length, a 
   J  a JSON event:
        {"event": "idle"}                     ready, microphone closed
        {"event": "opened"}                   the microphone is open: the widget shows « Écoute… »
-       {"event": "mark"}                     answers {"op": "mark"} while open: every block captured before it is before it here
+       {"event": "mark"}                     answers {"op": "mark"} while open: every block captured before the command
+                                             is before it here, even one the source gives late
        {"event": "closed", "blocks": n}      the microphone is closed; n blocks were sent, none comes after
        {"event": "lost"}                     the microphone went away while open; "closed" follows
        {"event": "refused"}                  the microphone could not open; nothing was captured
@@ -29,8 +30,10 @@ NULL, which waits for its streaming thread: once "closed" is written, no sample 
 the development build pass it; the packaged application never does. A missing file is a refused microphone, an empty
 file a microphone that sends nothing, and the end of the file a microphone that went away.
 """
+import collections
 import ctypes
 import json
+import math
 import os
 import queue
 import signal
@@ -46,6 +49,8 @@ BLOCK_SAMPLES = 320
 BLOCK_BYTES = BLOCK_SAMPLES * 2
 BLOCK_S = BLOCK_SAMPLES / RATE
 MAX_LINE = 1024
+# The blocks whose pace says how late the source is: ten seconds.
+PACE_BLOCKS = 500
 PR_SET_PDEATHSIG = 1
 OUT = sys.stdout.buffer
 # Ten seconds of sound.
@@ -84,10 +89,18 @@ class Blocks:
         self.open = False
         self.rest = b''
         self.count = 0
+        # When the capture would have begun, by each recent arrival. The earliest one had the least delay.
+        self.begun = collections.deque(maxlen=PACE_BLOCKS)
+        self.opened_at = 0.0
+        # The block counts at which the marks are sent, in order.
+        self.marks = collections.deque()
 
     def start(self):
         with self.lock:
             self.open, self.rest, self.count = True, b'', 0
+            self.opened_at = time.monotonic()
+            self.begun.clear()
+            self.marks.clear()
 
     def feed(self, data):
         with self.lock:
@@ -98,12 +111,24 @@ class Blocks:
             for at in range(0, whole, BLOCK_BYTES):
                 send(PCM, data[at:at + BLOCK_BYTES])
                 self.count += 1
+                self.send_marks()
             self.rest = data[whole:]
+            self.begun.append(time.monotonic() - (self.count + len(self.rest) / BLOCK_BYTES) * BLOCK_S)
 
     def mark(self):
+        """After a freeze or under load, sound captured before now is still on its way: the clock says how many blocks.
+
+        If the source lost sound, the mark comes late and the start of a dictation is lost, never the reverse."""
         with self.lock:
             if self.open:
-                event('mark')
+                begun = min(self.begun, default=self.opened_at)
+                self.marks.append(math.ceil((time.monotonic() - begun) / BLOCK_S))
+                self.send_marks()
+
+    def send_marks(self):
+        while self.marks and self.marks[0] <= self.count:
+            self.marks.popleft()
+            event('mark')
 
     def stop(self):
         """After this returns, feed sends nothing more."""

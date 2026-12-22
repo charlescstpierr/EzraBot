@@ -147,7 +147,7 @@ test('when the person holds the PC, the panel says so and offers to give it back
 
 test('« Dicter » says in which idle period of the pilot it was pressed, and says none for a press made before the page knew it', async () => {
   const seen = await widget('dicter');
-  assert.deepEqual([seen.commands, seen.idlePeriods], [Array(4).fill('dictate'), [null, null, null, 2]]);
+  assert.deepEqual([seen.commands, seen.idlePeriods], [Array(5).fill('dictate'), [null, 0, null, null, 2]]);
 });
 
 test('while the microphone listens, the widget says « Écoute… », « Terminer » replaces « Dicter », and a final draft can be sent but not edited', async () => {

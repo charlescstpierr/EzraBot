@@ -192,6 +192,8 @@ async function run(): Promise<void> {
     idle(null);
     await sleep(400);
     await press();
+    idle(0);
+    await press();
     idle(1);
     await press();
     // The page is busy: it hears of the click and of the next idle period at the same time, long after the click.
@@ -202,7 +204,7 @@ async function run(): Promise<void> {
     await sleep(50);
     for (const type of ['mouseDown', 'mouseUp'] as const) contents.sendInputEvent({ type, x, y, button: 'left', clickCount: 1 });
     idle(2);
-    await until(() => seen.commands.length > 2, 2000);
+    await until(() => seen.commands.length > 3, 2000);
     await sleep(400);
     await press();
   } else if (scenario === 'draft') {

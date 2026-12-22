@@ -122,6 +122,41 @@ test('a mark keeps its place among the blocks, even when EzraBot reads nothing f
   assert.ok(before > 260 && before < 300, `${before} blocks of 20 ms before the mark`);
 });
 
+test('a mark waits for the sound captured before it that the source gives late, on the helper’s own clock', () => {
+  const script = [
+    'import importlib.util, json',
+    `spec = importlib.util.spec_from_file_location('capture', ${JSON.stringify(join(desktopDir, 'helper/dictation-capture.py'))})`,
+    'helper = importlib.util.module_from_spec(spec)',
+    'spec.loader.exec_module(helper)',
+    'now = 0.0',
+    'helper.time.monotonic = lambda: now',
+    'blocks, marks = helper.Blocks(), []',
+    "helper.event = lambda name: marks.append(blocks.count)",
+    'helper.send = lambda kind, payload: None',
+    'def feed(at, count=1):',
+    '    global now',
+    '    for _ in range(count):',
+    '        now = at',
+    '        blocks.feed(bytes(helper.BLOCK_BYTES))',
+    '        at += 0.0001 if count > 1 else 0',
+    'blocks.start()',
+    // A source that starts 100 ms late, then runs on time.
+    'for i in range(20): feed(0.12 + i * 0.02)',
+    'now += 0.01; blocks.mark(); feed(now + 0.01)',
+    // A freeze of 300 ms. The first late block comes before the mark, the 14 others after it.
+    'end = now; feed(end + 0.3); blocks.mark(); feed(now, 14); late = blocks.count; feed(now + 0.02)',
+    // The source lost 200 ms: ten seconds later, nothing is late any more.
+    'start = now + 0.2',
+    'for i in range(501): feed(start + i * 0.02)',
+    'lost = blocks.count; now += 0.01; blocks.mark(); feed(now + 0.01)',
+    'print(json.dumps([marks, late, lost]))',
+  ].join('\n');
+  const [marks, late, lost] = JSON.parse(execFileSync('/usr/bin/python3', ['-I', '-B', '-c', script]).toString()) as [number[], number, number];
+  assert.equal(marks[0], 21, 'on time: after the block that was being captured');
+  assert.ok(late === 36 && marks[1]! >= late && marks[1]! <= late + 1, `${marks[1]}: after the late blocks`);
+  assert.equal(marks[2], lost + 1);
+});
+
 test('SIGTERM ends the helper even while its output is full: the signal never waits for a write', async t => {
   const file = join(tempDir(t), 'long.raw');
   writeFileSync(file, rawBytes(sound([{ silence: 30_000 }]).blocks));

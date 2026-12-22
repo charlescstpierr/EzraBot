@@ -283,7 +283,8 @@ function trackIdle(): { learn(period: number | null): void; of(press: Event): nu
       if (period !== known) since = performance.now();
       known = period;
     },
-    of: press => (press.timeStamp > since + LAST_CLICK_MS ? known : null),
+    // In period 0 the pilot has never run: no click can be the Bot's.
+    of: press => (known === 0 || press.timeStamp > since + LAST_CLICK_MS ? known : null),
   };
 }
 
