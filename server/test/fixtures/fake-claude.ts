@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
 
 // Test-only stand-in for the `claude` CLI, driven by a scenario name.
 // Mino spawns it as `node fake-claude.js <scenario> -p --output-format stream-json …` or `… <scenario> auth status --json`.
@@ -32,15 +32,28 @@ async function readStdin(): Promise<string> {
  */
 function hold(): void {
   if (scenario === 'stubborn') process.on('SIGTERM', () => {});
-  const deaf = scenario === 'orphan' || scenario === 'auth-held' ? 'process.on("SIGTERM", () => {});' : '';
-  const ready = 'if (process.env.MINO_TEST_CLAUDE_HELPER) require("node:fs").writeFileSync(process.env.MINO_TEST_CLAUDE_HELPER, String(process.pid));';
-  spawn(process.execPath, ['-e', `${deaf} ${ready} setInterval(() => {}, 1000)`], {
+  spawn(process.execPath, [process.argv[1]!, 'helper', scenario], {
     stdio: ['ignore', scenario === 'auth-held' ? 'inherit' : 'ignore', 'ignore'],
   });
   setInterval(() => {}, 1000);
 }
 
+async function helper(): Promise<void> {
+  if (args[0] === 'orphan' || args[0] === 'auth-held') process.on('SIGTERM', () => {});
+  const file = process.env.MINO_TEST_CLAUDE_HELPER;
+  setInterval(() => { if (file && !existsSync(file)) process.exit(0); }, 50);
+  if (!file) return;
+  await pause(Number(process.env.MINO_TEST_CLAUDE_HELPER_DELAY_MS ?? 0));
+  try {
+    writeFileSync(file, String(process.pid), { flag: 'r+' });
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return;
+    throw error;
+  }
+}
+
 async function main(): Promise<void> {
+  if (scenario === 'helper') return helper();
   if (args[0] === 'auth') {
     if (scenario === 'auth-held') return hold();
     if (scenario === 'slow-auth') await pause(1000);
@@ -147,7 +160,8 @@ async function mcpTurn(model: string): Promise<void> {
   });
   if (scenario === 'mcp-extra-tool' || scenario === 'mcp-missing-tool' || scenario in MCP_SERVERS) return hold();
   if (early) return answerWith({ reply: early.result?.content?.[0]?.text ?? '', deliverable: null }, model);
-  emit({ type: 'stream_event', event: { type: 'message_start', message: { id: 'msg_1' } } });
+  // With MINO_TEST_SERVED, the CLI announces that another model answers than the one `init` named.
+  emit({ type: 'stream_event', event: { type: 'message_start', message: { id: 'msg_1', ...(process.env.MINO_TEST_SERVED ? { model: process.env.MINO_TEST_SERVED } : {}) } } });
   const tool = scenario === 'mcp-stream-unoffered' ? 'mcp__ezrabot__not_offered' : names[0];
   block('tool_use', 1, { id: 'toolu_0', name: tool, input: {} });
   if (scenario === 'mcp-stream-unoffered') return hold();
@@ -157,6 +171,7 @@ async function mcpTurn(model: string): Promise<void> {
   await pause(20);
   const called = await client.rpc('tools/call', { name: scenario === 'mcp-unoffered' ? 'not_offered' : listed[0]?.name, arguments: FAKE_TOOL_ARGUMENTS })
     .catch(() => null);
+  if (process.env.MINO_TEST_TOOL_ANSWERS) writeFileSync(process.env.MINO_TEST_TOOL_ANSWERS, JSON.stringify(called?.result));
   if (scenario === 'mcp-unoffered' || !called) return hold();
   emit({ type: 'stream_event', event: { type: 'message_start', message: { id: 'msg_2' } } });
   await answerWith({ reply: called.result?.content?.[0]?.text ?? '', deliverable: null }, model);

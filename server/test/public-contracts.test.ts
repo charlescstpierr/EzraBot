@@ -110,6 +110,30 @@ test('the client read check refuses a tools answer without ok: true, even when i
   assert.deepEqual(readIssues(reader, { ok: false, result: 'pas un résultat' }), ['ok: la réponse n’a pas ok: true']);
 });
 
+test('the browser can read an absent session but cannot claim one', () => {
+  const absent = { state: 'unpaired' };
+  assert.deepEqual(readIssues(readerOf('GET', '/m/browser/session')!, absent), []);
+  assert.ok(readIssues(readerOf('POST', '/m/browser/claim')!, absent).length > 0);
+});
+
+test('the QR, browser session and claim readers report malformed PC addresses without throwing', () => {
+  const session = { kind: 'cookie', url: 'https://pc.example', spaceId: 'space', deviceId: '9d6ec9ba-f35f-4b3b-b9f1-a0ae9e517004' };
+  const expiresAt = new Date(Date.now() + 60_000).toISOString();
+  const grant = { version: 1, spaceId: session.spaceId, pairingId: session.deviceId, secret: 'a'.repeat(64), expiresAt };
+  const qr = readerOf('POST', '/api/devices/pairings')!;
+  for (const url of [session.url, 'xyz', 'http://pc.example', 'https://pc.example/path',
+    'https://pc.example?q=1', 'https://pc.example#id', 'https://nom@pc.example', 'https://:code@pc.example']) {
+    const valid = url === session.url;
+    assert.equal(readIssues(qr, { ...grant, url }).length === 0, valid, url);
+    for (const state of ['active', 'pending']) {
+      const body = { state, session: { ...session, url }, confirmCode: '271828', expiresAt };
+      for (const reader of [readerOf('GET', '/m/browser/session')!, readerOf('POST', '/m/browser/claim')!]) {
+        assert.equal(readIssues(reader, body).length === 0, valid, `${state} ${url}`);
+      }
+    }
+  }
+});
+
 test('each client definition that client-reads.ts copies keeps the text it was copied from', () => {
   for (const { copy, file, start, end, sha256 } of COPIED_SOURCES) {
     // A checkout with Windows line ends keeps the same text.

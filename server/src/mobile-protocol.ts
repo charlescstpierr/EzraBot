@@ -16,9 +16,13 @@ const delivery = z.discriminatedUnion('state', [
 /**
  * Conversations of a character. `threadId` names the conversation of a message, work or task: its character's id for
  * the first one. A client that ignores it shows every conversation of a character as one; the fields stay optional
- * so older phones keep reading the snapshot.
+ * so older phones keep reading the snapshot. `room` marks the thread of a Telegram or Slack room, which the phone
+ * shows apart and read-only. `privateChat` comes with `room` on a private chat kept apart: the phone names it so.
  */
-const thread = z.object({ id, botId: id, title: id, isDefault: z.boolean(), createdAt: id, updatedAt: id, archivedAt: id.nullable() });
+const thread = z.object({
+  id, botId: id, title: id, isDefault: z.boolean(), createdAt: id, updatedAt: id, archivedAt: id.nullable(), room: z.literal(true).optional(),
+  privateChat: z.literal(true).optional(),
+});
 /**
  * The engine a character is pinned to, or null when it follows the server default. Its models come from
  * `GET /m/catalog/pinned?botId=…&engine=…`, never from the default catalog. Optional so newer phones keep reading older PCs.

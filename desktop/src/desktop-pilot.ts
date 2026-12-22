@@ -4,12 +4,15 @@
  * and a gesture in flight ends as the helper says (`cut` or `refused`), or `unknown` when the helper dies before saying.
  * A command the helper could not receive is `refused`: nothing left.
  * The pilot is the `desktop` driver of the stop contract (driver-lease.ts): a revocation stops its session, and no command
- * leaves without its lease. Nothing is replayed. docs/desktop.md#agir-sur-mon-bureau
+ * leaves without its lease. Nothing is replayed. While a question waits for the person (pilot-confirm.ts), nothing leaves.
+ * docs/desktop.md#agir-sur-mon-bureau
  */
 import { randomBytes } from 'node:crypto';
 import { createDriverLease, type Clock, type DriverLease, type LeaseRefusal, type StopAuthority, type StopKind } from './driver-lease';
-import type {
-  DesktopGesture, GestureOutcome, PilotEndReason, PilotHelper, PilotHelperCallbacks, PilotHelperMessage, PilotStarted, Point,
+import { createPilotQuestion, isPersonChord, usesKeyboard, type ConfirmAnswer, type ConfirmRequest, type PilotQuestion } from './pilot-confirm';
+import {
+  type DesktopGesture, type GestureOutcome, type PilotEndReason, type PilotHelper, type PilotHelperCallbacks, type PilotHelperMessage, type PilotStarted,
+  type Point,
 } from './pilot-helper';
 
 export type PilotKind = 'idle' | 'consenting' | 'acting' | 'stopping';
@@ -32,13 +35,16 @@ export type IndicatorEvents = {
 
 export type PilotIndicator = {
   acting(session: PilotSession): void;
+  /** A question waits for the person: their mouse does not stop the Bot, and the Bot does nothing. */
+  asking(on: boolean): void;
   close(): void;
 };
 
 /** `unknown`: the helper died with the gesture in flight, so no one knows how much of it left. */
 export type GestureResult = { outcome: GestureOutcome | 'unknown'; reason: string };
+/** `image`: the name a gesture decided from this image gives back in `seen`. */
 export type FrameResult =
-  | { ok: true; jpeg: Buffer; width: number; height: number; pointer: Point | null; ageMs: number }
+  | { ok: true; image: string; jpeg: Buffer; width: number; height: number; pointer: Point | null; ageMs: number }
   | { ok: false; reason: string };
 
 export type DesktopPilotDeps = {
@@ -51,6 +57,10 @@ export type DesktopPilotDeps = {
   spawnHelper(callbacks: PilotHelperCallbacks): PilotHelper;
   onChange(kind: PilotKind, session: PilotSession | null): void;
   onEnded(reason: PilotStop): void;
+  /** The question to the person appeared, changed or went away. */
+  onQuestion(): void;
+  /** Whether a window of EzraBot has the keyboard now. */
+  keyboardHere(): boolean;
   log(event: Record<string, unknown>): void;
 };
 
@@ -59,7 +69,13 @@ export type DesktopPilot = {
   session(): PilotSession | null;
   start(): void;
   stop(reason: PilotStop): void;
-  gesture(instance: string, gesture: DesktopGesture): Promise<GestureResult>;
+  /** `approval`: the id of the question the person said yes to. It is worth one gesture, the one they saw. */
+  gesture(instance: string, gesture: DesktopGesture, approval?: string): Promise<GestureResult>;
+  /** Pauses the pilot and asks the person whether this exact gesture may leave. Always answers, at the latest when the session stops. */
+  confirm(instance: string, request: ConfirmRequest): Promise<ConfirmAnswer>;
+  /** What the widget shows of the question, and what it says back. */
+  question: Pick<PilotQuestion, 'view' | 'shown' | 'hidden' | 'decide'>;
+  withdraw(id: string): void;
   frame(instance: string): Promise<FrameResult>;
   /** Stops any session and resolves once the helper is gone. */
   dispose(): Promise<void>;
@@ -80,57 +96,6 @@ const DESKTOP_DRIVER = 'desktop';
 export function pilotUnsupported(platform: NodeJS.Platform, env: NodeJS.ProcessEnv): PilotStop | null {
   const gnome = (env.XDG_CURRENT_DESKTOP ?? '').split(':').includes('GNOME');
   return platform === 'linux' && env.XDG_SESSION_TYPE === 'wayland' && gnome ? null : 'not-gnome-wayland';
-}
-
-const MAX_SIDE = 16384;
-const MAX_TEXT = 200;
-const MAX_SCROLL = 20;
-const NAMED_KEYS = new Set([
-  'ctrl', 'alt', 'shift', 'super', 'enter', 'tab', 'escape', 'backspace', 'delete', 'up', 'down', 'left', 'right', 'home', 'end', 'pageup',
-  'pagedown', 'space', ...Array.from({ length: 12 }, (_, n) => `f${n + 1}`),
-]);
-// One printable character: no control character, no C1 control.
-const PRINTABLE = /^[^\p{Cc}]$/u;
-const TEXT = /^(?:[^\p{Cc}]|\n)+$/u;
-
-const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
-const coordinate = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0 && (value as number) < MAX_SIDE;
-const exactly = (record: Record<string, unknown>, keys: string[]) =>
-  Object.keys(record).length === keys.length && keys.every(key => Object.hasOwn(record, key));
-
-type Fields = Record<string, unknown>;
-const step = (d: unknown): d is number => Number.isSafeInteger(d) && Math.abs(d as number) <= MAX_SCROLL;
-const key = (k: unknown): k is string => typeof k === 'string' && (NAMED_KEYS.has(k) || PRINTABLE.test(k));
-/** One parser per kind. Each also requires exactly its own fields. */
-const GESTURES: Record<DesktopGesture['kind'], { fields: string[]; parse(value: Fields): DesktopGesture | null }> = {
-  move: { fields: ['x', 'y'], parse: ({ x, y }) => (coordinate(x) && coordinate(y) ? { kind: 'move', x, y } : null) },
-  click: {
-    fields: ['x', 'y', 'button', 'count'],
-    parse: ({ x, y, button, count }) => {
-      const valid = (button === 'left' && (count === 1 || count === 2)) || (button === 'right' && count === 1);
-      return valid && coordinate(x) && coordinate(y) ? { kind: 'click', x, y, button, count } : null;
-    },
-  },
-  scroll: {
-    fields: ['x', 'y', 'dx', 'dy'],
-    parse: ({ x, y, dx, dy }) => (coordinate(x) && coordinate(y) && step(dx) && step(dy) && (dx !== 0 || dy !== 0) ? { kind: 'scroll', x, y, dx, dy } : null),
-  },
-  keys: {
-    fields: ['keys'],
-    parse: ({ keys }) => (Array.isArray(keys) && keys.length >= 1 && keys.length <= 4 && keys.every(key) && new Set(keys).size === keys.length
-      ? { kind: 'keys', keys } : null),
-  },
-  type: {
-    fields: ['text'],
-    parse: ({ text }) => (typeof text === 'string' && TEXT.test(text) && [...text].length <= MAX_TEXT ? { kind: 'type', text } : null),
-  },
-};
-
-/** A gesture from the server, or null. The same rules hold in the server and in the helper. */
-export function parseGesture(value: unknown): DesktopGesture | null {
-  if (!isRecord(value) || typeof value.kind !== 'string' || !Object.hasOwn(GESTURES, value.kind)) return null;
-  const gesture = GESTURES[value.kind as DesktopGesture['kind']];
-  return exactly(value, ['kind', ...gesture.fields]) ? gesture.parse(value) : null;
 }
 
 const ENDED_MESSAGES: Partial<Record<PilotStop, string>> = {
@@ -170,7 +135,18 @@ type Step = 'indicator' | 'helper' | 'dialog' | 'acting';
 /** The helper's answer, null when it died before answering, or the reason the command never left. */
 type Answer = PilotHelperMessage | null | string;
 
-type Pending = { id: number; settle(answer: Answer): void };
+type Pending = {
+  id: number;
+  settle(answer: Answer): void;
+  /** Why this gesture may no longer leave, or null. Asked again once the helper compared its place with its image. */
+  refusal?: (() => string | null) | undefined;
+  /** The helper asked for the last word. It asks once. */
+  asked?: true;
+  /** « go » left for the helper: from here on, only its answer says what left. */
+  gone?: boolean;
+  /** The refusal, once told to the helper: its answer then only says that nothing left. */
+  denied?: string;
+};
 
 type Active = {
   step: Step;
@@ -184,6 +160,7 @@ type Active = {
   nextId: number;
   /** The lease generation this session was granted under. A revocation moves the lease past it. */
   bound: number;
+  question: PilotQuestion;
 };
 
 type Owner = { deps: DesktopPilotDeps; lease: DriverLease; kind: PilotKind; active: Active | null; idleWaiters: (() => void)[] };
@@ -220,7 +197,9 @@ function settlePending(current: Active, answer: Answer): void {
   if (!pending) return;
   current.pending = null;
   clearTimeout(current.commandTimer);
-  pending.settle(answer);
+  // A helper that died before « go » sent nothing: it waits for this word.
+  const unsent = answer === null && pending.refusal && !pending.gone ? 'helper_exit' : answer;
+  pending.settle(pending.denied ?? unsent);
 }
 
 function finish(owner: Owner, current: Active): void {
@@ -237,6 +216,7 @@ function stopActive(owner: Owner, current: Active, reason: PilotStop): void {
   if (!live(owner, current)) return;
   current.stopReason = reason;
   clearTimeout(current.timer);
+  current.question.end(reason.replaceAll('-', '_'));
   current.indicator?.close();
   set(owner, 'stopping');
   if (!current.helper) {
@@ -247,20 +227,56 @@ function stopActive(owner: Owner, current: Active, reason: PilotStop): void {
   current.timer = setTimeout(() => current.helper?.kill(), STOP_GRACE_MS);
 }
 
+/**
+ * The helper compared the place of the gesture with its image, which takes time: everything that let the gesture leave is checked
+ * again, right before its first input. After a stop, the helper hears nothing more: it already ends the session.
+ */
+function release(owner: Owner, current: Active, pending: Pending): void {
+  if (!live(owner, current)) return;
+  if (!pending.refusal || pending.asked) {
+    stopActive(owner, current, 'protocol');
+    return;
+  }
+  pending.asked = true;
+  const { id } = pending;
+  const refusal = renew(owner) ?? pending.refusal();
+  if (refusal === null) {
+    owner.lease.depart(current.bound, () => {
+      pending.gone = current.helper?.send({ op: 'go', id }) === true;
+      return pending.gone;
+    });
+  }
+  if (pending.gone) return;
+  pending.denied = refusal ?? owner.lease.refusal(current.bound) ?? 'helper_exit';
+  current.helper?.send({ op: 'drop', id });
+}
+
+/** What the helper says of the command in flight. After a stop, its answer still counts. */
+function answered(owner: Owner, current: Active, message: Extract<PilotHelperMessage, { id: number }>): void {
+  const { pending } = current;
+  if (pending?.id !== message.id) stopActive(owner, current, 'protocol');
+  else if (message.event === 'ready') release(owner, current, pending);
+  else settlePending(current, message);
+}
+
 function onMessage(owner: Owner, current: Active, message: PilotHelperMessage): void {
   if (owner.active !== current) return;
   if (message.event === 'ended') {
     stopActive(owner, current, message.reason);
     return;
   }
-  // After a stop, only the answer to the command in flight still counts.
-  if (message.event === 'done' || message.event === 'frame') {
-    if (current.pending?.id === message.id) settlePending(current, message);
-    else stopActive(owner, current, 'protocol');
+  if ('id' in message) {
+    answered(owner, current, message);
     return;
   }
   if (!live(owner, current)) return;
-  if (message.event === 'consenting' && current.step === 'helper') {
+  if (message.event === 'confirm') {
+    current.question.shortcut(message.at);
+  } else if (message.event === 'keys') {
+    current.question.keys(message.up);
+  } else if (message.event === 'pointer') {
+    current.question.pointer(message.shared);
+  } else if (message.event === 'consenting' && current.step === 'helper') {
     current.step = 'dialog';
     owner.deps.log({ event: 'pilot-step', step: 'dialog' });
     clearTimeout(current.timer);
@@ -296,14 +312,16 @@ function spawnHelper(owner: Owner, current: Active): void {
 }
 
 /** Sends one command, the only one in flight, and only while the lease holds: checked just before it leaves. */
-function command(owner: Owner, instance: string, build: (id: number) => Parameters<PilotHelper['send']>[0]): Promise<Answer> {
+function command(
+  owner: Owner, instance: string, build: (id: number) => Parameters<PilotHelper['send']>[0], refusal?: Pending['refusal'],
+): Promise<Answer> {
   if (renew(owner) === 'held') return Promise.resolve('held');
   const current = owner.active;
   if (!current || !live(owner, current) || current.step !== 'acting' || current.session?.instance !== instance) return Promise.resolve('no_session');
   if (current.pending) return Promise.resolve('busy');
   return new Promise(resolve => {
     const id = current.nextId + 1;
-    current.pending = { id, settle: resolve };
+    current.pending = { id, settle: resolve, refusal };
     const send = { tried: false };
     // The one check of the lease, then the send in the same step: nothing waits between them. The lease records the
     // departure only when the helper took the command.
@@ -328,6 +346,63 @@ function command(owner: Owner, instance: string, build: (id: number) => Paramete
   });
 }
 
+/** The clock of GNOME's input events: CLOCK_MONOTONIC, counted from the start of the PC, unlike `performance.now()`. */
+const inputClock: Pick<Clock, 'now'> = { now: () => Number(process.hrtime.bigint()) / 1e6 };
+
+/** The question of one session. Its pause and its end are commands to the helper, like a gesture. */
+function questionOf(owner: Owner, current: () => Active): PilotQuestion {
+  const { deps } = owner;
+  const send = (op: 'hold' | 'resume') => command(owner, current().session?.instance ?? '', id => ({ op, id }));
+  const question = createPilotQuestion({
+    async hold() {
+      const answer = await send('hold');
+      if (typeof answer === 'string') return answer;
+      return answer?.event === 'held' ? { shortcut: answer.shortcut } : 'stopped';
+    },
+    async resume() {
+      const answer = await send('resume');
+      if (typeof answer !== 'string') return answer?.event === 'armed' ? null : 'stopped';
+      // The helper would stay paused for good: no gesture could leave any more.
+      stopActive(owner, current(), 'protocol');
+      return answer;
+    },
+    onChange() {
+      current().indicator?.asking(question.pending());
+      deps.onQuestion();
+    },
+    clock: deps.clock ?? inputClock,
+    log: event => deps.log(event),
+  });
+  return question;
+}
+
+/** Why this session never sends this gesture, asked for or not, or null. */
+function neverSent(session: PilotSession, gesture: DesktopGesture): string | null {
+  const zone = gesture.seen?.zone;
+  if ('x' in gesture && (gesture.x >= session.width || gesture.y >= session.height)) return 'outside';
+  if (zone && (zone.x + zone.width > session.width || zone.y + zone.height > session.height)) return 'outside';
+  return isPersonChord(gesture) ? 'reserved' : null;
+}
+
+/** Why this gesture may not leave now, or null. It spends the approval, even when the gesture is then refused. */
+function gestureRefusal(owner: Owner, instance: string, gesture: DesktopGesture, approval: string | null): string | null {
+  const current = owner.active;
+  // Without this session, `command` refuses and says why.
+  if (!current?.session || !live(owner, current) || current.session.instance !== instance) return null;
+  const untaken = current.question.take(gesture, approval);
+  const refusal = neverSent(current.session, gesture) ?? untaken;
+  if (refusal) return refusal;
+  return focusRefusal(owner, gesture);
+}
+
+/** The keys would go to EzraBot, such as to the widget the person just clicked, not to the window the Bot saw. */
+const focusRefusal = ({ deps }: Owner, gesture: DesktopGesture): string | null => (usesKeyboard(gesture) && deps.keyboardHere() ? 'focus' : null);
+
+/** The same question for a gesture that waited for the comparison with its image. */
+function lateRefusal(owner: Owner, gesture: DesktopGesture, approval: string | null): string | null {
+  return approval !== null && owner.active?.question.late() ? 'approval' : focusRefusal(owner, gesture);
+}
+
 function start(owner: Owner): void {
   const { deps } = owner;
   if (owner.active) return;
@@ -337,7 +412,10 @@ function start(owner: Owner): void {
     return;
   }
   const bound = owner.lease.generation();
-  const current: Active = { step: 'indicator', helper: null, indicator: null, session: null, stopReason: null, pending: null, nextId: 0, bound };
+  const current: Active = {
+    step: 'indicator', helper: null, indicator: null, session: null, stopReason: null, pending: null, nextId: 0, bound,
+    question: questionOf(owner, () => current),
+  };
   owner.active = current;
   set(owner, 'consenting');
   arm(owner, current, INDICATOR_READY_MS, 'no-indicator');
@@ -367,20 +445,36 @@ export function createDesktopPilot(deps: DesktopPilotDeps): DesktopPilot {
     session: () => (owner.kind === 'acting' ? owner.active?.session ?? null : null),
     start: () => start(owner),
     stop: reason => { if (owner.active) stopActive(owner, owner.active, reason); },
-    async gesture(instance, gesture) {
-      const session = owner.active?.session;
-      if (session && 'x' in gesture && (gesture.x >= session.width || gesture.y >= session.height)) return { outcome: 'refused', reason: 'outside' };
-      const answer = await command(owner, instance, id => ({ op: 'gesture', id, gesture }));
+    async confirm(instance, request) {
+      const current = owner.active;
+      if (!current?.session || current.session.instance !== instance) return { outcome: 'refused', reason: 'no_session' };
+      const refusal = neverSent(current.session, request.gesture);
+      if (refusal) return { outcome: 'refused', reason: refusal };
+      return current.question.ask(request);
+    },
+    question: {
+      view: () => owner.active?.question.view() ?? null,
+      shown: id => owner.active?.question.shown(id),
+      hidden: id => owner.active?.question.hidden(id),
+      decide: (id, confirm) => owner.active?.question.decide(id, confirm),
+    },
+    withdraw: id => owner.active?.question.withdraw(id),
+    async gesture(instance, gesture, approval) {
+      const refusal = gestureRefusal(owner, instance, gesture, approval ?? null);
+      if (refusal) return { outcome: 'refused', reason: refusal };
+      const last = gesture.seen && (() => lateRefusal(owner, gesture, approval ?? null));
+      const answer = await command(owner, instance, id => ({ op: 'gesture', id, gesture }), last);
       if (typeof answer === 'string') return { outcome: 'refused', reason: answer };
       if (answer?.event === 'done') return { outcome: answer.outcome, reason: answer.reason };
       return { outcome: 'unknown', reason: 'helper_exit' };
     },
     async frame(instance) {
+      if (owner.active?.question.pending()) return { ok: false, reason: 'confirming' };
       const answer = await command(owner, instance, id => ({ op: 'frame', id }));
       if (typeof answer === 'string') return { ok: false, reason: answer };
       if (answer?.event === 'frame') {
-        const { jpeg, width, height, pointer, ageMs } = answer;
-        return { ok: true, jpeg, width, height, pointer, ageMs };
+        const { image, jpeg, width, height, pointer, ageMs } = answer;
+        return { ok: true, image, jpeg, width, height, pointer, ageMs };
       }
       return { ok: false, reason: answer?.event === 'done' ? answer.reason : 'helper_exit' };
     },

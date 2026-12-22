@@ -1049,3 +1049,1056 @@ test("a view at the same revision gives the pins an older cache did not keep, wi
   assert.equal(c.local.snapshot?.messages, messages);
   assert.deepEqual((await reload(f.storage)).snapshot, c.local.snapshot);
 });
+
+async function cachedPhone() {
+  const f = fixture();
+  const view = { ...f.snapshot, rev: 3, engine: opus, bots: [pinned("claude"), bot("nova", "Nova")], messages: [message("m1", "Historique", "user")] };
+  const first = new Controller(f.storage, async () => view);
+  await first.boot();
+  await first.refresh();
+  await first.setDraft("mino", { text: "Ancien", mentions: [] });
+  await first.setDraft("nova", { text: "Nova", mentions: [] });
+  await first.enqueue({ ...command, requestId: "request-0001", botId: "mino", attachments: [] });
+  await first.enqueue({ ...command, requestId: "request-0002", botId: "nova", attachments: [] });
+  await first.setDraft("mino", { text: "Récent", mentions: [] });
+  const bytes = first.local.queue.map((p) => p.bytes);
+  const edit = (main: (cache: any) => void, drafts: (record: any) => void = () => {}) => {
+    const cache = JSON.parse(f.data.get(cacheKey) ?? "null");
+    const record = JSON.parse(f.data.get(`${cacheKey}:drafts`) ?? "null");
+    main(cache);
+    drafts(record);
+    f.data.set(cacheKey, JSON.stringify(cache));
+    f.data.set(`${cacheKey}:drafts`, JSON.stringify(record));
+  };
+  const sent: string[] = [];
+  const phone = (answer: () => unknown = () => view) =>
+    new Controller(f.storage, async (_session, _path, body) => {
+      if (!body) return answer();
+      sent.push(body);
+      return { ok: true, replayed: false, result: { kind: "message", messageId: "m", workId: "w" }, view };
+    });
+  return { f, view, bytes, edit, sent, phone };
+}
+const draftTexts = (local: { drafts: Record<string, { text: string }> }) =>
+  Object.fromEntries(Object.entries(local.drafts).map(([id, d]) => [id, d.text]));
+
+test("an unknown cached account, alone or with an unknown pin, keeps the conversation and hides the models until a valid view at the same revision", async () => {
+  for (const pinBroken of [false, true]) {
+    const p = await cachedPhone();
+    p.edit((cache) => {
+      cache.snapshot.engine.account = "futur";
+      if (pinBroken) cache.snapshot.bots[0].engine = "futur";
+    });
+    let valid = false;
+    const phone = p.phone(() => (valid ? p.view : { ...p.view, engine: { ...opus, account: "futur" } }));
+    await phone.boot();
+    assert.ok(p.f.getSecret());
+    assert.equal(phone.local.snapshot?.messages[0]?.text, "Historique");
+    assert.equal(phone.local.snapshot?.engine.state, "unavailable");
+    assert.equal(phone.local.snapshot?.bots[0]?.engine, pinBroken ? undefined : "claude");
+    assert.deepEqual(draftTexts(phone.local), { mino: "Récent", nova: "Nova" });
+    assert.deepEqual(phone.local.queue.map((q) => q.bytes), p.bytes);
+    await phone.refresh();
+    assert.equal(phone.connection.kind, "offline");
+    assert.deepEqual(p.sent, []);
+    valid = true;
+    await phone.refresh();
+    assert.deepEqual(phone.local.snapshot?.engine, opus);
+    assert.equal(phone.local.snapshot?.bots[0]?.engine, "claude");
+    assert.equal(phone.local.snapshot?.rev, 3);
+    assert.deepEqual(p.sent, p.bytes);
+  }
+});
+
+test("a malformed cached view drops only the view and keeps the drafts and the verified queue of the same space", async () => {
+  for (const damage of ["message", "schema"]) {
+    const p = await cachedPhone();
+    p.edit((cache) => {
+      if (damage === "message") cache.snapshot.messages[0].role = "inconnu";
+      else cache.snapshot.schemaVersion = 2;
+    });
+    const phone = p.phone();
+    await phone.boot();
+    const booted = phone.local;
+    assert.ok(p.f.getSecret());
+    assert.equal(booted.snapshot, null);
+    assert.deepEqual(draftTexts(booted), { mino: "Récent", nova: "Nova" });
+    assert.deepEqual(booted.queue.map((q) => [q.bytes, q.state]), p.bytes.map((b) => [b, "unknown"]));
+    await phone.refresh();
+    assert.equal(phone.local.snapshot?.messages[0]?.text, "Historique");
+    assert.deepEqual(p.sent, p.bytes);
+  }
+});
+
+test("a damaged draft in either key keeps the latest valid drafts of both keys", async () => {
+  for (const key of ["main", "drafts"]) {
+    const p = await cachedPhone();
+    p.edit(
+      (cache) => { if (key === "main") cache.drafts.nova = 4; },
+      (record) => { if (key === "drafts") record.nova = { text: 42 }; },
+    );
+    const local = await reload(p.f.storage);
+    assert.ok(p.f.getSecret());
+    assert.deepEqual(draftTexts(local), { mino: "Récent", nova: "Nova" });
+    assert.deepEqual(local.queue.map((q) => q.bytes), p.bytes);
+  }
+});
+
+test("a failed storage read changes nothing on disk, sends nothing and the next start recovers everything", async () => {
+  for (const failing of [cacheKey, `${cacheKey}:drafts`]) {
+    const p = await cachedPhone();
+    const disk = new Map(p.f.data);
+    const secret = p.f.getSecret();
+    const read = p.f.storage.read;
+    let fail = true;
+    p.f.storage.read = async (k) => {
+      if (fail && k === failing) {
+        fail = false;
+        throw Error("EIO");
+      }
+      return read(k);
+    };
+    const phone = p.phone();
+    await assert.rejects(phone.boot());
+    await Promise.all([phone.refresh(), phone.refresh()]);
+    await phone.setDraft("mino", { text: "Tapé", mentions: [] });
+    assert.deepEqual(p.sent, []);
+    assert.deepEqual(p.f.data, disk);
+    assert.equal(p.f.getSecret(), secret);
+
+    const next = p.phone();
+    await next.boot();
+    assert.equal(next.local.snapshot?.messages[0]?.text, "Historique");
+    assert.deepEqual(draftTexts(next.local), { mino: "Récent", nova: "Nova" });
+    await next.refresh();
+    assert.deepEqual(p.sent, p.bytes);
+  }
+});
+
+test("an unverifiable cache keeps the pairing and the separate drafts without exposing the cache; a certain space also keeps its queue", async () => {
+  for (const damage of ["json", "space", "purges"]) {
+    const p = await cachedPhone();
+    if (damage === "json") p.f.data.set(cacheKey, "{");
+    else p.edit((cache) => {
+      if (damage === "space") cache.snapshot.spaceId = 7;
+      else cache.snapshot.purged = "inconnu";
+    });
+    const drafts = p.f.data.get(`${cacheKey}:drafts`);
+    const phone = p.phone();
+    await phone.boot();
+    assert.ok(p.f.getSecret());
+    assert.notEqual(phone.connection.kind, "revoked");
+    assert.equal(phone.local.snapshot, null);
+    assert.deepEqual(phone.local.queue, []);
+    assert.deepEqual(phone.local.drafts, {});
+    await phone.refresh();
+    assert.equal(phone.connection.kind, "online");
+    assert.deepEqual(p.sent, damage === "purges" ? p.bytes : []);
+    assert.equal(p.f.data.get(`${cacheKey}:drafts`), drafts);
+    assert.deepEqual(draftTexts(await reload(p.f.storage)), { mino: "Récent", nova: "Nova" });
+  }
+});
+
+test("another space still resets the pairing when the account, the view and the drafts are unreadable too", async () => {
+  const p = await cachedPhone();
+  p.edit((cache) => {
+    cache.snapshot.spaceId = "autre";
+    cache.snapshot.engine.account = "futur";
+    cache.snapshot.messages[0].role = "inconnu";
+    cache.snapshot.purged = "inconnu";
+    cache.drafts.nova = 4;
+  });
+  const restored = await reload(p.f.storage);
+  assert.equal(p.f.getSecret(), null);
+  assert.equal(restored.snapshot, null);
+  assert.deepEqual(restored.queue, []);
+  assert.deepEqual(restored.drafts, {});
+  assert.equal(p.f.data.size, 0);
+});
+
+test("unreadable purges in the same space hold the drafts and the queue until a view of this space purges them, on disk too", async () => {
+  const p = await cachedPhone();
+  p.edit((cache) => { cache.snapshot.purged = "inconnu"; });
+  const purgedView = { ...p.view, rev: 4, purged: { botIds: ["nova"], workIds: [] }, bots: [pinned("claude")] };
+  const a = p.phone(() => purgedView);
+  await a.boot();
+  assert.deepEqual([a.local.snapshot, a.local.drafts, a.local.queue], [null, {}, []]);
+  await a.refresh();
+  assert.deepEqual(p.sent, [p.bytes[0]]);
+  assert.deepEqual(draftTexts(a.local), { mino: "Récent" });
+  assert.deepEqual(Object.keys(JSON.parse(p.f.data.get(`${cacheKey}:drafts`) ?? "null")), ["mino"]);
+
+  p.edit((cache) => { cache.snapshot.messages[0].role = "inconnu"; });
+  const b = new Controller(p.f.storage, async () => { throw Error("offline"); });
+  await b.boot();
+  await b.select("mino");
+  assert.deepEqual(draftTexts(await reload(p.f.storage)), { mino: "Récent" });
+});
+
+test("unreadable purges never excuse an altered or undecodable queued command", async () => {
+  for (const damage of ["altered", "undecodable"]) {
+    const p = await cachedPhone();
+    p.edit((cache) => {
+      cache.snapshot.purged = "inconnu";
+      if (damage === "altered") cache.queue[0].command.text = "Altéré";
+      else cache.queue[0].bytes = "{";
+    });
+    let requests = 0;
+    const phone = new Controller(p.f.storage, async () => {
+      requests++;
+      throw new RemoteError(401, "revoked", "Révoqué");
+    });
+    await phone.boot();
+    await phone.refresh();
+    assert.equal(phone.connection.kind, "revoked");
+    assert.equal(p.f.getSecret(), null);
+    assert.equal(p.f.data.size, 0);
+    assert.equal(requests, 0);
+  }
+});
+
+test("while the purges are unknown the held queue is never overwritten, nothing new is queued and a typed draft wins", async () => {
+  const p = await cachedPhone();
+  p.edit((cache) => { cache.snapshot.purged = "inconnu"; });
+  const main = p.f.data.get(cacheKey);
+  const phone = p.phone(() => { throw Error("offline"); });
+  await phone.boot();
+  await phone.refresh();
+  await phone.select("mino").catch(() => {});
+  await assert.rejects(phone.enqueue({ ...command, requestId: "request-0003", botId: "mino", attachments: [] }));
+  await phone.setDraft("mino", { text: "Tapé", mentions: [] });
+  assert.equal(p.f.data.get(cacheKey), main);
+
+  const next = p.phone();
+  await next.boot();
+  await next.refresh();
+  assert.deepEqual(p.sent, p.bytes);
+  assert.deepEqual(draftTexts(next.local), { mino: "Tapé", nova: "Nova" });
+});
+
+test("a valid drafts record is authoritative: a draft it no longer holds does not come back from a stale main copy", async () => {
+  const f = fixture();
+  const view = { ...f.snapshot, bots: [bot("gone", "Gone"), bot("keep", "Keep")] };
+  const purgedView = { ...view, rev: 2, bots: [bot("keep", "Keep")], purged: { botIds: ["gone"], workIds: [] } };
+  const seed = new Controller(f.storage, async () => view);
+  await seed.boot();
+  await seed.setDraft("gone", { text: "À purger", mentions: [] });
+  await seed.setDraft("keep", { text: "À garder", mentions: [] });
+  const stale = new Controller(f.storage, async () => view);
+  await stale.boot();
+  await stale.refresh();
+  const active = new Controller(f.storage, async () => purgedView);
+  await active.boot();
+  await active.refresh();
+  await stale.select("keep");
+  assert.deepEqual(Object.keys(JSON.parse(f.data.get(cacheKey) ?? "null").drafts), ["gone", "keep"]);
+  assert.deepEqual(Object.keys((await reload(f.storage)).drafts), ["keep"]);
+});
+
+test("an empty main cache is held like unreadable JSON, then the drafts return with the first view of this space", async () => {
+  for (const damaged of ["", "{", "{}"]) {
+    const p = await cachedPhone();
+    p.f.data.set(cacheKey, damaged);
+    const phone = p.phone();
+    await phone.boot();
+    assert.ok(p.f.getSecret());
+    assert.deepEqual(phone.local.drafts, {});
+    await phone.refresh();
+    assert.deepEqual(draftTexts(phone.local), { mino: "Récent", nova: "Nova" });
+    assert.deepEqual(p.sent, []);
+  }
+});
+
+test("a view whose first write failed is saved with its purges by the next reception at the same revision, then a stable view writes nothing", async () => {
+  for (const damaged of [false, true]) {
+    const p = await cachedPhone();
+    p.edit((cache) => {
+      cache.queue = [];
+      if (damaged) cache.snapshot.messages[0].role = "inconnu";
+    });
+    const view = { ...p.view, rev: 4, purged: { botIds: ["nova"], workIds: [] }, bots: [pinned("claude")], messages: [message("m1", "Récupéré", "user")] };
+    const phone = p.phone(() => view);
+    await phone.boot();
+    const write = p.f.storage.write;
+    const writes: string[] = [];
+    let fail = true;
+    p.f.storage.write = async (k, v) => {
+      if (fail && k === cacheKey) {
+        fail = false;
+        throw Error("EIO");
+      }
+      writes.push(k);
+      await write(k, v);
+    };
+    await phone.refresh();
+    assert.equal(phone.connection.kind, "offline");
+    await phone.refresh();
+    assert.equal(phone.connection.kind, "online");
+    assert.deepEqual(Object.keys(JSON.parse(p.f.data.get(`${cacheKey}:drafts`) ?? "null")), ["mino"]);
+    const count = writes.length;
+    await phone.refresh();
+    assert.equal(writes.length, count);
+    const restored = await reload(p.f.storage);
+    assert.equal(restored.snapshot?.messages[0]?.text, "Récupéré");
+    assert.deepEqual(draftTexts(restored), { mino: "Récent" });
+  }
+});
+
+test("a draft kept only in the main copy and the queue survive a recovery whose account and purges were unreadable", async () => {
+  const p = await cachedPhone();
+  p.edit((cache) => {
+    cache.snapshot.engine.account = "futur";
+    cache.snapshot.purged = "inconnu";
+  });
+  p.f.data.delete(`${cacheKey}:drafts`);
+  const phone = p.phone();
+  await phone.boot();
+  assert.deepEqual(phone.local.drafts, {});
+  await phone.refresh();
+  assert.deepEqual(p.sent, p.bytes);
+  assert.deepEqual(draftTexts(await reload(p.f.storage)), { mino: "Ancien", nova: "Nova" });
+});
+
+test("a damaged entry of the drafts record still recovers its main copy after a keystroke on another bot", async () => {
+  const p = await cachedPhone();
+  p.edit(() => {}, (record) => { record.nova = { text: 42 }; });
+  const phone = p.phone();
+  await phone.boot();
+  await phone.setDraft("mino", { text: "Tapé", mentions: [] });
+  assert.deepEqual(draftTexts(await reload(p.f.storage)), { mino: "Tapé", nova: "Nova" });
+});
+
+test("a purge whose drafts write failed is completed on disk at the next start", async () => {
+  const p = await cachedPhone();
+  const purgedView = { ...p.view, rev: 4, purged: { botIds: ["nova"], workIds: [] }, bots: [pinned("claude")] };
+  const write = p.f.storage.write;
+  let fail = true;
+  p.f.storage.write = async (k, v) => {
+    if (fail && k === `${cacheKey}:drafts`) {
+      fail = false;
+      throw Error("EIO");
+    }
+    await write(k, v);
+  };
+  const phone = p.phone(() => purgedView);
+  await phone.boot();
+  await phone.refresh();
+  assert.ok("nova" in JSON.parse(p.f.data.get(`${cacheKey}:drafts`) ?? "null"));
+  await reload(p.f.storage);
+  assert.deepEqual(Object.keys(JSON.parse(p.f.data.get(`${cacheKey}:drafts`) ?? "null")), ["mino"]);
+});
+
+const draftsKey = `${cacheKey}:drafts`;
+function failOnce(storage: Storage, op: "read" | "write" | "remove", key: string, skip = 0) {
+  const original = storage[op] as (k: string, v: string) => Promise<never>;
+  let calls = 0;
+  storage[op] = (async (k: string, v: string) => {
+    if (k === key && calls++ === skip) throw Error("EIO");
+    return original(k, v);
+  }) as never;
+}
+
+test("a failed cleanup at start loads nothing, then nothing is written or sent until a start completes it", async () => {
+  for (const failing of ["write", "read", "remove"] as const) {
+    const p = await cachedPhone();
+    if (failing === "remove") p.f.data.set(draftsKey, "{");
+    else p.edit((cache) => {
+      cache.snapshot.purged = { botIds: ["nova"], workIds: [] };
+      cache.snapshot.messages[0].role = "inconnu";
+    });
+    const disk = new Map(p.f.data);
+    failOnce(p.f.storage, failing, draftsKey, failing === "read" ? 1 : 0);
+    const phone = p.phone();
+    await assert.rejects(phone.boot());
+    await phone.select("mino").catch(() => {});
+    await phone.enqueue({ ...command, requestId: "request-0003", botId: "mino", attachments: [] }).catch(() => {});
+    await phone.refresh();
+    assert.notEqual(phone.connection.kind, "online", failing);
+    assert.deepEqual(p.sent, [], failing);
+    assert.deepEqual(p.f.data, disk, failing);
+
+    const next = p.phone();
+    await next.boot();
+    assert.deepEqual(draftTexts(next.local), failing === "remove" ? { mino: "Ancien", nova: "Nova" } : { mino: "Récent" }, failing);
+  }
+});
+
+test("after a failed start, forget erases the readable association and a new pairing replaces it; nothing else replaces it", async () => {
+  const grant = { version: 1 as const, url: session.url, spaceId: "autre", pairingId: "d52c7d8e-9641-4fc0-9b49-c90301c7c653", secret: "c".repeat(64), expiresAt: new Date(Date.now() + 60000).toISOString() };
+  const device = { deviceId: "c52c7d8e-9641-4fc0-9b49-c90301c7c653", deviceName: "Téléphone", deviceToken: "b".repeat(64) };
+  const cookie = { kind: "cookie" as const, url: session.url, spaceId: session.spaceId, deviceId };
+  for (const unreadable of ["cache", "secret"] as const) {
+    for (const action of ["forget", "pair", "browser"] as const) {
+      const p = await cachedPhone();
+      const disk = new Map(p.f.data);
+      const secret = p.f.getSecret();
+      if (unreadable === "cache") failOnce(p.f.storage, "read", cacheKey);
+      else {
+        const readSecret = p.f.storage.readSecret;
+        p.f.storage.readSecret = async () => {
+          p.f.storage.readSecret = readSecret;
+          throw Error("EIO");
+        };
+      }
+      const phone = p.phone();
+      await assert.rejects(phone.boot());
+      const run = () =>
+        action === "forget" ? phone.forget() : action === "pair" ? phone.pair(grant, device) : phone.connectBrowser(cookie);
+      const label = `${unreadable} ${action}`;
+      if (unreadable === "cache" && action !== "browser") {
+        await run();
+        assert.equal(p.f.data.size, 0, label);
+        assert.equal(JSON.parse(p.f.getSecret() ?? "null")?.session.deviceId ?? null, action === "pair" ? device.deviceId : null, label);
+        continue;
+      }
+      await assert.rejects(run(), label);
+      await phone.refresh();
+      assert.deepEqual(p.sent, [], label);
+      assert.deepEqual(p.f.data, disk, label);
+      assert.equal(p.f.getSecret(), secret, label);
+      const next = p.phone();
+      await next.boot();
+      assert.deepEqual(draftTexts(next.local), { mino: "Récent", nova: "Nova" }, label);
+    }
+  }
+});
+
+test("a purge reaches the drafts key when the main cache cannot be written, and the next refresh asks again for the unsaved view at once", async () => {
+  const p = await cachedPhone();
+  p.edit((cache) => { cache.queue = []; });
+  const purgedView = { ...p.view, rev: 4, purged: { botIds: ["nova"], workIds: [] }, bots: [pinned("claude")] };
+  const paths: string[] = [];
+  const phone = new Controller(p.f.storage, async (_session, path) => {
+    paths.push(path);
+    return purgedView;
+  });
+  await phone.boot();
+  failOnce(p.f.storage, "write", cacheKey);
+  await phone.refresh();
+  assert.deepEqual(phone.connection, { kind: "offline", message: "Accès aux données locales impossible. Relancez l’application." });
+  assert.deepEqual(draftTexts(await reload(p.f.storage)), { mino: "Récent" });
+  await phone.refresh();
+  await phone.refresh();
+  assert.deepEqual(paths, ["/m/view?after=3", "/m/view", "/m/view?after=4"]);
+});
+
+test("held drafts are released as the drafts key holds them when the view arrives, with an edit another tab made meanwhile", async () => {
+  const p = await cachedPhone();
+  p.edit((cache) => { delete cache.snapshot.purged; });
+  const phone = p.phone();
+  await phone.boot();
+  const tab = p.phone(() => { throw Error("offline"); });
+  await tab.boot();
+  await tab.setDraft("mino", { text: "Autre onglet", mentions: [] });
+  await phone.refresh();
+  assert.deepEqual(draftTexts(phone.local), { mino: "Autre onglet", nova: "Nova" });
+});
+
+test("a main cache without a queue keeps the pairing, the view and the drafts", async () => {
+  const p = await cachedPhone();
+  p.edit((cache) => { delete cache.queue; });
+  const phone = p.phone();
+  await phone.boot();
+  assert.ok(p.f.getSecret());
+  assert.equal(phone.local.snapshot?.messages[0]?.text, "Historique");
+  assert.deepEqual(draftTexts(phone.local), { mino: "Récent", nova: "Nova" });
+  assert.deepEqual(phone.local.queue, []);
+});
+
+test("a queued command for a Bot whose purge is readable stays inert when the cached view is malformed", async () => {
+  const p = await cachedPhone();
+  p.edit((cache) => {
+    cache.snapshot.purged = { botIds: ["nova"], workIds: [] };
+    cache.snapshot.messages[0].role = "inconnu";
+  });
+  const phone = p.phone();
+  await phone.boot();
+  await phone.refresh();
+  assert.deepEqual(p.sent, [p.bytes[0]]);
+});
+
+function failSecretWipeOnce(storage: Storage) {
+  const writeSecret = storage.writeSecret;
+  storage.writeSecret = async (value) => {
+    if (value === null) {
+      storage.writeSecret = writeSecret;
+      throw Error("EIO");
+    }
+    return writeSecret(value);
+  };
+}
+const failWipe = (storage: Storage, step: "secret" | "cache" | "drafts") =>
+  step === "secret" ? failSecretWipeOnce(storage) : failOnce(storage, "remove", step === "cache" ? cacheKey : draftsKey);
+const cookie = { kind: "cookie" as const, url: session.url, spaceId: session.spaceId, deviceId };
+
+test("a reset that cannot erase at start refuses the browser, and a new start of the same controller finishes the erase without the old drafts", async () => {
+  for (const step of ["secret", "cache", "drafts"] as const) {
+    const p = await cachedPhone();
+    p.edit((cache) => { cache.snapshot.spaceId = "autre"; });
+    failWipe(p.f.storage, step);
+    const phone = p.phone();
+    await assert.rejects(phone.boot(), step);
+    assert.equal(phone.connection.kind, "revoked", step);
+    await assert.rejects(phone.connectBrowser(cookie), step);
+    await phone.refresh();
+    assert.deepEqual(p.sent, [], step);
+    assert.deepEqual(draftTexts(phone.local), {}, step);
+
+    const restarted = p.phone();
+    await restarted.boot();
+    assert.deepEqual(draftTexts(restarted.local), {}, step);
+
+    await phone.boot();
+    assert.deepEqual(draftTexts(phone.local), {}, step);
+    assert.deepEqual([...p.f.data.keys()], [], step);
+    assert.equal(p.f.getSecret(), null, step);
+  }
+});
+
+test("an interrupted erase is finished on both keys by the next forget or pairing, and the browser stays refused meanwhile", async () => {
+  const grant = { version: 1 as const, url: session.url, spaceId: "autre", pairingId: "d52c7d8e-9641-4fc0-9b49-c90301c7c653", secret: "c".repeat(64), expiresAt: new Date(Date.now() + 60000).toISOString() };
+  const device = { deviceId: "c52c7d8e-9641-4fc0-9b49-c90301c7c653", deviceName: "Téléphone", deviceToken: "b".repeat(64) };
+  for (const start of ["failed", "normal"] as const) {
+    for (const action of ["forget", "pair"] as const) {
+      for (const step of ["secret", "cache", "drafts"] as const) {
+        const label = `${start} ${action} ${step}`;
+        const p = await cachedPhone();
+        if (start === "failed") failOnce(p.f.storage, "read", cacheKey);
+        const phone = p.phone();
+        if (start === "failed") await assert.rejects(phone.boot(), label);
+        else await phone.boot();
+        failWipe(p.f.storage, step);
+        const run = () => (action === "forget" ? phone.forget() : phone.pair(grant, device));
+        await assert.rejects(run(), label);
+        assert.equal(phone.connection.kind, "revoked", label);
+        assert.deepEqual(draftTexts(phone.local), {}, label);
+        await assert.rejects(phone.connectBrowser(cookie), label);
+        await phone.refresh();
+        assert.deepEqual(p.sent, [], label);
+        await run();
+        assert.deepEqual([...p.f.data.keys()], [], label);
+        assert.equal(JSON.parse(p.f.getSecret() ?? "null")?.session.deviceId ?? null, action === "pair" ? device.deviceId : null, label);
+      }
+    }
+  }
+});
+
+test("held drafts take the last successful write of either tab, and an edit this tab has not written yet stays", async () => {
+  const p = await cachedPhone();
+  p.edit((cache) => { delete cache.snapshot.purged; });
+  const phone = p.phone();
+  await phone.boot();
+  const tab = p.phone(() => { throw Error("offline"); });
+  await tab.boot();
+  await phone.setDraft("mino", { text: "Onglet 1", mentions: [] });
+  await tab.setDraft("mino", { text: "Onglet 2", mentions: [] });
+  await phone.refresh();
+  assert.deepEqual(draftTexts(phone.local), { mino: "Onglet 2", nova: "Nova" });
+  assert.equal(JSON.parse(p.f.data.get(draftsKey) ?? "null").mino.text, "Onglet 2");
+
+  const q = await cachedPhone();
+  q.edit((cache) => { delete cache.snapshot.purged; });
+  const held = q.phone();
+  await held.boot();
+  const other = q.phone(() => { throw Error("offline"); });
+  await other.boot();
+  await other.setDraft("mino", { text: "Onglet 2", mentions: [] });
+  const read = q.f.storage.read;
+  let typing: Promise<void> | undefined;
+  q.f.storage.read = async (key) => {
+    if (key === draftsKey && !typing) typing = held.setDraft("mino", { text: "Saisie en cours", mentions: [] });
+    return read(key);
+  };
+  await held.refresh();
+  await typing;
+  assert.deepEqual(draftTexts(held.local), { mino: "Saisie en cours", nova: "Nova" });
+  assert.equal(JSON.parse(q.f.data.get(draftsKey) ?? "null").mino.text, "Saisie en cours");
+});
+
+test("a late view that releases held drafts keeps out a draft another tab removed, and a damaged entry takes this tab's last written copy", async () => {
+  for (const change of ["removed", "damaged"] as const) {
+    const p = await cachedPhone();
+    p.edit((cache) => { delete cache.snapshot.purged; });
+    const late = deferred<unknown>();
+    const phone = p.phone(() => late.promise);
+    await phone.boot();
+    await phone.setDraft("mino", { text: "Saisie écrite", mentions: [] });
+    const refresh = phone.refresh();
+    if (change === "removed") {
+      const tab = p.phone(() => ({ ...p.view, rev: 5, bots: [bot("nova", "Nova")], purged: { botIds: ["mino"], workIds: [] } }));
+      await tab.boot();
+      await tab.refresh();
+      assert.equal("mino" in JSON.parse(p.f.data.get(draftsKey) ?? "null"), false);
+    } else {
+      const record = JSON.parse(p.f.data.get(draftsKey) ?? "null");
+      record.mino = { text: 5 };
+      p.f.data.set(draftsKey, JSON.stringify(record));
+    }
+    late.resolve({ ...p.view, rev: 4 });
+    await refresh;
+    const expected = change === "removed" ? { nova: "Nova" } : { mino: "Saisie écrite", nova: "Nova" };
+    assert.deepEqual(draftTexts(phone.local), expected, change);
+    assert.deepEqual(draftTexts(JSON.parse(p.f.data.get(cacheKey) ?? "null")), expected, change);
+  }
+});
+
+test("a sign-out whose credential erase fails leaves an erase instruction, and the next start only finishes the erase", async () => {
+  const p = await cachedPhone();
+  const phone = p.phone();
+  await phone.boot();
+  failSecretWipeOnce(p.f.storage);
+  await assert.rejects(phone.forget(), /données locales/);
+  assert.equal(phone.connection.kind, "revoked");
+  assert.ok(p.f.getSecret());
+
+  const paths: string[] = [];
+  const restarted = new Controller(p.f.storage, async (_session, path) => {
+    paths.push(path);
+    return p.view;
+  });
+  await restarted.boot();
+  assert.equal(restarted.connection.kind, "revoked");
+  assert.deepEqual(draftTexts(restarted.local), {});
+  assert.deepEqual(restarted.local.queue, []);
+  await restarted.refresh();
+  assert.deepEqual(paths, []);
+  assert.deepEqual([...p.f.data.keys()], []);
+  assert.equal(p.f.getSecret(), null);
+});
+
+test("a revocation whose local erase fails ends the refresh without an error, says the erase was interrupted, and nothing returns", async () => {
+  for (const step of ["secret", "cache", "drafts"] as const) {
+    const p = await cachedPhone();
+    const phone = new Controller(p.f.storage, async () => {
+      throw new RemoteError(401, "revoked", "Révoqué");
+    });
+    await phone.boot();
+    failWipe(p.f.storage, step);
+    await phone.refresh();
+    assert.equal(phone.connection.kind, "revoked", step);
+    assert.match(phone.connection.kind === "revoked" ? phone.connection.message : "", /effacement/i, step);
+    assert.deepEqual(draftTexts(phone.local), {}, step);
+
+    const restarted = p.phone();
+    await restarted.boot();
+    assert.deepEqual(draftTexts(restarted.local), {}, step);
+    await restarted.refresh();
+    assert.deepEqual(p.sent, [], step);
+
+    await phone.recover();
+    assert.deepEqual([...p.f.data.keys()], [], step);
+    assert.equal(p.f.getSecret(), null, step);
+  }
+});
+
+for (const ok of [false, true]) {
+  test(`a draft cleanup error cannot rearm a command the PC ${ok ? "accepted" : "refused"}`, async () => {
+    const f = fixture();
+    const next = { ...f.snapshot, rev: 2, purged: { botIds: ["nova"], workIds: [] } };
+    const read = f.storage.read;
+    let fail = false;
+    let posts = 0;
+    f.storage.read = async (key) => {
+      if (fail && key.endsWith(":drafts")) {
+        fail = false;
+        throw Error("EIO");
+      }
+      return read(key);
+    };
+    const transport: Transport = async (_session, _path, body) => {
+      if (!body) return posts ? next : f.snapshot;
+      posts++;
+      fail = true;
+      return ok
+        ? { ok, replayed: false, result: { kind: "message", messageId: "m", workId: "w" }, view: next }
+        : { ok, message: "Refus du PC", view: next };
+    };
+    const phone = new Controller(f.storage, transport);
+    await phone.boot();
+    await phone.enqueue({ ...command, attachments: [] });
+    await phone.refresh();
+    assert.equal(phone.connection.kind, "offline");
+    const restored = new Controller(f.storage, transport);
+    await restored.boot();
+    await restored.refresh();
+    assert.equal(posts, 1);
+    assert.deepEqual(restored.local.queue.map((p) => p.state), ok ? [] : ["refused"]);
+  });
+}
+
+test("an interrupted credential erase finishes without having to read a draft", async () => {
+  const p = await cachedPhone();
+  const phone = p.phone();
+  await phone.boot();
+  failSecretWipeOnce(p.f.storage);
+  await assert.rejects(phone.forget(), /données locales/);
+  const read = p.f.storage.read;
+  p.f.storage.read = async (key) => {
+    if (key.endsWith(":drafts")) throw Error("EIO");
+    return read(key);
+  };
+  const after = p.phone();
+  await after.boot();
+  assert.equal(after.connection.kind, "revoked");
+  assert.equal(p.f.getSecret(), null);
+  assert.equal(p.f.data.size, 0);
+});
+
+function recordCrashStates(storage: Storage, data: Map<string, string>, secret: () => string | null) {
+  const states: { secret: string | null; data: Map<string, string> }[] = [];
+  const keep = () => states.push({ secret: secret(), data: new Map(data) });
+  const { writeSecret, write, remove } = storage;
+  storage.writeSecret = async (value) => { await writeSecret(value); keep(); };
+  storage.write = async (key, value) => { await write(key, value); keep(); };
+  storage.remove = async (key) => { await remove(key); keep(); };
+  return states;
+}
+async function restartFrom(state: { secret: string | null; data: Map<string, string> }, view: unknown) {
+  const f = fixture();
+  await f.storage.writeSecret(state.secret);
+  for (const [key, value] of state.data) f.data.set(key, value);
+  const sent: string[] = [];
+  const paths: string[] = [];
+  const phone = new Controller(f.storage, async (_session, path, body) => {
+    paths.push(path);
+    if (body) sent.push(body);
+    return view;
+  });
+  await phone.boot();
+  await phone.refresh();
+  return { f, phone, sent, paths };
+}
+
+test("a sign-out or a revocation stopped after any finished write never brings back the pairing, its drafts or its queue, and the next start ends the erase", async () => {
+  for (const trigger of ["forget", "revoked"] as const) {
+    const p = await cachedPhone();
+    const phone = new Controller(p.f.storage, async () => {
+      throw new RemoteError(401, "revoked", "Révoqué");
+    });
+    await phone.boot();
+    const states = recordCrashStates(p.f.storage, p.f.data, p.f.getSecret);
+    if (trigger === "forget") await phone.forget();
+    else await phone.refresh();
+    assert.ok(states.length >= 2, trigger);
+    for (const [i, state] of states.entries()) {
+      const label = `${trigger} ${i}`;
+      assert.equal(state.secret?.includes("a".repeat(64)) ?? false, false, label);
+      const next = await restartFrom(state, p.view);
+      assert.notEqual(next.phone.connection.kind, "online", label);
+      assert.notEqual(next.phone.connection.kind, "pairing", label);
+      assert.deepEqual(draftTexts(next.phone.local), {}, label);
+      assert.deepEqual(next.phone.local.queue, [], label);
+      assert.deepEqual(next.paths, [], label);
+      assert.deepEqual([...next.f.data.keys()], [], label);
+      assert.equal(next.f.getSecret(), null, label);
+    }
+  }
+});
+
+test("an erase stopped by one failed step is ended by the next start, and nothing of the old pairing returns", async () => {
+  const steps = ["instruction", "drafts", "cache", "identity"] as const;
+  for (const step of steps) {
+    const p = await cachedPhone();
+    const phone = p.phone();
+    await phone.boot();
+    if (step === "drafts" || step === "cache") failOnce(p.f.storage, "remove", step === "cache" ? cacheKey : draftsKey);
+    else {
+      const writeSecret = p.f.storage.writeSecret;
+      p.f.storage.writeSecret = async (value) => {
+        if ((value === null) === (step === "identity")) {
+          p.f.storage.writeSecret = writeSecret;
+          throw Error("EIO");
+        }
+        return writeSecret(value);
+      };
+    }
+    const forgot = await phone.forget().then(() => "ok", (error: Error) => error.message);
+    assert.equal(forgot, step === "instruction" ? "ok" : "Accès aux données locales impossible. Relancez l’application.", step);
+    assert.equal(phone.connection.kind, "revoked", step);
+    assert.equal(p.f.getSecret()?.includes("a".repeat(64)) ?? false, false, step);
+    const next = await restartFrom({ secret: p.f.getSecret(), data: new Map(p.f.data) }, p.view);
+    assert.deepEqual(draftTexts(next.phone.local), {}, step);
+    assert.deepEqual(next.paths, [], step);
+    assert.deepEqual([...next.f.data.keys()], [], step);
+    assert.equal(next.f.getSecret(), null, step);
+  }
+});
+
+test("when neither the erase instruction nor the identity erase can be written, the main cache mark of an older version still ends the erase", async () => {
+  for (const source of ["fallback", "older version"] as const) {
+    const p = await cachedPhone();
+    const phone = p.phone();
+    await phone.boot();
+    if (source === "older version") p.f.data.set(cacheKey, "mino:effacement-a-terminer");
+    else {
+      const writeSecret = p.f.storage.writeSecret;
+      let failures = 0;
+      p.f.storage.writeSecret = async (value) => {
+        if (failures++ < 2) throw Error("EIO");
+        p.f.storage.writeSecret = writeSecret;
+        return writeSecret(value);
+      };
+      await assert.rejects(phone.forget(), /données locales/);
+      assert.equal(p.f.data.get(cacheKey), "mino:effacement-a-terminer");
+    }
+    const next = await restartFrom({ secret: p.f.getSecret(), data: new Map(p.f.data) }, p.view);
+    assert.equal(next.phone.connection.kind, "revoked", source);
+    assert.deepEqual(draftTexts(next.phone.local), {}, source);
+    assert.deepEqual(next.paths, [], source);
+    assert.deepEqual([...next.f.data.keys()], [], source);
+    assert.equal(next.f.getSecret(), null, source);
+  }
+});
+
+test("an erase instruction names only a space and a device: it erases their two keys and nothing else, and any other shape is refused", async () => {
+  const other = `mino:autre:${deviceId}`;
+  const valid = { erase: { spaceId: "space", deviceId } };
+  for (const stored of [
+    valid,
+    { erase: { ...valid.erase, url: session.url } },
+    { erase: { ...valid.erase, token: "a".repeat(64) } },
+    { erase: { spaceId: "space", deviceId: "../mino-browser-identity-v1" } },
+    { erase: other },
+    { erase: [cacheKey] },
+  ]) {
+    const f = fixture();
+    for (const key of [cacheKey, draftsKey, other, `${other}:drafts`, "mino-browser-identity-v1"]) f.data.set(key, "{}");
+    await f.storage.writeSecret(JSON.stringify(stored));
+    const phone = new Controller(f.storage, async () => {
+      throw Error("Aucune requête attendue");
+    });
+    await phone.boot();
+    const label = JSON.stringify(stored);
+    assert.equal(phone.connection.kind, "revoked", label);
+    assert.equal(f.getSecret(), null, label);
+    assert.deepEqual(
+      [...f.data.keys()],
+      stored === valid
+        ? [other, `${other}:drafts`, "mino-browser-identity-v1"]
+        : [cacheKey, draftsKey, other, `${other}:drafts`, "mino-browser-identity-v1"],
+      label,
+    );
+  }
+});
+
+test("a saved pairing whose address the phone refuses erases the conversation and the drafts of its own space only", async () => {
+  const f = fixture();
+  const other = `mino:autre:${deviceId}`;
+  for (const key of [cacheKey, draftsKey, other]) f.data.set(key, "{}");
+  await f.storage.writeSecret(JSON.stringify({ session: { ...session, url: "https://example.com/ancien" }, claim: null }));
+  const phone = new Controller(f.storage, async () => {
+    throw Error("Aucune requête attendue");
+  });
+  await phone.boot();
+  assert.equal(phone.connection.kind, "revoked");
+  assert.equal(f.getSecret(), null);
+  assert.deepEqual([...f.data.keys()], [other]);
+});
+
+test("an erase instruction read from the disk is never written again nor removed before both keys, even when a retry runs in the same process", async () => {
+  const f = fixture();
+  const instruction = JSON.stringify({ erase: { spaceId: "space", deviceId } });
+  await f.storage.writeSecret(instruction);
+  f.data.set(cacheKey, "{}");
+  f.data.set(draftsKey, "{}");
+  const writeSecret = f.storage.writeSecret;
+  f.storage.writeSecret = async (value) => {
+    if (value !== null) throw Error("EIO");
+    return writeSecret(value);
+  };
+  failOnce(f.storage, "remove", draftsKey);
+  const phone = new Controller(f.storage, async () => {
+    throw Error("Aucune requête attendue");
+  });
+  await assert.rejects(phone.boot(), /données locales/);
+  assert.equal(f.getSecret(), instruction);
+  failOnce(f.storage, "remove", cacheKey);
+  await assert.rejects(phone.recover(), /données locales/);
+  assert.equal(f.getSecret(), instruction);
+  assert.deepEqual([...f.data.keys()], [cacheKey]);
+  await phone.recover();
+  assert.equal(f.getSecret(), null);
+  assert.deepEqual([...f.data.keys()], []);
+  assert.equal(phone.connection.kind, "revoked");
+});
+
+test("forget resumes a durable erase without rewriting its instruction, even if the same removal fails twice", async () => {
+  const p = await cachedPhone();
+  const { storage } = p.f;
+  const instruction = JSON.stringify({ erase: { spaceId: session.spaceId, deviceId } });
+  await storage.writeSecret(instruction);
+  const phone = p.phone();
+  failOnce(storage, "remove", draftsKey);
+  await assert.rejects(phone.boot(), /données locales/);
+  const write = storage.writeSecret;
+  storage.writeSecret = async value => {
+    if (value !== null) throw Error("EIO");
+    await write(value);
+  };
+  failOnce(storage, "remove", draftsKey);
+  await assert.rejects(phone.forget(), /données locales/);
+  assert.equal(p.f.getSecret(), instruction);
+  await p.phone().boot();
+  assert.equal(p.f.getSecret(), null);
+  assert.equal(p.f.data.size, 0);
+  assert.deepEqual(p.sent, []);
+});
+
+test("a late view during sign-out does not fetch the profile photo or allow a catalog request", async () => {
+  const f = fixture();
+  const pending = Promise.withResolvers<unknown>();
+  const started = Promise.withResolvers<void>();
+  const logout = Promise.withResolvers<void>();
+  const calls: string[] = [];
+  const phone = new Controller(f.storage, async (_session, path) => {
+    calls.push(path);
+    if (path.startsWith("/m/view")) {
+      started.resolve();
+      return pending.promise;
+    }
+    return opus;
+  }, false, async () => {
+    calls.push("photo");
+    return null;
+  });
+  await phone.boot();
+  const refreshing = phone.refresh();
+  await started.promise;
+  const leaving = phone.disconnectBrowser(() => logout.promise);
+  pending.resolve({ ...f.snapshot, bots: [pinned("claude")], profile: { name: null, photo: { sha256: "a".repeat(64), mediaType: "image/png" } } });
+  await refreshing;
+  const catalog = phone.pinnedCatalog("mino", "claude");
+  logout.resolve();
+  await assert.rejects(catalog, /Déconnexion en cours/);
+  await leaving;
+  assert.deepEqual(calls, ["/m/view?after=0"]);
+});
+
+test("failure to store a command refusal reports the disk failure and keeps the refusal in memory", async () => {
+  const f = fixture();
+  let posts = 0;
+  const send: Transport = async (_session, path) => {
+    if (path !== "/m/commands") return f.snapshot;
+    posts++;
+    failOnce(f.storage, "write", cacheKey);
+    return { ok: false, message: "Commande refusée." };
+  };
+  const phone = new Controller(f.storage, send);
+  await phone.boot();
+  await phone.refresh();
+  await phone.enqueue({ ...command, attachments: [] });
+  await phone.refresh();
+  assert.equal(phone.local.queue[0]?.state, "refused");
+  assert.equal(posts, 1);
+  assert.deepEqual(phone.connection, { kind: "offline", message: "Accès aux données locales impossible. Relancez l’application." });
+  await phone.refresh();
+  assert.deepEqual(phone.connection, { kind: "online" });
+  const restarted = new Controller(f.storage, send);
+  await restarted.boot();
+  assert.equal(restarted.local.queue[0]?.state, "refused");
+  await restarted.refresh();
+  assert.equal(posts, 1);
+});
+
+test("a failed read on the first verified view reports local storage and keeps the held drafts and queue", async () => {
+  const p = await cachedPhone();
+  p.edit((cache) => { cache.snapshot.purged = null; });
+  const phone = p.phone();
+  await phone.boot();
+  failOnce(p.f.storage, "read", draftsKey);
+  await phone.refresh();
+  assert.deepEqual(phone.connection, { kind: "offline", message: "Accès aux données locales impossible. Relancez l’application." });
+  assert.deepEqual(p.sent, []);
+  await phone.refresh();
+  assert.deepEqual(p.sent, p.bytes);
+  assert.equal(phone.local.drafts.mino?.text, "Récent");
+});
+
+test("a failed local activation write is explained and the next active status persists the pairing", async () => {
+  const f = fixture();
+  const claim = { pairingId: deviceId, secret: "b".repeat(64), deviceId, deviceName: "Phone", deviceToken: session.token };
+  await f.storage.writeSecret(JSON.stringify({ session, claim }));
+  const write = f.storage.writeSecret;
+  f.storage.writeSecret = async () => { f.storage.writeSecret = write; throw Error("EIO"); };
+  const phone = new Controller(f.storage, async (_session, path) =>
+    path.startsWith("/m/pair/") ? { state: "active", deviceId, spaceId: session.spaceId, confirmCode: "123456" } : f.snapshot);
+  await phone.boot();
+  await phone.refresh();
+  assert.deepEqual(phone.connection, { kind: "offline", message: "Accès aux données locales impossible. Relancez l’application." });
+  assert.deepEqual(JSON.parse(f.getSecret()!).claim, claim);
+  await phone.refresh();
+  assert.equal(JSON.parse(f.getSecret()!).claim, null);
+  assert.equal(phone.local.snapshot?.rev, 1);
+});
+
+test("a confirmed QR request only polls status, including after a failed local activation write", async () => {
+  const f = fixture();
+  const claim = { pairingId: deviceId, secret: "b".repeat(64), deviceId, deviceName: "Phone", deviceToken: session.token };
+  await f.storage.writeSecret(JSON.stringify({ session, claim }));
+  let approved = false;
+  const calls: string[] = [];
+  const phone = new Controller(f.storage, async (_session, path) => {
+    calls.push(path);
+    if (path === "/m/pair/claim" && calls.length > 1)
+      throw new RemoteError(429, "rate_limit", "Trop de tentatives.");
+    return path.startsWith("/m/pair/") ? { state: approved ? "active" : "pending", deviceId, spaceId: session.spaceId, confirmCode: "123456" } : f.snapshot;
+  });
+  await phone.boot();
+  await phone.refresh();
+  assert.equal(phone.connection.kind, "pairing");
+  const write = f.storage.writeSecret;
+  f.storage.writeSecret = async () => { f.storage.writeSecret = write; throw Error("EIO"); };
+  approved = true;
+  await phone.refresh();
+  assert.deepEqual(phone.connection, { kind: "offline", message: "Accès aux données locales impossible. Relancez l’application." });
+  await phone.refresh();
+  assert.deepEqual(calls, ["/m/pair/claim", "/m/pair/status", "/m/pair/status", "/m/pair/status", "/m/view?after=0"]);
+  assert.deepEqual(JSON.parse(f.getSecret()!), { session, claim: null });
+  assert.deepEqual(phone.connection, { kind: "online" });
+});
+
+for (const client of ["QR", "browser"]) test(`a failed first ${client} pairing write leaves no session for the next refresh`, async () => {
+  const f = fixture();
+  await f.storage.writeSecret(null);
+  f.storage.writeSecret = async () => { throw Error("EIO"); };
+  const calls: string[] = [];
+  const phone = new Controller(f.storage, async (_session, path) => { calls.push(path); return f.snapshot; });
+  await phone.boot();
+  const pair = client === "QR" ? phone.pair(
+    { version: 1, url: session.url, spaceId: session.spaceId, pairingId: deviceId, secret: "b".repeat(64), expiresAt: new Date(Date.now() + 60000).toISOString() },
+    { deviceId, deviceToken: session.token, deviceName: "Phone" },
+  ) : phone.connectBrowser({ kind: "cookie", url: session.url, deviceId, spaceId: session.spaceId });
+  const failure = await pair.then(() => null, (error: Error) => error.message);
+  await phone.refresh();
+  assert.deepEqual(calls, []);
+  assert.equal(failure, "Accès aux données locales impossible. Relancez l’application.");
+  assert.equal(f.getSecret(), null);
+  assert.deepEqual(phone.connection, { kind: "unpaired" });
+});
+
+test("an approval is still queued if its pre-send write fails before any POST", async () => {
+  const f = fixture();
+  const sent: string[] = [];
+  const phone = new Controller(f.storage, async (_s, _path, body) => {
+    if (!body) return f.snapshot;
+    sent.push(body);
+    return { ok: false, code: "stale_base", message: "La version a changé.", view: f.snapshot };
+  });
+  await phone.boot();
+  await phone.refresh();
+  await phone.enqueue({
+    type: "publication.approve", requestId: "approve-1234", proposalId: "proposal",
+    action: "publish", destination: "carnet", versionId: "v", payloadSha256: "a".repeat(64),
+  });
+  const bytes = phone.local.queue[0]!.bytes;
+  failOnce(f.storage, "write", cacheKey);
+  await phone.refresh();
+  assert.deepEqual(sent, []);
+  assert.equal(JSON.parse(f.data.get(cacheKey)!).queue[0].state, "queued");
+  assert.equal((await reload(f.storage)).queue[0]?.state, "unknown");
+  assert.equal(phone.local.queue[0]?.state, "queued");
+  await phone.refresh();
+  await phone.refresh();
+  assert.deepEqual(sent, [bytes]);
+  assert.equal((await reload(f.storage)).queue[0]?.state, "refused");
+});

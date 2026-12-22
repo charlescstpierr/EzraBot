@@ -169,9 +169,11 @@ test('a phone, channel, routine or legacy request keeps its public reads but is 
     const routine = r.store.admit({ botId: 'nova', text: 'Point du matin', origin: { kind: 'routine', routineId: 'matin', occurrence: '2026-12-16T08:00-05:00' } });
     assert.equal(routine.ok, true);
     const fromRoutine = r.next();
+    const owner = { accountId: '987654321', senderId: '424242' };
+    r.store.channels.replaceDesignations('telegram', owner.accountId, [owner.senderId]);
     const requests: [string, Claim][] = [
       ['phone', r.ask('Depuis le téléphone', { activeWorkIds: [], entry: 'device' }).claim],
-      ['channel', r.ask('Depuis Telegram', { activeWorkIds: [], channelKind: 'telegram', entry: 'channel' }).claim],
+      ['channel', r.ask('Depuis Telegram', { activeWorkIds: [], channelKind: 'telegram', channelConversation: { kind: 'direct', ...owner }, entry: 'channel' }).claim],
       ['legacy', r.ask('Sans provenance', { activeWorkIds: [] }).claim],
       ['routine', fromRoutine],
     ];
@@ -188,6 +190,8 @@ test('a phone, channel, routine or legacy request keeps its public reads but is 
     assert.deepEqual(r.fake.calls, before.calls, 'no driver call');
     assert.equal(r.browserCalls(), before.permits, 'no browser permit');
     assert.equal(r.registry.info('chat-a')?.approval, null);
+    const room = r.ask('Depuis un salon', { activeWorkIds: [], channelKind: 'telegram', entry: 'channel' }).claim;
+    assert.deepEqual(room.readTools, [], 'a room, or a channel request of unknown kind, gets no read at all');
   } finally {
     await r.close();
   }
@@ -429,7 +433,7 @@ test('a v28 database gains an unknown route on every request and work: those req
   }
   const raw = new DatabaseSync(path);
   try {
-    assert.equal(raw.prepare('PRAGMA user_version').get()?.user_version, 32);
+    assert.equal(raw.prepare('PRAGMA user_version').get()?.user_version, 35);
     assert.deepEqual(raw.prepare('SELECT entry FROM origins').all().map(row => row.entry), [null]);
     assert.deepEqual(raw.prepare('SELECT entry FROM works').all().map(row => row.entry), [null]);
     assert.throws(() => raw.exec(`UPDATE origins SET entry = 'pc'`), /origins are immutable/);

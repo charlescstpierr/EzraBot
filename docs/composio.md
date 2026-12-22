@@ -77,6 +77,46 @@ Le paquet `@composio/core` est fixé à la version exacte `0.29.0`. `ajv` est fi
 
 Un compte rendu en échec se relance avec un bouton. Ce bouton relance seulement le résumé. Il ne renvoie pas l’action.
 
+### Retrait d’un droit
+
+Retirer un droit, ou choisir une autre sélection d’outils, arrête aussi ce que ce droit n’a pas encore transmis au modèle :
+
+- Le serveur vérifie le droit avant chaque demande au fournisseur : compte, session, catalogue, puis lecture.
+- Si la lecture est déjà partie, son reçu reste sur la carte. Le personnage lit seulement que le droit a été retiré.
+- Avec un moteur HTTP, le serveur vérifie le droit avant chaque requête du tour. Un résultat déjà transmis ne repart pas dans la suivante.
+- Un compte rendu en file, en échec ou pas encore parti est fermé. La carte indique le retrait du droit dès sa confirmation, même si une demande attend encore une clé. Le retrait ne dit pas si le Bot avait déjà reçu le résultat. Mino ne propose plus de relance.
+
+Donner de nouveau le même droit ne rouvre pas ces envois. Seules les nouvelles demandes l’utilisent.
+
+Limites : une requête déjà partie ne se rappelle pas. Codex et Claude gardent dans leur processus un résultat reçu avant le retrait. Pour un texte déjà écrit à partir du résultat, vous choisissez à chaque retrait.
+
+### Reprise des anciennes réponses
+
+Retirer un droit empêche les nouvelles lectures et les nouvelles actions. Les anciennes réponses du Bot peuvent encore citer ce qu’il a lu. À chaque retrait, la page demande donc si le modèle peut les reprendre. Aucune réponse n’est cochée d’avance, et le choix vaut seulement pour les droits nommés.
+
+| Choix | Effet sur les prochaines demandes au modèle |
+|---|---|
+| Garder ces réponses | Les anciennes réponses restent dans le contexte. Le droit reste retiré. |
+| Écarter ces réponses | Les réponses de la plage ne partent plus vers le modèle. Ce choix est définitif. |
+| Pas encore choisi | Les réponses sont retenues. La décision attend sur le PC, dans les services connectés du Bot. |
+
+Dans tous les cas, l’historique, les messages, les pièces jointes et les journaux restent consultables.
+
+- **Plage.** Dans chaque fil où un résultat de ce droit est revenu, la plage va du premier échange qui a pu le contenir jusqu’à la dernière réponse présente au retrait. Elle comprend les reformulations. Le serveur ne cherche pas quelle phrase vient du service : la plage peut donc contenir des réponses sans rapport.
+- **Hors de la plage.** Les échanges précédents, les autres fils et les échanges suivants restent disponibles. Si une réponse de la plage a été transmise à un autre tour, et que le serveur en garde la trace, la plage suit ce tour.
+- **Plusieurs retraits.** Chaque retrait garde sa plage et son choix. Une réponse écartée par un seul retrait reste écartée. Donner de nouveau le même droit ne change rien.
+- **Moteurs HTTP.** Le serveur vérifie la plage avant chaque requête, aussi pour un tour déjà préparé. Si une lecture est retenue, le serveur écarte aussi les appels suivants du même tour et leurs résultats, images comprises. Une recherche peut en effet répéter sa requête. Les résultats indépendants du même lot restent disponibles.
+- **Codex et Claude.** Ces moteurs renvoient eux-mêmes leur contexte. Le serveur arrête un appel avec outils qui porte une réponse retenue.
+- **Ancien client.** Une commande `tools.revoke` ou `tools.grant` sans `priorReplies` retire le droit et laisse la décision en attente. `tools.replies.decide` enregistre ensuite le choix. Un téléphone n’envoie aucune commande `tools.*`.
+
+Limites :
+
+- Une réponse déjà transmise à un fournisseur ne se rappelle pas.
+- Une copie faite à la main dans un message, un document ou un autre fil n’est pas trouvée.
+- Une mission déjà lancée garde l’objectif approuvé.
+- Les droits retirés avant le schéma v35 n’ont ni plage ni décision.
+- Si le schéma d’un outil a changé, un enregistrement peut retirer un droit que la page n’avait pas prévu. Sa décision reste en attente.
+
 ### Préparer une action depuis une version de document
 
 1. Ouvrez un document et lisez la version voulue. Une ancienne version convient : choisissez **Lire la version N** dans l’historique.
@@ -240,11 +280,14 @@ Tous ces tests utilisent des doublures. Tous les comptes, actions, adresses et r
 | `server/test/composio.test.ts` | Faux SDK avec les signatures du paquet publié | Session épinglée, contrôle du catalogue de la session qui exécute, un seul appel `execute`, catégories d’erreur. Un test construit le vrai client du SDK avec une clé synthétique et intercepte la requête : elle va à l’adresse fixe avec la clé explicite. |
 | `server/test/engine.test.ts` | Vrai moteur, faux Codex | Aller-retour `item/tool/call`, identifiant texte ou nombre, appel précoce, mauvais tour, mauvais fil, espace de noms, outil inconnu, demande native refusée. |
 | `server/test/tools-flow.test.ts` | Vrai store, vrai worker, vrai HTTP, vrai moteur, faux Codex, faux fournisseur | Toute la chaîne : 0 envoi avant l’approbation, 1 envoi après. Origine et jeton. Schéma périmé. Révocation. Arrêt pendant l’envoi. Compte rendu en échec. |
+| `server/test/grant-withdrawal.test.ts` | Moteurs HTTP, Codex et Claude simulés, vrai adaptateur Composio sur un SDK simulé | Retrait, autre sélection et nouveau droit identique avant, pendant et après une lecture ; comptes rendus en vol, en file, en échec et après réouverture |
+| `server/test/reply-reuse.test.ts` | Les mêmes moteurs simulés, vraies requêtes relevées par les doublures | Garder, écarter ou ne pas choisir : contenu exact des requêtes suivantes, historique intact, deux redémarrages, changement de moteur, ancienne base, tours déjà préparés, commandes rejouées |
 | `server/test/source-flow.test.ts` | Les mêmes pièces, plus le vrai moteur de documents | Version source figée : 0 envoi avant l’approbation, 1 après. Ancienne version choisie exprès. Nouvelle version ou droit retiré après la préparation, puis après l’approbation : 0 envoi. Texte modifié ou source disparue hors d’EzraBot : 0 envoi. Budget épuisé. Arrêt et délai dépassé sans second envoi. Refus du serveur sans rien créer. |
 | `server/test/connection.test.ts` | Vrai store SQLite | Une demande par tour sous la bonne réponse, sans lien, compte ni droit. Nom de service invalide ou interne ignoré. Rien sans clé, ni en compte rendu, ni en document. État suivi sur le lien seulement. Gardes de la base. Suppression. Migration. |
 | `server/test/connection-flow.test.ts` | Vrai store, vrai worker, vrai HTTP, vrai moteur, faux Codex, faux fournisseur | 0 appel au fournisseur avant le clic. Connecté seulement après relecture. Aucun droit après connexion. Deux onglets : un seul lancement. Clic périmé refusé. Panne, service inconnu ou ambigu : demande intacte. Reprise après redémarrage. Adresse absente de la base, de la vue et des journaux. Origine et jeton. |
 | `server/test/devices.test.ts` | Vrai serveur des téléphones | Un téléphone associé reçoit 422 pour chaque commande `tools.*`. Sa vue n’a pas de champ `tools`. |
 | `tests/composio-parcours.spec.ts` | Navigateur, serveur de recette 4398 | Parcours React complet, résultat inconnu, relance du compte rendu, reprise après rechargement, absence de clé (port 4399). |
+| `tests/reprise-reponses-427.spec.ts` | Navigateur, serveur de recette 33914 | Choix jamais coché d’avance au retrait simple, à la sélection et au préréglage. Remise à zéro quand les droits changent. Décision en attente. |
 | `tests/connexion-fil-parcours.spec.ts` | Navigateur, serveur de recette 4398 | Carte sous la réponse sans appel au fournisseur. Double clic : une fenêtre, un lancement. État connecté après le retour. Droits toujours vides. Fenêtre bloquée, attente après rechargement sans contrôle automatique, échec puis relance, largeur 390. Service hors catalogue. Compte déjà connecté. Droits déjà donnés. |
 | `tests/source-parcours.spec.ts` | Navigateur, serveur de recette 4398 | Depuis le lecteur : état sans droit, saisie non enregistrée, ancienne version, bandeau du composeur, carte avec sa version source, approbation, carte périmée après une nouvelle version. |
 

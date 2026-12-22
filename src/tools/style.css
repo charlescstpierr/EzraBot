@@ -60,6 +60,19 @@
   margin-top: 3px;
   flex: none;
 }
+.ez-tools .ez-tools-reuse {
+  border-top: 1px solid var(--ez-border);
+  flex-basis: 100%;
+  padding-top: 12px;
+}
+.ez-tools .notice .ez-tools-reuse {
+  border-top: 0;
+  margin-top: 0;
+  padding-top: 0;
+}
+.ez-tools-list li .ez-tools-reuse button {
+  margin-left: 0;
+}
 .ez-tools-card {
   border: 1px solid var(--ez-border);
   border-radius: 14px;

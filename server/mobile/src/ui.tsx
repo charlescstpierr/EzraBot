@@ -155,10 +155,12 @@ export function Mascot({
 }
 export function Sheet({
   title,
+  opaque = false,
   close,
   children,
 }: {
   title: string;
+  opaque?: boolean;
   close(): void;
   children: React.ReactNode;
 }) {
@@ -166,7 +168,7 @@ export function Sheet({
   return (
     <Modal
       visible
-      transparent
+      transparent={!opaque}
       animationType={motion ? "slide" : "none"}
       onRequestClose={close}
     >

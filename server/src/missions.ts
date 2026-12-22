@@ -593,8 +593,9 @@ export function openMissions(options: {
     const state = pick(last, 'state', ATTEMPT_STATES);
     if (s(last, 'mission_id') !== id) {
       if (used >= max) return budget;
-      if (state !== 'completed') return 'Une étape n’est pas terminée. Reprenez-la, ou réveillez le responsable.';
-      return 'Une étape est terminée. Réveillez le responsable pour la suite.';
+      if (state === 'completed') return 'Une étape est terminée. Réveillez le responsable pour la suite.';
+      if (s(last, 'kind') === 'review') return 'La relecture de l’étape n’a pas abouti. Réveillez le responsable pour la suite.';
+      return 'Une étape n’est pas terminée. Reprenez-la, ou réveillez le responsable.';
     }
     if (state !== 'interrupted' && n(last, 'goal_rev') !== goalRev) return revised;
     const kind = s(last, 'kind');
