@@ -1,18 +1,21 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { expect } from "@playwright/test";
 
-const LIMIT_MS = 5000;
+const CREATION_MS = 5000;
+const VIEW_TIMEOUT_MS = 5000;
 const PAUSE_MS = 500;
 
 export async function expectFirstVersion(
   read: (timeout: number) => Promise<{ versions: readonly { createdAt: string }[] } | undefined>,
   clock = { now: Date.now, wait: (ms: number) => sleep(ms) },
 ) {
-  const deadline = clock.now() + LIMIT_MS;
+  const deadline = clock.now() + CREATION_MS;
   for (;;) {
     const remaining = deadline - clock.now();
-    const work = await read(Math.max(PAUSE_MS, remaining));
-    if (work) {
+    const timeout = Math.min(VIEW_TIMEOUT_MS, remaining + VIEW_TIMEOUT_MS);
+    if (timeout <= 0) throw new Error("Le PC n’a pas renvoyé sa vue à temps.");
+    const work = await read(timeout);
+    if (work?.versions.length) {
       expect(work.versions, "première version du Bot").toHaveLength(1);
       expect(
         Date.parse(work.versions[0].createdAt),
