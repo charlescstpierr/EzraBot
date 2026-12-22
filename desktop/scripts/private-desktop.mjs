@@ -102,6 +102,7 @@ export async function startPrivateDesktop({ pipewire, windows = true }) {
     throw error;
   }
   let portal = null;
+  let lines = 0;
   const log = join(runtime, 'portal.jsonl');
   return {
     env, runtime, nodes: ids, log,
@@ -110,12 +111,14 @@ export async function startPrivateDesktop({ pipewire, windows = true }) {
     async portal(scenario) {
       await replace(['fake-portal.py', scenario, log, String((scenario === 'static' ? ids?.static : ids?.demo) ?? 42)]);
     },
-    /** (Re)starts the fake RemoteDesktop portal. `act(line)` plays a person or GNOME: `human X Y`, `shortcut`, `gnome-stop`… */
+    /** (Re)starts the fake RemoteDesktop portal. `act(line)` plays a person or GNOME: `human X Y`, `shortcut`, `gnome-stop`…, and returns the number of this line: the portal logs each one once it plays it. */
     async pilotPortal(scenario) {
+      lines = 0;
       await replace(['fake-pilot-portal.py', scenario, log], 'pipe');
     },
     act(line) {
       portal?.stdin?.write(`${line}\n`);
+      return ++lines;
     },
     /** Processes still using this runtime folder: none must outlive stop(). */
     census: () => census(runtime),
@@ -132,7 +135,7 @@ export async function startPrivateDesktop({ pipewire, windows = true }) {
     let ready = '';
     portal.stdout.on('data', chunk => { ready += chunk; });
     const current = portal;
-    await waitFor(() => ready.includes('ready') || current.exitCode !== null, 5000, 'faux portail');
+    await waitFor(() => ready.includes('ready') || current.exitCode !== null, 30_000, 'faux portail');
     if (current.exitCode !== null) throw new Error(`faux portail sorti (${current.exitCode})`);
   }
 }

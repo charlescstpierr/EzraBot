@@ -20,7 +20,7 @@ longer change its colour), `price TEXT` (a window with a button « Payer TEXT $ 
 (Mutter answers and draws nothing for this long), `lag MS` (only the video is late: no buffer is free for this long), `late MS`
 (only the video is late: the next image is made now and arrives after this long), `old MS` (each image from now on says it was
 made this long ago), `corrupted header|chunk|empty` (each image from now on says there that its pixels are corrupted, or that it has none), `portal-crash` (the portal leaves the
-bus), `respond` (answers a held Start). It prints "ready" once every name is owned. Like the real portal, it closes the
+bus), `respond` (answers a held Start, whose dialog is logged as `dialog` once it can be closed). It prints "ready" once every name is owned. Like the real portal, it closes the
 sessions of a client that leaves the bus.
 
 Scenarios: accept, slow (each input call answers after 10 ms, so a stop lands in the middle of a gesture), scaled (logical
@@ -111,6 +111,7 @@ class Screen(pilot.VideoStream):
         self.gestures = 0
         self.scene = None
         self.enabled = False
+        self.restarted = None
         self.lag_until = 0.0
         self.late = 0.0
         self.old_ns = 0
@@ -118,6 +119,7 @@ class Screen(pilot.VideoStream):
         self.content_dirty = True
         self.cursor_dirty = True
         self.lock = threading.Lock()
+        self.sent = threading.Event()
         super().__init__('ezrabot-faux-ecran', None, pilot.ANY_NODE, pilot.FLAG_DRIVER | pilot.FLAG_MAP_BUFFERS, pilot.DIRECTION_OUTPUT,
                          pilot.video_format((WIDTH, HEIGHT)))
         threading.Thread(target=self.clock, daemon=True).start()
@@ -142,7 +144,10 @@ class Screen(pilot.VideoStream):
         """As Mutter does (meta_screen_cast_stream_src_enable): a stream that starts redraws the whole screen."""
         with self.lock:
             self.enabled = state == pilot.STREAM_STREAMING
+            self.restarted = time.monotonic() if self.enabled else None
             self.content_dirty = self.content_dirty or self.enabled
+        # An image asked before a pause may never be made.
+        self.sent.set()
 
     def move(self, x, y):
         self.place((int(round(x)), int(round(y))))
@@ -177,16 +182,23 @@ class Screen(pilot.VideoStream):
             self.content_dirty = True
 
     def clock(self):
+        """
+        One image at a time, and 1/30 s between two. Under load, PipeWire's thread may run later than this one: an image asked
+        again meanwhile would leave right behind the first, with only the pointer, and the reader would never get the full one.
+        """
         while self.stream:
             time.sleep(1 / pilot.MAX_FPS)
             with self.lock:
                 due = self.enabled and time.monotonic() >= self.lag_until and (self.content_dirty or self.cursor_dirty)
             if due:
-                self.locked(lambda: pilot.PW.pw_stream_trigger_process(self.stream) if self.stream else None)
+                self.sent.clear()
+                if self.locked(lambda: pilot.PW.pw_stream_trigger_process(self.stream) if self.stream else -1) >= 0:
+                    self.sent.wait()
 
     def process(self):
         buffer = pilot.PW.pw_stream_dequeue_buffer(self.stream)
         if not buffer:
+            self.sent.set()
             return
         spa = buffer.contents.buffer.contents
         data = spa.datas[0]
@@ -195,9 +207,13 @@ class Screen(pilot.VideoStream):
             full, cursor, gestures, scene = self.content_dirty, self.cursor, self.gestures, self.scene
             self.content_dirty = self.cursor_dirty = False
             late, self.late = self.late, 0.0
+            # The image of a stream that starts begins at the start, not when a busy machine lets this thread run. `lag` still makes it late.
+            began, self.restarted = self.restarted, None
+            if began is None or began < self.lag_until:
+                began = time.monotonic()
         header = pilot.find_meta(spa, pilot.META_HEADER, ctypes.sizeof(pilot.Header))
         if header:
-            pilot.Header.from_address(header).pts = time.monotonic_ns() - self.old_ns
+            pilot.Header.from_address(header).pts = int(began * 1e9) - self.old_ns
             pilot.Header.from_address(header).flags = pilot.HEADER_CORRUPTED if self.corrupted == 'header' else 0
         chunk.flags = {'chunk': pilot.CHUNK_CORRUPTED, 'empty': pilot.CHUNK_EMPTY}.get(self.corrupted, 0)
         if full and data.data and data.maxsize >= WIDTH * HEIGHT * 4:
@@ -214,6 +230,7 @@ class Screen(pilot.VideoStream):
                 (0, 0, 0, 0, 0, 0, 0) if cursor is None else (1, 0, *cursor, 0, 0, 0))
         time.sleep(late)
         pilot.PW.pw_stream_queue_buffer(self.stream, buffer)
+        self.sent.set()
 
     def node(self):
         return self.locked(lambda: pilot.PW.pw_stream_get_node_id(self.stream))
@@ -244,6 +261,7 @@ def request(sender, options, answer):
         return False
     if answer is None:
         state['held'] = respond
+        log(call='dialog', path=path)
     else:
         GLib.timeout_add(30, respond)
     return path
@@ -367,6 +385,11 @@ def action(_fd, _condition):
         loop.quit()
         return False
     words = line.split()
+    # What the screen shows is logged once it shows it.
+    if words[:1] == ['scene']:
+        screen.show(rectangle.split(',') for rectangle in words[1:])
+    elif words[:1] == ['price']:
+        screen.price(words[1])
     log(action=words)
     if words[:1] == ['human'] and len(words) == 3:
         screen.move(int(words[1]), int(words[2]))
@@ -381,10 +404,6 @@ def action(_fd, _condition):
         bus.emit_signal(state['sender'], state['session'], 'org.freedesktop.portal.Session', 'Closed', GLib.Variant('(a{sv})', ({},)))
     elif words == ['gnome-stop-on-call']:
         state['stop_on_call'] = True
-    elif words[:1] == ['scene']:
-        screen.show(rectangle.split(',') for rectangle in words[1:])
-    elif words[:1] == ['price']:
-        screen.price(words[1])
     elif words[:1] == ['lag']:
         screen.lag_until = time.monotonic() + int(words[1]) / 1000
     elif words[:1] == ['late']:
