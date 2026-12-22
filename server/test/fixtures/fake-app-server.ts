@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import { createInterface } from 'node:readline';
 
 // Test-only stand-in for `codex app-server`, driven by a scenario name.
@@ -459,7 +459,8 @@ function startTurn(params: Record<string, unknown>) {
         return streamed(threadId, turnId, STREAMED, 12, 25, () => complete(threadId, turnId, 'completed'));
       case 'stream-gated': {
         const [endGate] = args;
-        return streamed(threadId, turnId, STREAMED, 12, 25, () => complete(threadId, turnId, 'completed'), () => existsSync(endGate ?? ''));
+        if (oneRead || !endGate || !isAbsolute(endGate)) throw new Error('stream-gated needs a live stream and an absolute signal path');
+        return streamed(threadId, turnId, STREAMED, 12, 25, () => complete(threadId, turnId, 'completed'), () => existsSync(endGate));
       }
       case 'stream-cut':
         return streamed(threadId, turnId, STREAMED.slice(0, 80) + '"}', 6, 10, () => complete(threadId, turnId, 'completed'));

@@ -257,9 +257,12 @@ test('with the real adapter, official deltas become persisted states, and a cut 
       assert(sent.ok && sent.result.kind === 'message');
       const taskId = sent.result.kind === 'message' ? sent.result.taskId ?? '' : '';
       const bodies = new Set<string>();
+      let completedBody: string | null = null;
       const unsubscribe = store.onChange(() => {
-        const body = store.view().tasks.find(t => t.id === taskId)?.progress?.body;
+        const progress = store.view().tasks.find(t => t.id === taskId)?.progress;
+        const body = progress?.body;
         if (!body) return;
+        if (progress.complete) completedBody = body;
         if (endGate && bodies.size === 0) writeFileSync(endGate, '');
         bodies.add(body);
       });
@@ -272,7 +275,9 @@ test('with the real adapter, official deltas become persisted states, and a cut 
       if (scenario === 'stream-gated') {
         assert(bodies.size >= 2, `several received states (${bodies.size})`);
         assert.equal(task?.status, 'finished');
+        assert.equal(work?.versions.length, 1);
         const final = work?.versions[0]?.body ?? '';
+        assert.equal(completedBody, final, 'the last persisted state is the validated text');
         for (const body of bodies) assert(final.startsWith(body), 'every state is a prefix of the validated version');
       } else {
         assert.equal(task?.status, 'stopped');
