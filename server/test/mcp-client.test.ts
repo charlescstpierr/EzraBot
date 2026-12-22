@@ -178,7 +178,7 @@ for (const way of ['timeout', 'abort', 'close'] as const) {
     const client = createMcpClient(server('hang', { MINO_TEST_MCP_PIDS: probe.pids, MINO_TEST_MCP_LOG: probe.log }), {
       clientVersion: 'test', callTimeoutMs, killGraceMs: 200,
     });
-    const deadlines = way === 'timeout' ? holdDeadlines(t, callTimeoutMs) : [];
+    const expireFirst = way === 'timeout' ? holdDeadlines(t, callTimeoutMs) : undefined;
     const endHungCall = async (nth: number, tool: string, args: unknown) => {
       const controller = new AbortController();
       const pending = client.call(tool, args, controller.signal);
@@ -191,8 +191,8 @@ for (const way of ['timeout', 'abort', 'close'] as const) {
       if (way === 'abort') controller.abort();
       else if (way === 'close') await client.close();
       else {
-        assert.equal(deadlines.length, nth, 'each call has its own deadline');
-        deadlines[nth - 1]?.();
+        assert(expireFirst);
+        expireFirst(1);
       }
       const { kind, reply } = await pending;
       assert.deepEqual([kind, reply.success], ['unknown', false], 'this server hangs on every call');
@@ -212,15 +212,29 @@ for (const way of ['timeout', 'abort', 'close'] as const) {
   });
 }
 
-function holdDeadlines(t: TestContext, limit: number): (() => void)[] {
+function holdDeadlines(t: TestContext, limit: number) {
   const arm = globalThis.setTimeout;
-  const held: (() => void)[] = [];
-  t.mock.method(globalThis, 'setTimeout', (callback: () => void, ms: number) => {
-    if (ms !== limit) return arm(callback, ms);
-    held.push(callback);
-    return arm(callback, MCP_LIMITS.callTimeoutMs);
+  const cancel = globalThis.clearTimeout;
+  const pending = new Map<NodeJS.Timeout, () => void>();
+  t.mock.method(globalThis, 'clearTimeout', (timer: NodeJS.Timeout) => {
+    pending.delete(timer);
+    cancel(timer);
   });
-  return held;
+  t.mock.method(globalThis, 'setTimeout', (callback: (...args: unknown[]) => void, ms: number, ...args: unknown[]) => {
+    if (ms !== limit) return arm(callback, ms, ...args);
+    const timer = arm(callback, MCP_LIMITS.callTimeoutMs, ...args);
+    pending.set(timer, () => {
+      clearTimeout(timer);
+      callback.apply(timer, args);
+    });
+    return timer;
+  });
+  return (inFlight: number) => {
+    assert.equal(pending.size, inFlight, 'each call still has its own deadline');
+    const [first] = pending.values();
+    assert(first);
+    first();
+  };
 }
 
 for (const way of ['abort', 'timeout'] as const) {
@@ -232,7 +246,7 @@ for (const way of ['abort', 'timeout'] as const) {
       clientVersion: 'test', callTimeoutMs, killGraceMs: 200,
     });
     const controller = new AbortController();
-    const deadlines = way === 'timeout' ? holdDeadlines(t, callTimeoutMs) : [];
+    const expireFirst = way === 'timeout' ? holdDeadlines(t, callTimeoutMs) : undefined;
     try {
       await client.start();
       const stopped = client.call('read_note', { id: 'n1' }, controller.signal);
@@ -244,8 +258,8 @@ for (const way of ['abort', 'timeout'] as const) {
       assert(lines(probe.log).includes('tools/call list_notes'), 'call B is in flight while A is stopped');
       if (way === 'abort') controller.abort();
       else {
-        assert.equal(deadlines.length, 2, 'each call has its own deadline');
-        deadlines[0]?.();
+        assert(expireFirst);
+        expireFirst(2);
       }
       const first = await stopped;
       assert.deepEqual([first.kind, first.reply.success], ['unknown', false]);
