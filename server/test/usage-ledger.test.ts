@@ -468,12 +468,16 @@ test('two concurrent settings requests never store a model next to an engine who
   const csrf = 'c'.repeat(64);
   const server = createHttpServer({ sessions: pcSession(port).sessions, store, worker, engine: router, port, root, csrfToken: csrf, reads: { mcp: false, webSearch: false, browser: false, composio: false } });
   await new Promise<void>(done => server.listen(port, '127.0.0.1', done));
-  const configure = (body: object) => fetch(`http://127.0.0.1:${port}/api/commands`, {
-    method: 'POST',
-    headers: { origin: `http://127.0.0.1:${port}`, 'x-mino-csrf': csrf, 'content-type': 'application/json' },
-    signal: AbortSignal.timeout(10_000),
-    body: JSON.stringify({ type: 'bot.configure', requestId: randomUUID(), botId: 'nova', effort: null, speed: 'standard', ...body }),
-  });
+  const configure = async (body: object) => {
+    const response = await fetch(`http://127.0.0.1:${port}/api/commands`, {
+      method: 'POST',
+      headers: { origin: `http://127.0.0.1:${port}`, 'x-mino-csrf': csrf, 'content-type': 'application/json' },
+      signal: AbortSignal.timeout(10_000),
+      body: JSON.stringify({ type: 'bot.configure', requestId: randomUUID(), botId: 'nova', effort: null, speed: 'standard', ...body }),
+    });
+    const reply = await response.json() as { code?: string };
+    return { status: response.status, code: reply.code };
+  };
   const codexModel = configure({ model: 'fake' });
   try {
     assert.equal(await Promise.race([catalogReached, codexModel.then(early => early.status)]), 'catalog', 'the first request waits in the Codex catalog before the engine changes');
@@ -482,7 +486,7 @@ test('two concurrent settings requests never store a model next to an engine who
     openGate();
     const late = await codexModel;
     assert.equal(late.status, 409);
-    assert.equal((await late.json() as { code: string }).code, 'stale_base');
+    assert.equal(late.code, 'stale_base');
     assert.equal(store.botEngine('nova'), 'openai');
     assert.equal(store.botChoice('nova')?.model, null, 'the Codex model was not written next to OpenAI');
   } finally {
@@ -494,7 +498,8 @@ test('two concurrent settings requests never store a model next to an engine who
     await router.close();
     store.close();
   }
-  assert.deepEqual(raw(path, db => ({ ...db.prepare(`SELECT engine, model FROM bots WHERE id = 'nova'`).get() })), { engine: 'openai', model: null }, 'nothing was written after the refusal either');
+  const saved = raw(path, db => db.prepare(`SELECT engine, model FROM bots WHERE id = 'nova'`).get());
+  assert.deepEqual({ ...saved }, { engine: 'openai', model: null }, 'the stored engine and model still match after shutdown');
 });
 
 /** Seeds two OpenAI calls, takes the database back to `from` with `undo`, then checks that reopening migrates it whole. */
