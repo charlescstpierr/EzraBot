@@ -32,6 +32,9 @@ export const NOTICES = {
   lost: 'Le micro s’est coupé pendant la dictée. Le texte déjà transcrit reste ; continuez ici au clavier.',
   'missing-dependency': 'GStreamer ou PipeWire manque sur ce PC : la dictée est indisponible. Écrivez ici au clavier.',
   nothing: 'Aucune parole entendue. Le micro est coupé.',
+  /** The same end of a dictation while the Bot acts. */
+  nothingStillOpen: 'Aucune parole entendue. La dictée est finie, mais le micro écoute encore « arrête ».',
+  late: 'Votre voix n’a pas été comprise à temps : le Bot s’est arrêté par prudence.',
   limit: 'Dictée arrêtée après une minute. Relisez le texte, ou dictez la suite.',
   changed: 'Du texte arrive encore dans le brouillon : rien n’est parti. Relisez-le, puis appuyez de nouveau sur Envoyer.',
   window: 'La fenêtre d’EzraBot est fermée : le message n’est pas parti.',

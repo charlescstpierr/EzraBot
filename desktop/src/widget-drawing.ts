@@ -114,7 +114,9 @@ export type WidgetDrawing = {
 export const STOP_LABELS = { stopping: 'Arrêt demandé', held: 'Vous avez la main', asking: 'Attend votre accord', paused: 'En pause' } as const;
 
 /** Said after the activity: the microphone is open though no dictation runs, or the person's voice no longer stops the Bot. */
-const STOP_WORDS_LABELS: Readonly<Record<DictationView['stopWords'], string>> = { off: '', listening: ' · Micro ouvert', failed: ' · Voix en panne' };
+const STOP_WORDS_LABELS: Readonly<Record<DictationView['stopWords'], string>> = {
+  off: '', next: '', listening: ' · Micro ouvert', failed: ' · Voix en panne',
+};
 
 function statusOf(state: WidgetState): string {
   if (state.stopping) return STOP_LABELS.stopping;

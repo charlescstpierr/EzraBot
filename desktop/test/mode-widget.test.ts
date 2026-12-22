@@ -306,8 +306,10 @@ test('the dictation’s buttons act only when its state shows them, and « Dicte
   h.widget.entered(session(1));
   h.last().events.ready();
   h.last().events.draft('avant le premier état');
-  for (const command of ['mute', 'send-draft', 'clear-draft'] as const) h.last().events.command(command);
+  for (const command of ['send-draft', 'clear-draft'] as const) h.last().events.command(command);
   assert.deepEqual([h.calls, h.stops.length], [['edit:avant le premier état'], 0], 'hidden buttons do nothing; the draft field is the keyboard');
+  h.last().events.command('mute');
+  assert.deepEqual(h.stops.map(stop => stop.kind), ['mute'], 'a mute is never refused: the press may race the microphone’s own close');
   h.last().events.command('dictate');
   assert.deepEqual([h.calls.at(-1), h.widget.state()?.view], ['dictate', 'panel']);
   h.setDictation({ listening: true, busy: true, canDictate: false, canMute: true, editable: false });

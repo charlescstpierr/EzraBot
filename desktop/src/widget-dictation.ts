@@ -14,7 +14,8 @@ export const isDictationCommand = (value: unknown): value is DictationCommand =>
 export function dictationAllowed(view: DictationView, command: DictationCommand): boolean {
   switch (command) {
     case 'dictate': return view.canDictate;
-    case 'mute': return view.canMute;
+    // A press on « Terminer » that races the microphone's own close still ends the listening for a stop.
+    case 'mute': return true;
     // A press that races new speech still reaches main, which refuses it and says why: never a silent drop.
     case 'send-draft': return view.canSend || (view.pending && !view.sending && view.draft.trim() !== '');
     case 'clear-draft': return view.canClear;
@@ -38,7 +39,7 @@ export type DraftDrawing = {
 };
 
 export function draftDrawing(view: DictationView): DraftDrawing {
-  const ending = view.stopWords === 'listening' || !view.busy;
+  const ending = view.stopWords !== 'off' || !view.busy;
   return {
     muteEnds: ending ? 'listening' : 'dictation', muteLabel: ending ? 'Couper le micro' : 'Terminer la dictée',
     stopWords: view.stopWords, text: view.draft, editable: view.editable, notice: view.notice,
@@ -54,6 +55,7 @@ export function micDetail(view: DictationView): string {
   if (view.listening) return 'Ouvert : la dictée écoute';
   if (view.stopWords === 'listening') return 'Ouvert : écoute seulement « arrête » et « stop »';
   if (view.closing) return 'Fermeture du micro…';
+  if (view.stopWords === 'next') return 'Coupé : s’ouvrira quand le Bot agira';
   // « Terminer » shows while the helper opens the microphone: it may already hold it.
   return view.canMute ? 'Ouverture du micro…' : 'Coupé';
 }

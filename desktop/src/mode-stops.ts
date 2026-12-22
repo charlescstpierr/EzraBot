@@ -71,7 +71,7 @@ export function createModeStops(options: {
     log,
   });
   const toolsChanged = () => {
-    dictation.botActs(options.widget.pilot.kind() === 'acting');
+    dictation.pilotIs(options.widget.pilot.kind());
     widget.toolsChanged();
   };
   return { stops, widget: { ...widget, toolsChanged }, dictation, mode: { ...mode, attach: link => { stops.attach(link); mode.attach(link); } } };

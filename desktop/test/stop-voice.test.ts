@@ -35,7 +35,7 @@ async function acting() {
   await a.enter();
   await dictated(a);
   a.desk.consent();
-  assert.equal(microphone(a), 'Coupé', 'GNOME still asks: the Bot does not act yet');
+  assert.equal(microphone(a), 'Coupé : s’ouvrira quand le Bot agira', 'GNOME still asks: the Bot does not act yet');
   const instance = a.desk.acting();
   assert.equal(a.drawing().status, LISTENS);
   return { a, instance };
@@ -212,9 +212,9 @@ test('a dictation that closes by itself while the Bot acts gives way to the list
   await until(() => a.drawing().draft.text === 'note ceci');
   a.mic.feed(sound([{ silence: 3_100 }]).blocks);
   await until(() => a.drawing().status === LISTENS);
-  assert.deepEqual([a.mic.mic.opens, a.drawing().draft.editable, a.drawing().draft.send], [2, true, true], 'the draft stays free');
+  assert.deepEqual([a.mic.mic.opens, a.drawing().draft.editable, a.drawing().draft.send], [1, true, true], 'the draft stays free');
   press(a, 'dictate');
-  assert.deepEqual([a.mic.mic.opens, a.mic.mic.closes, a.drawing().status], [2, 1, 'Écoute…']);
+  assert.deepEqual([a.mic.mic.opens, a.mic.mic.closes, a.drawing().status], [1, 0, 'Écoute…'], 'the microphone never closed');
   await say(a, 'merci');
   await until(() => a.drawing().draft.text === 'note ceci merci');
   a.widget.quit();
@@ -230,10 +230,14 @@ test('« Envoyer » while the microphone listens for a stop leaves it open, even
   await until(() => a.drawing().draft.text === 'note ceci');
   a.mic.feed(sound([{ silence: 3_100 }]).blocks);
   await until(() => a.drawing().status === LISTENS);
-  a.mic.feed(sound([{ word: 'bonjour' }]).blocks);
+  const word = sound([{ word: 'bonjour' }, { silence: 220 }]).blocks;
+  a.texts.push('Arrête !');
+  a.mic.feed(word.slice(0, 5));
   press(a, 'send-draft', 'note ceci');
   assert.deepEqual([a.dictated, a.drawing().status], [['note ceci'], LISTENS]);
-  a.widget.quit();
+  a.mic.feed(word.slice(5));
+  await until(() => a.desk.pilot.kind() === 'idle');
+  assert.deepEqual([a.desk.seen.ended, a.dictated], [['interrupt'], ['note ceci']], 'the word that « Envoyer » fell into still stops the Bot');
 });
 
 test('« arrête » said during one session of the pilot, heard after it ended, does not stop the next one', async () => {

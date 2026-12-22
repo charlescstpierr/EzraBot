@@ -6,6 +6,7 @@
  */
 import type { DesktopPilot } from './desktop-pilot';
 import type { Dictation } from './dictation';
+import { NOTICES } from './dictation-notices';
 import type { StopKind } from './driver-lease';
 import { commandAllowed, WIDGET_COMMANDS, type Activity, type WidgetCommand, type WidgetFace, type WidgetState, type WidgetView } from './widget-drawing';
 import type { ShareKind } from './window-share';
@@ -370,8 +371,11 @@ export function createModeWidget(deps: ModeWidgetDeps): ModeWidget {
     toolsChanged: () => update({ share: deps.share.kind(), pilot: deps.pilot.kind(), question: deps.pilot.question.view() }),
     dictationChanged() {
       const dictation = deps.dictation.view();
-      const failed = dictation.stopWords === 'failed' && current?.state.dictation.stopWords !== 'failed';
-      update({ dictation, ...(failed ? { view: 'panel' } : {}) });
+      const shown = current?.state.dictation;
+      const failed = dictation.stopWords === 'failed' && shown?.stopWords !== 'failed';
+      const late = dictation.notice === NOTICES.late && shown?.notice !== NOTICES.late;
+      // The reason shows in the panel only.
+      update({ dictation, ...(failed || late ? { view: 'panel' } : {}) });
     },
     interrupt: at => stopNow('interrupt', at),
     reveal() {

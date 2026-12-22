@@ -60,6 +60,8 @@ check(!entries.some(line => / \.\/opt\/ezrabot\/resources\/default_app\.asar$/.t
 
 const root = mkdtempSync(join(tmpdir(), 'ezrabot-deb-root-'));
 execFileSync('dpkg-deb', ['-x', deb, root]);
+const copyright = readFileSync(join(root, 'usr/share/doc/ezrabot/copyright'), 'utf8');
+check(copyright.includes('MIT License') && /SIWIS[\s\S]*CC BY 4\.0/.test(copyright), 'copyright : licence d’EzraBot et crédit de la voix SIWIS');
 const control = mkdtempSync(join(tmpdir(), 'ezrabot-deb-control-'));
 execFileSync('dpkg-deb', ['-e', deb, control]);
 const postinst = readFileSync(join(control, 'postinst'), 'utf8');

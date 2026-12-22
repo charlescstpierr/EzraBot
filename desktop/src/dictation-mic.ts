@@ -6,8 +6,8 @@
 import type { Capture, CaptureMessage } from './dictation-capture';
 
 export const MIC_LIMITS = {
-  /** No block from the helper this long after it opened: no microphone answers. */
-  firstBlockMs: 1_500,
+  /** No block from the helper for this long while it is open: no microphone answers, or it no longer does. */
+  blockMs: 1_500,
   /** No « opened » this long after the microphone was asked to open: the helper already waits, loaded, so PipeWire is stuck. */
   openMs: 3_000,
   /**
@@ -32,8 +32,9 @@ export type MicEvents = {
   failed(reason: MicFailure): void;
 };
 
-/** One opening. `cutAt`: when its close was asked, null when the helper went away on its own. */
-type Opening = { blocks: number; cutAt: number | null; reason: string; timers: ReturnType<typeof setTimeout>[] };
+type Timer = ReturnType<typeof setTimeout>;
+/** One opening. `cutAt`: when its close was asked, null when the helper went away on its own. `watchdog`: ends an opening that gives no more blocks. */
+type Opening = { blocks: number; cutAt: number | null; reason: string; timers: Timer[]; watchdog: Timer | null };
 
 export class Microphone {
   private capture: Capture | null = null;
@@ -72,9 +73,9 @@ export class Microphone {
     if (this.current !== 'closed') return;
     this.prepare();
     this.current = 'opening';
-    const opening: Opening = { blocks: 0, cutAt: null, reason: '', timers: [] };
+    const opening: Opening = { blocks: 0, cutAt: null, reason: '', timers: [], watchdog: null };
     this.opening = opening;
-    opening.timers.push(setTimeout(() => { if (this.opening === opening && this.current === 'opening') this.silent(); }, MIC_LIMITS.openMs));
+    opening.timers.push(setTimeout(() => { if (this.opening === opening && this.current === 'opening') this.gone('silent'); }, MIC_LIMITS.openMs));
     this.capture?.open();
   }
 
@@ -105,9 +106,9 @@ export class Microphone {
     if (this.current !== 'closed') this.ended('stopped');
   }
 
-  private silent(): void {
-    this.on.failed('silent');
-    this.close('silent');
+  private gone(reason: 'silent' | 'lost'): void {
+    this.on.failed(reason);
+    this.close(reason);
   }
 
   private ended(reason: string): void {
@@ -128,10 +129,9 @@ export class Microphone {
       case 'block':
         if (!this.opening || this.current !== 'open') return;
         this.opening.blocks++;
+        this.opening.watchdog?.refresh();
         return this.on.sound(message.pcm);
-      case 'lost':
-        this.on.failed('lost');
-        return this.close('lost');
+      case 'lost': return this.gone('lost');
       case 'refused':
         this.on.failed('refused');
         return this.ended('refused');
@@ -147,7 +147,18 @@ export class Microphone {
     const { opening } = this;
     if (this.current !== 'opening' || !opening) return;
     this.current = 'open';
-    opening.timers.push(setTimeout(() => { if (opening.blocks === 0) this.silent(); }, MIC_LIMITS.firstBlockMs));
+    this.watch(opening);
     this.on.opened();
+  }
+
+  private watch(opening: Opening): void {
+    opening.watchdog = setTimeout(() => {
+      const { blocks } = opening;
+      // Blocks that came while this process was busy are read before the verdict.
+      setImmediate(() => {
+        if (this.opening === opening && this.current === 'open' && opening.blocks === blocks) this.gone(blocks === 0 ? 'silent' : 'lost');
+      });
+    }, MIC_LIMITS.blockMs);
+    opening.timers.push(opening.watchdog);
   }
 }

@@ -136,11 +136,16 @@ export function app() {
   /** What the engine says of each next segment; then « bonjour Pixel ». */
   const texts: string[] = [];
   /** The dictation's setting, the engine's presence, and the end of the engine that runs. */
-  const voice = { setting: true, engine: true, engineExits: () => {} };
+  const voice = {
+    setting: true, engine: true, engineExits: () => {},
+    /** Replaces the engine's answers. `asked`: the sound is judged as an order to stop, not read for the draft. */
+    hear: null as ((asked: boolean, pcm: Int16Array) => Promise<string>) | null,
+  };
   /** A segment heard first as an order to stop is heard again, the same, for the draft. */
   let judged: string | null = null;
   const transcribe = (pcm: Int16Array) => {
     const asked = pcm[0] === LEAD[0];
+    if (voice.hear) return voice.hear(asked, pcm);
     const text = (asked ? null : judged) ?? texts.shift() ?? 'bonjour Pixel';
     judged = asked ? text : null;
     return Promise.resolve(text);

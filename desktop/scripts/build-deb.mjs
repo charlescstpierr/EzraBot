@@ -95,7 +95,8 @@ mkdirSync(join(share, 'icons/hicolor/scalable/apps'), { recursive: true });
 copyFileSync(join(desktop, 'dist/assets/ezrabot.png'), join(share, 'icons/hicolor/256x256/apps/ezrabot.png'));
 copyFileSync(join(desktop, 'assets/ezrabot.svg'), join(share, 'icons/hicolor/scalable/apps/ezrabot.svg'));
 mkdirSync(join(share, 'doc/ezrabot'), { recursive: true });
-copyFileSync(join(desktop, '../LICENSE'), join(share, 'doc/ezrabot/copyright'));
+writeFileSync(join(share, 'doc/ezrabot/copyright'),
+  [join(desktop, '../LICENSE'), join(desktop, 'assets/attention.txt')].map(file => readFileSync(file, 'utf8')).join('\n'));
 
 const control = join(stage, 'DEBIAN');
 mkdirSync(control);

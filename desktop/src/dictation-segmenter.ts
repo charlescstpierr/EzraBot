@@ -34,7 +34,7 @@ export const SEGMENTER = {
 
 /**
  * `speech`: an onset, whose segment is not cut yet. `segment`: sound for the engine, in order; `voiceStart` and
- * `voiceEnd` count the blocks pushed up to its first and last voiced ones. `joinsCut`: the segment starts where the one before was cut inside speech,
+ * `voiceEnd` number its first and last voiced blocks. `joinsCut`: the segment starts where the one before was cut inside speech,
  * not in a pause, so the words on both sides of that cut may be one sound heard twice.
  */
 export type Segment = { kind: 'segment'; pcm: Int16Array; joinsCut: boolean; voiceStart: number; voiceEnd: number };
@@ -94,14 +94,13 @@ class EnergySegmenter implements Segmenter {
   private voiceEnd = 0;
   /** Voiced blocks in a row. */
   private run = 0;
-  private blocks = 0;
   /** The last segment sent was cut inside speech: the next one starts at that cut. */
   private lastForced = false;
 
   /** The loudest block of the segment being built. */
   private peak = -Infinity;
 
-  constructor(private readonly cutting: Cutting) {}
+  constructor(private readonly cutting: Cutting, private blocks: number) {}
 
   get pending(): boolean {
     return this.current !== null;
@@ -182,6 +181,7 @@ class EnergySegmenter implements Segmenter {
   }
 }
 
-export function createSegmenter(cutting: Cutting = { pauseMs: SEGMENTER.pauseMs, fadeDb: Infinity }): Segmenter {
-  return new EnergySegmenter(cutting);
+/** `blocks`: how many the microphone gave before the first one pushed here. */
+export function createSegmenter(cutting: Cutting = { pauseMs: SEGMENTER.pauseMs, fadeDb: Infinity }, blocks = 0): Segmenter {
+  return new EnergySegmenter(cutting, blocks);
 }
