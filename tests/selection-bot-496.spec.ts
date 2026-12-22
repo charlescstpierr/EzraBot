@@ -412,3 +412,26 @@ test("après la confirmation, un choix fait ailleurs devient celui du menu et du
   await entry(page, "Fil").click();
   await expect(title(page)).toContainText("Mino");
 });
+test("choisir le Bot actif dans l’autre onglet ne renvoie pas le choix perdu", async ({
+  page,
+}) => {
+  await openOn(page, "Mino");
+  const { sent, release } = await holdSelections(page, (route, sent) =>
+    sent.length === 1 ? route.abort() : route.continue(),
+  );
+  release();
+  await bot(page, "Nova").click();
+  await expect(retry(page)).toBeVisible();
+  await entry(page, "Carnet").click();
+  const pixel = await botNamed(page.request, "Pixel");
+  await command(page.request, { type: "bot.select", botId: pixel.id });
+  await expectMenu(page, "Pixel");
+
+  await bot(page, "Pixel").click();
+  await expect(title(page)).toContainText("Pixel");
+  await entry(page, "Carnet").click();
+  await expectMenu(page, "Pixel");
+  await expect(retry(page)).toHaveCount(0);
+  expect(await activeName(page.request)).toBe("Pixel");
+  expect(sent).toHaveLength(1);
+});
