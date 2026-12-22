@@ -77,9 +77,14 @@ export function widgetDetails(state: Pick<WidgetState, 'botName' | 'share' | 'he
     { label: 'Agir', value: actDetail(state.pilot, state.held) },
     { label: 'Fenêtre', value: SHARE_LABELS[state.share] },
     { label: 'Micro', value: micDetail(state.dictation) },
-    { label: 'Envois', value: `Vos messages vont à ${state.botName} quand vous les envoyez. Aucune image ni aucun son ne part.` },
+    { label: 'Envois', value: `Vos messages vont à ${state.botName} quand vous les envoyez. ${screenSent(state)}` },
   ];
 }
+
+/** While the pilot runs, a request may send the screen to the Bot's model (desktop_look, desktop_act). */
+const screenSent = ({ botName, pilot }: Pick<WidgetState, 'botName' | 'pilot'>): string => (pilot === 'idle'
+  ? 'Aucune image ni aucun son ne part.'
+  : `Pour vous répondre, ${botName} envoie des images de votre écran à son modèle. Aucun son ne part.`);
 
 const SHARE_LABELS: Record<ShareKind, string> = {
   idle: 'Aucune fenêtre partagée',
