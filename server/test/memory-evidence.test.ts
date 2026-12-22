@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { startMemory } from './fixtures/memory-app.js';
 
@@ -29,6 +31,7 @@ test('a request that ends without an answer fails the test that asked it, with t
     assert(work.attempt?.error);
     assert(failure instanceof Error, 'the failed work is not returned as an answer');
     assert(failure.message.includes(work.attempt.error), failure.message);
+    assert.throws(() => app.turn(work.id), /no confirmed turn/);
   } finally {
     await app.stop();
   }
@@ -57,6 +60,21 @@ test('a proof is read for one turn only: a turn that never reached the engine ha
     const second = lost('Demande perdue après la première.');
     assert.throws(() => app.turn(second), /belongs to another attempt/);
     assert.match(app.turn(work.id).input, /Demande bien reçue\./, 'the trace still proves its own turn');
+  } finally {
+    await app.stop();
+  }
+});
+
+test('an empty sample cannot prove that a turn omitted private text', async () => {
+  const app = await startMemory({ honcho: null });
+  try {
+    const { work } = await app.ask('Demande de contrôle.');
+    const file = join(app.dir, 'turn.json');
+    const sample = JSON.parse(readFileSync(file, 'utf8'));
+    for (const input of [[], [{ type: 'text', text: ' ' }]]) {
+      writeFileSync(file, JSON.stringify({ ...sample, turn: { ...sample.turn, input } }));
+      assert.throws(() => app.turn(work.id), /empty input/);
+    }
   } finally {
     await app.stop();
   }
