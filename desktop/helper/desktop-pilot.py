@@ -79,6 +79,9 @@ PERSON_KEYS = ('o', 'b')
 CALL_TIMEOUT_MS = 5000
 FIRST_FRAME_S = 5
 JPEG_QUALITY = 70
+# The longest and the shortest side of the image the Bot sees. GPT-5.1 brings the shortest side to 768 pixels, Claude the longest to
+# 1568 and the whole to 1568 squares of 28 pixels: a larger image would be reduced again, and the Bot's coordinates would be off.
+SHOWN_LONG, SHOWN_SHORT = 1456, 768
 MAX_LINE = 8192
 # A pointer this close to where it was sent counts as there: Mutter rounds positions to whole pixels.
 NEAR_PX = 2
@@ -526,6 +529,15 @@ def picture(snapshot, top=0, bottom=None):
     mode, width, height, stride, raw = snapshot[:5]
     bottom = height if bottom is None else bottom
     return Image.frombuffer('RGB', (width, bottom - top), memoryview(raw)[top * stride:bottom * stride], 'raw', mode, stride, 1)
+
+
+def shown(image):
+    """The image as the Bot sees it: reduced to fit, never enlarged. Its place is always compared with the whole image."""
+    ratio = min(1, SHOWN_LONG / max(image.size), SHOWN_SHORT / min(image.size))
+    if ratio == 1:
+        return image
+    # Small text reads as well as with LANCZOS, in half the time: the main loop hears no stop meanwhile.
+    return image.resize(tuple(max(1, round(side * ratio)) for side in image.size), Image.Resampling.HAMMING)
 
 
 def jpeg(image):
@@ -1064,7 +1076,7 @@ class Pilot:
         with self.watch:
             pointer = list(self.pointer) if isinstance(self.pointer, tuple) else None
         image = picture(snapshot)
-        payload = jpeg(image)
+        payload = jpeg(shown(image))
         event('frame', id=ident, image=self.images.keep(image), width=snapshot[1], height=snapshot[2], pointer=pointer, ageMs=round(snapshot[5] * 1000))
         send(FRAME, payload)
 

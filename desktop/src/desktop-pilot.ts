@@ -8,21 +8,15 @@
  * docs/desktop.md#agir-sur-mon-bureau
  */
 import { randomBytes } from 'node:crypto';
-import { createDriverLease, type Clock, type DriverLease, type LeaseRefusal, type StopAuthority, type StopKind } from './driver-lease';
+import { createDriverLease, type Clock, type DriverLease, type LeaseRefusal, type StopAuthority } from './driver-lease';
 import { createPilotQuestion, isPersonChord, usesKeyboard, type ConfirmAnswer, type ConfirmRequest, type PilotQuestion } from './pilot-confirm';
 import {
-  type DesktopGesture, type GestureOutcome, type PilotEndReason, type PilotHelper, type PilotHelperCallbacks, type PilotHelperMessage, type PilotStarted,
+  type DesktopGesture, type GestureOutcome, type PilotHelper, type PilotHelperCallbacks, type PilotHelperMessage, type PilotStarted,
   type Point,
 } from './pilot-helper';
+import type { IndicatorStop, PilotStop } from './pilot-stop';
 
 export type PilotKind = 'idle' | 'consenting' | 'acting' | 'stopping';
-
-export type IndicatorStop = 'user' | 'indicator-closed' | 'indicator-failed';
-
-/** With the person's stops of driver-lease.ts, and `held`: the person has the hand on the PC, so no session starts. */
-export type PilotStop =
-  | PilotEndReason | IndicatorStop | StopKind
-  | 'helper-exit' | 'timeout' | 'no-indicator' | 'server-lost' | 'suspend' | 'held';
 
 /** One approved GNOME session. `instance` is new at each consent: a gesture names it, so it never reaches a later session. */
 export type PilotSession = PilotStarted & { instance: string };
@@ -47,6 +41,9 @@ export type FrameResult =
   | { ok: true; image: string; jpeg: Buffer; width: number; height: number; pointer: Point | null; ageMs: number }
   | { ok: false; reason: string };
 
+/** The server reads every condition of the turn again: why the gesture may no longer leave, or null. */
+export type LastWord = () => Promise<string | null>;
+
 export type DesktopPilotDeps = {
   /** The person's stop point. The pilot attaches to it as the `desktop` driver. */
   authority: Pick<StopAuthority, 'attach' | 'answer' | 'confirm'>;
@@ -69,8 +66,11 @@ export type DesktopPilot = {
   session(): PilotSession | null;
   start(): void;
   stop(reason: PilotStop): void;
-  /** `approval`: the id of the question the person said yes to. It is worth one gesture, the one they saw. */
-  gesture(instance: string, gesture: DesktopGesture, approval?: string): Promise<GestureResult>;
+  /**
+   * `approval`: the id of the question the person said yes to. It is worth one gesture, the one they saw. `lastWord` is asked once the
+   * helper compared the gesture with its image: without it, such a gesture never leaves.
+   */
+  gesture(instance: string, gesture: DesktopGesture, approval?: string, lastWord?: LastWord): Promise<GestureResult>;
   /** Pauses the pilot and asks the person whether this exact gesture may leave. Always answers, at the latest when the session stops. */
   confirm(instance: string, request: ConfirmRequest): Promise<ConfirmAnswer>;
   /** What the widget shows of the question, and what it says back. */
@@ -86,49 +86,16 @@ export const INDICATOR_READY_MS = 5_000;
 export const HELPER_START_MS = 10_000;
 /** A gesture or an image that takes longer stops the session: the helper is stuck. */
 export const COMMAND_MS = 15_000;
+/**
+ * The server's last word comes within this delay, or the gesture is dropped as `no_word`. The helper gives up by itself 500 ms after
+ * the image it compared was made: a later word would be useless.
+ */
+export const LAST_WORD_MS = 250;
 /** After a stop request, the helper has this long to release its keys and close the portal session before SIGKILL. */
 export const STOP_GRACE_MS = 1_000;
 
 /** The pilot's name in the stop contract. */
 const DESKTOP_DRIVER = 'desktop';
-
-/** Only GNOME on Wayland gives the RemoteDesktop portal with its own indicator and stop in the top bar. */
-export function pilotUnsupported(platform: NodeJS.Platform, env: NodeJS.ProcessEnv): PilotStop | null {
-  const gnome = (env.XDG_CURRENT_DESKTOP ?? '').split(':').includes('GNOME');
-  return platform === 'linux' && env.XDG_SESSION_TYPE === 'wayland' && gnome ? null : 'not-gnome-wayland';
-}
-
-const ENDED_MESSAGES: Partial<Record<PilotStop, string>> = {
-  'human': 'Vous avez bougé la souris : le Bot s’est arrêté. Rien n’a été rejoué.',
-  'refused': 'GNOME a refusé le contrôle. Aucun geste n’a été fait.',
-  'cancelled': 'Contrôle annulé dans GNOME. Aucun geste n’a été fait.',
-  'no-control': 'GNOME n’a pas autorisé le clavier et la souris. Aucun geste n’a été fait.',
-  'invalid-source': 'GNOME n’a pas renvoyé un seul écran. Le contrôle est refusé : aucun geste n’a été fait.',
-  'locked': 'Le Bot s’est arrêté au verrouillage de l’écran.',
-  'suspend': 'Le Bot s’est arrêté à la mise en veille.',
-  'stream-ended': 'L’image de l’écran n’arrive plus : le Bot s’est arrêté.',
-  'no-frame': 'L’écran choisi n’a envoyé aucune image : le Bot s’est arrêté.',
-  'gnome-lost': 'GNOME Shell ne répond plus : le Bot s’est arrêté.',
-  'server-lost': 'Le serveur d’EzraBot s’est arrêté : le Bot a cessé d’agir.',
-  'missing-dependency': 'Réinstallez le paquet EzraBot : il demande python3-gi, python3-pil et libpipewire-0.3-0.',
-  'not-gnome-wayland': 'Agir sur le bureau demande une session GNOME sous Wayland.',
-  'missing-portal': 'Les portails de contrôle à distance de GNOME sont absents ou trop anciens.',
-  'no-monitor-source': 'Le portail de GNOME ne propose pas le partage d’un écran.',
-  'no-pointer-metadata': 'Le portail de GNOME ne donne pas la position du pointeur : le Bot ne pourrait pas voir votre main. Le contrôle est refusé.',
-  'no-independent-stop': 'GNOME ne peut pas arrêter ce contrôle de son côté. Le contrôle est refusé.',
-  'no-indicator': 'La fenêtre « Le Bot agit » ne peut pas s’ouvrir. Le contrôle est refusé.',
-  'indicator-failed': 'La fenêtre « Le Bot agit » ne répond plus : le Bot s’est arrêté.',
-  'portal-error': 'Le contrôle s’est arrêté à la suite d’une erreur. Aucun geste ne sera rejoué.',
-  'helper-exit': 'Le contrôle s’est arrêté à la suite d’une erreur. Aucun geste ne sera rejoué.',
-  'protocol': 'Le contrôle s’est arrêté à la suite d’une erreur. Aucun geste ne sera rejoué.',
-  'timeout': 'Le pilote du bureau ne répond plus : le Bot s’est arrêté.',
-  'held': 'Vous avez repris la main sur le PC. Choisissez « Rendre la main au Bot » dans le widget pour qu’il agisse de nouveau.',
-};
-
-/** What the person reads when the Bot stops without their asking. Their own stop says nothing more. */
-export function pilotEndedMessage(reason: PilotStop): string | null {
-  return ENDED_MESSAGES[reason] ?? null;
-}
 
 type Step = 'indicator' | 'helper' | 'dialog' | 'acting';
 
@@ -138,8 +105,8 @@ type Answer = PilotHelperMessage | null | string;
 type Pending = {
   id: number;
   settle(answer: Answer): void;
-  /** Why this gesture may no longer leave, or null. Asked again once the helper compared its place with its image. */
-  refusal?: (() => string | null) | undefined;
+  /** What is asked once the helper compared the place of this gesture with its image: the server first, then this app. */
+  last?: { word: LastWord; refusal(): string | null } | undefined;
   /** The helper asked for the last word. It asks once. */
   asked?: true;
   /** « go » left for the helper: from here on, only its answer says what left. */
@@ -198,7 +165,7 @@ function settlePending(current: Active, answer: Answer): void {
   current.pending = null;
   clearTimeout(current.commandTimer);
   // A helper that died before « go » sent nothing: it waits for this word.
-  const unsent = answer === null && pending.refusal && !pending.gone ? 'helper_exit' : answer;
+  const unsent = answer === null && pending.last && !pending.gone ? 'helper_exit' : answer;
   pending.settle(pending.denied ?? unsent);
 }
 
@@ -227,19 +194,35 @@ function stopActive(owner: Owner, current: Active, reason: PilotStop): void {
   current.timer = setTimeout(() => current.helper?.kill(), STOP_GRACE_MS);
 }
 
+/** The server's word, or `no_word` when it does not come in time. */
+function wordInTime(ask: LastWord): Promise<string | null> {
+  return new Promise(resolve => {
+    const timer = setTimeout(() => resolve('no_word'), LAST_WORD_MS);
+    const say = (word: string | null) => {
+      clearTimeout(timer);
+      resolve(word);
+    };
+    ask().then(say, () => say('no_word'));
+  });
+}
+
 /**
  * The helper compared the place of the gesture with its image, which takes time: everything that let the gesture leave is checked
- * again, right before its first input. After a stop, the helper hears nothing more: it already ends the session.
+ * again. The server answers first, for the turn, the mode, the GNOME session and the right. Then this app checks its own conditions
+ * in the same step as « go », right before the first input. After a stop, the helper hears nothing more: it already ends the session.
  */
-function release(owner: Owner, current: Active, pending: Pending): void {
+async function release(owner: Owner, current: Active, pending: Pending): Promise<void> {
   if (!live(owner, current)) return;
-  if (!pending.refusal || pending.asked) {
+  if (!pending.last || pending.asked) {
     stopActive(owner, current, 'protocol');
     return;
   }
   pending.asked = true;
-  const { id } = pending;
-  const refusal = renew(owner) ?? pending.refusal();
+  const { id, last } = pending;
+  const denied = await wordInTime(last.word);
+  // A stop, or a helper that gave up, answered the gesture meanwhile.
+  if (!live(owner, current) || current.pending !== pending) return;
+  const refusal = denied ?? renew(owner) ?? last.refusal();
   if (refusal === null) {
     owner.lease.depart(current.bound, () => {
       pending.gone = current.helper?.send({ op: 'go', id }) === true;
@@ -255,7 +238,7 @@ function release(owner: Owner, current: Active, pending: Pending): void {
 function answered(owner: Owner, current: Active, message: Extract<PilotHelperMessage, { id: number }>): void {
   const { pending } = current;
   if (pending?.id !== message.id) stopActive(owner, current, 'protocol');
-  else if (message.event === 'ready') release(owner, current, pending);
+  else if (message.event === 'ready') void release(owner, current, pending);
   else settlePending(current, message);
 }
 
@@ -313,7 +296,7 @@ function spawnHelper(owner: Owner, current: Active): void {
 
 /** Sends one command, the only one in flight, and only while the lease holds: checked just before it leaves. */
 function command(
-  owner: Owner, instance: string, build: (id: number) => Parameters<PilotHelper['send']>[0], refusal?: Pending['refusal'],
+  owner: Owner, instance: string, build: (id: number) => Parameters<PilotHelper['send']>[0], last?: Pending['last'],
 ): Promise<Answer> {
   if (renew(owner) === 'held') return Promise.resolve('held');
   const current = owner.active;
@@ -321,7 +304,7 @@ function command(
   if (current.pending) return Promise.resolve('busy');
   return new Promise(resolve => {
     const id = current.nextId + 1;
-    current.pending = { id, settle: resolve, refusal };
+    current.pending = { id, settle: resolve, last };
     const send = { tried: false };
     // The one check of the lease, then the send in the same step: nothing waits between them. The lease records the
     // departure only when the helper took the command.
@@ -459,10 +442,10 @@ export function createDesktopPilot(deps: DesktopPilotDeps): DesktopPilot {
       decide: (id, confirm) => owner.active?.question.decide(id, confirm),
     },
     withdraw: id => owner.active?.question.withdraw(id),
-    async gesture(instance, gesture, approval) {
+    async gesture(instance, gesture, approval, lastWord = () => Promise.resolve('no_word')) {
       const refusal = gestureRefusal(owner, instance, gesture, approval ?? null);
       if (refusal) return { outcome: 'refused', reason: refusal };
-      const last = gesture.seen && (() => lateRefusal(owner, gesture, approval ?? null));
+      const last = gesture.seen && { word: lastWord, refusal: () => lateRefusal(owner, gesture, approval ?? null) };
       const answer = await command(owner, instance, id => ({ op: 'gesture', id, gesture }), last);
       if (typeof answer === 'string') return { outcome: 'refused', reason: answer };
       if (answer?.event === 'done') return { outcome: answer.outcome, reason: answer.reason };

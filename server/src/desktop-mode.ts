@@ -36,6 +36,8 @@ export type DesktopModeRegistry = {
   open(botId: string, threadId: string): { ok: true; session: DesktopModeView } | { ok: false; message: string };
   leave(ref: string): void;
   ticket(ref: string, options?: { renew?: boolean }): DesktopModeTicket;
+  /** The id of the mode open now, or null. Reading it does not renew its idle time. */
+  live(): string | null;
   sweep(): void;
   end(reason: DesktopModeEnd): void;
 };
@@ -76,6 +78,11 @@ export function createDesktopModeRegistry(options: {
     return live.engine === session.engine ? null : 'engine';
   };
 
+  const sweep = () => {
+    const reason = current && drift(current);
+    if (reason) end(reason);
+  };
+
   return {
     open(botId, threadId) {
       const live = options.conversation(botId, threadId);
@@ -105,10 +112,11 @@ export function createDesktopModeRegistry(options: {
       if (ticketOptions?.renew !== false) arm(session);
       return { state: 'live', id: session.id, botId: session.botId, threadId: session.threadId };
     },
-    sweep() {
-      const reason = current && drift(current);
-      if (reason) end(reason);
+    live() {
+      sweep();
+      return current?.id ?? null;
     },
+    sweep,
     end,
   };
 }

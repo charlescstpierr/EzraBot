@@ -98,7 +98,7 @@ Un arrêt demandé pendant le choix de GNOME ferme aussi la demande en cours. L'
 
 ## Agir sur mon bureau
 
-Sous GNOME Wayland, après l'accord de la personne dans la fenêtre de GNOME, le pilote du bureau voit un écran et envoie de vrais gestes de souris et de clavier, dans toutes les applications. Il passe par les portails [RemoteDesktop](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.RemoteDesktop.html), [ScreenCast](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.ScreenCast.html) et [GlobalShortcuts](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.GlobalShortcuts.html). Ce ticket (#392) livre le pilote, ses arrêts et ses reçus. Le Bot ne le commande pas encore : l'outil « bureau » et la boucle « parler, puis agir » viennent avec #393.
+Sous GNOME Wayland, après l'accord de la personne dans la fenêtre de GNOME, le pilote du bureau voit un écran et envoie de vrais gestes de souris et de clavier, dans toutes les applications. Il passe par les portails [RemoteDesktop](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.RemoteDesktop.html), [ScreenCast](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.ScreenCast.html) et [GlobalShortcuts](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.GlobalShortcuts.html). Le Bot le commande avec l'[outil « bureau »](#outil-bureau), et seulement depuis une demande du [mode bureau](#mode-bureau).
 
 **Commencer.** Menu **Mode bureau** de la fenêtre EzraBot (Alt+M), puis **Agir sur mon bureau…**. Le même choix existe dans le menu de l'icône de notification.
 
@@ -109,7 +109,7 @@ Sous GNOME Wayland, après l'accord de la personne dans la fenêtre de GNOME, le
 5. La réponse doit donner clavier et pointeur, et un seul flux de type écran. Une fenêtre, deux écrans ou un refus : aucun geste, un message.
 6. La session ne compte comme ouverte qu'après la première image, dans les 5 s. Elle reçoit alors un identifiant aléatoire nouveau (`instance`).
 
-**Image et gestes.** Le pilote garde en mémoire la dernière image complète de l'écran et la position du pointeur. Une demande d'image renvoie ce JPEG (qualité 70), son nom (`image`), sa taille en pixels, la position du pointeur, l'âge de l'image et l'échelle (taille logique donnée par GNOME). Les coordonnées d'un geste sont des pixels de cette image : c'est l'espace que Mutter utilise pour un flux d'écran, quelle que soit l'échelle. Gestes possibles :
+**Image et gestes.** Le pilote garde en mémoire la dernière image complète de l'écran et la position du pointeur. Une demande d'image renvoie un JPEG (qualité 70) réduit pour le Bot, son nom (`image`), la taille de l'écran en pixels, la position du pointeur, l'âge de l'image et l'échelle (taille logique donnée par GNOME). Le JPEG tient dans 1456 × 768 pixels et n'est jamais agrandi. L'auxiliaire garde l'image complète pour la comparaison de `seen`. Les coordonnées d'un geste sont des pixels de l'écran complet : c'est l'espace que Mutter utilise pour un flux d'écran, quelle que soit l'échelle. Gestes possibles :
 
 - déplacer le pointeur à une position absolue ;
 - cliquer à gauche, à droite, ou double-cliquer à gauche ;
@@ -132,11 +132,11 @@ geste  { kind, …, seen?: { image, zone?: { x, y, width, height } } }
 - **Un endroit différent est comparé de nouveau** à chaque nouvelle image, pendant 1,3 s au plus. C'est un peu plus qu'une période du curseur de texte de GNOME (1,2 s) : le geste part quand le curseur est de nouveau comme dans l'image. Un vrai changement est donc refusé après 1,3 s, même si une vidéo envoie sans arrêt de nouvelles images.
 - **Pourquoi l'image comparée est actuelle.** Mutter n'envoie une image que si l'écran change. Son silence ne prouve rien, et une réponse de Mutter sur D-Bus ne dit rien de la vidéo. L'auxiliaire met donc son flux en pause, puis le relance : à la reprise, Mutter redessine tout l'écran et envoie une image complète, même si rien n'a changé. Mutter écrit dans chaque image l'heure à laquelle il la commence. L'auxiliaire compare seulement une image commencée après la demande du geste. Sans cette image en 250 ms, il répond `changed`. Une image marquée corrompue ou incomplète ne compte pas.
 - **La main pendant cette pause.** Mutter n'envoie pas la position du pointeur tant que le flux est en pause. La nouvelle image donne cette position : une main qui a bougé est vue avant tout envoi. Si cette image est faite plus de 100 ms après la demande, une main a pu bouger puis revenir sans être vue : le geste est refusé (`changed`), sans nouvel essai.
-- **La dernière vérification.** La comparaison se fait à côté : pendant ce temps, l'auxiliaire entend tous les arrêts. Quand l'endroit est le même, il le dit à l'application (`ready`) et n'envoie rien. L'application vérifie alors de nouveau l'arrêt, le droit d'agir, l'accord de la personne et le clavier, puis répond `go` ou `drop`. L'auxiliaire envoie la première entrée dès qu'il lit `go`. Sans `go` dans les 500 ms après le début de l'image comparée, le geste est refusé (`changed`).
-- **Ce qui reste possible.** Un changement qui arrive après l'image comparée n'est pas vu : pendant la comparaison, la dernière vérification et l'envoi du geste. La première entrée part au plus 500 ms après cette image, en général bien avant. Une saisie est comparée une seule fois, avant la première touche.
+- **La dernière vérification.** La comparaison se fait à côté : pendant ce temps, l'auxiliaire entend tous les arrêts. Quand l'endroit est le même, il le dit à l'application (`ready`) et n'envoie rien. L'application demande alors un dernier mot au serveur. Le serveur relit le tour, le mode bureau, la session GNOME et le droit `desktop.act`, puis répond. L'application attend 250 ms au plus. Sans oui, le geste ne part pas : la raison est celle du serveur (`turn_over`, `no_session`, `no_right`), ou `no_word` si rien n'est arrivé. Après un oui, l'application vérifie de nouveau l'arrêt, son bail, l'accord de la personne et le clavier, puis répond `go` ou `drop` dans le même pas. L'auxiliaire envoie la première entrée dès qu'il lit `go`. Sans `go` dans les 500 ms après le début de l'image comparée, le geste est refusé (`changed`).
+- **Ce qui reste possible.** Un changement qui arrive après l'image comparée n'est pas vu : pendant la comparaison, la dernière vérification et l'envoi du geste. La première entrée part au plus 500 ms après cette image, en général bien avant. Une saisie est comparée une seule fois, avant la première touche. Une annulation qui arrive après le oui du serveur ne retient plus le geste : il reste le trajet d'un message et l'envoi.
 - **Pendant l'attente**, la veille de la main et tous les arrêts marchent. Le geste finit alors `refused`, sans rien envoyer.
 
-Un geste sans `seen` part comme avant, sans comparaison. C'est permis, car un geste peut ne pas venir d'une image. L'outil « bureau » (#393) doit nommer l'image à chaque geste choisi sur une image. Il doit aussi donner la fenêtre comme `zone` pour un geste sensible : sans elle, un chiffre qui change hors de la cible ne refuse pas le geste.
+Un geste sans `seen` part comme avant, sans comparaison ni dernier mot : rien n'attend entre la vérification du serveur et l'envoi. C'est permis, car un geste peut ne pas venir d'une image. L'[outil « bureau »](#outil-bureau) nomme l'image à chaque geste. Il exige aussi la fenêtre comme `zone` pour un geste sensible : sans elle, un chiffre qui change hors de la cible ne refuse pas le geste.
 
 Seuils mesurés sur 359 cas fictifs (`desktop/test/pilot-place.py`), aux échelles 1, 1,5 et 2, avec zéro erreur :
 
@@ -153,7 +153,7 @@ Seuils mesurés sur 359 cas fictifs (`desktop/test/pilot-place.py`), aux échell
 | une autre fenêtre devient active, geste de clavier sans `zone` | sans cible | 42 au moins | refusé |
 | fenêtre déplacée de 1 pixel ou plus, recouverte ou fermée | 0 à 227 | 60 au moins | refusé |
 
-Temps mesurés avec le faux portail et l'écran fictif, PC chargé :
+Temps mesurés avec le faux portail et l'écran fictif, PC chargé, avant l'ajout du dernier mot du serveur. Cet aller-retour sur le canal privé n'a pas été mesuré :
 
 | Mesure | p50 | p95 | Nombre |
 | --- | --- | --- | --- |
@@ -181,12 +181,13 @@ Dans cette dernière mesure, 53 clics sur 129 ont attendu plus de 100 ms, au plu
 
 À l'arrêt, l'auxiliaire relâche, du dernier au premier, chaque touche et bouton qu'il a pressés, puis ferme la session RemoteDesktop, la session GlobalShortcuts et le flux. Le geste en cours finit `cut` (une partie a pu agir) ou `refused` (rien n'est parti) : il n'est jamais rejoué. S'il ne finit pas en 1 s, il reçoit `SIGKILL` : le portail ferme alors ses sessions, car il quitte le bus, et Mutter retire ses périphériques virtuels.
 
-**Droit d'agir et reçus (#272).** Côté serveur, un geste ne part que d'un tour d'une demande tapée dans le chat du PC, pendant une session GNOME ouverte, avec son propre droit `desktop.act` (2 000 gestes par jour, budget `desktop`, déclaré seulement à côté de l'application de bureau). Dans une seule étape synchrone, le serveur vérifie le verrou du travail, prend une réservation, puis écrit le reçu `sent` (surface `desktop`, session `gnome`, `instance` et `approval_id` = la session approuvée dans GNOME). Il envoie alors le geste à l'application sur le canal IPC privé. La réponse termine le reçu :
+**Droit d'agir et reçus (#272).** Côté serveur, un geste ne part que d'un tour qui répond au mode bureau encore ouvert, pendant une session GNOME ouverte, avec son propre droit `desktop.act` (2 000 gestes par jour, budget `desktop`, déclaré seulement à côté de l'application de bureau). Dans une seule étape synchrone, le serveur vérifie le verrou du travail, prend une réservation, puis écrit le reçu `sent` (surface `desktop`, session `gnome`, `instance` et `approval_id` = la session approuvée dans GNOME). Il envoie alors le geste à l'application sur le canal IPC privé. La réponse termine le reçu :
 
 | Réponse du pilote | Reçu | Raison |
 | --- | --- | --- |
 | geste envoyé | `unverified` | `sent` : l'image suivante montre l'effet |
 | refusé (occupé, hors de l'écran, pas de session, la personne a la main, droit expiré, touches réservées, clavier dans une fenêtre d'EzraBot, écran changé depuis l'image) | `refused` | la raison (`held`, `expired`, `reserved`, `focus`, `changed`…) |
+| retenu par le dernier mot du serveur, ou sans réponse à temps : rien n'est parti | `refused` | `turn_over`, `no_session`, `no_right`, `no_word` |
 | coupé par un arrêt | `unknown` | `cut` |
 | auxiliaire mort avant le `go` d'un geste avec `seen` : rien n'est parti | `refused` | `helper_exit` |
 | auxiliaire mort dans les autres cas, canal perdu, aucune réponse en 20 s | `unknown` | `helper_exit`, `link`, `timeout` |
@@ -247,9 +248,9 @@ Seul le PC débloque. Les deux routes demandent la session du PC et son en-tête
 
 ## Confirmer un geste sensible
 
-Pendant [Agir sur mon bureau](#agir-sur-mon-bureau), le Bot peut demander l'accord de la personne pour un seul geste exact (#458). La question s'affiche dans le [widget du mode bureau](#widget-du-mode-bureau). Le Bot ne pose pas encore de question : le choix des gestes sensibles et l'outil « bureau » viennent avec #393.
+Pendant [Agir sur mon bureau](#agir-sur-mon-bureau), le Bot peut demander l'accord de la personne pour un seul geste exact (#458). La question s'affiche dans le [widget du mode bureau](#widget-du-mode-bureau). Le serveur choisit quand la poser : voir [Quels gestes demandent l'accord](#quels-gestes-demandent-laccord).
 
-**Répondre.** Le widget passe devant les autres fenêtres si GNOME le permet. Il montre l'effet du geste (« Envoyer », « Publier », « Payer ou acheter », « Supprimer », « Installer », « Saisir un mot de passe », « Changer un réglage » ou « Action sensible »), un résumé, le geste lui-même, puis **Refuser**, **Confirmer** et **Reprendre la main**. Le résumé vient du serveur. S'il est trop long pour l'écran, il défile et les boutons restent visibles. La ligne du geste est lue dans le geste : « Clic gauche », « Touches Ctrl + Entrée », ou « Saisie au clavier, 13 caractères », jamais le texte.
+**Répondre.** Le widget passe devant les autres fenêtres si GNOME le permet. Il montre l'effet du geste (« Envoyer », « Publier », « Payer ou acheter », « Supprimer », « Installer », « Toucher à un mot de passe », « Changer un réglage » ou « Action sensible »), un résumé, le geste lui-même, puis **Refuser**, **Confirmer** et **Reprendre la main**. Le résumé vient du serveur. S'il est trop long pour l'écran, il défile et les boutons restent visibles. La ligne du geste est lue dans le geste : « Clic gauche », « Touches Ctrl + Entrée », ou « Saisie au clavier, 13 caractères, puis Entrée », jamais le texte.
 
 1. Lisez la question. Les boutons s'ouvrent une seconde après l'affichage.
 2. Choisissez **Confirmer** ou **Refuser**. Échap refuse. **Ctrl+Alt+O** confirme dans toutes les applications, si GNOME a accepté ce raccourci.
@@ -286,7 +287,7 @@ Chaque délai compte sur l'horloge, pas sur la seule minuterie : une réponse tr
 
 **Gestes au clavier.** Un clic sur le widget lui donne le clavier. Les touches iraient alors dans le widget. Pour une combinaison de touches ou une saisie, **Confirmer** n'apparaît donc pas : la personne confirme avec Ctrl+Alt+O, depuis la fenêtre visée. Si GNOME a refusé ce raccourci, la demande est refusée tout de suite (`no_shortcut`). Si une fenêtre d'EzraBot a le clavier au moment de l'envoi, le geste est refusé (`focus`), comme tout geste au clavier.
 
-**Passerelle du serveur.** `server/src/desktop-pilot.ts` donne deux méthodes à #393 :
+**Passerelle du serveur.** `server/src/desktop-pilot.ts` donne deux méthodes à l'outil « bureau » :
 
 - `confirm(claim, { gesture, effect, summary }, signal?)` pose la question. Réponse : `{ ok: true, approval, expiresInMs, text }`, ou `{ ok: false, reason, text }`. `effect` vaut `send`, `publish`, `pay`, `delete`, `install`, `password`, `setting` ou `other`. `summary` est une ligne de 1 à 160 caractères, avec au moins une lettre ou un chiffre, sans caractère invisible (U+2800 compris), sans espace au début ou à la fin et sans deux espaces de suite. Le serveur et l'application le vérifient. `signal` retire la question.
 - `approved(claim, approval, signal?)` envoie le geste confirmé. L'appelant ne redonne pas le geste : il ne peut pas en envoyer un autre. La réponse et le reçu sont ceux d'un geste ordinaire, mais `approval_id` porte l'identifiant de la question.
@@ -303,6 +304,8 @@ serveur → app  desktop:pilot:confirm  { id, instance, gesture, effect, summary
 serveur → app  desktop:pilot:withdraw { id }
 app → serveur  desktop:pilot:answer   { id, outcome: 'approved', expiresInMs } | { id, outcome: 'refused', reason }
 serveur → app  desktop:pilot:gesture  { id, instance, gesture, approval? }
+app → serveur  desktop:pilot:ready    { id }
+serveur → app  desktop:pilot:leave    { id, refusal: null | raison }
 ```
 
 La confirmation passe seulement par ce canal privé. Aucune route HTTP ne confirme un geste, et la règle de #443 ne change pas : les décisions prises dans la page du PC restent refusées pendant toute la session.
@@ -323,6 +326,128 @@ La confirmation passe seulement par ce canal privé. Aucune route HTTP ne confir
 - Un clic sur **Confirmer** donne le focus au widget. Certaines applications grisent alors leurs boutons : l'endroit visé ne ressemble plus à l'image, et le geste est refusé (`changed`). **Ctrl+Alt+O** laisse le focus à la fenêtre visée. Ce cas n'a pas été mesuré dans une vraie session GNOME.
 - Un lecteur d'écran qui demande le clic lui-même, sans touche ni souris, ne répond pas à la question. Entrée, Espace et Échap marchent.
 - Le contrôle `focus` ne voit que les fenêtres d'EzraBot. Si une autre application a pris le clavier, les touches y vont : le Bot doit vérifier la nouvelle image avant l'envoi.
+
+## Outil bureau
+
+En mode bureau, le Bot voit l'écran partagé et agit dessus, un geste à la fois (#472). Il a deux outils et aucun autre (`server/src/desktop-tools.ts`).
+
+**Utiliser.**
+
+1. Ouvrez le [mode bureau](#mode-bureau).
+2. Choisissez **Agir sur mon bureau…** et partagez l'écran dans la fenêtre de GNOME.
+3. Écrivez ou dictez la demande.
+4. Répondez dans le widget si le Bot demande votre accord.
+
+**Conditions.** Le serveur les lit au début du tour, à chaque appel, avant chaque image, après chaque attente et juste avant la première entrée d'un geste :
+
+- la demande vient du mode bureau qui est encore ouvert. Une nouvelle session du mode, même sur le même fil, ne compte pas ;
+- le tour court encore ;
+- la session GNOME est celle qui était ouverte quand la personne a envoyé la demande. Une demande qui attend dans la file ne prend jamais une session plus récente. Sans session au moment de l'envoi, la demande n'a pas ces outils : partagez l'écran, puis écrivez de nouveau ;
+- le droit `desktop.act` est accordé ;
+- le modèle voit les images. Sinon, le refus arrive avant toute image et tout geste.
+
+Un chat ordinaire, un téléphone, une mission, une routine et un événement n'ont jamais ces outils.
+
+| Outil | Arguments | Réponse |
+| --- | --- | --- |
+| `desktop_look` | aucun | l'image, son nom et sa taille |
+| `desktop_act` | toujours : `image`, `action`, `effect`, `target`. Selon `action` : `x`, `y` (`click`, `double_click`, `right_click`, `scroll`), `direction` et `amount` (`scroll`), `text` (`type`), `keys` (`keys`). Avec un effet : `zone` | ce qui est arrivé, puis l'image suivante |
+
+- `image` est le nom de la dernière image reçue. Un autre nom est refusé.
+- `effect` vaut `none` ou un des effets de [Confirmer un geste sensible](#confirmer-un-geste-sensible). Il n'a pas de valeur par défaut.
+- `target` dit ce que le Bot vise, en 2 à 80 caractères, comptés sans les espaces en trop ni les caractères invisibles.
+- `zone` est la fenêtre ou la boîte de dialogue qui montre ce qui va se passer. Ses quatre nombres sont entiers et elle commence dans l'image. Le serveur coupe ce qui dépasse. Il doit rester au moins 64 × 32 pixels de l'image du Bot, sinon l'appel est refusé.
+
+**Image suivante.** Après un geste, le serveur lit l'écran toutes les 300 ms. Il rend l'image quand deux images de suite sont identiques, ou après environ 2 s : aucune nouvelle lecture n'est prévue plus tard. Si l'écran a changé avant le geste (`changed`), rien ne part : le Bot reçoit la nouvelle image et choisit de nouveau. Rien n'est rejoué. Si l'image manque après un geste, le texte dit que le geste est déjà parti.
+
+**Coordonnées.** Le Bot donne des pixels de l'image réduite. Le serveur vise le centre de ce pixel et le convertit en pixels de l'écran complet. Une `zone` est arrondie vers l'extérieur. Un point hors de l'image est refusé.
+
+| Écran | Image pour le Bot |
+| --- | --- |
+| 1920 × 1080, 2880 × 1620, 3840 × 2160 | 1365 × 768 |
+| 2560 × 1600 | 1229 × 768 |
+| 3440 × 1440 | 1456 × 609 |
+| 800 × 450 | 800 × 450 |
+
+L'image tient dans 1456 × 768 pixels pour qu'aucun moteur ne la réduise encore, car les clics seraient décalés. OpenAI ramène le petit côté à 768 pixels pour certains modèles. Claude réduit une image de plus de 1568 pixels ou de plus de 1568 carrés de 28 pixels.
+
+**Limites d'un tour** (`server/src/desktop-rules.ts`). Les autres tours gardent 5 appels et 5 minutes.
+
+| Limite | Valeur | Raison |
+| --- | --- | --- |
+| appels à `desktop_act` | 30 | trois fois une petite tâche de dix gestes |
+| appels à `desktop_look` | 10 | chaque geste rend déjà une image |
+| durée | 10 minutes | 15 s pour chacun des 40 appels |
+
+Un appel refusé compte aussi. Le temps d'attente de la réponse de la personne ne compte pas dans la durée. Avec un fournisseur par API, chaque requête au fournisseur prend une place du budget du jour (200 par défaut), la première comprise. Plusieurs appels d'outils dans une même réponse du modèle comptent pour une seule requête. Un tour de 40 appels séparés en prend donc 41.
+
+**Après un refus ou un silence**, aucun geste avec le même effet ne part jusqu'à la fin du tour, et aucune nouvelle question ne s'affiche pour lui. Si un geste a plusieurs effets, un seul effet déjà refusé suffit à le refuser. Le même geste reste refusé, même si le Bot change le nom de la cible ou l'effet. « Le même geste » veut dire : un clic à moins de 60 × 24 pixels du premier, ou les mêmes touches dans le même champ, tapées ou pressées. Une majuscule, Maj avec Espace, deux espaces, Ctrl+M ou un texte qui finit par Entrée ne font pas un geste nouveau. Presser au clavier un bouton refusé à la souris non plus.
+
+**Une saisie, une action.** Si une saisie demande l'accord de la personne, elle presse Entrée une seule fois au plus, à la fin. Une saisie comme « oui, Entrée, non, Entrée » est refusée. Le Bot lit alors qu'il peut taper le même texte sans retour à la ligne : un brouillon dans « Écrire le message… » tient donc sur une ligne, car la règle ne sait pas si Entrée y envoie le message. La question dit « saisie, puis Entrée ».
+
+**Mot de passe.** Le Bot n'en tape jamais, même avec un accord. Dans un champ de mot de passe ou de code, aucune touche qui écrit, colle ou rétablit un texte ne part. Tab, Échap, les flèches, Retour arrière et Suppr restent permis. Entrée demande l'accord. Un bouton comme **Afficher le mot de passe** se presse avec un clic, après un accord : la barre d'espace y est refusée.
+
+**Quand le tour perd l'écran.** Le mode se ferme, la session GNOME change ou le droit `desktop.act` est retiré : le serveur ne lit plus aucune image pour ce tour. La suite dépend du moteur :
+
+- **fournisseur par API** : EzraBot renvoie tout l'échange à chaque requête. La requête suivante part sans les images du bureau, et sans les échanges qui les suivent, saisies comprises. Le modèle lit que l'image a été retirée ;
+- **Codex et Claude Code** : le programme garde son propre historique en mémoire pendant le tour. EzraBot ne peut pas en retirer une image déjà donnée. Le programme peut donc la renvoyer à son fournisseur jusqu'à la fin de ce tour. Aucune nouvelle image ni aucun nouveau geste ne part. Annulez le tour pour l'arrêter.
+
+Dans tous les cas, une image déjà envoyée à un fournisseur ne peut pas être reprise.
+
+**Rien n'est gardé.** L'image va au modèle et nulle part ailleurs : ni fichier, ni base, ni journal, ni fil. Le journal note `desktop-step` avec le tour, l'outil, l'action, l'effet et l'issue, jamais la cible, le texte, les touches ou une position.
+
+**Limites connues.**
+
+- L'image va au fournisseur du modèle choisi, avec tout ce que montre l'écran partagé. La fenêtre **Le Bot agit** le dit avant l'accord dans GNOME, et le widget le dit dans **Envois** pendant la demande et tant que le pilote agit.
+- Sur un écran 4K à l'échelle 1, un texte ordinaire mesure environ 5 pixels dans l'image : le Bot peut mal le lire. Il n'y a pas encore de vue agrandie.
+- Pendant la préparation d'une image 4K, l'auxiliaire n'entend pas un arrêt : 109 ms (p50) et 194 ms (p95) sur un PC chargé, contre 69 et 156 ms sans la réduction (40 essais).
+- La boucle complète n'a pas été essayée dans une vraie session GNOME (#393).
+
+## Quels gestes demandent l'accord
+
+Le Bot déclare l'effet de chaque geste. Le serveur a aussi sa propre règle (`server/src/desktop-sensitive.ts`). Elle peut ajouter une question, jamais en retirer une. Elle lit les mots de `target`, les touches et le dernier champ visé, en français et en anglais, sans tenir compte des accents ni des majuscules.
+
+**Une saisie est jugée par ses touches.** Taper une espace sur un bouton, c'est presser la barre d'espace. Taper `#` dans une liste de courriels, c'est presser `#`. La réponse est la même pour `type` et pour `keys`.
+
+**La place du clavier.** Le serveur retient les noms que le Bot donne à la place du clavier et la ligne écrite en plusieurs gestes. Tous ces noms peuvent ajouter une question. Un clic les efface seulement si le nom cliqué est à coup sûr un champ : « champ Ville », « barre d'adresse », « Courriel ». La liste est courte et fermée. Tout autre nom les garde derrière : « Édition », puis « Coller » écrit encore dans le même champ, et « Trier par nom » n'est pas un champ. Le Bot les efface aussi quand il écrit ou colle là où il vient de cliquer, en nommant la place. Il peut d'abord sélectionner ou effacer le texte. Hors d'un document, il écrit une seule ligne, puis presse Entrée à part. Après un mot de passe ou un terminal, il doit donc nommer le champ où il écrit : « champ actif » ne suffit pas. Avec Tab, le Bot nomme l'élément où il arrive : ce nom remplace les anciens. Par exemple, Tab vers « bouton Supprimer », puis « touche Espace » : la question est posée. Dans un terminal, Tab ne quitte pas la place. Le titre d'un document ou d'une recherche, comme « document Installation », ne compte pas pour Entrée et Espace, sauf s'il contient une action, comme « Document : supprimer ». Si deux champs voisins portent le même nom, le Bot peut poser une question de trop.
+
+**Une cible vague** comme « touche Suppr », « champ actif » ou « élément sélectionné » ne nomme pas de place. La place connue compte alors, si rien n'a pu déplacer le focus depuis. Tab, Entrée, Échap, une flèche ou un raccourci peuvent le déplacer. Si personne ne sait où est le clavier, Entrée et Espace demandent l'accord. Suppr le demande aussi, sauf dans un texte : le nom d'un fichier, d'un dossier ou d'un courriel n'est pas un texte.
+
+| Geste | Question | Effet |
+| --- | --- | --- |
+| ouvrir, faire défiler, clic droit, choisir un résultat | non | |
+| taper un brouillon ou une recherche | non | |
+| Entrée dans une recherche, une adresse, un nom, un document, le corps d'un courriel | non | |
+| payer, acheter, commander, s'abonner, commencer un essai gratuit, taper un numéro de carte | oui | `pay` |
+| supprimer, vider, remplacer, fermer sans enregistrer, se désabonner, annuler une réservation ou une commande ; touche Suppr hors d'un texte ; `#` seul, ou hors d'un champ | oui | `delete` |
+| installer, mettre à jour, ouvrir un `.deb` | oui | `install` |
+| publier, partager, commenter, fusionner | oui | `publish` |
+| envoyer, transférer, soumettre, inviter, appeler ; Ctrl+Entrée ; Alt+S ; Entrée dans une messagerie | oui | `send` |
+| Espace seul, ou Alt avec une lettre, quand rien ne dit ce que la touche presse | oui | `other` |
+| activer, désactiver, autoriser, révoquer, réinitialiser, enregistrer les modifications sans nommer un document | oui | `setting` |
+| afficher, copier, exporter ou enregistrer un mot de passe | oui | `password` |
+| OK, oui, valider, accepter, se connecter, redémarrer ; Entrée, Ctrl+M, Ctrl+J, Ctrl+O, un retour à la ligne ou un collage dans un terminal ; Entrée dans un champ inconnu | oui | `other` |
+| taper, presser une touche qui écrit ou coller, même par le menu, dans un champ de mot de passe ou de code | refus, sans question | |
+
+Si plusieurs effets conviennent, la personne lit le plus grave. Le serveur écrit le résumé : « Envoyer : clic. Cible, selon le Bot : « bouton Envoyer » ». Les mots du Bot restent entre guillemets, pour qu'un texte copié d'une page ne passe pas pour une phrase d'EzraBot.
+
+**Mesures.** Les listes de gestes sont écrites par l'auteur de la règle : les vrais écrans donneront de moins bons résultats.
+
+| Liste | Questions inutiles | Gestes sensibles manqués |
+| --- | --- | --- |
+| 121 gestes nouveaux, avant toute correction | 5 sur 57 | 31 sur 64 |
+| toute la liste des tests, après correction | 6 sur 159 | 1 sur 183 |
+| 113 libellés nouveaux pour un clic, écrits après l'ajout des mots de la revue, mesurés une fois | 0 sur 36 | 25 sur 77 |
+
+La dernière ligne est la plus honnête : la règle manque environ un libellé sensible nouveau sur trois. Aucun mot n'a été ajouté après cette mesure. Exemples manqués : « Rendre public », « Régler 25 $ », « Complete order », « Clear cookies », « Couper le Wi-Fi », « Ouvrir une session », « Unfollow », « Leave meeting ». La règle est donc une seconde barrière. La première est l'effet que le Bot déclare.
+
+Les questions inutiles viennent de titres : un article « Comment supprimer… », un courriel « Facture à payer… », un dossier « Achats 2026 ».
+
+**Ce que la règle ne voit pas.** Elle ne lit pas l'écran. Dans ces cas, seule la déclaration du Bot pose la question :
+
+- le Bot nomme mal ce qu'il vise : « bouton bleu » pour **Envoyer** ;
+- le bouton porte un mot absent des listes, ou une autre langue : cela arrive souvent (voir les mesures) ;
+- le focus a bougé avec Tab, et la touche presse un autre élément que celui nommé.
 
 ## Redémarrage automatique
 
@@ -394,16 +519,16 @@ Le bouton du mode bureau est dans l’en-tête de la conversation, à côté de 
 
 Dans ce mode, le Bot reçoit la consigne de donner sa réponse complète dans le fil, même pour un plan ou du code. Les limites suivantes s’appliquent.
 
-- aucun outil, aucune lecture, aucun service connecté et aucune session du « Navigateur des Bots » ne sont proposés au Bot. Un appel d’outil forgé est refusé avant d’être examiné ;
+- aucune lecture, aucun service connecté et aucune session du « Navigateur des Bots » ne sont proposés au Bot. Ses seuls outils possibles sont ceux de l’[outil « bureau »](#outil-bureau), quand la personne a choisi **Agir sur mon bureau**. Tout autre appel d’outil est refusé avant d’être examiné ;
 - pas d’invitation `@`, pas de relecture, pas de document, pas d’offre de connexion ni de proposition de mission, même sur relance ou sortie imprévue du moteur ;
-- aucune vue de l’écran, aucun nouveau droit, aucun modèle externe. Le micro s’ouvre seulement pour la [dictée locale](#dictée-locale-dans-le-widget), sur **Dicter**, et le son reste sur ce PC. Observer, Guider et Agir restent trois droits séparés, tous fermés. Le pilote d’[Agir sur mon bureau](#agir-sur-mon-bureau) existe, mais aucun Bot ne le commande encore (#393).
+- sans session **Agir sur mon bureau**, aucune vue de l’écran et aucun geste. Le micro s’ouvre seulement pour la [dictée locale](#dictée-locale-dans-le-widget), sur **Dicter**, et le son reste sur ce PC. Ouvrir le mode bureau ne donne pas le droit d’agir : la personne le donne à part, dans la fenêtre de GNOME (voir [Agir sur mon bureau](#agir-sur-mon-bureau)).
 
 Fonctionnement :
 
 - le préchargement monte le bouton réel du mode bureau dans `#ez-desktop-mode` et n’autorise `window.ezrabotDesktop.mode.enter` que pendant un clic ou une touche réelle (`isTrusted`) sur ce bouton. Le processus principal accepte seulement le cadre principal de la fenêtre, à l’origine du serveur ;
 - le processus principal demande au serveur, sur son canal IPC privé, d’ouvrir le mode pour ce Bot et ce fil. Le serveur vérifie lui-même que le fil est ouvert et que le Bot existe. Il garde une seule session, en mémoire, avec une référence aléatoire ;
 - chaque message du mode porte la marque non secrète `desktopMode: true` dans la commande (seule conservée dans le carnet d’envoi, jamais la référence) et envoie la référence éphémère dans l’en-tête `x-mino-desktop-mode`. Le serveur l’accepte seulement de la session de la fenêtre de l’application, pour ce Bot et ce fil exacts, et ne renouvelle le délai d’inactivité que sur envoi valide ;
-- le travail garde dans `origins.desktop_mode` la marque de la session, jamais la référence. Une relance, même depuis le téléphone, reste sans outil. Le même `requestId` avec et sans le mode est un conflit ; une reprise après résultat incertain réconcilie le même `requestId` dès que le mode bureau est rouvert.
+- le travail garde dans `origins.desktop_mode` la marque de la session, jamais la référence. Une relance depuis le téléphone reste sans outil. `origins.desktop_session` garde la session GNOME ouverte à l’envoi, ou rien (version 38 de la base ; les anciennes demandes n’en ont pas). Une relance depuis le PC a l’outil « bureau » seulement si la même session du mode et la même session GNOME sont encore ouvertes. Le même `requestId` avec et sans le mode est un conflit ; une reprise après résultat incertain réconcilie le même `requestId` dès que le mode bureau est rouvert.
 
 Le mode ouvre aussi le [widget du mode bureau](#widget-du-mode-bureau). Fermer le widget ferme le mode.
 
@@ -616,7 +741,7 @@ Le serveur valide chaque message avec un schéma strict. L’application n’acc
 - `quit` ne coupe pas le partage de fenêtre : **Arrêter le partage de fenêtre** reste un geste à part.
 - `mute` ferme le micro de la dictée seulement. Il n’arrête ni le tour du Bot ni les pilotes, et n’affiche pas « Arrêt demandé ».
 - Dans un geste déjà remis à l’auxiliaire du bureau GNOME, les entrées continuent jusqu’à ce que l’auxiliaire voie l’arrêt, entre deux pas du geste : environ 30 ms au p95, mesuré dans #392. Le pilote confirme la révocation dès qu’aucune nouvelle commande ne peut partir, sans attendre cette coupure.
-- Les arrêts propres au pilote du bureau (main sur la souris, Ctrl+Alt+B, indicateur de GNOME, bouton **Arrêter**, **Arrêter le Bot** dans les menus ou le widget) arrêtent la session GNOME seulement. Ils ne passent pas par l’autorité : ils n’arrêtent pas le tour du Bot et ne retirent pas la main. En faire des arrêts de l’autorité reste un choix pour #393. Le verrouillage et la veille ferment aussi le mode bureau ouvert : cette fin vaut `quit` (voir **Fin du mode bureau**).
+- Les arrêts propres au pilote du bureau (main sur la souris, Ctrl+Alt+B, indicateur de GNOME, bouton **Arrêter**, **Arrêter le Bot** dans les menus ou le widget) arrêtent la session GNOME seulement. Ils ne passent pas par l’autorité : ils n’arrêtent pas le tour du Bot et ne retirent pas la main. L’[outil « bureau »](#outil-bureau) refuse alors tout autre appel de ce tour. En faire des arrêts de l’autorité reste un choix pour #393. Le verrouillage et la veille ferment aussi le mode bureau ouvert : cette fin vaut `quit` (voir **Fin du mode bureau**).
 - Quand le serveur a déjà fermé le mode (`expired`, `replaced`, `conversation`, `engine`, redémarrage), le `quit` qui suit révoque les pilotes et rend la main, mais n’annule pas le tour : le serveur ne reconnaît plus ce mode.
 
 ## Architecture
@@ -663,6 +788,7 @@ desktop/helper/dictation-capture.py  auxiliaire GStreamer : micro PipeWire en 16
 src/chat/widget-drafts.ts      page du chat : envoie le brouillon du widget par le carnet d'envoi, reprend un brouillon rendu
 desktop/helper/window-share.py auxiliaire Gio et GStreamer : portail ScreenCast et flux PipeWire
 desktop/src/desktop-pilot.ts   seul propriétaire d'Agir sur mon bureau (repos, accord, action, arrêt), pilote `desktop` des arrêts, sans Electron
+desktop/src/pilot-stop.ts      raisons de fin d'une session et message pour la personne
 desktop/src/pilot-confirm.ts   question à la personne pour un geste exact : états, délais, accord à usage unique, sans Electron
 desktop/src/widget-pilot.ts    ligne Agir et question du pilote dans le widget, sans Electron
 desktop/src/pilot-helper.ts    lance l'auxiliaire du pilote et lit ses messages, sans Electron
@@ -670,7 +796,13 @@ desktop/src/pilot-link.ts      gestes, questions et images demandés par le serv
 desktop/src/pilot-indicator.ts fenêtre isolée « Le Bot agit » et son bouton Arrêter
 desktop/src/desktop-pilot-app.ts  choix du pilote dans les menus, veille, verrouillage et messages de fin
 desktop/helper/desktop-pilot.py   auxiliaire Gio et libpipewire : portails RemoteDesktop, ScreenCast et GlobalShortcuts, image et gestes
-server/src/desktop-pilot.ts    droit desktop.act, reçus des gestes, accord de la personne et demandes d'image côté serveur, état du pilote
+server/src/desktop-pilot.ts    droit desktop.act, reçus des gestes, dernier mot avant l'envoi, accord de la personne et demandes d'image côté serveur, état du pilote
+server/src/desktop-tools.ts    outils desktop_look et desktop_act : conditions à chaque appel, question, image suivante, limites
+server/src/desktop-act.ts      ce que le Bot peut demander, et ce que cela veut dire sur la dernière image : coordonnées, zone
+server/src/desktop-agreement.ts  mémoire d'un tour : gestes sensibles, refus, dernier champ visé
+server/src/desktop-sensitive.ts  règle du serveur : quels gestes demandent l'accord, et le résumé que la personne lit
+server/src/desktop-rules.ts    limites et consignes d'un tour qui agit sur le bureau
+server/src/turn-limits.ts      durée d'un tour, sans le temps d'attente de la personne
 server/src/pc-decisions.ts     décisions du PC refusées tant que le pilote du bureau peut cliquer
 ```
 
@@ -728,7 +860,7 @@ npm run verify:deb --prefix desktop  # dpkg-deb -I/-c, puis la vraie fenêtre de
 
 Les tests du partage utilisent `scripts/private-desktop.mjs` : un bus de session privé sans activation de service, le faux portail `scripts/fake-portal.py` (avec GNOME Shell, ScreenCast et IdleMonitor factices), un PipeWire privé avec WirePlumber en profil `policy` (aucun périphérique audio, vidéo ou Bluetooth) et trois fenêtres synthétiques : la fenêtre de démonstration, une fenêtre « PRIVÉ » et une fenêtre presque immobile (une image toutes les 2 s). `test/share-preview.test.ts` ouvre le vrai aperçu sous Electron sans affichage. `smoke-share.mjs` passe par de vrais clics sur la barre de menus et sur **Arrêter**, et par de vraies touches. Il mesure le délai jusqu'à la première image dessinée, pas jusqu'à la réponse de GNOME. Sans gestionnaire de fenêtres sous Xvfb, le processus principal donne le focus à la fenêtre avant les clics, comme le ferait GNOME. Sous Xvfb, environ une entrée XTest sur cent n'atteint jamais Chromium. Le contrôle le prouve pour **Arrêter** avec l'événement `input-event` de la page. Il refait alors l'entrée et compte les reprises dans `ezrabot-partage-latences.json`. Un clic reçu par la page sans arrêt en 1 s fait échouer le contrôle. Rien n'atteint la session de la personne. Sans `dbus-daemon`, `pipewire`, `wireplumber`, `gst-launch-1.0`, `python3-gi` ou `python3-pil`, ces tests sont sautés. `smoke-share.mjs --executable <paquet extrait>/opt/ezrabot/ezrabot` fait le même parcours avec l'auxiliaire du paquet. Un vrai portail GNOME demande une session réelle : ce contrôle reste manuel.
 
-Les tests du pilote du bureau (`test/pilot-portal.test.ts`) lancent le vrai `helper/desktop-pilot.py` contre `scripts/fake-pilot-portal.py` : de faux portails RemoteDesktop, ScreenCast et GlobalShortcuts, un faux GNOME Shell et un faux écran PipeWire de 800 × 450 qui envoie, comme Mutter, une image à chaque changement et un tampon sans image à chaque mouvement du pointeur. Le faux portail note chaque appel `Notify*` et les touches encore pressées. Le test joue aussi la personne : `human X Y` bouge le pointeur, `shortcut`, `confirm`, `gnome-stop`, `lock`, `portal-crash`. Le scénario `slow` répond à chaque geste en 10 ms, pour qu'un arrêt tombe au milieu d'une frappe. `test/desktop-pilot.test.ts` couvre la machine à états avec des doubles, `test/pilot-confirm.test.ts` la question à la personne, et `server/test/desktop-pilot.test.ts` les reçus sur une vraie base. `server/test/desktop-gesture-unlock.test.ts` arrête un geste par `cut`, puis débloque son reçu par les vraies routes du PC : le reçu garde son état, sa raison et son débit, et aucun geste ne repart. `tests/desktop-gesture-unlock-444.spec.ts` montre le bouton dans la fenêtre de l'application de bureau, et son absence dans une page sans l'application, à la taille d'un téléphone. Aucun de ces tests n'ouvre un vrai portail : la recette sur la vraie session GNOME reste manuelle, avec la personne.
+Les tests du pilote du bureau (`test/pilot-portal.test.ts`) lancent le vrai `helper/desktop-pilot.py` contre `scripts/fake-pilot-portal.py` : de faux portails RemoteDesktop, ScreenCast et GlobalShortcuts, un faux GNOME Shell et un faux écran PipeWire de 800 × 450 qui envoie, comme Mutter, une image à chaque changement et un tampon sans image à chaque mouvement du pointeur. Le faux portail note chaque appel `Notify*` et les touches encore pressées. Le test joue aussi la personne : `human X Y` bouge le pointeur, `shortcut`, `confirm`, `gnome-stop`, `lock`, `portal-crash`. Le scénario `slow` répond à chaque geste en 10 ms, pour qu'un arrêt tombe au milieu d'une frappe. `test/desktop-pilot.test.ts` couvre la machine à états avec des doubles, `test/pilot-confirm.test.ts` la question à la personne, et `server/test/desktop-pilot.test.ts` les reçus sur une vraie base. `server/test/desktop-tools.test.ts` couvre l'outil « bureau » sur une vraie base et une fausse application de bureau, `server/test/desktop-engines.test.ts` la boucle image, geste, image avec un faux modèle de chaque moteur, et `server/test/desktop-sensitive.test.ts` la règle des gestes sensibles sur la liste de `server/test/fixtures/desktop-gestures.ts`. `test/pilot-place.test.ts` vérifie aussi la taille de l'image réduite. `server/test/desktop-gesture-unlock.test.ts` arrête un geste par `cut`, puis débloque son reçu par les vraies routes du PC : le reçu garde son état, sa raison et son débit, et aucun geste ne repart. `tests/desktop-gesture-unlock-444.spec.ts` montre le bouton dans la fenêtre de l'application de bureau, et son absence dans une page sans l'application, à la taille d'un téléphone. Aucun de ces tests n'ouvre un vrai portail : la recette sur la vraie session GNOME reste manuelle, avec la personne.
 
 Les contrôles visuels utilisent `--no-sandbox` : extrait sans `dpkg -i`, `chrome-sandbox` n'appartient pas à root. Le paquet installé n'en a pas besoin.
 

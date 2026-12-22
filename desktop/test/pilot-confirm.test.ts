@@ -2,7 +2,8 @@
 // private link, a real pilot on a real stop authority, and a double of the helper that writes down what would reach GNOME.
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
-import { createDesktopPilot, type IndicatorEvents, type PilotStop } from '../src/desktop-pilot';
+import { createDesktopPilot, type IndicatorEvents } from '../src/desktop-pilot';
+import type { PilotStop } from '../src/pilot-stop';
 import { createStopAuthority } from '../src/driver-lease';
 import { ANSWER_MS, APPROVAL_MS, SETTLE_MS, SHOWN_MS } from '../src/pilot-confirm';
 import type { PilotCommand, PilotHelperCallbacks, PilotHelperMessage } from '../src/pilot-helper';
@@ -436,6 +437,8 @@ test('an approval that runs out while the gesture is compared with its image let
     const { id } = h.sent.at(-1)!;
     h.stuck(wait);
     h.say({ event: 'ready', id });
+    h.hear({ type: PILOT_MESSAGES.leave, id: 'g1', refusal: null });
+    await h.flush();
     assert.deepEqual(h.sent.at(-1), { op, id });
     h.say(op === 'go' ? { event: 'done', id, outcome: 'done', reason: 'sent' } : { event: 'done', id, outcome: 'refused', reason: 'stopped' });
     await h.flush();
