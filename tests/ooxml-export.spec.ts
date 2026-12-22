@@ -622,7 +622,7 @@ async function botWithDocument(
   });
   const botId: string = created.result.botId;
   createdBots.push(botId);
-  await command(request, {
+  const sent = await command(request, {
     type: "message.send",
     botId,
     text: "Rédige la note synthétique",
@@ -630,7 +630,7 @@ async function botWithDocument(
   });
   const note = async (timeout?: number) =>
     (await pcView(request, timeout)).works.find(
-      (work) => work.botId === botId && work.versions.length > 0,
+      (work) => work.botId === botId && work.id === sent.result.workId,
     );
   await expectFirstVersion(note);
   for (const body of bodies) {

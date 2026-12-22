@@ -33,6 +33,7 @@ async function command(request: APIRequestContext, data: object) {
 type Work = {
   id: string;
   botId: string;
+  createdAt: string;
   versions: { id: string; createdAt: string }[];
   proposals: {
     id: string;
@@ -58,7 +59,7 @@ async function seed(request: APIRequestContext, name: string) {
     color,
   });
   const botId: string = created.result.botId;
-  await command(request, {
+  const sent = await command(request, {
     type: "message.send",
     botId,
     text: "Rédige la note synthétique de Charlevoix",
@@ -66,10 +67,9 @@ async function seed(request: APIRequestContext, name: string) {
   });
   const work = async (timeout?: number) =>
     (await view(timeout)).works.find(
-      (w) => w.botId === botId && w.versions.length > 0,
+      (w) => w.botId === botId && w.id === sent.result.workId,
     );
-  await expectFirstVersion(work);
-  let w = (await work())!;
+  let w = await expectFirstVersion(work);
   await command(request, {
     type: "version.edit",
     workId: w.id,

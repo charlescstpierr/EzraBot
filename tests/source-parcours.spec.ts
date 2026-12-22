@@ -35,33 +35,33 @@ async function botWithNote(request: APIRequestContext, name: string) {
     color: shape?.color,
   });
   const botId: string = created.result.botId;
-  await command(request, {
+  const sent = await command(request, {
     type: "message.send",
     botId,
     text: "Rédige la note synthétique",
     attachments: [],
   });
-  await expectFirstVersion(async (timeout) => noteOf(await pcView(request, timeout), botId));
-  const note = noteOf(await pcView(request), botId);
+  const readNote = async (timeout?: number) =>
+    (await pcView(request, timeout)).works.find(
+      (work) => work.botId === botId && work.id === sent.result.workId,
+    );
+  const note = await expectFirstVersion(readNote);
   await command(request, {
     type: "version.edit",
-    workId: note?.id,
-    baseVersionId: note?.versions[0]?.id,
+    workId: note.id,
+    baseVersionId: note.versions[0].id,
     title: "Note synthétique",
     body: V2,
   });
-  const versions = noteOf(await pcView(request), botId)?.versions ?? [];
+  const versions = (await readNote())?.versions ?? [];
   expect(versions.map((version) => version.body)).toEqual([V1, V2]);
-  return { botId, workId: note?.id ?? "", versions };
+  return { botId, workId: note.id, versions };
 }
 
 const proposalsOf = async (request: APIRequestContext, botId: string) =>
   (await pcView(request)).tools.proposals.filter(
     (proposal) => proposal.botId === botId,
   );
-
-const noteOf = (view: PcView, botId: string) =>
-  view.works.find((work) => work.botId === botId && work.versions.length > 0);
 
 async function grant(request: APIRequestContext, botId: string, name: string) {
   const alias = `Courriel de ${name}`;
