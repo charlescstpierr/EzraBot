@@ -203,7 +203,9 @@ test('voice without words, as a quiet reader the engine cannot follow, keeps the
   h.fake.feed(sound([{ silence: 5_700 }]).blocks);
   assert.equal(h.dictation.view().listening, true);
   h.fake.feed(sound([{ silence: 200 }]).blocks);
-  assert.deepEqual([h.dictation.view().listening, h.dictation.view().notice], [false, NOTICES.nothing], 'six seconds after the last voice, no words');
+  assert.equal(h.dictation.view().listening, false, 'six seconds after the last voice');
+  await h.final();
+  assert.equal(h.dictation.view().notice, NOTICES.nothing);
   await h.settled();
 });
 

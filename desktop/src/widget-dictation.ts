@@ -38,11 +38,13 @@ export type DraftDrawing = {
   clear: boolean;
 };
 
-export function draftDrawing(view: DictationView): DraftDrawing {
+/** `voice`: why the person's voice no longer stops the Bot, or an empty text. */
+export function draftDrawing(view: DictationView, voice: string): DraftDrawing {
   const ending = view.stopWords !== 'off' || !view.busy;
   return {
     muteEnds: ending ? 'listening' : 'dictation', muteLabel: ending ? 'Couper le micro' : 'Terminer la dictée',
-    stopWords: view.stopWords, text: view.draft, editable: view.editable, notice: view.notice,
+    stopWords: view.stopWords, text: view.draft, editable: view.editable,
+    notice: [voice, view.notice].filter(Boolean).join(' '),
     dictate: view.canDictate, mute: view.canMute, send: view.canSend, clear: view.canClear,
   };
 }

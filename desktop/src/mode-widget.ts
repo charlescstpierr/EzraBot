@@ -160,7 +160,7 @@ export type ModeWidgetDeps = {
   /** The dictation of the open mode. `mute` reaches it through `stop`. */
   dictation: Pick<Dictation, 'view' | 'dictate' | 'edit' | 'clear' | 'send'>;
   /** The desktop pilot: the widget shows its session, ends it and answers its question, never starts one. */
-  pilot: Pick<DesktopPilot, 'kind' | 'stop' | 'question'>;
+  pilot: Pick<DesktopPilot, 'kind' | 'session' | 'stop' | 'question'>;
   log(event: Record<string, unknown>): void;
   readyMs?: number;
   /** Runs the window's creation later, so the answer to the page goes first. Default: `setImmediate`. */
@@ -185,10 +185,15 @@ export type ModeWidget = {
 
 export const WIDGET_READY_MS = 5_000;
 
+type ToolsState = Pick<WidgetState, 'share' | 'pilot' | 'stopShortcut' | 'question'>;
+function toolsState({ share, pilot }: ModeWidgetDeps): ToolsState {
+  return { share: share.kind(), pilot: pilot.kind(), stopShortcut: pilot.session()?.shortcut === true, question: pilot.question.view() };
+}
+
 function firstState(face: WidgetFace, generation: number, deps: ModeWidgetDeps): WidgetState {
   return {
-    ...face, generation, activity: 'idle', reply: '', share: deps.share.kind(), shareAvailable: deps.shareAvailable(), view: 'bar',
-    stopping: false, held: false, dictation: deps.dictation.view(), pilot: deps.pilot.kind(), question: deps.pilot.question.view(),
+    ...face, generation, activity: 'idle', reply: '', shareAvailable: deps.shareAvailable(), view: 'bar',
+    stopping: false, held: false, dictation: deps.dictation.view(), ...toolsState(deps),
   };
 }
 
@@ -368,7 +373,7 @@ export function createModeWidget(deps: ModeWidgetDeps): ModeWidget {
       if (!current || report?.generation !== current.state.generation) return;
       if (report.activity !== current.state.activity || report.reply !== current.state.reply) update({ activity: report.activity, reply: report.reply });
     },
-    toolsChanged: () => update({ share: deps.share.kind(), pilot: deps.pilot.kind(), question: deps.pilot.question.view() }),
+    toolsChanged: () => update(toolsState(deps)),
     dictationChanged() {
       const dictation = deps.dictation.view();
       const shown = current?.state.dictation;

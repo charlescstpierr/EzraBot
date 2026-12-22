@@ -12,23 +12,18 @@ export class WarmEngine {
     now(): number;
   }, private readonly onFailed: (reason: EngineFailure) => void) {}
 
-  /** The engine that loads or runs. */
-  get running(): Engine | null {
-    return this.current;
-  }
-
-  /** Starts the engine unless it runs. Returns why it cannot, at once: only a missing engine is known before it starts. */
-  start(): EngineFailure | null {
-    if (this.current) return null;
+  /** The engine, started unless it runs. Null: it is absent, the one failure known before it starts. */
+  start(): Engine | null {
+    if (this.current) return this.current;
     const command = this.deps.engineCommand();
-    if (!command) return 'absent';
+    if (!command) return null;
     const started = this.deps.now();
     const engine = this.deps.startEngine(command, () => this.failed(engine, new EngineError('stopped')));
     this.current = engine;
     engine.ready.then(() => {
       if (this.current === engine) this.deps.log({ event: 'dictation-engine-ready', coldMs: Math.round(this.deps.now() - started) });
     }, (error: unknown) => this.failed(engine, error));
-    return null;
+    return engine;
   }
 
   stop(): void {

@@ -69,7 +69,7 @@ function fakeServer() {
  * « Agir sur mon bureau » on the app's stop point, as desktop-pilot-app.ts wires it, with a fake « Le Bot agit » window
  * and a fake helper. The helper exits on the turn after it is told to stop, so « Arrêt… » shows before « Fermé ».
  */
-function desktopPilot(authority: StopAuthority, onChange: () => void) {
+function desktopPilot(authority: StopAuthority, onChange: () => void, shortcut: boolean) {
   const seen = { sent: [] as PilotCommand[], ended: [] as PilotStop[], indicators: 0, stops: 0, asking: [] as boolean[] };
   let helper: PilotHelperCallbacks | null = null;
   let indicator: IndicatorEvents | null = null;
@@ -116,7 +116,7 @@ function desktopPilot(authority: StopAuthority, onChange: () => void) {
     },
     /** The person said yes in GNOME and the first image came: the session's instance. */
     acting() {
-      helper?.onMessage({ event: 'started', width: 1920, height: 1080, logicalWidth: 1280, logicalHeight: 720, shortcut: true });
+      helper?.onMessage({ event: 'started', width: 1920, height: 1080, logicalWidth: 1280, logicalHeight: 720, shortcut });
       return pilot.session()!.instance;
     },
   };
@@ -125,8 +125,8 @@ function desktopPilot(authority: StopAuthority, onChange: () => void) {
 /** Marks the sound judged as an order to stop: no test sound starts at this level. */
 const LEAD = new Int16Array([32_767]);
 
-/** The app's desktop mode as main.ts wires it, with a fake widget window and the window's lock and sleep. */
-export function app() {
+/** The app's desktop mode as main.ts wires it, with a fake widget window and the window's lock and sleep. `shortcut`: GNOME gives Ctrl+Alt+B. */
+export function app({ shortcut = true } = {}) {
   const server = fakeServer();
   const windows: { events: WidgetWindowEvents; closed: boolean; shown: WidgetState[] }[] = [];
   const mic = fakeMic();
@@ -175,7 +175,7 @@ export function app() {
       shareAvailable: () => true,
       // Every stop the widget asks of the pilot is counted, even one the pilot would ignore.
       pilot: {
-        kind: () => desk.pilot.kind(), stop: reason => { desk.seen.stops++; desk.pilot.stop(reason); },
+        kind: () => desk.pilot.kind(), session: () => desk.pilot.session(), stop: reason => { desk.seen.stops++; desk.pilot.stop(reason); },
         question: {
           view: () => desk.pilot.question.view(), shown: id => desk.pilot.question.shown(id), hidden: id => desk.pilot.question.hidden(id), decide: (id, confirm) => desk.pilot.question.decide(id, confirm),
         },
@@ -187,7 +187,7 @@ export function app() {
     onEnded: () => {},
   });
   mode.attach(server.link);
-  const desk = desktopPilot(stops.authority, () => widget.toolsChanged());
+  const desk = desktopPilot(stops.authority, () => widget.toolsChanged(), shortcut);
   const power = new EventEmitter();
   const contents = new EventEmitter();
   const handlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();

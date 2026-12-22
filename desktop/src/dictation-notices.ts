@@ -1,7 +1,7 @@
 // docs/desktop.md#dictée-locale-dans-le-widget
 /** The fixed limits of the dictation, and what it says to the person. */
 import type { EngineFailure } from './dictation-engine';
-import { MIC_LIMITS, type MicFailure } from './dictation-mic';
+import { MIC_LIMITS, type MicFailure, type MicState } from './dictation-mic';
 
 export const DRAFT_MAX = 20_000;
 /** Fixed limits of one dictation, chosen before any measure and never tuned on the evaluation clips. */
@@ -41,11 +41,22 @@ export const NOTICES = {
   unknown: 'Résultat inconnu. Regardez le fil avant d’envoyer de nouveau.',
 } as const;
 
-const OTHER_STOPS = 'Pour l’arrêter : bougez la souris, pressez Ctrl+Alt+B ou « Arrêter le Bot ».';
-const ENGINE_LOST = `Le moteur de dictée est en panne : dire « arrête » n’arrête plus le Bot. ${OTHER_STOPS}`;
-const MIC_LOST = `Le micro ne marche plus : dire « arrête » n’arrête plus le Bot. ${OTHER_STOPS}`;
-/** The same failures while the Bot acts and the person counts on their voice to stop it. */
+/** A dictation that heard no words. The microphone is said to be off only once the helper confirmed it. */
+export function nothingHeard(mic: MicState): string {
+  if (mic === 'open') return NOTICES.nothingStillOpen;
+  return mic === 'closed' ? NOTICES.nothing : 'Aucune parole entendue.';
+}
+
+const ENGINE_LOST = 'Le moteur de dictée est en panne : dire « arrête » n’arrête plus le Bot.';
+const MIC_LOST = 'Le micro ne marche plus : dire « arrête » n’arrête plus le Bot.';
+/** The same failures while the Bot acts and the person counts on their voice to stop it. The widget adds the stops that are left. */
 export const VOICE_STOP_LOST: Readonly<Record<EngineFailure | MicFailure, string>> = {
   absent: ENGINE_LOST, 'not-ready': ENGINE_LOST, stopped: ENGINE_LOST,
   refused: MIC_LOST, silent: MIC_LOST, lost: MIC_LOST, 'missing-dependency': MIC_LOST,
 };
+
+/** The stops left without the voice. The mouse stops nothing while a question waits, and GNOME may refuse the shortcut. */
+export function otherStops({ asking, shortcut }: { asking: boolean; shortcut: boolean }): string {
+  const ways = [...(asking ? [] : ['bougez la souris']), ...(shortcut ? ['pressez Ctrl+Alt+B'] : [])].join(', ');
+  return `Pour l’arrêter : ${ways}${ways && ' ou '}cliquez sur « Arrêter le Bot ».`;
+}

@@ -1,11 +1,10 @@
 // The spoken stop beside the dictation (docs/desktop.md#arrêter-le-bot-à-la-voix), through the app's desktop mode as main.ts
-// wires it: one microphone, two readers, the pilot's sessions and the consent. No real microphone, engine or desktop.
+// wires it: one microphone, one ear, the pilot's sessions and the consent. No real microphone, engine or desktop.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { NOTICES } from '../src/dictation-notices';
 import type { WidgetCommand } from '../src/mode-widget';
-import { STOP_LATE } from '../src/stop-ear';
 import { sound, type Part } from './dictation-audio';
 import { app, gesturesOf, SEND, until } from './mode-app';
 
@@ -13,18 +12,21 @@ type App = ReturnType<typeof app>;
 const LISTENS = 'Agit… · Micro ouvert';
 const press = (a: App, command: WidgetCommand, shown?: string) => a.windows.at(-1)!.events.command(command, performance.timeOrigin + performance.now(), shown);
 const hear = (a: App, ...parts: Part[]) => a.mic.feed(sound(parts).blocks);
+/** Waits for what should happen, then lets the assertion say what did. */
+const settles = (check: () => boolean) => until(check).catch(() => undefined);
 const WORD = { word: 'bonjour' } as const;
 const PAUSE = { silence: 220 } as const;
+/** The longest wait for a verdict (docs/desktop.md). */
+const DEADLINE_MS = 2_500;
 
-/** The Bot acts, then the person opens the microphone with « Dicter ». The noise floor is known. */
+/** The person dictates, then the Bot acts: they gave the listening. The noise floor is known. */
 async function dictating() {
   const a = app();
   await a.enter();
-  a.desk.consent();
-  const instance = a.desk.acting();
   press(a, 'dictate');
   hear(a, { silence: 240 });
-  return { a, instance };
+  a.desk.consent();
+  return { a, instance: a.desk.acting() };
 }
 const nextSession = async (a: App) => {
   a.desk.pilot.stop('user');
@@ -42,10 +44,24 @@ test('« Terminer » during the microphone’s own close revokes the consent: it
   assert.equal(a.dictation.view().closing, true);
   a.desk.consent();
   a.desk.acting();
-  assert.equal(a.drawing().draft.mute, true, 'the microphone is about to open again: its button stays');
   press(a, 'mute');
   a.mic.mic.listener?.({ event: 'closed', blocks: 300 });
-  assert.deepEqual([a.mic.mic.opens, a.drawing().status, a.drawing().draft.mute], [1, 'Agit…', false]);
+  assert.deepEqual([a.mic.mic.opens, a.drawing().status], [1, 'Agit…']);
+  a.widget.quit();
+});
+
+test('while the microphone closes and is about to open again for the Bot, its button stays', async () => {
+  const a = app();
+  await a.enter();
+  press(a, 'dictate');
+  a.mic.mic.confirms = false;
+  hear(a, { silence: 6_000 });
+  a.desk.consent();
+  a.desk.acting();
+  assert.equal(a.drawing().draft.mute, true);
+  press(a, 'mute');
+  a.mic.mic.listener?.({ event: 'closed', blocks: 300 });
+  assert.equal(a.drawing().draft.mute, false);
   a.widget.quit();
 });
 
@@ -57,7 +73,7 @@ test('the Bot acted before the desktop mode opened: « arrête » stops it', asy
   press(a, 'dictate');
   a.texts.push('Arrête.');
   hear(a, { silence: 200 }, WORD, PAUSE);
-  await until(() => a.desk.pilot.kind() === 'idle');
+  await settles(() => a.desk.seen.ended.length > 0);
   assert.deepEqual([a.desk.seen.ended, a.drawing().draft.text], [['interrupt'], '']);
   a.widget.quit();
 });
@@ -73,31 +89,42 @@ test('« arrête » begun during one session and ended in the next: it stops not
   a.widget.quit();
 });
 
-test('« Dicter » or « Envoyer » in the middle of « arrête » loses no part of the word, and « Envoyer » leaves the microphone open', async () => {
-  for (const command of ['dictate', 'send-draft'] as const) {
-    const { a } = await dictating();
-    a.texts.push('note ceci');
-    hear(a, WORD, PAUSE);
-    await until(() => a.drawing().draft.text === 'note ceci' && a.drawing().draft.send);
-    if (command === 'dictate') hear(a, { silence: 3_100 });
-    const word = sound([WORD, PAUSE]).blocks;
-    const heard: number[] = [];
-    a.voice.hear = (asked, pcm) => { heard.push(pcm.length); return Promise.resolve(asked && pcm.length >= word.length * 320 * 0.8 ? 'Arrête.' : ''); };
-    a.mic.feed(word.slice(0, 2));
-    press(a, command, 'note ceci');
-    a.mic.feed(word.slice(2));
-    await until(() => a.desk.pilot.kind() === 'idle').catch(() => assert.fail(`${command}: the engine got ${heard.join(', ')} samples of ${word.length * 320}`));
-    assert.deepEqual([a.desk.seen.ended, a.mic.mic.opens], [['interrupt'], 1], command);
-    a.widget.quit();
-  }
+/** « arrête » with a press of the widget in its second block. The engine knows the word only if it gets its whole sound. */
+async function pressInsideOrder(command: 'dictate' | 'send-draft') {
+  const { a } = await dictating();
+  a.texts.push('note ceci');
+  hear(a, WORD, PAUSE);
+  await until(() => a.drawing().draft.text === 'note ceci' && a.drawing().draft.send);
+  if (command === 'dictate') hear(a, { silence: 3_100 });
+  const word = sound([WORD, PAUSE]).blocks;
+  const whole = sound([WORD]).blocks.length * 320;
+  a.voice.hear = (asked, pcm) => Promise.resolve(asked && pcm.length >= whole ? 'Arrête.' : '');
+  a.mic.feed(word.slice(0, 2));
+  press(a, command, 'note ceci');
+  const { closes } = a.mic.mic;
+  a.mic.feed(word.slice(2));
+  await settles(() => a.desk.seen.ended.length > 0);
+  return { a, closes };
+}
+
+test('« Dicter » in the middle of « arrête » loses no part of the word', async () => {
+  const { a } = await pressInsideOrder('dictate');
+  assert.deepEqual(a.desk.seen.ended, ['interrupt']);
+  a.widget.quit();
 });
 
-test('an order that only the draft’s own reading recognises stops the Bot too, and stays out of the draft', async () => {
+test('« Envoyer » in the middle of « arrête » neither closes the microphone nor loses a part of the word', async () => {
+  const { a, closes } = await pressInsideOrder('send-draft');
+  assert.deepEqual([a.mic.mic.opens, closes, a.desk.seen.ended], [1, 0, ['interrupt']]);
+  a.widget.quit();
+});
+
+test('an order that only the draft’s own reading recognises stops the Bot too, and only that order stays out of the draft', async () => {
   const { a, instance } = await dictating();
   a.voice.hear = asked => Promise.resolve(asked ? 'Attention.' : 'Oté, arrête.');
   hear(a, WORD, PAUSE);
   await until(() => !a.dictation.view().pending);
-  assert.deepEqual([a.desk.pilot.kind() === 'acting', a.desk.seen.ended, a.drawing().draft.text], [false, ['interrupt'], '']);
+  assert.deepEqual([a.desk.pilot.kind() === 'acting', a.desk.seen.ended, a.drawing().draft.text], [false, ['interrupt'], 'Oté,']);
   assert.equal((await a.desk.pilot.gesture(instance, SEND)).outcome, 'refused');
   a.widget.quit();
 });
@@ -119,7 +146,7 @@ test('a slow engine: the Bot stops once an order can no longer be excluded, and 
     await sleep(50);
   }
   const late = performance.now() - spoken;
-  assert.ok(late < STOP_LATE.ageMs, `the last word waited ${Math.round(late)} ms, ${gesturesOf(a).length} gestures left`);
+  assert.ok(late < DEADLINE_MS, `the last word waited ${Math.round(late)} ms, ${gesturesOf(a).length} gestures left`);
   assert.deepEqual([a.desk.seen.ended, a.drawing().view, a.drawing().draft.notice], [['interrupt'], 'panel', NOTICES.late]);
   a.widget.quit();
 });
@@ -177,7 +204,8 @@ test('a helper that gives no more blocks while the microphone listens for a stop
   hear(a, { silence: 200 });
   await sleep(1_000);
   assert.equal(a.drawing().status, LISTENS);
-  await until(() => a.drawing().status === 'Agit… · Voix en panne', 1_500);
+  await sleep(1_000);
+  assert.equal(a.drawing().status, 'Agit… · Voix en panne');
   assert.equal(a.drawing().stopPilot, true);
   a.widget.quit();
 });

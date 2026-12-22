@@ -42,11 +42,24 @@ function isOrder(words: readonly string[], previous: string | undefined): boolea
   return after <= (rest[0] === 'de' || rest[0] === 'd' ? DEED_MAX : REST_MAX);
 }
 
+/** The clauses of a text, each with its punctuation, and whether it is an order. */
+function clausesOf(text: string, before: string): { said: string; order: boolean }[] {
+  const clauses = (text.match(/[^.,;:!?…]+[.,;:!?…]*/gu) ?? []).map(said => ({ said, words: wordsOf(said) })).filter(({ words }) => words.length > 0);
+  return clauses.map(({ said, words }, i) => ({
+    said, order: (i === 0 || i === clauses.length - 1) && isOrder(words, (clauses[i - 1]?.words ?? wordsOf(before)).at(-1)),
+  }));
+}
+
 /**
  * `before`: what was said just before this phrase, when only a short pause separates them. The order opens or closes the
  * phrase: a « stop » in the middle of a sentence is told, not asked.
  */
 export function isStopOrder(text: string, before = ''): boolean {
-  const clauses = text.split(/[.,;:!?…]+/u).map(wordsOf).filter(words => words.length > 0);
-  return clauses.some((words, i) => (i === 0 || i === clauses.length - 1) && isOrder(words, (clauses[i - 1] ?? wordsOf(before)).at(-1)));
+  return clausesOf(text, before).some(clause => clause.order);
+}
+
+/** The words around the order: « Bonjour. Arrête. » leaves « Bonjour. ». With no order of its own, the text is the end of one, and goes. */
+export function withoutOrder(text: string, before = ''): string {
+  const clauses = clausesOf(text, before);
+  return clauses.some(clause => clause.order) ? clauses.filter(clause => !clause.order).map(clause => clause.said).join('').trim() : '';
 }

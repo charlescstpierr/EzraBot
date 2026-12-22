@@ -160,7 +160,7 @@ test('while the microphone listens, the widget says « Écoute… », « Termine
 test('while the microphone listens for a stop, every view says it is open and offers « Couper le micro »; a failure is said in words', async () => {
   type Muted = Page & { mute: string; icons: boolean[]; notice: string; overlaps: string[] };
   const seen = await widget('stop-words');
-  const { icon, panel, failed } = seen.page as { icon: Muted; panel: Muted; failed: Muted };
+  const { icon, panel, failed, asked } = seen.page as { icon: Muted; panel: Muted; failed: Muted; asked: Page & { hint: string; whole: boolean } };
   assert.deepEqual([icon.buttons, icon.mute, icon.icons], [['face', 'stop-pilot', 'mute', 'stop'], 'Couper le micro', [false, true]]);
   assert.equal(panel.status, 'Escapade à Québec · Agit… · Micro ouvert');
   assert.equal(panel.live, 'Mino : Agit… · Micro ouvert');
@@ -168,8 +168,11 @@ test('while the microphone listens for a stop, every view says it is open and of
   assert.ok(panel.details.includes('Micro : Ouvert : écoute seulement « arrête » et « stop »'), panel.details.join(' | '));
   assert.deepEqual([icon.overlaps, panel.overlaps, failed.overlaps], [[], [], []], 'every button keeps its size, and none covers the status');
   assert.deepEqual(seen.commands, ['mute']);
-  assert.deepEqual([failed.status, failed.notice, failed.buttons.includes('mute')], ['Escapade à Québec · Agit… · Voix en panne', 'Le micro ne marche plus.', false]);
+  assert.deepEqual([failed.status, failed.notice, failed.buttons.includes('mute')], ['Escapade à Québec · Agit… · Voix en panne',
+    'Le micro ne marche plus. Pour l’arrêter : bougez la souris, pressez Ctrl+Alt+B ou cliquez sur « Arrêter le Bot ».', false]);
   assert.ok(failed.buttons.includes('stop-pilot') && failed.stopInside, 'the other stops stay');
+  assert.match(asked.hint, /^Le micro ne marche plus\. Pour l’arrêter : cliquez sur « Arrêter le Bot »\. /u, 'a question hides the draft and its notice');
+  assert.ok(asked.live.includes(asked.hint) && asked.whole && asked.buttons.includes('stop-pilot'), 'a screen reader hears it, and the question stays whole');
 });
 
 test('the draft is the keyboard: real keys edit it and reach main, main’s echo leaves the caret alone, Échap leaves the field, Ctrl+Entrée sends', async () => {

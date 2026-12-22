@@ -15,7 +15,7 @@ const symbols = readFileSync(resolve(__dirname, '../../../server/assets/symbols.
 const face = { botName: 'Mino', botShape: 'sprout', botColor: '#8de343', threadTitle: 'Escapade à Québec' };
 const state = (patch: Partial<WidgetState> = {}): WidgetState => ({
   ...face, generation: 1, activity: 'thinking', reply: 'Vérifie d’abord l’heure du dernier retour.', share: 'idle', shareAvailable: true, view: 'bar',
-  stopping: false, held: false, dictation: dictation(), pilot: 'idle', question: null, ...patch,
+  stopping: false, held: false, dictation: dictation(), pilot: 'idle', stopShortcut: true, question: null, ...patch,
 });
 const question = (patch: Partial<QuestionView> = {}): QuestionView => ({
   id: 'q1', effect: 'send', summary: 'Envoyer le courriel « Souper de samedi » à Léa', shortcut: true, waits: false, stage: { kind: 'settling' },
@@ -23,7 +23,7 @@ const question = (patch: Partial<QuestionView> = {}): QuestionView => ({
 });
 const dictation = (patch: Partial<DictationView> = {}): DictationView => ({
   listening: false, closing: false, busy: false, pending: false, draft: '', editable: true, sending: false, canDictate: true, canMute: false, canSend: false, canClear: false, notice: '',
-  stopWords: 'off',
+  stopWords: 'off', voiceLost: '',
   ...patch,
 });
 
@@ -207,9 +207,12 @@ async function run(): Promise<void> {
     const panel = await read(contents, MUTE_PAGE);
     await click(contents, 'mute');
     await until(() => seen.commands.length > 0, 2000);
-    widget.show(state({ view: 'panel', activity: 'idle', pilot: 'acting', dictation: dictation({ stopWords: 'failed', notice: 'Le micro ne marche plus.' }) }));
+    widget.show(state({ view: 'panel', activity: 'idle', pilot: 'acting', dictation: dictation({ stopWords: 'failed', voiceLost: 'Le micro ne marche plus.' }) }));
     await sleep(200);
-    seen.page = { icon, panel, failed: await read(contents, MUTE_PAGE) };
+    const failed = await read(contents, MUTE_PAGE);
+    asking({ kind: 'open' }, { dictation: dictation({ stopWords: 'failed', voiceLost: 'Le micro ne marche plus.' }), stopShortcut: false });
+    await sleep(200);
+    seen.page = { icon, panel, failed, asked: await read(contents, `(() => ({ ...${PAGE}, hint: document.getElementById('question-hint').innerText, whole: ${WHOLE} }))()`) };
   } else if (scenario === 'long-title') {
     seen.page = await read(contents, `(() => {
       const activity = document.getElementById('activity');

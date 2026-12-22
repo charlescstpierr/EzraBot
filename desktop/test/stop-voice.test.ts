@@ -2,7 +2,7 @@
 // engine is scripted: stop-words.test.ts reads the sentences. No real microphone, no real engine, no real desktop.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { VOICE_STOP_LOST } from '../src/dictation-notices';
+import { otherStops, VOICE_STOP_LOST } from '../src/dictation-notices';
 import type { WidgetCommand } from '../src/mode-widget';
 import { sound } from './dictation-audio';
 import { app, asking, gesturesOf, SEND, until } from './mode-app';
@@ -153,10 +153,11 @@ test('the listening ends with the desktop mode, and with the dictation’s setti
 });
 
 test('an engine or a microphone that fails while it listens shows in the open panel; the other stops still work', async () => {
+  const lost = (reason: 'stopped' | 'lost') => `${VOICE_STOP_LOST[reason]} ${otherStops({ asking: false, shortcut: true })}`;
   const failures: [string, (a: App) => void][] = [
-    [VOICE_STOP_LOST.stopped, a => a.voice.engineExits()],
-    [VOICE_STOP_LOST.lost, a => a.mic.mic.listener?.({ event: 'lost' })],
-    [VOICE_STOP_LOST.lost, a => a.mic.mic.onExit()],
+    [lost('stopped'), a => a.voice.engineExits()],
+    [lost('lost'), a => a.mic.mic.listener?.({ event: 'lost' })],
+    [lost('lost'), a => a.mic.mic.onExit()],
   ];
   for (const [notice, fail] of failures) {
     const { a } = await acting();
@@ -205,9 +206,9 @@ test('« Dicter » while the Bot acts: the order goes to the draft, « arrête �
 test('a dictation that closes by itself while the Bot acts gives way to the listening; « Dicter » takes the open microphone back', async () => {
   const a = app();
   await a.enter();
+  press(a, 'dictate');
   a.desk.consent();
   a.desk.acting();
-  press(a, 'dictate');
   await say(a, 'note ceci');
   await until(() => a.drawing().draft.text === 'note ceci');
   a.mic.feed(sound([{ silence: 3_100 }]).blocks);
@@ -223,9 +224,9 @@ test('a dictation that closes by itself while the Bot acts gives way to the list
 test('« Envoyer » while the microphone listens for a stop leaves it open, even in the middle of a word', async () => {
   const a = app();
   await a.enter();
+  press(a, 'dictate');
   a.desk.consent();
   a.desk.acting();
-  press(a, 'dictate');
   await say(a, 'note ceci');
   await until(() => a.drawing().draft.text === 'note ceci');
   a.mic.feed(sound([{ silence: 3_100 }]).blocks);

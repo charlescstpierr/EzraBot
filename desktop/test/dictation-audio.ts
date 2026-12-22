@@ -52,6 +52,20 @@ export function sound(parts: readonly Part[], options: { floorDb?: number; seed?
   return { blocks, speechEnd };
 }
 
+/** The words of a sound, read block by block from their tones. A first sample alone, as a mark, changes nothing. */
+export function wordsIn(pcm: Int16Array): Word[] {
+  const words: Word[] = [];
+  let last: Word | undefined;
+  for (let at = pcm.length % BLOCK_SAMPLES; at < pcm.length; at += BLOCK_SAMPLES) {
+    const block = pcm.subarray(at, at + BLOCK_SAMPLES);
+    const rises = block.filter((x, i) => x >= 0 && (block[i - 1] ?? 0) < 0).length;
+    const word = block.some(x => x > AMPLITUDE / 4) ? WORDS[Math.round((rises - 6) / 2)] : undefined;
+    if (word && word !== last) words.push(word);
+    last = word;
+  }
+  return words;
+}
+
 /** The same sound as raw bytes, for the capture helper's test source. */
 export function rawBytes(blocks: readonly Int16Array[]): Buffer {
   return Buffer.concat(blocks.map(block => Buffer.from(block.buffer, block.byteOffset, block.byteLength)));
