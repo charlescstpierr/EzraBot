@@ -89,7 +89,7 @@ async function view(request: APIRequestContext): Promise<PcView> {
   expect(response.status()).toBe(200);
   return response.json();
 }
-type CreatedBot = { id: string; name: string };
+type CreatedBot = { id: string; name: string; releaseReply?: () => void };
 const created: CreatedBot[] = [];
 async function character(request: APIRequestContext, name: string) {
   const model = (await view(request)).bots[0];
@@ -163,6 +163,7 @@ async function say(page: Page, botId: string, text: string) {
   const response = await sent.response();
   expect(response?.status()).toBe(200);
   const { result, view: snapshot } = await response?.json();
+  expect(result.kind).toBe("message");
   expect(result.messageId).toBeTruthy();
   expect(result.workId).toBeTruthy();
   const work = (snapshot as PcView).works.find((w) => w.id === result.workId);
@@ -202,6 +203,7 @@ test.beforeAll(() => mkdirSync(EVIDENCE, { recursive: true }));
 test.afterEach(async ({ playwright }) => {
   const bots = created.splice(0);
   if (bots.length === 0) return;
+  for (const bot of bots) bot.releaseReply?.();
   const request = await playwright.request.newContext({
     storageState: QA_STORAGE,
   });
@@ -288,6 +290,7 @@ test("Écouter lit la réponse en français sans Markdown, puis le bouton revien
   await fakeSynthesis(page);
   const name = `Lecture ${Date.now().toString(36)}`;
   const bot = await character(request, name);
+  bot.releaseReply = held.release;
   await page.goto(TOOLS);
   await openThread(page, name);
   try {
