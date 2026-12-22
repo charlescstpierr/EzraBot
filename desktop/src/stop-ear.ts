@@ -10,6 +10,7 @@ import {
   BLOCK_MS, BLOCK_SAMPLES, blocksOf, createSegmenter, DICTATION_CUT, joined, SEGMENTER, type Cutting, type Segment, type SegmenterEvent,
 } from './dictation-segmenter';
 import { createOrderReader, hearOrder, type OrderReader } from './stop-order';
+import { goesWithOrder } from './stop-words';
 import type { VoiceReadings } from './voice-readings';
 
 /**
@@ -18,15 +19,22 @@ import type { VoiceReadings } from './voice-readings';
  */
 export const STOP_CUT: Cutting = { pauseMs: 120, fadeDb: 30 };
 
-/** What the ear writes of a dictation. `voiceAt`: the block at the end of its last voice. `spoke`: the engine heard words in it. */
-export type Dictated = { voiceAt: number; spoke: boolean };
+/**
+ * One dictation, as the ear hears it. `from`: its first block, and no sound before it reaches the draft. `voiceAt`: the block
+ * at the end of its last voice. `spoke`: the engine heard words in it.
+ */
+export type Dictated = { readonly from: number; voiceAt: number; spoke: boolean };
 
 /** A session of the pilot, and the few words before the next phrase, for each of the two readings. */
 type PilotSession = { pilot: object; judged: OrderReader; dictated: OrderReader };
-/** A confirmed voice, whose phrase may not be cut yet. `from`: the block from which its sound is dictated. */
-type Voice = { session: PilotSession | null; dictation: Dictated | null; from: number };
-/** `endedAt`: the end of its voice, in `now()` time. `ordinary`: judged, and no order. Only such a phrase is read for the draft. */
-type Phrase = Segment & Voice & { endedAt: number; ordinary: boolean };
+/** A confirmed voice, whose phrase may not be cut yet. */
+type Voice = { session: PilotSession | null; dictation: Dictated | null };
+/** What a phrase gives the draft: nothing before its verdict, its sound if it is no order, or the words around its order. */
+type ForDraft = 'nothing' | 'sound' | { words: string };
+/** `endedAt`: the end of its voice, in `now()` time. */
+type Phrase = Segment & Voice & { endedAt: number; forDraft: ForDraft };
+/** Phrases that follow each other. `words`: null when the engine still has to read their sound. */
+type Run = { phrases: [Phrase, ...Phrase[]]; words: string | null };
 /** Dictated phrases of one session, read as one sound. */
 type Sentence = { dictation: Dictated; session: PilotSession | null; phrases: Phrase[] };
 
@@ -77,14 +85,14 @@ export class StopEar {
 
   /** A dictation starts while the microphone is open: only the sound from now on is dictated, even inside a word. */
   dictate(dictation: Dictated): void {
-    if (this.voice && !this.voice.dictation) this.voice = { ...this.voice, dictation, from: this.blocks + 1 };
+    if (this.voice && !this.voice.dictation) this.voice = { ...this.voice, dictation };
   }
 
   private take(events: SegmenterEvent[]): void {
     for (const event of events) {
       if (event.kind === 'segment') {
         const voice = this.voice ?? this.begin();
-        this.cut({ ...event, ...voice, endedAt: this.timeOf(event.voiceEnd), ordinary: voice.session === null });
+        this.cut({ ...event, ...voice, endedAt: this.timeOf(event.voiceEnd), forDraft: voice.session ? 'nothing' : 'sound' });
       }
       // After a cut inside speech, the voice that goes on is a new one: the pilot or the dictation may have changed.
       this.voice = this.segmenter.pending ? this.begin() : null;
@@ -102,12 +110,12 @@ export class StopEar {
     const pilot = this.deps.acting();
     if (!pilot) this.session = null;
     else if (this.session?.pilot !== pilot) this.session = { pilot, judged: createOrderReader(), dictated: createOrderReader() };
-    return { session: this.session, dictation: this.deps.dictating(), from: 0 };
+    return { session: this.session, dictation: this.deps.dictating() };
   }
 
   private cut(phrase: Phrase): void {
     const { session } = phrase;
-    const dictation = dictatedPart(phrase) ? phrase.dictation : null;
+    const dictation = phrase.dictation && holdsDictation(phrase, phrase.dictation) ? phrase.dictation : null;
     const { sentence } = this;
     if (sentence && (sentence.dictation !== dictation || sentence.session !== session)) this.endSentence();
     if (session) {
@@ -132,36 +140,62 @@ export class StopEar {
     if (!dictation && this.deps.acting() !== session.pilot) return () => {};
     const heard = await hearOrder(engine, this.deps.lead, phrase.pcm);
     return () => {
-      phrase.ordinary = !session.judged(heard, phrase).order;
-      if (phrase.ordinary) return;
-      if (dictation) dictation.spoke = true;
+      const { order, rest } = session.judged(heard, phrase);
+      if (!order) {
+        phrase.forDraft = 'sound';
+        return;
+      }
+      if (dictation) {
+        dictation.spoke = true;
+        // This reading heard the whole phrase: its words are dictated only if all its sound is.
+        if (dictation.from <= phrase.start && !goesWithOrder(rest)) phrase.forDraft = { words: rest };
+      }
       this.deps.order(session.pilot, phrase.endedAt);
     };
   }
 
   /** The words of a sentence for the draft, once each of its phrases is judged. This reading may find an order too. */
   private async write(engine: Engine, { dictation, session, phrases }: Sentence): Promise<() => void> {
-    const kept = phrases.filter(phrase => phrase.ordinary);
-    const [first] = kept;
-    const last = kept.at(-1);
-    if (!first || !last) return () => {};
-    const text = await engine.transcribe(joined(kept.map(dictatedSound)));
-    return () => {
-      // Hesitations count as heard.
-      if (text) dictation.spoke = true;
-      const { order, rest } = session?.dictated(text, { joinsCut: first.joinsCut, voiceStart: first.voiceStart, voiceEnd: last.voiceEnd })
-        ?? { order: false, rest: text };
-      if (rest) this.deps.words(rest, first.joinsCut);
-      if (order && session) this.deps.order(session.pilot, last.endedAt);
-    };
+    const applies: (() => void)[] = [];
+    for (const { phrases: [first, ...others], words } of runsOf(phrases)) {
+      if (words !== null) {
+        applies.push(() => this.deps.words(words, first.joinsCut));
+        continue;
+      }
+      const last = others.at(-1) ?? first;
+      const text = await engine.transcribe(joined([first, ...others].map(phrase => dictatedSound(phrase, dictation))));
+      applies.push(() => {
+        // Hesitations count as heard.
+        if (text) dictation.spoke = true;
+        const { order, rest } = session?.dictated(text, { joinsCut: first.joinsCut, voiceStart: first.voiceStart, voiceEnd: last.voiceEnd })
+          ?? { order: false, rest: text };
+        if (rest) this.deps.words(rest, first.joinsCut);
+        if (order && session) this.deps.order(session.pilot, last.endedAt);
+      });
+    }
+    return () => { for (const apply of applies) apply(); };
   }
 }
 
-/** Whether a phrase holds enough dictated voice to be speech: « Dicter » may fall at the end of a word. */
-function dictatedPart({ from, voiceStart, voiceEnd }: Phrase): boolean {
-  return (voiceEnd - Math.max(from, voiceStart) + 1) * BLOCK_MS >= SEGMENTER.minSpeechMs;
+/** What a judged sentence gives the draft, in the order it was said. An order alone does not separate the phrases around it. */
+function runsOf(phrases: readonly Phrase[]): Run[] {
+  const runs: Run[] = [];
+  for (const phrase of phrases) {
+    const { forDraft } = phrase;
+    const last = runs.at(-1);
+    if (forDraft === 'nothing') continue;
+    if (forDraft !== 'sound') runs.push({ phrases: [phrase], words: forDraft.words });
+    else if (last?.words === null) last.phrases.push(phrase);
+    else runs.push({ phrases: [phrase], words: null });
+  }
+  return runs;
 }
 
-function dictatedSound({ pcm, start, from }: Phrase): Int16Array {
+/** « Dicter » may fall at the end of a word: what is left of its voice must be long enough to be speech. A whole phrase is. */
+function holdsDictation({ voiceStart, voiceEnd }: Phrase, { from }: Dictated): boolean {
+  return from <= voiceStart || (voiceEnd - from + 1) * BLOCK_MS >= SEGMENTER.minSpeechMs;
+}
+
+function dictatedSound({ pcm, start }: Phrase, { from }: Dictated): Int16Array {
   return pcm.subarray(Math.max(0, from - start) * BLOCK_SAMPLES);
 }

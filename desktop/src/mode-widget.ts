@@ -201,7 +201,8 @@ function firstState(face: WidgetFace, generation: number, deps: ModeWidgetDeps):
 const STOPS = { stop: 'quit', interrupt: 'interrupt', takeover: 'takeover', mute: 'mute' } as const satisfies Partial<Record<WidgetCommand, StopKind>>;
 
 /** Runs one command. Returns the view it asks for, or null when it acts elsewhere. */
-function act(command: WidgetCommand, deps: ModeWidgetDeps, stopped: (kind: StopKind) => void, shown: string | null): WidgetView | null {
+function act(command: WidgetCommand, deps: ModeWidgetDeps, stopped: (kind: StopKind) => void,
+  press: { at: number | undefined; shown: string | null }): WidgetView | null {
   switch (command) {
     case 'stop':
     case 'interrupt':
@@ -210,11 +211,11 @@ function act(command: WidgetCommand, deps: ModeWidgetDeps, stopped: (kind: StopK
       stopped(STOPS[command]);
       return null;
     case 'dictate':
-      deps.dictation.dictate();
+      deps.dictation.dictate(press.at === undefined ? undefined : press.at - performance.timeOrigin);
       // The draft and the microphone's state show in the panel.
       return 'panel';
     case 'send-draft':
-      deps.dictation.send(shown);
+      deps.dictation.send(press.shown);
       return null;
     case 'clear-draft':
       deps.dictation.clear();
@@ -306,7 +307,7 @@ function windowEvents(deps: ModeWidgetDeps, control: WidgetControl, stopNow: (ki
     command: (command, at, shown) => {
       const open = mine();
       if (!open?.ready || !commandAllowed(open.state, command)) return;
-      const view = act(command, deps, kind => stopNow(kind, at), shown ?? null);
+      const view = act(command, deps, kind => stopNow(kind, at), { at, shown: shown ?? null });
       if (command === 'restore') control.update({ held: false });
       if (view) control.update({ view });
     },

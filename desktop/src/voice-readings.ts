@@ -78,8 +78,9 @@ export class VoiceReadings {
       });
       if (this.waiting[0] !== sound) continue;
       clearTimeout(sound.timer);
-      this.waiting.shift();
+      // The sound counts as waiting until its answer is applied: a failure then knows that dictated words are lost.
       apply();
+      if (this.waiting[0] === sound) this.waiting.shift();
       this.on.changed();
     }
     this.reading = false;

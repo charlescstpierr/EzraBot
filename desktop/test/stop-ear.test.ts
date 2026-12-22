@@ -85,7 +85,7 @@ test('speech outside the pilot’s sessions never reaches the engine for a stop;
   h.hear(WORD);
   await h.settled();
   assert.deepEqual(h.asked, []);
-  h.state.dictation = { voiceAt: 0, spoke: false };
+  h.state.dictation = { from: 0, voiceAt: 0, spoke: false };
   h.state.session = {};
   h.hear([{ silence: 200 }, { word: 'oui' }]);
   h.state.session = {};

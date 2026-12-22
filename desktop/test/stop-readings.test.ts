@@ -165,6 +165,57 @@ test('the words next to an order stay in the draft, before and after it, after a
   }
 });
 
+test('a sound from before « Dicter » never reaches the draft, even in the silence kept before the next word', async () => {
+  for (const silence of [0, 60, 160, 200]) {
+    const { a } = await dictating();
+    hear(a, { silence: 6_000 });
+    const drafts: string[] = [];
+    a.voice.hear = (asked, pcm) => { if (!asked) drafts.push(wordsIn(pcm).join(' ')); return Promise.resolve(said(pcm)); };
+    hear(a, { word: 'note', ms: 40 }, ...(silence ? [{ silence }] : []));
+    press(a, 'dictate');
+    hear(a, { word: 'merci' }, PAUSE);
+    assert.deepEqual([await drafted(a), drafts], ['Merci.', ['merci']], `${silence} ms`);
+    a.widget.quit();
+  }
+});
+
+test('a short word after a noise is dictated whole', async () => {
+  const a = app();
+  await a.enter();
+  press(a, 'dictate');
+  a.voice.hear = (_asked, pcm) => Promise.resolve(wordsIn(pcm).includes('merci') ? 'Merci.' : '');
+  hear(a, { silence: 300 }, { noise: 20, db: -34 }, { silence: 60 }, { word: 'merci', ms: 80 }, { silence: 300 });
+  assert.equal(await drafted(a), 'Merci.');
+  a.widget.quit();
+});
+
+test('words and an order heard as one phrase: the Bot stops, and the words stay in the draft at their place', async () => {
+  for (const [heard, draft] of [['Bonjour. Arrête.', 'Merci. Bonjour. Merci.'], ['Arrête, s’il te plaît.', 'Merci. Merci.']] as const) {
+    const { a } = await dictating();
+    a.voice.hear = (_asked, pcm) => Promise.resolve(wordsIn(pcm).includes('oui') ? heard : 'Merci.');
+    hear(a, { word: 'merci' }, { silence: 160 }, WORD, { silence: 80 }, ORDER, { silence: 160 }, { word: 'merci' }, PAUSE);
+    assert.equal(await drafted(a), draft, heard);
+    await stopped(a);
+    assert.deepEqual(a.desk.seen.ended, ['interrupt']);
+    a.widget.quit();
+  }
+});
+
+test('an engine that fails on the last words, once the microphone is closed, says so', async () => {
+  const a = app();
+  await a.enter();
+  press(a, 'dictate');
+  let fail = () => {};
+  a.voice.hear = () => new Promise((_resolve, reject) => { fail = () => reject(new EngineError('stopped')); });
+  hear(a, { silence: 240 }, WORD);
+  press(a, 'mute');
+  await until(() => !a.dictation.view().closing);
+  fail();
+  assert.equal(await drafted(a), '');
+  assert.equal(a.drawing().draft.notice, NOTICES.stopped);
+  a.widget.quit();
+});
+
 test('an order found after the deadline still stays out of the draft', async () => {
   const { a } = await dictating();
   a.voice.hear = async asked => { await sleep(asked ? DEADLINE_MS + 200 : 0); return asked ? 'Attention, arrête.' : 'Arette.'; };

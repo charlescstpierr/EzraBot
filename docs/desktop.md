@@ -560,7 +560,7 @@ Pendant que le Bot [agit sur le bureau](#agir-sur-mon-bureau), la personne dit �
 
 **Quand le micro écoute.** Il faut les deux conditions : le Bot agit, et la personne a déjà ouvert le micro avec **Dicter** dans ce mode bureau, **avant** que la session du Bot commence. Sinon, le micro reste fermé.
 
-Le Bot voit le widget et peut cliquer dessus, avec un vrai clic (#443). **Dicter** pressé pendant que le Bot agit, ou pendant que GNOME demande l’accord, ouvre donc une dictée ordinaire : elle finit comme toujours, et ne donne aucun accord. Un « arrête » dit pendant cette dictée arrête quand même le Bot.
+Le Bot voit le widget et peut cliquer dessus, avec un vrai clic (#443). **Dicter** pressé pendant que le Bot agit, ou pendant que GNOME demande l’accord, ouvre donc une dictée ordinaire : elle finit comme toujours, et ne donne aucun accord. Un « arrête » dit pendant cette dictée arrête quand même le Bot. L’heure de l’appui décide, pas celle de son arrivée : un clic du Bot qui arrive après la fin de sa session ne donne aucun accord. Un appui moins de 250 ms après cette fin, ou sans heure, n’en donne pas non plus.
 
 L’accord a trois états :
 
@@ -585,7 +585,7 @@ L’accord a trois états :
 
 **Effet.** C’est l’arrêt `interrupt` du [contrat](#arrêt-et-reprise-de-la-main), comme **Interrompre la réponse** : le geste en cours est coupé, aucun geste ne part ensuite, la question en attente est refusée, le tour du Bot et la session GNOME finissent. Le mode bureau reste ouvert. Un mot commencé pendant une session n’arrête que cette session : la suivante n’est pas touchée.
 
-**Dicter pendant que le Bot agit.** Le micro ne se ferme pas entre l’écoute et la dictée : « arrête » dit pendant un appui sur **Dicter** ou **Envoyer** est entendu en entier. Un message normal va dans le brouillon, phrase après phrase, dans l’ordre où il est dit. Un ordre d’arrêt arrête le Bot, même si seule la lecture pour le brouillon le reconnaît. Le brouillon perd seulement l’ordre : « Bonjour », une courte pause, « arrête » laisse « Bonjour ». **Envoyer** finit la dictée, pas l’écoute.
+**Dicter pendant que le Bot agit.** Le micro ne se ferme pas entre l’écoute et la dictée : « arrête » dit pendant un appui sur **Dicter** ou **Envoyer** est entendu en entier. Un message normal va dans le brouillon, phrase après phrase, dans l’ordre où il est dit. Un ordre d’arrêt arrête le Bot, même si seule la lecture pour le brouillon le reconnaît. Le brouillon perd seulement l’ordre : « Bonjour », une courte pause, « arrête » laisse « Bonjour ». Les mots de politesse dits avec l’ordre, comme « s’il te plaît », partent avec lui. Aucun son d’avant l’appui sur **Dicter** n’entre dans le brouillon. **Envoyer** finit la dictée, pas l’écoute.
 
 **Vie privée.** Le son va seulement au moteur local de la dictée. Hors dictée, ce que le micro entend n’entre ni dans le brouillon, ni dans un message, ni sur le serveur, ni dans un fichier, ni dans le journal. Le journal note seulement `stop-words-opened`, `dictation-closed` et les délais de l’arrêt.
 

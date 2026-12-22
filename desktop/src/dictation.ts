@@ -82,7 +82,8 @@ export type Dictation = {
   consentChanged(): void;
   /** The desktop pilot changed, whether or not a mode is open: the next one starts with what the pilot does then. */
   pilotIs(kind: PilotKind): void;
-  dictate(): void;
+  /** `at`: when « Dicter » was pressed, in `now()` time. Without it, the press may be the Bot's. */
+  dictate(at?: number): void;
   /**
    * Closes the microphone now: `mute`, or a `quit` of the stop contract. `at` is the stop's request, in `now()` time:
    * the log keeps the delay to the helper's confirmation.
@@ -110,6 +111,8 @@ type Session = {
 /** One dictation. `lasting`: « Dicter » was pressed while the pilot was idle, so the person pressed it, not the Bot. */
 type Dictating = Dictated & { lasting: boolean; limit: Timer | null };
 
+/** A press this soon after the pilot's end may still be the Bot's last click: two processes date them. */
+const LAST_CLICK_MS = 250;
 const pilotRuns = (kind: PilotKind) => kind === 'consenting' || kind === 'acting';
 const EMPTY: Draft = { text: '', requestId: null, sending: null };
 
@@ -129,6 +132,8 @@ class DictationController implements Dictation {
   private pilot: PilotKind = 'idle';
   /** The pilot's session that acts now. A word begun during another one stops nothing. */
   private acting: object | null = null;
+  /** When the pilot last became idle, in `now()` time. */
+  private idleSince = -Infinity;
   private readonly now: () => number;
 
   constructor(private readonly deps: DictationDeps) {
@@ -218,6 +223,7 @@ class DictationController implements Dictation {
 
   pilotIs(kind: PilotKind): void {
     const ended = pilotRuns(this.pilot) && !pilotRuns(kind);
+    if (kind === 'idle' && this.pilot !== 'idle') this.idleSince = this.now();
     this.pilot = kind;
     if ((kind === 'acting') !== (this.acting !== null)) this.acting = kind === 'acting' ? {} : null;
     if (ended) this.consentOn('pilot-ended');
@@ -225,14 +231,18 @@ class DictationController implements Dictation {
     this.deps.onChange();
   }
 
-  dictate(): void {
+  dictate(at?: number): void {
     const s = this.session;
     if (!s || !this.view().canDictate) return;
     if (!this.deps.consent()) return this.say(NOTICES.consent);
     s.notice = '';
     s.spoken = { before: s.draft.text.trimEnd(), text: '' };
     // The Bot can click this button too (#443): pressed while the pilot runs, it opens a dictation and nothing that lasts.
-    this.dictating = { voiceAt: this.ear?.blocks ?? 0, spoke: false, lasting: this.pilot === 'idle', limit: null };
+    // Its click may arrive once the pilot is idle: the time of the press decides.
+    const lasting = this.pilot === 'idle' && at !== undefined && at > this.idleSince + LAST_CLICK_MS;
+    // A closed microphone opens with a new ear, which counts from its first block.
+    const heard = this.mic.state === 'closed' ? 0 : this.ear?.blocks ?? 0;
+    this.dictating = { from: heard + 1, voiceAt: heard, spoke: false, lasting, limit: null };
     this.ear?.dictate(this.dictating);
     if (this.mic.state === 'open') this.dictationOpened(this.dictating);
     else this.settle('dictate');

@@ -89,6 +89,14 @@ test('« arrête » begun during one session and ended in the next: it stops not
   a.widget.quit();
 });
 
+const WHOLE_WORD_MS = 300;
+/** How long the word is heard in a sound, block by block, whatever its silences and its level. A first sample alone is a mark. */
+function voicedMs(pcm: Int16Array): number {
+  let voiced = 0;
+  for (let at = pcm.length % 320; at < pcm.length; at += 320) if (pcm.subarray(at, at + 320).some(sample => Math.abs(sample) > 1_000)) voiced++;
+  return voiced * 20;
+}
+
 /** « arrête » with a press of the widget in its second block. The engine knows the word only if it gets its whole sound. */
 async function pressInsideOrder(command: 'dictate' | 'send-draft') {
   const { a } = await dictating();
@@ -97,8 +105,7 @@ async function pressInsideOrder(command: 'dictate' | 'send-draft') {
   await until(() => a.drawing().draft.text === 'note ceci' && a.drawing().draft.send);
   if (command === 'dictate') hear(a, { silence: 3_100 });
   const word = sound([WORD, PAUSE]).blocks;
-  const whole = sound([WORD]).blocks.length * 320;
-  a.voice.hear = (asked, pcm) => Promise.resolve(asked && pcm.length >= whole ? 'Arrête.' : '');
+  a.voice.hear = (asked, pcm) => Promise.resolve(asked && voicedMs(pcm) === WHOLE_WORD_MS ? 'Arrête.' : '');
   a.mic.feed(word.slice(0, 2));
   press(a, command, 'note ceci');
   const { closes } = a.mic.mic;

@@ -63,6 +63,30 @@ test('« Dicter » pressed before the pilot starts gives the listening, and an o
   a.widget.quit();
 });
 
+test('a « Dicter » pressed before the end of a session, or with no time, gives no listening when it arrives after it', async () => {
+  const last = (at?: number) => (a: App) => { a.windows.at(-1)!.events.command('dictate', at); };
+  for (const [name, dictate, listens] of [
+    ['during the session', (a: App, during: number) => last(during)(a), false],
+    ['just at its end', (a: App) => last(performance.timeOrigin + performance.now())(a), false],
+    ['without a time', (a: App) => last()(a), false],
+    ['after it', async (a: App) => { await sleep(300); press(a, 'dictate'); }, true],
+  ] as const) {
+    const a = app();
+    await a.enter();
+    start(a);
+    const during = performance.timeOrigin + performance.now();
+    press(a, 'stop-pilot');
+    await stopped(a);
+    await dictate(a, during);
+    assert.equal(a.drawing().status, 'Écoute…', name);
+    start(a);
+    hear(a, NOTHING);
+    await sleep(20);
+    assert.deepEqual([a.drawing().status, a.mic.mic.closes], listens ? [LISTENS, 0] : ['Agit…', 1], name);
+    a.widget.quit();
+  }
+});
+
 test('a session that ends while GNOME still asks withdraws the consent: the next one opens no microphone', async () => {
   const a = app();
   await a.enter();

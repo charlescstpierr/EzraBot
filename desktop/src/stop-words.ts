@@ -63,3 +63,8 @@ export function withoutOrder(text: string, before = ''): string {
   const clauses = clausesOf(text, before);
   return clauses.some(clause => clause.order) ? clauses.filter(clause => !clause.order).map(clause => clause.said).join('').trim() : '';
 }
+
+/** Whether nothing is left beside an order but the words people say with one: « Arrête, s’il te plaît. » leaves nothing to write. */
+export function goesWithOrder(rest: string): boolean {
+  return others(wordsOf(rest)) === 0;
+}
