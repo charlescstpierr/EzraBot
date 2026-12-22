@@ -399,13 +399,23 @@ async function settledAtDrawnHeight(frame: Locator) {
 }
 
 type Capture = { origin: string; format: string; data: string };
+type ChartCanvas = HTMLCanvasElement & { __drawn?: string };
 type CapturePage = typeof window & {
   __captures: WeakMap<MessageEventSource, Capture>;
 };
 
 /** Keep the image each frame sent. Closing the dialog creates a new inline frame at the same address. */
 const recordCaptures = () => {
-  if (window !== window.top) return;
+  if (window !== window.top) {
+    // Keep the PNG from the chart itself, even if Chart.js later redraws it at a different width.
+    const encode = HTMLCanvasElement.prototype.toDataURL;
+    HTMLCanvasElement.prototype.toDataURL = function (...args) {
+      const png = encode.apply(this, args);
+      if (this.id === "ventes") (this as ChartCanvas).__drawn ??= png;
+      return png;
+    };
+    return;
+  }
   const captures = new WeakMap<MessageEventSource, Capture>();
   (window as CapturePage).__captures = captures;
   window.addEventListener("message", ({ origin, source, data }) => {
@@ -419,10 +429,17 @@ async function captureFrom(frame: Locator, format: string) {
     frame.evaluate((el: HTMLIFrameElement) =>
       (window as CapturePage).__captures.get(el.contentWindow!),
     );
+  let received: Capture | undefined;
   await expect
-    .poll(async () => (await capture())?.format, { timeout: 20_000 })
+    .poll(
+      async () => {
+        received = await capture();
+        return received?.format;
+      },
+      { timeout: 20_000 },
+    )
     .toBe(format);
-  const { origin, data } = (await capture())!;
+  const { origin, data } = received!;
   expect(origin).toBe("null");
   expect(typeof data).toBe("string");
   expect(data.length).toBeGreaterThan(0);
@@ -441,15 +458,16 @@ const drawing = (svg: Locator) =>
       root.querySelectorAll("text"),
       (text) => text.textContent,
     ),
-    lines: Array.from(root.querySelectorAll("path"), (path) =>
-      path.getAttribute("d"),
+    viewBox: root.getAttribute("viewBox"),
+    geometry: Array.from(
+      root.querySelectorAll("g, text, tspan, path, rect, polygon"),
+      (el) => [
+        el.localName,
+        ...["transform", "x", "y", "width", "height", "points", "d"].map(
+          (attr) => el.getAttribute(attr),
+        ),
+      ],
     ),
-    shapes: Array.from(root.querySelectorAll("rect, polygon"), (shape) => [
-      shape.localName,
-      shape.getAttribute("width"),
-      shape.getAttribute("height"),
-      shape.getAttribute("points"),
-    ]),
   }));
 
 async function checkChart(image: Locator, frame: Locator, capture: string) {
@@ -457,34 +475,28 @@ async function checkChart(image: Locator, frame: Locator, capture: string) {
     (await image.getAttribute("src")) === capture,
     "the file embeds the captured PNG",
   ).toBe(true);
-  const { width, height, painted } = await image.evaluate(
-    async (img: HTMLImageElement) => {
-      await img.decode();
-      const canvas = document.createElement("canvas");
-      canvas.width = img.naturalWidth;
-      canvas.height = img.naturalHeight;
-      const ctx = canvas.getContext("2d")!;
-      ctx.drawImage(img, 0, 0);
-      const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
-      let painted = 0;
-      for (let i = 3; i < pixels.length; i += 4) if (pixels[i]! > 0) painted++;
-      return { width: canvas.width, height: canvas.height, painted };
-    },
-  );
-  expect(painted).toBeGreaterThan(1000);
-  // Chart.js redraws on resize. Only compare the live pixels at the original dimensions.
   const drawn = await frame
     .contentFrame()
-    .locator("canvas")
-    .evaluate(
-      (canvas: HTMLCanvasElement, size) =>
-        canvas.width === size.width && canvas.height === size.height
-          ? canvas.toDataURL("image/png")
-          : null,
-      { width, height },
+    .locator("canvas#ventes")
+    .evaluate((canvas: ChartCanvas) => canvas.__drawn);
+  expect(drawn === capture, "the frame sent the PNG drawn by this chart").toBe(
+    true,
+  );
+  const painted = await image.evaluate(async (img: HTMLImageElement) => {
+    await img.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = img.naturalWidth;
+    canvas.height = img.naturalHeight;
+    const ctx = canvas.getContext("2d")!;
+    ctx.drawImage(img, 0, 0);
+    const pixels = new Uint32Array(
+      ctx.getImageData(0, 0, canvas.width, canvas.height).data.buffer,
     );
-  if (drawn !== null)
-    expect(drawn === capture, "the PNG shows the chart on screen").toBe(true);
+    let count = 0;
+    for (const pixel of pixels) if (pixel !== pixels[0]) count++;
+    return count;
+  });
+  expect(painted, "pixels different from the background").toBeGreaterThan(1000);
 }
 
 const HEIGHTS_KEY = "ezrabot.visualHeights";
