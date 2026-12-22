@@ -1,6 +1,7 @@
 import { mkdtempSync } from './fixtures/temp.js';
 import assert from 'node:assert/strict';
 
+import { writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -237,9 +238,11 @@ test('over HTTP: cancelling a task stops its physical call, and deletion waits f
 
 test('with the real adapter, official deltas become persisted states, and a cut answer stays partial and unvalidated', async () => {
   const fixture = fileURLToPath(new URL('./fixtures/fake-app-server.js', import.meta.url));
-  for (const scenario of ['stream', 'stream-cut'] as const) {
+  const endGate = join(mkdtempSync(join(tmpdir(), 'mino-gate-')), 'open');
+  process.env.MINO_TEST_GATE = endGate;
+  for (const scenario of ['stream-gated', 'stream-cut'] as const) {
     const store = openStore({ path: join(mkdtempSync(join(tmpdir(), 'mino-real-')), 'mino.sqlite'), mascots: loadMascots(join(root, 'assets/mascots.json')) });
-    const engineFor = () => createCodexEngine({ command: process.execPath, args: [fixture, scenario], workDir: mkdtempSync(join(tmpdir(), 'mino-cwd-')), clientVersion: 'test', requestTimeoutMs: 2000, interruptGraceMs: 300 });
+    const engineFor = () => createCodexEngine({ command: process.execPath, args: [fixture, scenario], workDir: mkdtempSync(join(tmpdir(), 'mino-cwd-')), clientVersion: 'test', requestTimeoutMs: 2000, turnTimeoutMs: 10_000, interruptGraceMs: 300 });
     const engines = { chat: engineFor(), doc: engineFor() };
     const worker = createWorker({ store, engines, progressIntervalMs: 10 });
     try {
@@ -249,7 +252,9 @@ test('with the real adapter, official deltas become persisted states, and a cut 
       const bodies = new Set<string>();
       const unsubscribe = store.onChange(() => {
         const body = store.view().tasks.find(t => t.id === taskId)?.progress?.body;
-        if (body) bodies.add(body);
+        if (!body) return;
+        bodies.add(body);
+        writeFileSync(endGate, '');
       });
       worker.kick();
       await worker.idle();
@@ -257,7 +262,7 @@ test('with the real adapter, official deltas become persisted states, and a cut 
       const task = store.view().tasks.find(t => t.id === taskId);
       const work = store.view().works.find(w => w.id === task?.authorWorkId);
       for (const body of bodies) assert.doesNotMatch(body, /BRUIT/);
-      if (scenario === 'stream') {
+      if (scenario === 'stream-gated') {
         assert(bodies.size >= 2, `several received states (${bodies.size})`);
         assert.equal(task?.status, 'finished');
         const final = work?.versions[0]?.body ?? '';

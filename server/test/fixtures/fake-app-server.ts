@@ -99,12 +99,16 @@ function usage(threadId: string, turnId: string, total: number, last = total) {
   notify('thread/tokenUsage/updated', { threadId, turnId, tokenUsage: { last: counts(last), total: counts(total), modelContextWindow: 258400 } });
 }
 
-function streamed(threadId: string, turnId: string, text: string, pieces: number, everyMs: number, done: () => void) {
+function streamed(threadId: string, turnId: string, text: string, pieces: number, everyMs: number, done: () => void, mayEnd = () => true) {
   notify('item/started', { threadId, turnId, item: { type: 'agentMessage', id: 'm-stream', text: '' } });
   const size = Math.ceil(text.length / pieces);
   let at = 0;
   const tick = () => {
     if (activeTurn?.turnId !== turnId) return;
+    if (at + size >= text.length && !mayEnd()) {
+      setTimeout(tick, everyMs).unref();
+      return;
+    }
     notify('item/agentMessage/delta', { threadId, turnId: 'turn-elsewhere', itemId: 'm-stream', delta: 'BRUIT' });
     notify('item/agentMessage/delta', { threadId: 'thread-elsewhere', turnId, itemId: 'm-stream', delta: 'BRUIT' });
     notify('item/agentMessage/delta', { threadId, turnId, itemId: 'm-stream', delta: text.slice(at, at + size) });
@@ -453,6 +457,8 @@ function startTurn(params: Record<string, unknown>) {
         return complete(threadId, turnId, 'completed');
       case 'stream':
         return streamed(threadId, turnId, STREAMED, 12, 25, () => complete(threadId, turnId, 'completed'));
+      case 'stream-gated':
+        return streamed(threadId, turnId, STREAMED, 12, 25, () => complete(threadId, turnId, 'completed'), () => existsSync(process.env.MINO_TEST_GATE ?? ''));
       case 'stream-cut':
         return streamed(threadId, turnId, STREAMED.slice(0, 80) + '"}', 6, 10, () => complete(threadId, turnId, 'completed'));
       case 'gated': {
