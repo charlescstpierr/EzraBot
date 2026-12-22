@@ -517,7 +517,7 @@ test('a channel message is marked with its channel, its turn writes plain text, 
       const handler = createThreadReplyHandler({ store, worker: { sync() {} }, replyTimeoutMs: 5_000 });
       const message: ChannelInboundMessage = {
         adapter, accountId: 'acct', updateId: `u-${adapter}`, messageId: 'm1', chatId: 'c1', threadKey: null, senderId: 's1', senderName: 'Ana',
-        text: 'Montre le flux', receivedAt: new Date().toISOString(), untrusted: true,
+        text: 'Montre le flux', receivedAt: new Date().toISOString(), conversation: 'room', untrusted: true,
       };
       const done = handler(message, async text => {
         sent.push(text);

@@ -194,3 +194,10 @@ test('fetchProfilePhoto rejects mismatched content-type and pause() cancels an i
   assert.equal(attempts, 2);
   assert.equal(controller.profilePhoto, 'data:image/png;base64,QQ==');
 });
+
+test('a message of a room is never labelled as the person', () => {
+  const profile: MobileSnapshot['profile'] = { name: 'Charlotte', photo: { mediaType: 'image/png', sha256: shaA } };
+  assert.deepEqual(userMessageAuthor({}, profile, 'room'), { label: 'Salon', showPhoto: false, voice: false });
+  assert.deepEqual(userMessageAuthor({ trigger: { kind: 'voice' } }, profile, 'room'), { label: 'Salon', showPhoto: false, voice: false });
+  assert.equal(userMessageAuthor({}, profile).label, 'Charlotte');
+});

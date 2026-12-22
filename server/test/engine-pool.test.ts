@@ -190,6 +190,10 @@ function scripted(name: string) {
 
 test('a router adds, replaces and removes an API engine while it runs: lists, usage and calls follow at once', async () => {
   const codexEngine = scripted('codex');
+  codexEngine.run = async () => {
+    codexEngine.runs += 1;
+    assert.fail('the default engine answered a call meant for openai');
+  };
   const router = createEngineRouter({ defaultKind: 'codex', capacity: 2, engines: { codex: codexEngine } });
   const seen: string[] = [];
   router.onUsage(observation => seen.push(observation.turnId));

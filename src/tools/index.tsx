@@ -318,8 +318,15 @@ function ToolCard({
           </button>
         </div>
       )}
-      {(execution?.report === "queued" || execution?.report === "running") && (
-        <small>Le Bot prépare son compte rendu…</small>
+      {execution?.grantWithdrawn ? (
+        <small>
+          Le droit de cette action a été retiré. Mino ne transmettra plus ce
+          résultat au Bot.
+        </small>
+      ) : (
+        (execution?.report === "queued" || execution?.report === "running") && (
+          <small>Le Bot prépare son compte rendu…</small>
+        )
       )}
       {execution?.report === "failed" && (
         <div className="notice">

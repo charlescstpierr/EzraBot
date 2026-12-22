@@ -4,6 +4,7 @@ import type { BotView } from "../../server/src/protocol";
 import {
   TOOL_LIMITS,
   type AvailableTool,
+  type PriorReplies,
   type ServiceOption,
 } from "../../server/src/tools-protocol";
 import { toolsRequest, uid } from "../api";
@@ -11,6 +12,11 @@ import { KeySaved, KeySetup } from "./key-setup";
 import { failureText, freeAlias, useLinkFlow } from "./link-flow";
 import type { Port } from "../port";
 import { useToolCommand } from "./command";
+import {
+  PendingDecisions,
+  WithdrawalQuestion,
+  withdrawnBy,
+} from "./withdrawal";
 
 const MISSING_KEY =
   "Aucune clé Composio n’est configurée sur ce serveur. Les services connectés sont désactivés : rien ne peut être relié ni exécuté.";
@@ -108,6 +114,7 @@ export function ToolConnections({ port }: { port: Port }) {
           />
         )}
         {keyStatus}
+        <PendingDecisions port={port} />
       </section>
     );
   const services = catalog.kind === "ready" ? catalog.services : [];
@@ -163,6 +170,7 @@ export function ToolConnections({ port }: { port: Port }) {
         <small>Clé configurée par l’environnement du serveur.</small>
       )}
       {keyStatus}
+      <PendingDecisions port={port} />
       {!tools.accounts.length && !tools.links.length && (
         <p>Aucun compte relié pour le moment.</p>
       )}
@@ -401,7 +409,13 @@ function QuickGrant({ port, fresh }: { port: Port; fresh: boolean }) {
     [botId, setBotId] = useState(""),
     [loading, setLoading] = useState(false),
     [done, setDone] = useState(""),
-    [error, setError] = useState("");
+    [error, setError] = useState(""),
+    [asked, setAsked] = useState<{
+      botId: string;
+      accountId: string;
+      preset: QuickPreset;
+      chosen: AvailableTool[];
+    } | null>(null);
   const action = useToolCommand(port);
   // The newest account without any right first: after a connection, it is the one just connected.
   const account =
@@ -421,9 +435,17 @@ function QuickGrant({ port, fresh }: { port: Port; fresh: boolean }) {
       ).length,
   );
   const locked = loading || action.locked;
+  const question =
+    asked && asked.botId === bot.id && asked.accountId === account.id
+      ? asked
+      : null;
+  const withdrawn = question
+    ? withdrawnBy(tools.grants[bot.id] ?? [], account, question.chosen)
+    : [];
   async function grant(preset: QuickPreset) {
     if (!account || !bot || locked) return;
     const target = { account, bot, limit: remaining };
+    setAsked(null);
     if (target.limit <= 0) {
       setError(
         `${target.bot.name} atteint déjà la limite de ${TOOL_LIMITS.grantsPerBot} outils sur d’autres services. Retirez-en un avant d’en ajouter.`,
@@ -456,6 +478,25 @@ function QuickGrant({ port, fresh }: { port: Port; fresh: boolean }) {
       );
       return;
     }
+    const chosen = available.filter((tool) => toolSlugs.includes(tool.slug));
+    if (
+      withdrawnBy(tools.grants[target.bot.id] ?? [], target.account, chosen)
+        .length
+    )
+      setAsked({
+        botId: target.bot.id,
+        accountId: target.account.id,
+        preset,
+        chosen,
+      });
+    else await save(target, preset, toolSlugs);
+  }
+  async function save(
+    target: { account: { id: string }; bot: BotView },
+    preset: QuickPreset,
+    toolSlugs: string[],
+    priorReplies?: PriorReplies,
+  ) {
     await action.send(
       {
         type: "tools.grant",
@@ -464,8 +505,10 @@ function QuickGrant({ port, fresh }: { port: Port; fresh: boolean }) {
         accountId: target.account.id,
         toolSlugs,
         grantScope: preset === "read" ? "read_only" : "known",
+        ...(priorReplies ? { priorReplies } : {}),
       },
       (accepted) => {
+        setAsked(null);
         const count =
           accepted.result.kind === "grants"
             ? accepted.result.grantIds.length
@@ -496,6 +539,7 @@ function QuickGrant({ port, fresh }: { port: Port; fresh: boolean }) {
             value={account.id}
             onChange={(event) => {
               setAccountId(event.target.value);
+              setAsked(null);
               setDone("");
             }}
           >
@@ -513,6 +557,7 @@ function QuickGrant({ port, fresh }: { port: Port; fresh: boolean }) {
             value={bot.id}
             onChange={(event) => {
               setBotId(event.target.value);
+              setAsked(null);
               setDone("");
             }}
           >
@@ -547,6 +592,22 @@ function QuickGrant({ port, fresh }: { port: Port; fresh: boolean }) {
         plus {TOOL_LIMITS.grantsPerBot} outils. Chaque action attend votre
         confirmation sur ce PC.
       </small>
+      {question && withdrawn.length > 0 && (
+        <WithdrawalQuestion
+          botName={bot.name}
+          grants={withdrawn}
+          locked={locked}
+          onCancel={() => setAsked(null)}
+          onConfirm={(priorReplies) =>
+            void save(
+              { account, bot },
+              question.preset,
+              question.chosen.map((tool) => tool.slug),
+              priorReplies,
+            )
+          }
+        />
+      )}
       {loading && <p role="status">Lecture des outils du compte…</p>}
       {done && <p role="status">{done}</p>}
       {error && (
@@ -575,9 +636,46 @@ export function ToolGrants({ port, bot }: { port: Port; bot: BotView }) {
       null,
     ),
     [loading, setLoading] = useState(false),
-    [error, setError] = useState("");
+    [error, setError] = useState(""),
+    [leaving, setLeaving] = useState<string | null>(null),
+    [asking, setAsking] = useState(false);
   const action = useToolCommand(port);
   const account = accounts.find((candidate) => candidate.id === accountId);
+  const withdrawn =
+    account && available?.accountId === account.id
+      ? withdrawnBy(
+          grants,
+          account,
+          available.tools.filter((tool) => selected.includes(tool.slug)),
+        )
+      : [];
+  const changeSelection = (
+    slugs: (current: string[]) => string[],
+    scope: "read_only" | "known" | null,
+  ) => {
+    setSelected(slugs);
+    setPresetScope(scope);
+    setAsking(false);
+  };
+  const save = (priorReplies?: PriorReplies) => {
+    if (!account || !selected.length) return;
+    void action.send(
+      {
+        type: "tools.grant",
+        requestId: uid(),
+        botId: bot.id,
+        accountId: account.id,
+        toolSlugs: selected,
+        ...(presetScope ? { grantScope: presetScope } : {}),
+        ...(priorReplies ? { priorReplies } : {}),
+      },
+      () => {
+        setAvailable(null);
+        setPresetScope(null);
+        setAsking(false);
+      },
+    );
+  };
   if (tools.status.state === "missing_key")
     return (
       <section className="ez-tools" aria-label="Services connectés">
@@ -588,6 +686,7 @@ export function ToolGrants({ port, bot }: { port: Port; bot: BotView }) {
         {tools.status.configurable && (
           <p>Ajoutez une clé Composio dans les préférences pour les activer.</p>
         )}
+        <PendingDecisions port={port} botId={bot.id} />
       </section>
     );
   return (
@@ -597,6 +696,7 @@ export function ToolGrants({ port, bot }: { port: Port; bot: BotView }) {
         {bot.name} peut seulement proposer les actions listées ici. Chaque
         action attend votre confirmation sur ce PC, lecture comprise.
       </p>
+      <PendingDecisions port={port} botId={bot.id} />
       {!grants.length && <p>{bot.name} n’a aucun droit pour le moment.</p>}
       <ul className="ez-tools-list">
         {grants.map((grant) => (
@@ -611,18 +711,29 @@ export function ToolGrants({ port, bot }: { port: Port; bot: BotView }) {
               className="outline"
               disabled={action.locked}
               aria-label={`Retirer ${grant.toolSlug}`}
-              onClick={() =>
-                void action.send({
-                  type: "tools.revoke",
-                  requestId: uid(),
-                  botId: bot.id,
-                  grantId: grant.id,
-                })
-              }
+              aria-expanded={leaving === grant.id}
+              onClick={() => setLeaving(grant.id)}
             >
               Retirer
               <X size={14} />
             </button>
+            {leaving === grant.id && (
+              <WithdrawalQuestion
+                botName={bot.name}
+                grants={[grant]}
+                locked={action.locked}
+                onCancel={() => setLeaving(null)}
+                onConfirm={(priorReplies) =>
+                  void action.send({
+                    type: "tools.revoke",
+                    requestId: uid(),
+                    botId: bot.id,
+                    grantId: grant.id,
+                    priorReplies,
+                  })
+                }
+              />
+            )}
           </li>
         ))}
       </ul>
@@ -638,6 +749,7 @@ export function ToolGrants({ port, bot }: { port: Port; bot: BotView }) {
                 setAccountId(event.target.value);
                 setAvailable(null);
                 setPresetScope(null);
+                setAsking(false);
               }}
             >
               <option value="">Choisir un compte</option>
@@ -662,12 +774,13 @@ export function ToolGrants({ port, bot }: { port: Port; bot: BotView }) {
                   `available?accountId=${encodeURIComponent(account.id)}`,
                 );
                 setAvailable({ accountId: account.id, tools: reply.tools });
-                setSelected(
-                  grants
-                    .filter((grant) => grant.accountId === account.id)
-                    .map((grant) => grant.toolSlug),
+                changeSelection(
+                  () =>
+                    grants
+                      .filter((grant) => grant.accountId === account.id)
+                      .map((grant) => grant.toolSlug),
+                  null,
                 );
-                setPresetScope(null);
               } catch (reason) {
                 setError(failureText(reason));
               } finally {
@@ -683,21 +796,8 @@ export function ToolGrants({ port, bot }: { port: Port; bot: BotView }) {
         <form
           onSubmit={(event) => {
             event.preventDefault();
-            if (!selected.length) return;
-            void action.send(
-              {
-                type: "tools.grant",
-                requestId: uid(),
-                botId: bot.id,
-                accountId: account.id,
-                toolSlugs: selected,
-                ...(presetScope ? { grantScope: presetScope } : {}),
-              },
-              () => {
-                setAvailable(null);
-                setPresetScope(null);
-              },
-            );
+            if (withdrawn.length) setAsking(true);
+            else save();
           }}
         >
           <fieldset disabled={action.locked}>
@@ -719,10 +819,10 @@ export function ToolGrants({ port, bot }: { port: Port; bot: BotView }) {
                       className="outline"
                       disabled={remaining === 0}
                       onClick={() => {
-                        setSelected(
-                          quickChoice(available.tools, "read", remaining),
+                        changeSelection(
+                          () => quickChoice(available.tools, "read", remaining),
+                          "read_only",
                         );
-                        setPresetScope("read_only");
                       }}
                     >
                       Sélectionner les lectures
@@ -732,10 +832,11 @@ export function ToolGrants({ port, bot }: { port: Port; bot: BotView }) {
                       className="outline"
                       disabled={remaining === 0}
                       onClick={() => {
-                        setSelected(
-                          quickChoice(available.tools, "propose", remaining),
+                        changeSelection(
+                          () =>
+                            quickChoice(available.tools, "propose", remaining),
+                          "known",
                         );
-                        setPresetScope("known");
                       }}
                     >
                       Lectures + écritures (max {remaining})
@@ -750,11 +851,13 @@ export function ToolGrants({ port, bot }: { port: Port; bot: BotView }) {
                   disabled={!tool.grantable}
                   checked={selected.includes(tool.slug)}
                   onChange={(event) => {
-                    setPresetScope(null);
-                    setSelected((current) =>
-                      event.target.checked
-                        ? [...current, tool.slug]
-                        : current.filter((slug) => slug !== tool.slug),
+                    const { checked } = event.target;
+                    changeSelection(
+                      (current) =>
+                        checked
+                          ? [...current, tool.slug]
+                          : current.filter((slug) => slug !== tool.slug),
+                      null,
                     );
                   }}
                 />
@@ -778,6 +881,15 @@ export function ToolGrants({ port, bot }: { port: Port; bot: BotView }) {
               <Check size={16} />
             </button>
           </fieldset>
+          {asking && withdrawn.length > 0 && (
+            <WithdrawalQuestion
+              botName={bot.name}
+              grants={withdrawn}
+              locked={action.locked}
+              onCancel={() => setAsking(false)}
+              onConfirm={save}
+            />
+          )}
         </form>
       )}
       {error && (

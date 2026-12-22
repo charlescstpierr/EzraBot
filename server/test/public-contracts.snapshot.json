@@ -328,6 +328,8 @@
       },
       "values": {
         "ChannelConfigBodySchema": "[zod ChannelConfigBodySchema]",
+        "ChannelPersonalBodySchema": "[zod ChannelPersonalBodySchema]",
+        "ChannelReleaseBodySchema": "[zod ChannelReleaseBodySchema]",
         "ChannelStatusSchema": "[zod ChannelStatusSchema]",
         "ChannelsReplySchema": "[zod ChannelsReplySchema]"
       }
@@ -673,7 +675,7 @@
         "TaskStatus": "export type TaskStatus = (typeof TASK_STATUSES)[number];",
         "TaskStep": "export type TaskStep = (typeof TASK_STEPS)[number];",
         "TaskView": "export type TaskView = { id: string; requestMessageId: string; threadBotId: string; threadId?: string; authorBotId: string; reviewerBotId: string | null; plan: TaskPlan; revision: number; goal: string; continuations: number; maxCalls: number; status: TaskStatus; canContinue: boolean; authorWorkId: string; reviewWorkId: string | null; calls: TaskCallView[]; events: TaskEventView[]; handoffs: HandoffView[]; proposals: DocProposalView[]; progress: ProgressView | null; createdAt: string; updatedAt: string; };",
-        "ThreadView": "export type ThreadView = { id: string; botId: string; title: string; isDefault: boolean; createdAt: string; updatedAt: string; archivedAt: string | null; };",
+        "ThreadView": "export type ThreadView = { id: string; botId: string; title: string; isDefault: boolean; createdAt: string; updatedAt: string; archivedAt: string | null; room?: true; privateChat?: true; };",
         "TokenCounts": "export type TokenCounts = z.infer<typeof TokenCountsSchema>;",
         "UsageSnapshot": "export type UsageSnapshot = z.infer<typeof UsageSnapshotSchema>;",
         "VersionView": "export type VersionView = { id: string; n: number; title: string; body: string; source: \"result\" | \"edit\" | \"restore\"; restoredFromN: number | null; createdAt: string; };",
@@ -1182,6 +1184,7 @@
         "GrantView": "export type GrantView = z.infer<typeof GrantViewSchema>;",
         "LinkView": "export type LinkView = z.infer<typeof LinkViewSchema>;",
         "PcView": "export type PcView = AppView & { tools: ToolsView; memory: MemoryView; };",
+        "PriorReplies": "export type PriorReplies = z.infer<typeof PriorRepliesSchema>;",
         "ProviderKeySource": "export type ProviderKeySource = (typeof PROVIDER_KEY_SOURCES)[number];",
         "ServiceOption": "export type ServiceOption = z.infer<typeof ServiceOptionSchema>;",
         "SourceView": "export type SourceView = z.infer<typeof SourceViewSchema>;",
@@ -1195,7 +1198,8 @@
         "ToolsReply": "export type ToolsReply = z.infer<typeof ToolsReplySchema>;",
         "ToolsReplyOf": "export type ToolsReplyOf<K extends ToolsReply[\"kind\"]> = Extract<ToolsReply, { kind: K; }>;",
         "ToolsStatus": "export type ToolsStatus = z.infer<typeof ToolsStatusSchema>;",
-        "ToolsView": "export type ToolsView = z.infer<typeof ToolsViewSchema>;"
+        "ToolsView": "export type ToolsView = z.infer<typeof ToolsViewSchema>;",
+        "WithdrawalView": "export type WithdrawalView = z.infer<typeof WithdrawalViewSchema>;"
       },
       "values": {
         "ACCOUNT_STATUSES": [
@@ -1264,7 +1268,8 @@
           "descriptionChars": 1024,
           "grantsPerBot": 20,
           "schemaBytes": 65536,
-          "summaryBytes": 16384
+          "summaryBytes": 16384,
+          "withdrawalsPerChoice": 100
         },
         "TOOL_REFUSALS": [
           "invalid_command",
@@ -1285,6 +1290,7 @@
         "ToolsReplySchema": "[zod ToolsReplySchema]",
         "ToolsStatusSchema": "[zod ToolsStatusSchema]",
         "ToolsViewSchema": "[zod ToolsViewSchema]",
+        "WithdrawalViewSchema": "[zod WithdrawalViewSchema]",
         "isMetaTool": "[function isMetaTool/1]"
       }
     }
@@ -1738,6 +1744,7 @@
         ".": "object",
         ".channels": "array",
         ".channels[]": "object",
+        ".channels[].accountRef": "null",
         ".channels[].allowlistCount": "number",
         ".channels[].botId": "null",
         ".channels[].configured": "boolean",
@@ -1745,6 +1752,8 @@
         ".channels[].kind": "string",
         ".channels[].lastError": "null",
         ".channels[].maskedAllowlist": "array",
+        ".channels[].maskedPersonal": "array",
+        ".channels[].personalCount": "number",
         ".channels[].reason": "string",
         ".channels[].running": "boolean",
         ".channels[].state": "string",
@@ -1753,29 +1762,23 @@
       },
       "status": 200
     },
-    "POST /api/channels/telegram/release-unknown": {
-      "items": {
-        "channels": 2
-      },
-      "schema": "valide",
+    "POST /api/channels/telegram/personal": {
+      "items": {},
       "shape": {
         ".": "object",
-        ".channels": "array",
-        ".channels[]": "object",
-        ".channels[].allowlistCount": "number",
-        ".channels[].botId": "null",
-        ".channels[].configured": "boolean",
-        ".channels[].enabled": "boolean",
-        ".channels[].kind": "string",
-        ".channels[].lastError": "null",
-        ".channels[].maskedAllowlist": "array",
-        ".channels[].reason": "string",
-        ".channels[].running": "boolean",
-        ".channels[].state": "string",
-        ".channels[].unknownOutboxCount": "number",
-        ".ok": "boolean true"
+        ".message": "string",
+        ".ok": "boolean false"
       },
-      "status": 200
+      "status": 409
+    },
+    "POST /api/channels/telegram/release-unknown": {
+      "items": {},
+      "shape": {
+        ".": "object",
+        ".message": "string",
+        ".ok": "boolean false"
+      },
+      "status": 409
     },
     "POST /api/channels/telegram/stop": {
       "items": {
@@ -1786,6 +1789,7 @@
         ".": "object",
         ".channels": "array",
         ".channels[]": "object",
+        ".channels[].accountRef": "null",
         ".channels[].allowlistCount": "number",
         ".channels[].botId": "null",
         ".channels[].configured": "boolean",
@@ -1793,6 +1797,8 @@
         ".channels[].kind": "string",
         ".channels[].lastError": "null",
         ".channels[].maskedAllowlist": "array",
+        ".channels[].maskedPersonal": "array",
+        ".channels[].personalCount": "number",
         ".channels[].reason": "string",
         ".channels[].running": "boolean",
         ".channels[].state": "string",
@@ -5656,6 +5662,88 @@
         "session-inconnue": "401"
       }
     },
+    "/api/channels/slack/personal": {
+      "DELETE": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "GET": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "PATCH": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "POST": {
+        "anonyme": "403 « Origine refusée. »",
+        "autre-site": "403 « Origine refusée. »",
+        "cadre": "403 « Origine refusée. »",
+        "cadre-autre-site": "403 « Origine refusée. »",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "403 « Origine refusée. »",
+        "jeton-sans-origine": "403 « Origine refusée. »",
+        "navigation": "403 « Origine refusée. »",
+        "page": "400",
+        "page-localhost": "400",
+        "page-texte": "415",
+        "sans-jeton": "403 « Session expirée. Rechargez la page. »",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "PUT": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      }
+    },
     "/api/channels/slack/release-unknown": {
       "DELETE": {
         "anonyme": "405",
@@ -5714,8 +5802,8 @@
         "jeton-autre-site": "403 « Origine refusée. »",
         "jeton-sans-origine": "403 « Origine refusée. »",
         "navigation": "403 « Origine refusée. »",
-        "page": "200",
-        "page-localhost": "200",
+        "page": "400",
+        "page-localhost": "400",
         "page-texte": "415",
         "sans-jeton": "403 « Session expirée. Rechargez la page. »",
         "sans-session": "401",
@@ -5984,6 +6072,88 @@
         "session-inconnue": "401"
       }
     },
+    "/api/channels/telegram/personal": {
+      "DELETE": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "GET": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "PATCH": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "POST": {
+        "anonyme": "403 « Origine refusée. »",
+        "autre-site": "403 « Origine refusée. »",
+        "cadre": "403 « Origine refusée. »",
+        "cadre-autre-site": "403 « Origine refusée. »",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "403 « Origine refusée. »",
+        "jeton-sans-origine": "403 « Origine refusée. »",
+        "navigation": "403 « Origine refusée. »",
+        "page": "400",
+        "page-localhost": "400",
+        "page-texte": "415",
+        "sans-jeton": "403 « Session expirée. Rechargez la page. »",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "PUT": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      }
+    },
     "/api/channels/telegram/release-unknown": {
       "DELETE": {
         "anonyme": "405",
@@ -6042,8 +6212,8 @@
         "jeton-autre-site": "403 « Origine refusée. »",
         "jeton-sans-origine": "403 « Origine refusée. »",
         "navigation": "403 « Origine refusée. »",
-        "page": "200",
-        "page-localhost": "200",
+        "page": "400",
+        "page-localhost": "400",
         "page-texte": "415",
         "sans-jeton": "403 « Session expirée. Rechargez la page. »",
         "sans-session": "401",
@@ -6290,6 +6460,170 @@
         "navigation": "403 « Origine refusée. »",
         "page": "422 invalid_command",
         "page-localhost": "422 invalid_command",
+        "page-texte": "415",
+        "sans-jeton": "403 « Session expirée. Rechargez la page. »",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "PUT": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      }
+    },
+    "/api/desktop/gestures": {
+      "DELETE": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "GET": {
+        "anonyme": "403 « Session expirée. Rechargez la page. »",
+        "autre-site": "403 « Origine refusée. »",
+        "cadre": "403 « Session expirée. Rechargez la page. »",
+        "cadre-autre-site": "403 « Session expirée. Rechargez la page. »",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "403 « Origine refusée. »",
+        "jeton-sans-origine": "200",
+        "navigation": "403 « Session expirée. Rechargez la page. »",
+        "page": "200",
+        "page-localhost": "200",
+        "page-texte": "200",
+        "sans-jeton": "403 « Session expirée. Rechargez la page. »",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "PATCH": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "POST": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "PUT": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      }
+    },
+    "/api/desktop/gestures/unlock": {
+      "DELETE": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "GET": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "PATCH": {
+        "anonyme": "405",
+        "autre-site": "405",
+        "cadre": "405",
+        "cadre-autre-site": "405",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "405",
+        "jeton-sans-origine": "405",
+        "navigation": "405",
+        "page": "405",
+        "page-localhost": "405",
+        "page-texte": "405",
+        "sans-jeton": "405",
+        "sans-session": "401",
+        "session-inconnue": "401"
+      },
+      "POST": {
+        "anonyme": "403 « Origine refusée. »",
+        "autre-site": "403 « Origine refusée. »",
+        "cadre": "403 « Origine refusée. »",
+        "cadre-autre-site": "403 « Origine refusée. »",
+        "hôte-étranger": "421",
+        "jeton-autre-site": "403 « Origine refusée. »",
+        "jeton-sans-origine": "403 « Origine refusée. »",
+        "navigation": "403 « Origine refusée. »",
+        "page": "422",
+        "page-localhost": "422",
         "page-texte": "415",
         "sans-jeton": "403 « Session expirée. Rechargez la page. »",
         "sans-session": "401",
@@ -15590,9 +15924,58 @@
       },
       "type": "object"
     },
+    "ChannelPersonalBodySchema": {
+      "additionalProperties": false,
+      "properties": {
+        "accountRef": {
+          "maxLength": 100,
+          "minLength": 1,
+          "type": "string"
+        },
+        "senderIds": {
+          "items": {
+            "maxLength": 64,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 100,
+          "type": "array"
+        }
+      },
+      "required": [
+        "accountRef",
+        "senderIds"
+      ],
+      "type": "object"
+    },
+    "ChannelReleaseBodySchema": {
+      "additionalProperties": false,
+      "properties": {
+        "accountRef": {
+          "maxLength": 100,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "accountRef"
+      ],
+      "type": "object"
+    },
     "ChannelStatusSchema": {
       "additionalProperties": false,
       "properties": {
+        "accountRef": {
+          "anyOf": [
+            {
+              "maxLength": 100,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "allowlistCount": {
           "maximum": 9007199254740991,
           "minimum": 0,
@@ -15640,6 +16023,18 @@
           },
           "type": "array"
         },
+        "maskedPersonal": {
+          "items": {
+            "maxLength": 80,
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "personalCount": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
         "reason": {
           "anyOf": [
             {
@@ -15671,6 +16066,7 @@
         }
       },
       "required": [
+        "accountRef",
         "allowlistCount",
         "botId",
         "configured",
@@ -15678,6 +16074,8 @@
         "kind",
         "lastError",
         "maskedAllowlist",
+        "maskedPersonal",
+        "personalCount",
         "reason",
         "running",
         "state",
@@ -19642,6 +20040,10 @@
             "null"
           ]
         },
+        "grantWithdrawn": {
+          "const": true,
+          "type": "boolean"
+        },
         "id": {
           "type": "string"
         },
@@ -21083,6 +21485,14 @@
                       "type": "string"
                     },
                     "isDefault": {
+                      "type": "boolean"
+                    },
+                    "privateChat": {
+                      "const": true,
+                      "type": "boolean"
+                    },
+                    "room": {
+                      "const": true,
                       "type": "boolean"
                     },
                     "title": {
@@ -24329,6 +24739,32 @@
               ],
               "type": "string"
             },
+            "priorReplies": {
+              "additionalProperties": false,
+              "properties": {
+                "grantIds": {
+                  "items": {
+                    "pattern": "^[A-Za-z0-9_-]{1,80}$",
+                    "type": "string"
+                  },
+                  "maxItems": 100,
+                  "minItems": 1,
+                  "type": "array"
+                },
+                "reuse": {
+                  "enum": [
+                    "keep",
+                    "exclude"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "grantIds",
+                "reuse"
+              ],
+              "type": "object"
+            },
             "requestId": {
               "pattern": "^[A-Za-z0-9_-]{8,80}$",
               "type": "string"
@@ -24367,6 +24803,32 @@
               "pattern": "^[A-Za-z0-9_-]{1,80}$",
               "type": "string"
             },
+            "priorReplies": {
+              "additionalProperties": false,
+              "properties": {
+                "grantIds": {
+                  "items": {
+                    "pattern": "^[A-Za-z0-9_-]{1,80}$",
+                    "type": "string"
+                  },
+                  "maxItems": 100,
+                  "minItems": 1,
+                  "type": "array"
+                },
+                "reuse": {
+                  "enum": [
+                    "keep",
+                    "exclude"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "grantIds",
+                "reuse"
+              ],
+              "type": "object"
+            },
             "requestId": {
               "pattern": "^[A-Za-z0-9_-]{8,80}$",
               "type": "string"
@@ -24380,6 +24842,47 @@
             "botId",
             "grantId",
             "requestId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "botId": {
+              "pattern": "^[A-Za-z0-9_-]{1,80}$",
+              "type": "string"
+            },
+            "grantIds": {
+              "items": {
+                "pattern": "^[A-Za-z0-9_-]{1,80}$",
+                "type": "string"
+              },
+              "maxItems": 100,
+              "minItems": 1,
+              "type": "array"
+            },
+            "requestId": {
+              "pattern": "^[A-Za-z0-9_-]{8,80}$",
+              "type": "string"
+            },
+            "reuse": {
+              "enum": [
+                "keep",
+                "exclude"
+              ],
+              "type": "string"
+            },
+            "type": {
+              "const": "tools.replies.decide",
+              "type": "string"
+            }
+          },
+          "required": [
+            "botId",
+            "grantIds",
+            "requestId",
+            "reuse",
             "type"
           ],
           "type": "object"
@@ -24643,6 +25146,38 @@
             "botId",
             "grantId",
             "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "botId": {
+              "type": "string"
+            },
+            "grantIds": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "replies",
+              "type": "string"
+            },
+            "reuse": {
+              "enum": [
+                "keep",
+                "exclude"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "botId",
+            "grantIds",
+            "kind",
+            "reuse"
           ],
           "type": "object"
         },
@@ -24928,6 +25463,12 @@
         },
         "status": {
           "$ref": "ToolsStatusSchema"
+        },
+        "withdrawals": {
+          "items": {
+            "$ref": "WithdrawalViewSchema"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -25052,6 +25593,44 @@
         "fingerprint",
         "mode",
         "proposalId"
+      ],
+      "type": "object"
+    },
+    "WithdrawalViewSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "accountAlias": {
+          "type": "string"
+        },
+        "botId": {
+          "type": "string"
+        },
+        "grantId": {
+          "type": "string"
+        },
+        "replies": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "type": "integer"
+        },
+        "toolSlug": {
+          "type": "string"
+        },
+        "toolkit": {
+          "type": "string"
+        },
+        "withdrawnAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "accountAlias",
+        "botId",
+        "grantId",
+        "replies",
+        "toolSlug",
+        "toolkit",
+        "withdrawnAt"
       ],
       "type": "object"
     },
@@ -25519,6 +26098,7 @@
         ".": "object",
         ".channels": "array",
         ".channels[]": "object",
+        ".channels[].accountRef": "null",
         ".channels[].allowlistCount": "number",
         ".channels[].botId": "null",
         ".channels[].configured": "boolean",
@@ -25526,11 +26106,24 @@
         ".channels[].kind": "string",
         ".channels[].lastError": "null",
         ".channels[].maskedAllowlist": "array",
+        ".channels[].maskedPersonal": "array",
+        ".channels[].personalCount": "number",
         ".channels[].reason": "string",
         ".channels[].running": "boolean",
         ".channels[].state": "string",
         ".channels[].unknownOutboxCount": "number",
         ".ok": "boolean true"
+      },
+      "status": 200
+    },
+    "/api/desktop/gestures": {
+      "items": {
+        "receipts": 0
+      },
+      "shape": {
+        ".": "object",
+        ".ok": "boolean true",
+        ".receipts": "array"
       },
       "status": 200
     },

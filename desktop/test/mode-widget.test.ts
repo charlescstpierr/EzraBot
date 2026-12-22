@@ -6,6 +6,7 @@ import {
 } from '../src/mode-widget';
 import type { DictationView } from '../src/dictation';
 import type { StopKind } from '../src/driver-lease';
+import type { QuestionView } from '../src/pilot-confirm';
 import type { ShareKind } from '../src/window-share';
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -29,11 +30,12 @@ function harness(options: { shareAvailable?: boolean; readyMs?: number; defer?: 
   const windows: { face: unknown; events: WidgetWindowEvents; closed: boolean; revealed: number }[] = [];
   let shareKind: ShareKind = 'idle';
   let dictation = CLOSED;
+  let question: QuestionView | null = null;
   const widget = createModeWidget({
     open: (face, events) => {
       const window = { face, events, closed: false, revealed: 0 };
       windows.push(window);
-      return { show: state => shown.push(state), reveal: () => { window.revealed++; }, close: () => { window.closed = true; } };
+      return { show: state => shown.push(state), raise: () => calls.push('raise'), reveal: () => { window.revealed++; }, close: () => { window.closed = true; } };
     },
     share: { kind: () => shareKind, start: () => calls.push('share-start'), stop: reason => calls.push(`share-stop:${reason}`) },
     shareAvailable: () => options.shareAvailable ?? true,
@@ -45,7 +47,10 @@ function harness(options: { shareAvailable?: boolean; readyMs?: number; defer?: 
       view: () => dictation,
       dictate: () => calls.push('dictate'), send: shown => calls.push(`send:${shown}`), clear: () => calls.push('clear'), edit: text => calls.push(`edit:${text}`),
     },
-    pilot: { kind: () => 'idle', stop: reason => calls.push(`pilot-stop:${reason}`) },
+    pilot: {
+      kind: () => 'idle', stop: reason => calls.push(`pilot-stop:${reason}`),
+      question: { view: () => question, shown: id => calls.push(`shown:${id}`), hidden: id => calls.push(`hidden:${id}`), decide: (id, confirm) => calls.push(`decide:${id}:${confirm}`) },
+    },
     log: event => logged.push(event),
     readyMs: options.readyMs ?? 1000,
     defer: options.defer ?? (run => run()),
@@ -58,6 +63,7 @@ function harness(options: { shareAvailable?: boolean; readyMs?: number; defer?: 
     },
     last: () => windows.at(-1)!,
     setShare: (kind: ShareKind) => { shareKind = kind; widget.toolsChanged(); },
+    setQuestion: (view: QuestionView | null) => { question = view; widget.toolsChanged(); },
     setDictation: (patch: Partial<DictationView>) => { dictation = { ...CLOSED, ...patch }; widget.dictationChanged(); },
   };
 }
@@ -72,7 +78,7 @@ test('the widget opens with the session’s Bot and thread, shows once its page 
   assert.deepEqual(h.shown[0], {
     botName: 'Mino', botShape: 'sprout', botColor: '#8de343', threadTitle: 'Escapade à Québec',
     generation: 3, activity: 'idle', reply: '', share: 'idle', shareAvailable: true, view: 'bar', stopping: false, held: false, dictation: CLOSED,
-    pilot: 'idle',
+    pilot: 'idle', question: null,
   });
   h.widget.ended(2);
   assert.equal(h.last().closed, false, 'the end of another generation leaves it open');
@@ -228,7 +234,7 @@ test('a widget window that cannot open fails the widget and ends the mode, with 
     leave: generation => left.push(generation),
     openThread: () => undefined,
     dictation: { view: () => CLOSED, dictate: () => undefined, send: () => undefined, clear: () => undefined, edit: () => undefined },
-    pilot: { kind: () => 'idle', stop: () => undefined },
+    pilot: { kind: () => 'idle', stop: () => undefined, question: { view: () => null, shown: () => undefined, hidden: () => undefined, decide: () => undefined } },
     log: event => logged.push(event),
     readyMs: 60_000,
     defer: run => run(),
@@ -341,4 +347,58 @@ test('the widget’s mute is a `mute` of the stop contract: it carries the press
   h.last().events.command('mute', 1234);
   assert.deepEqual(h.stops.map(stop => [stop.kind, stop.at]), [['mute', 1234]]);
   assert.equal(h.widget.state()?.stopping, false);
+});
+
+const QUESTION: QuestionView = {
+  id: 'q1', effect: 'send', summary: 'Envoyer le courriel à Léa', gesture: { kind: 'click', x: 10, y: 20, button: 'left', count: 1 }, shortcut: true, waits: false,
+  stage: { kind: 'settling' },
+};
+
+test('a question of the pilot raises the widget once, shows what the Bot wants, and its answer goes back to the pilot', () => {
+  const h = harness();
+  h.widget.entered(session(1));
+  h.last().events.decide('q1', true);
+  assert.deepEqual(h.calls, [], 'a page that does not listen yet decides nothing');
+  h.last().events.ready();
+  h.setQuestion(QUESTION);
+  assert.deepEqual(h.calls, ['raise']);
+  const drawing = widgetDrawing(h.shown.at(-1)!);
+  assert.equal(drawing.status, 'Attend votre accord');
+  assert.deepEqual(drawing.question, {
+    id: 'q1', title: 'Le Bot demande votre accord : Envoyer', summary: 'Envoyer le courriel à Léa', gesture: 'Clic gauche',
+    hint: 'Ctrl+Alt+O confirme aussi. Sans réponse, le geste est refusé.', refuse: true, confirm: true, ready: false,
+    announce: 'Le Bot demande votre accord : Envoyer. Envoyer le courriel à Léa. Clic gauche. Ctrl+Alt+O confirme aussi. Sans réponse, le geste est refusé.',
+  });
+  h.last().events.questionShown('q1');
+  h.setQuestion({ ...QUESTION, stage: { kind: 'open' } });
+  assert.equal(widgetDrawing(h.shown.at(-1)!).question?.ready, true);
+  h.last().events.decide('q1', false);
+  assert.deepEqual(h.calls, ['raise', 'shown:q1', 'decide:q1:false'], 'raised once per question');
+  h.setQuestion({ ...QUESTION, stage: { kind: 'closed', verdict: 'approved', away: false } });
+  assert.equal(widgetDrawing(h.shown.at(-1)!).status, 'En pause');
+  const closed = widgetDrawing(h.shown.at(-1)!).question!;
+  assert.deepEqual([closed.refuse, closed.confirm, closed.hint], [false, false, 'Confirmé. Lâchez la souris : le Bot continue quand elle est immobile.']);
+  for (const [verdict, hint] of [
+    ['approved', 'Confirmé. Ramenez la souris sur l’écran partagé et lâchez-la, sinon le Bot s’arrête.'],
+    ['refused', 'Le geste est refusé. Ramenez la souris sur l’écran partagé et lâchez-la, sinon le Bot s’arrête.'],
+  ] as const) {
+    h.setQuestion({ ...QUESTION, stage: { kind: 'closed', verdict, away: true } });
+    const drawn = widgetDrawing(h.shown.at(-1)!).question!;
+    assert.deepEqual([drawn.hint, drawn.announce], [hint, hint], 'the mouse is on another screen: the widget and a screen reader say so');
+  }
+});
+
+test('a keyboard gesture shows no « Confirmer », only the shortcut, and never the text it would type', () => {
+  const h = harness();
+  h.widget.entered(session(1));
+  h.last().events.ready();
+  h.setQuestion({ ...QUESTION, effect: 'password', summary: 'Saisir le mot de passe fictif', gesture: { kind: 'type', text: 'secret-fictif' }, stage: { kind: 'open' } });
+  const drawing = widgetDrawing(h.shown.at(-1)!).question!;
+  assert.deepEqual([drawing.refuse, drawing.confirm, drawing.gesture], [true, false, 'Saisie au clavier, 13 caractères']);
+  assert.match(drawing.hint, /^Confirmez avec Ctrl\+Alt\+O/);
+  assert.doesNotMatch(JSON.stringify(drawing), /secret-fictif/);
+  h.setQuestion({ ...QUESTION, waits: true });
+  assert.match(widgetDrawing(h.shown.at(-1)!).question!.hint, /relâchant O en premier/, 'the way out when GNOME said no release');
+  h.setQuestion({ ...QUESTION, id: 'q2', gesture: { kind: 'keys', keys: ['ctrl', 'enter'] } });
+  assert.equal(widgetDrawing(h.shown.at(-1)!).question!.gesture, 'Touches Ctrl + Entrée');
 });

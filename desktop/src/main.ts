@@ -459,7 +459,7 @@ function run(): void {
     const icon = join(__dirname, '../assets/ezrabot.png');
     tools = createDesktopTools({
       icon, env, headless, log, link: backend?.pilot ?? null, authority: stops.authority,
-      onChange: () => { widget.toolsChanged(); menusChanged(); },
+      onQuestion: () => widget.toolsChanged(), onChange: () => { widget.toolsChanged(); menusChanged(); },
     });
     menusChanged();
     window = createMainWindow({

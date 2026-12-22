@@ -7,24 +7,25 @@ import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
 import { DEFAULT_POLICY, DESKTOP_ACT, withDesktopCapability } from '../src/admission.js';
 import type { AdmissionPolicy } from '../src/admission-protocol.js';
-import { createDesktopPilotGateway, PILOT_MESSAGES } from '../src/desktop-pilot.js';
+import { createDesktopPilotGateway, PILOT_MESSAGES, type DesktopConfirmation } from '../src/desktop-pilot.js';
 import { openStore, type Claim, type Store } from '../src/store.js';
 import { mkdtempSync } from './fixtures/temp.js';
 import { mascots } from './fixtures/tools-app.js';
 
 const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 0xff, 0xd9]);
+const IMAGE = 'image-fictive-01';
 const TYPED = 'Montréal-secret-42';
 
 /** A real store with one claimed PC request, and a gateway on a channel double that records what goes to the desktop app. */
-function setup(t: TestContext, options: { policy?: AdmissionPolicy; answerMs?: number } = {}) {
+function setup(t: TestContext, options: { policy?: AdmissionPolicy; answerMs?: number; confirmMs?: number } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'ezra-desktop-pilot-'));
   const path = join(dir, 'mino.sqlite');
-  const opened: Store = openStore({ path, mascots, serviceTools: false, readTools: () => [], policy: options.policy ?? withDesktopCapability(DEFAULT_POLICY) });
+  const opened: Store = openStore({ path, mascots, serviceTools: false, readTools: () => [], chatCapacity: 2, policy: options.policy ?? withDesktopCapability(DEFAULT_POLICY) });
   let open = true;
   const store: Store = { ...opened, close: () => { if (open) opened.close(); open = false; } };
   t.after(() => store.close());
-  const claimFor = (text: string): Claim => {
-    store.dispatch({ type: 'message.send', requestId: randomUUID(), botId: 'nova', text, attachments: [] }, { activeWorkIds: [], entry: 'pc' });
+  const claimFor = (text: string, botId = 'nova'): Claim => {
+    store.dispatch({ type: 'message.send', requestId: randomUUID(), botId, text, attachments: [] }, { activeWorkIds: [], entry: 'pc' });
     const claim = store.claimNextJob();
     if (!claim) throw new Error('no request to claim');
     return claim;
@@ -39,6 +40,7 @@ function setup(t: TestContext, options: { policy?: AdmissionPolicy; answerMs?: n
     onReceipt: () => { receipts++; },
     log: event => logs.push(event),
     ...(options.answerMs === undefined ? {} : { answerMs: options.answerMs }),
+    ...(options.confirmMs === undefined ? {} : { confirmMs: options.confirmMs }),
   });
   const hear = (message: Record<string, unknown>) => listener?.(message);
   /** Closes the store first: it holds its database alone. */
@@ -59,6 +61,11 @@ function setup(t: TestContext, options: { policy?: AdmissionPolicy; answerMs?: n
     answer(outcome: string, reason: string) {
       const last = sent.filter(m => m.type === PILOT_MESSAGES.gesture).at(-1)!;
       hear({ type: PILOT_MESSAGES.result, id: last.id, outcome, reason });
+    },
+    /** The person's answer to the last question, as the desktop app gives it. */
+    say(answer: Record<string, unknown>) {
+      const last = sent.filter(m => m.type === PILOT_MESSAGES.confirm).at(-1)!;
+      hear({ type: PILOT_MESSAGES.answer, id: last.id, ...answer });
     },
     /** Lets the gateway reach the line that waits for the answer. */
     flush: () => new Promise<void>(resolve => setImmediate(resolve)),
@@ -168,11 +175,66 @@ test('a refused gesture leaves the work free to go on', async t => {
   assert.deepEqual(receiptsOf(s).map(r => r.state), ['refused', 'unverified']);
 });
 
+test('a gesture names the image it was decided from; a screen that changed since sends nothing, tells the Bot to look again and leaves the work free', async t => {
+  const s = setup(t);
+  s.open();
+  const claim = s.claimFor('Clique');
+  const gesture = { kind: 'click', x: 1, y: 2, button: 'left', count: 1, seen: { image: IMAGE, zone: { x: 0, y: 0, width: 300, height: 200 } } };
+  const first = s.gateway.gesture(claim, gesture);
+  assert.deepEqual(s.sent.at(-1)!.gesture, gesture);
+  s.answer('refused', 'changed');
+  assert.deepEqual({ ...await first, receiptId: '' }, { ok: false, receiptId: '', state: 'refused',
+    text: 'Geste refusé : l’écran n’est plus celui de l’image qui a servi à choisir ce geste. Regarde une nouvelle image, puis choisis de nouveau. Rien n’a été fait.' });
+  const keys = { kind: 'keys', keys: ['enter'], seen: { image: IMAGE } };
+  const second = s.gateway.gesture(claim, keys);
+  assert.deepEqual(s.sent.at(-1)!.gesture, keys);
+  s.answer('done', 'sent');
+  assert.equal((await second).state, 'unverified');
+  for (const seen of [{}, { image: 'court' }, { image: IMAGE, zone: { x: 0, y: 0, width: 0, height: 1 } }, { image: IMAGE, extra: 1 }]) {
+    assert.equal((await s.gateway.gesture(claim, { ...gesture, seen })).state, 'not_sent', JSON.stringify(seen));
+  }
+  assert.deepEqual(receiptsOf(s).map(r => [r.state, r.reason]), [['refused', 'changed'], ['unverified', 'sent']]);
+});
+
+test('an approved gesture keeps the image the person’s question was about; a screen that changed since spends the approval', async t => {
+  const s = setup(t);
+  s.open();
+  const claim = s.claimFor('Envoie');
+  const gesture = { ...SEND, seen: { image: IMAGE } };
+  const asking = s.gateway.confirm(claim, { ...ASK, gesture });
+  assert.deepEqual(s.sent.at(-1)!.gesture, gesture);
+  s.say(YES);
+  const answer = await asking;
+  assert.ok(answer.ok);
+  const leaving = s.gateway.approved(claim, answer.approval);
+  assert.deepEqual(gestures(s).at(-1)!.gesture, gesture);
+  s.answer('refused', 'changed');
+  assert.equal((await leaving).state, 'refused');
+  assert.match((await s.gateway.approved(claim, answer.approval)).text, /ne vaut pas, ou ne vaut plus/);
+  assert.equal(gestures(s).length, 1);
+});
+
+test('an approval ends with its GNOME session: the server forgets the gesture at once, even if the same session name came back', async t => {
+  const s = setup(t);
+  s.open();
+  const claim = s.claimFor('Envoie');
+  const asking = s.gateway.confirm(claim, { ...ASK, gesture: { ...SEND, seen: { image: IMAGE } } });
+  s.say(YES);
+  const answer = await asking;
+  assert.ok(answer.ok);
+  s.hear({ type: PILOT_MESSAGES.state, kind: 'idle', instance: null });
+  s.open();
+  const reply = await Promise.race([s.gateway.approved(claim, answer.approval), s.flush().then(() => null)]);
+  assert.equal(reply?.state, 'not_sent');
+  assert.equal(gestures(s).length, 0);
+});
+
 test('a gesture the pilot refuses under the stop contract tells the Bot why, in French', async t => {
   const s = setup(t);
   s.open();
   const claim = s.claimFor('Clique');
-  for (const [reason, text] of [['held', 'la personne a repris la main sur le PC.'], ['expired', 'le droit d’agir sur le PC a expiré.']]) {
+  for (const [reason, text] of [['held', 'la personne a repris la main sur le PC.'], ['expired', 'le droit d’agir sur le PC a expiré.'],
+    ['reserved', 'ces touches confirment un geste ou arrêtent le Bot. Seule la personne les presse.']]) {
     const gesture = s.gateway.gesture(claim, { kind: 'move', x: 1, y: 1 });
     await s.flush();
     s.answer('refused', reason!);
@@ -217,11 +279,11 @@ test('the image of the screen comes back in memory with its scale, and only for 
   const pending = s.gateway.frame();
   const ask = s.sent.at(-1)!;
   assert.deepEqual({ ...ask, id: '' }, { type: PILOT_MESSAGES.frame, id: '', instance: 'consentement-1' });
-  s.hear({ type: PILOT_MESSAGES.image, id: ask.id, ok: true, jpeg: JPEG.toString('base64'), width: 1920, height: 1080, logicalWidth: 1280, logicalHeight: 720, pointer: { x: 4, y: 5 }, ageMs: 30 });
-  assert.deepEqual(await pending, { ok: true, jpeg: JPEG, width: 1920, height: 1080, logicalWidth: 1280, logicalHeight: 720, pointer: { x: 4, y: 5 }, ageMs: 30 });
+  s.hear({ type: PILOT_MESSAGES.image, id: ask.id, ok: true, image: IMAGE, jpeg: JPEG.toString('base64'), width: 1920, height: 1080, logicalWidth: 1280, logicalHeight: 720, pointer: { x: 4, y: 5 }, ageMs: 30 });
+  assert.deepEqual(await pending, { ok: true, image: IMAGE, jpeg: JPEG, width: 1920, height: 1080, logicalWidth: 1280, logicalHeight: 720, pointer: { x: 4, y: 5 }, ageMs: 30 });
 
   const notJpeg = s.gateway.frame();
-  s.hear({ type: PILOT_MESSAGES.image, id: s.sent.at(-1)!.id, ok: true, jpeg: Buffer.from('PNG?').toString('base64'), width: 1, height: 1, logicalWidth: 1, logicalHeight: 1, pointer: null, ageMs: 0 });
+  s.hear({ type: PILOT_MESSAGES.image, id: s.sent.at(-1)!.id, ok: true, image: IMAGE, jpeg: Buffer.from('PNG?').toString('base64'), width: 1, height: 1, logicalWidth: 1, logicalHeight: 1, pointer: null, ageMs: 0 });
   assert.equal((await notJpeg).ok, false);
   const refused = s.gateway.frame();
   s.hear({ type: PILOT_MESSAGES.image, id: s.sent.at(-1)!.id, ok: false, reason: 'no_frame' });
@@ -244,7 +306,7 @@ test('no typed text, key, place or image reaches the database files or the logs'
     await pending;
   }
   const frame = s.gateway.frame();
-  s.hear({ type: PILOT_MESSAGES.image, id: s.sent.at(-1)!.id, ok: true, jpeg: JPEG.toString('base64'), width: 1920, height: 1080, logicalWidth: 1920, logicalHeight: 1080, pointer: null, ageMs: 1 });
+  s.hear({ type: PILOT_MESSAGES.image, id: s.sent.at(-1)!.id, ok: true, image: IMAGE, jpeg: JPEG.toString('base64'), width: 1920, height: 1080, logicalWidth: 1920, logicalHeight: 1080, pointer: null, ageMs: 1 });
   await frame;
   s.store.close();
   const files = readdirSync(s.dir).map(name => readFileSync(join(s.dir, name)));
@@ -253,4 +315,218 @@ test('no typed text, key, place or image reaches the database files or the logs'
   }
   assert.doesNotMatch(JSON.stringify(s.logs), /Montr|1234|567|"q"|\/9j/);
   assert.deepEqual(s.logs.filter(l => l.event === 'desktop-gesture').map(l => l.action), ['type', 'keys', 'click']);
+});
+
+const SUMMARY = 'Envoyer le courriel fictif à Léa';
+const SEND = { kind: 'click', x: 1234, y: 567, button: 'left', count: 1 } as const;
+const ASK = { gesture: SEND, effect: 'send', summary: SUMMARY } as const;
+const YES = { outcome: 'approved', expiresInMs: 15_000 };
+type Setup = ReturnType<typeof setup>;
+const gestures = (s: Setup) => s.sent.filter(m => m.type === PILOT_MESSAGES.gesture);
+const reasonOf = (answer: DesktopConfirmation) => (answer.ok ? 'approved' : answer.reason);
+
+async function approve(s: Setup, claim: Claim): Promise<string> {
+  const pending = s.gateway.confirm(claim, ASK);
+  s.say(YES);
+  const answer = await pending;
+  if (!answer.ok) throw new Error(answer.reason);
+  return answer.approval;
+}
+
+test('the person’s yes sends nothing by itself; then the approved gesture leaves once, exactly as asked, with the question in its receipt', async t => {
+  const s = setup(t);
+  s.open();
+  const claim = s.claimFor('Envoie le courriel');
+  const pending = s.gateway.confirm(claim, ASK);
+  const asked = s.sent.at(-1)!;
+  assert.deepEqual({ ...asked, id: '' }, { type: PILOT_MESSAGES.confirm, id: '', instance: 'consentement-1', ...ASK });
+  s.say(YES);
+  const answer = await pending;
+  assert.deepEqual(answer, { ok: true, approval: asked.id, expiresInMs: 15_000, text: 'La personne a confirmé ce geste. Il part une seule fois, dans les 15 secondes.' });
+  assert.deepEqual(gestures(s), []);
+  const frame = s.gateway.frame();
+  assert.equal(s.sent.at(-1)!.type, PILOT_MESSAGES.frame, 'a fresh image comes between the approval and the gesture');
+  s.hear({ type: PILOT_MESSAGES.image, id: s.sent.at(-1)!.id, ok: true, image: IMAGE, jpeg: JPEG.toString('base64'), width: 1920, height: 1080, logicalWidth: 1920, logicalHeight: 1080, pointer: null, ageMs: 1 });
+  assert.equal((await frame).ok, true);
+  const approval = String(asked.id);
+  const leaving = s.gateway.approved(claim, approval);
+  assert.equal((await s.gateway.approved(claim, approval)).state, 'not_sent', 'a second use, even before the first one ended');
+  s.answer('done', 'sent');
+  assert.equal((await leaving).state, 'unverified');
+  assert.equal((await s.gateway.approved(claim, approval)).state, 'not_sent', 'a second use');
+  assert.deepEqual(gestures(s).map(m => ({ ...m, id: '' })), [{ type: PILOT_MESSAGES.gesture, id: '', instance: 'consentement-1', gesture: SEND, approval }]);
+  assert.deepEqual(receiptsOf(s).map(r => [r.action, r.instance, r.approval, r.actState]), [['click', 'consentement-1', approval, 'settled']]);
+});
+
+test('while the question waits, no gesture and no image leaves for any work, and nothing is reserved', async t => {
+  const s = setup(t);
+  s.open();
+  const claim = s.claimFor('Envoie le courriel');
+  const other = s.claimFor('Clique', 'mino');
+  const pending = s.gateway.confirm(claim, ASK);
+  for (const caller of [claim, other]) {
+    const refused = await s.gateway.gesture(caller, { kind: 'move', x: 1, y: 1 });
+    assert.equal(refused.state, 'not_sent');
+    assert.match(refused.text, /attend la réponse de la personne/);
+    assert.equal((await s.gateway.approved(caller, String(s.sent.at(-1)!.id))).state, 'not_sent');
+    assert.equal(reasonOf(await s.gateway.confirm(caller, ASK)), 'confirming');
+  }
+  assert.equal((await s.gateway.frame()).ok, false);
+  s.say({ outcome: 'refused', reason: 'refused' });
+  assert.deepEqual(await pending, { ok: false, reason: 'refused', text: 'Geste non confirmé : la personne a refusé ce geste. Ne le redemande pas. Rien n’a été fait.' });
+  assert.deepEqual(s.sent.map(m => m.type), [PILOT_MESSAGES.confirm]);
+  assert.deepEqual(s.rows('SELECT id FROM gesture_receipts'), []);
+  assert.deepEqual(s.rows(`SELECT id FROM reservations WHERE capability = '${DESKTOP_ACT}'`), []);
+});
+
+test('the question is asked only with the right, an open session, no gesture in flight, a live turn and a plain summary', async t => {
+  const bare = setup(t, { policy: DEFAULT_POLICY });
+  bare.open();
+  assert.equal(reasonOf(await bare.gateway.confirm(bare.claimFor('Envoie'), ASK)), 'no_right');
+  const s = setup(t);
+  const claim = s.claimFor('Envoie');
+  const other = s.claimFor('Clique', 'mino');
+  assert.equal(reasonOf(await s.gateway.confirm(claim, ASK)), 'no_session');
+  s.open();
+  for (const wrong of [{ effect: 'mine' }, { summary: ' ' }, { summary: 'a'.repeat(161) }, { summary: 'deux\nlignes' }, { summary: 'Annuler\u202e reyovnE' },
+    { summary: '\u2800\u2800' }, { summary: `${'\u2800'.repeat(159)}X` }, { summary: ' Envoyer' }, { summary: 'Envoyer  à Léa' }, { summary: '\u3164' }, { summary: '…!' }, { summary: 'Envoyer\u3164 à Léa' }, { summary: 'Envoyer\ud800' }, { gesture: { kind: 'shell' } }, { approved: true }]) {
+    assert.equal(reasonOf(await s.gateway.confirm(claim, { ...ASK, ...wrong })), 'invalid', JSON.stringify(wrong));
+  }
+  const aborted = new AbortController();
+  aborted.abort();
+  assert.equal(reasonOf(await s.gateway.confirm(claim, ASK, aborted.signal)), 'turn_over');
+  assert.equal(s.sent.length, 0);
+  const moving = s.gateway.gesture(other, { kind: 'move', x: 1, y: 1 });
+  assert.equal(reasonOf(await s.gateway.confirm(claim, ASK)), 'busy', 'the gesture of another work is in flight');
+  s.answer('unknown', 'helper_exit');
+  await moving;
+  assert.equal(reasonOf(await s.gateway.confirm(other, ASK)), 'locked_work', 'that work waits for the person to check the screen');
+  assert.equal(s.sent.filter(m => m.type === PILOT_MESSAGES.confirm).length, 0);
+});
+
+test('every end without a yes gives its reason and frees the pilot: the app’s refusal, no answer, a lost link, a cancelled turn', async t => {
+  for (const [reason, end, text] of [
+    ['silence', (s: Setup) => s.say({ outcome: 'refused', reason: 'silence' }), /pas répondu à temps/],
+    ['not_shown', (s: Setup) => s.say({ outcome: 'refused', reason: 'not_shown' }), /widget/],
+    ['human', (s: Setup) => s.say({ outcome: 'refused', reason: 'human' }), /repris la souris/],
+    ['server_lost', (s: Setup) => s.say({ outcome: 'refused', reason: 'server_lost' }), /s’est arrêté/],
+    ['timeout', () => undefined, /n’a pas répondu/],
+    ['link', (s: Setup) => s.gateway.close(), /ne répond plus/],
+  ] as const) {
+    const s = setup(t, { confirmMs: 50 });
+    s.open();
+    const claim = s.claimFor('Envoie');
+    const pending = s.gateway.confirm(claim, ASK);
+    const id = String(s.sent.at(-1)!.id);
+    end(s);
+    const answer = await pending;
+    assert.equal(reasonOf(answer), reason);
+    assert.match(answer.text, text);
+    assert.equal(s.sent.some(m => m.type === PILOT_MESSAGES.withdraw && m.id === id), reason === 'timeout', 'an app that did not answer hears that no one waits');
+    s.hear({ type: PILOT_MESSAGES.answer, id, ...YES });
+    assert.equal((await s.gateway.approved(claim, id)).state, 'not_sent', `${reason}: a late yes is no approval`);
+    assert.deepEqual(gestures(s), []);
+    if (reason === 'link') continue;
+    const next = s.gateway.gesture(claim, { kind: 'move', x: 1, y: 1 });
+    s.answer('done', 'sent');
+    assert.equal((await next).state, 'unverified', `${reason}: an ordinary gesture may leave again`);
+  }
+  const s = setup(t);
+  s.open();
+  const claim = s.claimFor('Envoie');
+  const turn = new AbortController();
+  const pending = s.gateway.confirm(claim, ASK, turn.signal);
+  turn.abort();
+  assert.deepEqual(s.sent.at(-1), { type: PILOT_MESSAGES.withdraw, id: s.sent[0]!.id });
+  assert.equal((await s.gateway.gesture(claim, { kind: 'move', x: 1, y: 1 })).state, 'not_sent', 'the app’s pause is not over yet');
+  s.say(YES);
+  assert.equal(reasonOf(await pending), 'turn_over', 'a yes that crosses the end of the turn is no approval');
+});
+
+test('an approval belongs to its turn and its GNOME session, for a short time, and any other gesture ends it', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const s = setup(t);
+  s.open();
+  const claim = s.claimFor('Envoie');
+  const other = s.claimFor('Clique', 'mino');
+  const none = async (label: string, approval: string) => {
+    assert.match((await s.gateway.approved(claim, approval)).text, /ne vaut pas, ou ne vaut plus/, label);
+  };
+  let approval = await approve(s, claim);
+  assert.equal((await s.gateway.approved(other, approval)).state, 'not_sent', 'another turn');
+  await none('another approval', randomUUID());
+  t.mock.timers.tick(15_000);
+  await none('too late', approval);
+  approval = await approve(s, claim);
+  s.open('consentement-2');
+  await none('a new GNOME session', approval);
+  approval = await approve(s, claim);
+  const moving = s.gateway.gesture(other, { kind: 'move', x: 1, y: 1 });
+  s.answer('done', 'sent');
+  await moving;
+  await none('the screen changed since the yes', approval);
+  assert.deepEqual(gestures(s).map(m => (m.gesture as { kind: string }).kind), ['move']);
+  approval = await approve(s, claim);
+  const leaving = s.gateway.approved(claim, approval);
+  s.answer('refused', 'focus');
+  assert.match((await leaving).text, /a le clavier/, 'the app’s own refusal ends the receipt');
+});
+
+test('the first try with the right approval spends it, whatever refuses the gesture, and the app hears that no one will use it', async t => {
+  const aborted = new AbortController();
+  aborted.abort();
+  for (const [label, refuse] of [
+    ['a cancelled call', (s: Setup, claim: Claim, approval: string) => s.gateway.approved(claim, approval, aborted.signal)],
+    ['a work that waits for the person', async (s: Setup, claim: Claim, approval: string) => {
+      const { lock } = s.store.gestures;
+      s.store.gestures.lock = () => 'unknown';
+      const reply = await s.gateway.approved(claim, approval);
+      s.store.gestures.lock = lock;
+      return reply;
+    }],
+  ] as const) {
+    const s = setup(t);
+    s.open();
+    const claim = s.claimFor('Envoie');
+    const approval = await approve(s, claim);
+    assert.equal((await refuse(s, claim, approval)).state, 'not_sent', label);
+    const again = s.gateway.approved(claim, approval);
+    if (gestures(s).length > 0) s.answer('done', 'sent');
+    assert.match((await again).text, /ne vaut pas, ou ne vaut plus/, `${label}: a second try`);
+    assert.ok(s.sent.some(m => m.type === PILOT_MESSAGES.withdraw && m.id === approval), `${label}: the app drops it too`);
+    assert.deepEqual(gestures(s), [], label);
+  }
+  const s = setup(t);
+  s.open();
+  const claim = s.claimFor('Envoie');
+  const approval = await approve(s, claim);
+  assert.equal((await s.gateway.approved(s.claimFor('Clique', 'mino'), approval)).state, 'not_sent');
+  assert.equal((await s.gateway.approved(claim, randomUUID())).state, 'not_sent');
+  const leaving = s.gateway.approved(claim, approval);
+  s.answer('done', 'sent');
+  assert.equal((await leaving).state, 'unverified', 'another turn, or another id, does not spend it');
+});
+
+test('a yes that comes once the turn is over is withdrawn from the app', async t => {
+  const s = setup(t);
+  s.open();
+  const pending = s.gateway.confirm(s.claimFor('Envoie'), ASK);
+  s.store.holds = () => false;
+  s.say(YES);
+  assert.equal(reasonOf(await pending), 'turn_over');
+  assert.deepEqual(s.sent.at(-1), { type: PILOT_MESSAGES.withdraw, id: s.sent[0]!.id });
+});
+
+test('neither the summary nor the gesture’s place reaches the database files or the logs', async t => {
+  const s = setup(t);
+  s.open();
+  const claim = s.claimFor('Fais un geste');
+  const leaving = s.gateway.approved(claim, await approve(s, claim));
+  s.answer('done', 'sent');
+  await leaving;
+  s.store.close();
+  const files = readdirSync(s.dir).map(name => readFileSync(join(s.dir, name)));
+  assert.equal(files.some(bytes => bytes.includes('courriel fictif')), false);
+  assert.deepEqual(s.logs.filter(l => l.event === 'desktop-confirm'), [{ event: 'desktop-confirm', effect: 'send', action: 'click', reason: 'approved' }]);
+  assert.doesNotMatch(JSON.stringify(s.logs), /courriel|Léa|1234|567/);
 });

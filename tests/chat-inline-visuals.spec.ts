@@ -386,6 +386,17 @@ async function settled(frame: Locator) {
     .toBe(true);
 }
 
+async function settledAtDrawnHeight(frame: Locator) {
+  await settled(frame);
+  const drawnHeight = await frame
+    .contentFrame()
+    .locator("html")
+    .evaluate((el) => Math.ceil(el.getBoundingClientRect().height));
+  await expect
+    .poll(() => frame.evaluate((el) => el.getBoundingClientRect().height))
+    .toBe(drawnHeight);
+}
+
 const HEIGHTS_KEY = "ezrabot.visualHeights";
 
 /** The height this tab remembers for a card in the light theme. */
@@ -804,6 +815,7 @@ test("Agrandir et Télécharger HTML : la fenêtre se ferme à Échap, l’expor
   await expect(
     inlineFrame(page, 0).contentFrame().locator("#root svg"),
   ).toBeVisible({ timeout: 20_000 });
+  await settledAtDrawnHeight(inlineFrame(page, 0));
 
   // Télécharger HTML: the diagram exports its static SVG, the chart its PNG, and neither keeps a script.
   const download = async (index: number) => {

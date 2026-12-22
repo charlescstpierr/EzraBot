@@ -200,7 +200,7 @@ function Rules({ port }: { port: Port }) {
     [saved, setSaved] = useState("");
   const threads = port.view.bots.flatMap((bot) =>
     bot.threads
-      .filter((thread) => thread.archivedAt === null)
+      .filter((thread) => thread.archivedAt === null && !thread.room)
       .map((thread) => ({
         value: `${bot.id}/${thread.id}`,
         botId: bot.id,

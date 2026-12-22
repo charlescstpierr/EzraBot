@@ -710,6 +710,13 @@ export type ThreadView = {
   createdAt: string;
   updatedAt: string;
   archivedAt: string | null;
+  /** Set on the thread of a Telegram or Slack room: only that room writes in it. Absent elsewhere and from older servers. */
+  room?: true;
+  /**
+   * Set with `room` on the thread of a private chat kept apart from the personal context: the PC and the phone name it a
+   * private chat, never a room. An older client sees `room` alone and keeps it read-only.
+   */
+  privateChat?: true;
 };
 
 export type MessageView = {
