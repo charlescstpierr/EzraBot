@@ -5,6 +5,7 @@
  */
 import type { IpcMain, IpcMainEvent, WebContents } from 'electron';
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { DictatedResult, DictationDeps } from './dictation';
@@ -49,8 +50,9 @@ export function dictationElectron(options: {
   trusted(event: IpcMainEvent): boolean;
   ipcMain: Pick<IpcMain, 'on'>;
   log(event: Record<string, unknown>): void;
-}): { deps: Omit<DictationDeps, 'onChange' | 'log'>; serve(sent: (result: DictatedResult) => void): void } {
+}): { deps: Omit<DictationDeps, 'onChange' | 'log' | 'stopOrder'>; serve(sent: (result: DictatedResult) => void): void } {
   const { runtime, testSource } = dictationSources(options.env, options.packaged);
+  const lead = readFileSync(join(options.desktopDir, 'assets/attention.s16'));
   const waiting: Returned[] = [];
   let timer: ReturnType<typeof setInterval> | null = null;
   const resend = () => {
@@ -66,6 +68,7 @@ export function dictationElectron(options: {
   return {
     deps: {
       consent: () => options.consent(),
+      stopLead: new Int16Array(new Uint8Array(lead).buffer),
       engineCommand: () => engineCommand(runtime),
       startEngine: (command, onExit) => startEngine(command, { parentPid: process.pid, onExit }),
       startCapture: callbacks => spawnCapture(captureCommand(options.desktopDir, testSource), options.env, callbacks),

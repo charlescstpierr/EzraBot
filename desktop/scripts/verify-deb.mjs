@@ -37,7 +37,7 @@ for (const path of [
   './opt/ezrabot/resources/app/dist/src/preload.js', './opt/ezrabot/resources/app/dist/src/server-guard.js',
   './opt/ezrabot/resources/app/dist/src/share-preview-preload.js', './opt/ezrabot/resources/app/helper/window-share.py',
   './opt/ezrabot/resources/app/helper/desktop-pilot.py', './opt/ezrabot/resources/app/dist/src/pilot-indicator-preload.js',
-  './opt/ezrabot/resources/app/helper/dictation-capture.py',
+  './opt/ezrabot/resources/app/helper/dictation-capture.py', './opt/ezrabot/resources/app/assets/attention.s16',
   './opt/ezrabot/resources/app/dist/src/widget-preload.js', './opt/ezrabot/resources/server/assets/symbols.svg',
   './opt/ezrabot/resources/server/dist/src/main.js', './opt/ezrabot/resources/server/dist/web/react-app.js',
   './opt/ezrabot/resources/server/dist/web/react-app.css',

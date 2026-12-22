@@ -33,13 +33,12 @@ export const SEGMENTER = {
 } as const;
 
 /**
- * `speech`: an onset, whose segment is not cut yet. `segment`: sound for the engine, in order; `voiceEnd` counts the
- * blocks pushed up to its last voiced one. `joinsCut`: the segment starts where the one before was cut inside speech,
+ * `speech`: an onset, whose segment is not cut yet. `segment`: sound for the engine, in order; `voiceStart` and
+ * `voiceEnd` count the blocks pushed up to its first and last voiced ones. `joinsCut`: the segment starts where the one before was cut inside speech,
  * not in a pause, so the words on both sides of that cut may be one sound heard twice.
  */
-export type SegmenterEvent =
-  | { kind: 'speech' }
-  | { kind: 'segment'; pcm: Int16Array; joinsCut: boolean; voiceEnd: number };
+export type Segment = { kind: 'segment'; pcm: Int16Array; joinsCut: boolean; voiceStart: number; voiceEnd: number };
+export type SegmenterEvent = { kind: 'speech' } | Segment;
 
 export type Segmenter = {
   push(block: Int16Array): SegmenterEvent[];
@@ -48,6 +47,9 @@ export type Segmenter = {
   /** Speech started and its segment is not cut yet: the draft is not final. */
   readonly pending: boolean;
 };
+
+/** `fadeDb`: in speech, a block this far below the loudest one of its segment is quiet, even above the noise. */
+export type Cutting = { pauseMs: number; fadeDb: number };
 
 export function blockDb(block: Int16Array): number {
   let sum = 0;
@@ -96,6 +98,11 @@ class EnergySegmenter implements Segmenter {
   /** The last segment sent was cut inside speech: the next one starts at that cut. */
   private lastForced = false;
 
+  /** The loudest block of the segment being built. */
+  private peak = -Infinity;
+
+  constructor(private readonly cutting: Cutting) {}
+
   get pending(): boolean {
     return this.current !== null;
   }
@@ -103,8 +110,10 @@ class EnergySegmenter implements Segmenter {
   push(pcm: Int16Array): SegmenterEvent[] {
     const out: SegmenterEvent[] = [];
     const db = blockDb(pcm);
-    const voiced = this.floor !== null && db > Math.max(this.floor + SEGMENTER.marginDb, SEGMENTER.minVoiceDb);
-    this.follow(db, voiced);
+    const heard = this.floor !== null && db > Math.max(this.floor + SEGMENTER.marginDb, SEGMENTER.minVoiceDb);
+    this.follow(db, heard);
+    this.peak = this.current ? Math.max(this.peak, db) : -Infinity;
+    const voiced = heard && db > this.peak - this.cutting.fadeDb;
     const block = { pcm, db, voiced, at: ++this.blocks };
     if (this.current) this.inSpeech(this.current, block, out);
     else this.beforeSpeech(block, out);
@@ -128,8 +137,9 @@ class EnergySegmenter implements Segmenter {
 
   /** Sends the segment if it holds speech. A segment that goes nowhere joins nothing. */
   private cut(part: Block[], forced: boolean, voiceEnd: number, out: SegmenterEvent[]): void {
-    const sent = part.filter(block => block.voiced).length * BLOCK_MS >= SEGMENTER.minSpeechMs;
-    if (sent) out.push({ kind: 'segment', pcm: joined(part.map(block => block.pcm)), joinsCut: this.lastForced, voiceEnd });
+    const voiced = part.filter(block => block.voiced);
+    const sent = voiced.length * BLOCK_MS >= SEGMENTER.minSpeechMs;
+    if (sent) out.push({ kind: 'segment', pcm: joined(part.map(block => block.pcm)), joinsCut: this.lastForced, voiceStart: voiced[0]!.at, voiceEnd });
     this.lastForced = sent && forced;
   }
 
@@ -159,7 +169,7 @@ class EnergySegmenter implements Segmenter {
     } else {
       this.quiet++;
     }
-    if (!block.voiced && this.quiet >= blocksOf(SEGMENTER.pauseMs)) {
+    if (!block.voiced && this.quiet >= blocksOf(this.cutting.pauseMs)) {
       // The pause sends the phrase; the next one starts with its own onset and lead.
       this.cut(current, false, this.voiceEnd, out);
       this.current = null;
@@ -172,6 +182,6 @@ class EnergySegmenter implements Segmenter {
   }
 }
 
-export function createSegmenter(): Segmenter {
-  return new EnergySegmenter();
+export function createSegmenter(cutting: Cutting = { pauseMs: SEGMENTER.pauseMs, fadeDb: Infinity }): Segmenter {
+  return new EnergySegmenter(cutting);
 }

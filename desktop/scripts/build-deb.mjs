@@ -48,6 +48,8 @@ cpSync(join(desktop, 'dist/assets'), join(app, 'dist/assets'), { recursive: true
 // Window sharing, the desktop pilot and the widget's dictation: GNOME portal and PipeWire helpers, run by the system Python (docs/desktop.md).
 mkdirSync(join(app, 'helper'));
 for (const helper of ['window-share.py', 'desktop-pilot.py', 'dictation-capture.py']) copyFileSync(join(desktop, 'helper', helper), join(app, 'helper', helper));
+mkdirSync(join(app, 'assets'));
+copyFileSync(join(desktop, 'assets/attention.s16'), join(app, 'assets/attention.s16'));
 // The update button trusts only packages signed by this key (docs/release.md). Without it, the button stays off.
 const updateKey = process.env.EZRABOT_UPDATE_PUBLIC_KEY_FILE;
 if (updateKey) {

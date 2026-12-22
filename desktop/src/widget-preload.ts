@@ -72,6 +72,14 @@ const SHOWN: Record<(typeof TOGGLED)[number], (next: WidgetDrawing) => boolean> 
   dictate: next => next.draft.dictate, mute: next => next.draft.mute,
 };
 
+/** The button that closes the microphone says which use of it ends. */
+function drawMute({ stopWords, muteLabel, muteEnds }: DraftDrawing, root: HTMLElement, mute: HTMLButtonElement): void {
+  root.dataset.stopWords = stopWords;
+  mute.title = muteLabel;
+  mute.setAttribute('aria-label', muteLabel);
+  mute.dataset.ends = muteEnds;
+}
+
 /**
  * The draft as main holds it. While the person types in the field, main's echo of their own keys does not move the caret:
  * the field takes main's text only when the person is not typing in it, or when it was read-only (dictation, « Envoyer »).
@@ -326,6 +334,7 @@ document.addEventListener('DOMContentLoaded', () => {
     root.dataset.activity = next.activity;
     drawTexts(next, { name, thread, activity, reply, details });
     for (const id of TOGGLED) button(id).hidden = !SHOWN[id](next);
+    drawMute(next.draft, root, button('mute'));
     drawDraft(next.draft, next.botName, { field, notice, send: button('send-draft'), clear: button('clear-draft') });
     root.dataset.stopping = String(next.stopping);
     question.draw(next.question);

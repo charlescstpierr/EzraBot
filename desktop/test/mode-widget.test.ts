@@ -12,6 +12,7 @@ import type { ShareKind } from '../src/window-share';
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 const CLOSED: DictationView = {
   listening: false, closing: false, busy: false, pending: false, draft: '', editable: true, sending: false, canDictate: true, canMute: false, canSend: false, canClear: false, notice: '',
+  stopWords: 'off',
 };
 const session = (generation: number, face: Record<string, unknown> = {}) => ({
   generation, botName: 'Mino', botShape: 'sprout', botColor: '#8de343', threadTitle: 'Escapade à Québec', ...face,

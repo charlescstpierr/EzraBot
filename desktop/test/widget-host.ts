@@ -23,6 +23,7 @@ const question = (patch: Partial<QuestionView> = {}): QuestionView => ({
 });
 const dictation = (patch: Partial<DictationView> = {}): DictationView => ({
   listening: false, closing: false, busy: false, pending: false, draft: '', editable: true, sending: false, canDictate: true, canMute: false, canSend: false, canClear: false, notice: '',
+  stopWords: 'off',
   ...patch,
 });
 
@@ -56,6 +57,15 @@ const PAGE = `(() => {
     focused: document.activeElement?.id ?? null,
   };
 })()`;
+
+/** The page, with the button that closes the microphone as it is named and drawn, and the notice. */
+const MUTE_PAGE = `(() => ({ ...${PAGE}, mute: document.getElementById('mute').getAttribute('aria-label'),
+  icons: [...document.querySelectorAll('#mute svg')].map(svg => getComputedStyle(svg).display !== 'none'),
+  notice: document.getElementById('notice').textContent,
+  overlaps: [...document.querySelectorAll('.toolbar button')].filter(b => b.offsetParent !== null).filter(b => {
+    const one = b.getBoundingClientRect(), text = document.getElementById('activity').getBoundingClientRect();
+    return one.width < 40 || (text.width > 0 && one.left < text.right && text.left < one.right && one.top < text.bottom && text.top < one.bottom);
+  }).map(b => b.id) }))()`;
 
 async function key(contents: WebContents, keyCode: string, modifiers: ('control' | 'alt')[] = []): Promise<void> {
   contents.sendInputEvent({ type: 'keyDown', keyCode, modifiers });
@@ -155,6 +165,7 @@ async function run(): Promise<void> {
     : scenario === 'stopping' ? { activity: 'replying' }
     : scenario === 'held' ? { view: 'panel', held: true, activity: 'idle' }
     : scenario === 'pilot' ? { view: 'icon', activity: 'idle', pilot: 'acting' }
+    : scenario === 'stop-words' ? { view: 'icon', activity: 'idle', pilot: 'acting', dictation: dictation({ stopWords: 'listening', canMute: true }) }
     : scenario === 'pilot-quit' ? { activity: 'idle', pilot: 'acting' }
     : scenario === 'listening' ? { view: 'panel', activity: 'idle', dictation: dictation({ listening: true, busy: true, editable: false, canDictate: false,
       canMute: true, canSend: true, draft: 'Bonjour Mino' }) }
@@ -189,6 +200,16 @@ async function run(): Promise<void> {
     await click(contents, 'stop-pilot');
     await until(() => seen.commands.length > 0, 2000);
     seen.page = { icon, panel, after: await read(contents, PAGE) };
+  } else if (scenario === 'stop-words') {
+    const icon = await read(contents, MUTE_PAGE);
+    widget.show(state({ view: 'panel', activity: 'idle', pilot: 'acting', dictation: dictation({ stopWords: 'listening', canMute: true }) }));
+    await sleep(200);
+    const panel = await read(contents, MUTE_PAGE);
+    await click(contents, 'mute');
+    await until(() => seen.commands.length > 0, 2000);
+    widget.show(state({ view: 'panel', activity: 'idle', pilot: 'acting', dictation: dictation({ stopWords: 'failed', notice: 'Le micro ne marche plus.' }) }));
+    await sleep(200);
+    seen.page = { icon, panel, failed: await read(contents, MUTE_PAGE) };
   } else if (scenario === 'long-title') {
     seen.page = await read(contents, `(() => {
       const activity = document.getElementById('activity');

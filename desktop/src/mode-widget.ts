@@ -173,6 +173,8 @@ export type ModeWidget = {
   /** The window share, the desktop pilot or its question changed. */
   toolsChanged(): void;
   dictationChanged(): void;
+  /** The person said to stop: the turn, the drivers and the pilot's session end, the mode stays. `at`: wall-clock milliseconds. */
+  interrupt(at: number): void;
   /** Shows the open widget again at the corner. False when no mode is open. */
   reveal(): boolean;
   /** Stops the mode as the red button does, from the menu. False when no widget is open. */
@@ -366,7 +368,12 @@ export function createModeWidget(deps: ModeWidgetDeps): ModeWidget {
       if (report.activity !== current.state.activity || report.reply !== current.state.reply) update({ activity: report.activity, reply: report.reply });
     },
     toolsChanged: () => update({ share: deps.share.kind(), pilot: deps.pilot.kind(), question: deps.pilot.question.view() }),
-    dictationChanged: () => update({ dictation: deps.dictation.view() }),
+    dictationChanged() {
+      const dictation = deps.dictation.view();
+      const failed = dictation.stopWords === 'failed' && current?.state.dictation.stopWords !== 'failed';
+      update({ dictation, ...(failed ? { view: 'panel' } : {}) });
+    },
+    interrupt: at => stopNow('interrupt', at),
     reveal() {
       if (!current) return false;
       if (current.state.view === 'icon') update({ view: 'bar' });

@@ -29,23 +29,30 @@ export type DraftDrawing = {
   notice: string;
   dictate: boolean;
   mute: boolean;
+  /** What the button that closes the microphone ends: a dictation, or the listening for a stop. */
+  muteEnds: 'dictation' | 'listening';
+  muteLabel: string;
+  stopWords: DictationView['stopWords'];
   send: boolean;
   clear: boolean;
 };
 
 export function draftDrawing(view: DictationView): DraftDrawing {
+  const ending = view.stopWords === 'listening' || !view.busy;
   return {
-    text: view.draft, editable: view.editable, notice: view.notice,
+    muteEnds: ending ? 'listening' : 'dictation', muteLabel: ending ? 'Couper le micro' : 'Terminer la dictée',
+    stopWords: view.stopWords, text: view.draft, editable: view.editable, notice: view.notice,
     dictate: view.canDictate, mute: view.canMute, send: view.canSend, clear: view.canClear,
   };
 }
 
 /**
  * The panel's « Micro » line. The microphone is open only between « Dicter » and « Terminer », « Envoyer », a long silence or a
- * stop. It says « Coupé » only once the helper confirmed the close, or is gone.
+ * stop, and while the Bot acts to hear a stop. It says « Coupé » only once the helper confirmed the close, or is gone.
  */
 export function micDetail(view: DictationView): string {
   if (view.listening) return 'Ouvert : la dictée écoute';
+  if (view.stopWords === 'listening') return 'Ouvert : écoute seulement « arrête » et « stop »';
   if (view.closing) return 'Fermeture du micro…';
   // « Terminer » shows while the helper opens the microphone: it may already hold it.
   return view.canMute ? 'Ouverture du micro…' : 'Coupé';

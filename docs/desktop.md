@@ -203,7 +203,7 @@ Pendant [Agir sur mon bureau](#agir-sur-mon-bureau), le Bot peut demander l'acco
 
 Sans réponse en 60 s, le geste est refusé. La voix ne peut pas confirmer : un « oui » dicté reste un brouillon.
 
-**Pendant la question.** Aucun geste ne part et aucune image n'est lue, pour aucun travail. Le serveur, l'application et l'auxiliaire refusent chacun de leur côté. La souris et le clavier de la personne n'arrêtent pas la session. Les autres arrêts marchent comme d'habitude, et la fenêtre **Le Bot agit** le dit. Le pilote passe par ces états (`desktop/src/pilot-confirm.ts`) :
+**Pendant la question.** Aucun geste ne part et aucune image n'est lue, pour aucun travail. Le serveur, l'application et l'auxiliaire refusent chacun de leur côté. La souris et le clavier de la personne n'arrêtent pas la session. Les autres arrêts marchent comme d'habitude, « arrête » [dit à la voix](#arrêter-le-bot-à-la-voix) compris, et la fenêtre **Le Bot agit** le dit. Le pilote passe par ces états (`desktop/src/pilot-confirm.ts`) :
 
 | État | Ce qui se passe | Suite |
 | --- | --- | --- |
@@ -360,12 +360,12 @@ Quand le mode bureau s’ouvre, un widget apparaît. EzraBot le place en bas à 
 
 **Trois vues.**
 
-- Icône : la mascotte et le bouton d’arrêt.
+- Icône : la mascotte et le bouton d’arrêt, avec **Couper le micro** pendant que le micro [écoute un arrêt](#arrêter-le-bot-à-la-voix).
 - Barre : la mascotte, le nom du Bot, le fil, l’activité, **Interrompre la réponse** pendant que le Bot réfléchit ou répond, **Dicter** (ou **Terminer** pendant l’écoute), le bouton du panneau et l’arrêt.
 - Dans les trois vues, **Arrêter le Bot** (un pointeur barré, en rouge) pendant qu’une session « Agir sur mon bureau » attend l’accord de GNOME ou agit. Il se cache pendant « Arrêt demandé » : le carré rouge, **Interrompre la réponse** et **Reprendre la main** ferment déjà cette session.
 - Panneau : la barre, la dernière réponse du Bot, le brouillon de la [dictée](#dictée-locale-dans-le-widget) avec **Envoyer** et **Effacer**, les détails, **Reprendre la main** (ou **Rendre la main au Bot**), **Revenir au fil** et **Réduire en icône**.
 
-Un clic sur la mascotte passe de l’icône à la barre, puis de la barre au panneau. Les détails indiquent séparément Observer et Guider (fermés), Agir, la fenêtre partagée, le micro (« Coupé », « Ouverture du micro… » tant que l’auxiliaire n’a pas confirmé l’ouverture, « Ouvert : la dictée écoute », ou « Fermeture du micro… » tant que l’auxiliaire n’a pas confirmé la fermeture) et la destination des envois. La ligne Agir suit le pilote du bureau : « Fermé » (ou « Fermé : vous avez la main »), « Accord GNOME demandé… » pendant la fenêtre de GNOME, « Le Bot agit sur le bureau », puis « Arrêt… » jusqu’à la fin de la session. Pendant un partage de fenêtre, **Arrêter le partage de fenêtre** reste visible dans les trois vues, comme **Terminer** pendant l’écoute. **Partager une fenêtre** apparaît dans le panneau seulement si le partage est possible (GNOME sous Wayland).
+Un clic sur la mascotte passe de l’icône à la barre, puis de la barre au panneau. Les détails indiquent séparément Observer et Guider (fermés), Agir, la fenêtre partagée, le micro (« Coupé », « Ouverture du micro… » tant que l’auxiliaire n’a pas confirmé l’ouverture, « Ouvert : la dictée écoute », « Ouvert : écoute seulement « arrête » et « stop » », ou « Fermeture du micro… » tant que l’auxiliaire n’a pas confirmé la fermeture) et la destination des envois. La ligne Agir suit le pilote du bureau : « Fermé » (ou « Fermé : vous avez la main »), « Accord GNOME demandé… » pendant la fenêtre de GNOME, « Le Bot agit sur le bureau », puis « Arrêt… » jusqu’à la fin de la session. Pendant un partage de fenêtre, **Arrêter le partage de fenêtre** reste visible dans les trois vues, comme **Terminer** pendant la dictée et **Couper le micro** (un micro barré) pendant l’écoute d’un arrêt. **Partager une fenêtre** apparaît dans le panneau seulement si le partage est possible (GNOME sous Wayland).
 
 **Question du Bot.** Quand le Bot demande l’accord pour un geste, la question prend la place des détails dans les trois vues, avec **Refuser**, **Confirmer** et **Reprendre la main**. L’activité dit « Attend votre accord », puis « En pause » jusqu’à ce que la souris soit immobile. Voir [Confirmer un geste sensible](#confirmer-un-geste-sensible).
 
@@ -385,7 +385,7 @@ Un clic sur la mascotte passe de l’icône à la barre, puis de la barre au pan
 
 - Sous Wayland, GNOME décide de la position et de l’empilement des fenêtres. EzraBot ne peut pas placer le widget dans le coin ni le ramener dans le coin ; il ne promet pas non plus un widget toujours au-dessus. À l’ouverture du mode, le widget s’affiche sans prendre le focus.
 - Sous X11, le widget n’apparaît pas dans Alt+Tab. Pour le clavier, utilisez **Mode bureau → Afficher le widget** dans la barre de menus, qui lui donne le focus.
-- « Écoute… » et « Agit… » viennent du processus principal seulement : « Écoute… » pendant que le micro de la dictée est vraiment ouvert, « Agit… » pendant que le pilote du bureau agit. La page du chat ne peut annoncer ni l’un ni l’autre : le processus principal refuse ce rapport. Si le micro écoute pendant que le Bot agit, l’activité dit « Écoute… » ; la ligne Agir et **Arrêter le Bot** montrent encore le pilote.
+- « Écoute… » et « Agit… » viennent du processus principal seulement : « Écoute… » pendant que la dictée tient le micro ouvert, « Agit… » pendant que le pilote du bureau agit. « Agit… · Micro ouvert » dit que le micro écoute seulement un arrêt. La page du chat ne peut annoncer ni l’un ni l’autre : le processus principal refuse ce rapport. Si la personne dicte pendant que le Bot agit, l’activité dit « Écoute… » ; la ligne Agir et **Arrêter le Bot** montrent encore le pilote.
 - Le titre du fil et la mascotte sont lus à l’ouverture du mode. Un changement pendant le mode apparaît à l’ouverture suivante.
 - Sous Xvfb, sans compositeur, les coins transparents du widget sont noirs.
 
@@ -406,7 +406,7 @@ La personne dicte un message au Bot du mode bureau, depuis le widget. Le son res
 
 **Dicter.**
 
-- Le bouton micro de la barre ouvre le micro et le panneau. Le micro s’ouvre seulement sur ce geste : jamais au démarrage, au survol, ni à l’ouverture du mode.
+- Le bouton micro de la barre ouvre le micro et le panneau. Le micro s’ouvre seulement sur ce geste : jamais au démarrage, au survol, ni à l’ouverture du mode. Une seule exception : après ce geste, il se rouvre pendant que le Bot agit, pour [entendre un arrêt](#arrêter-le-bot-à-la-voix).
 - Pendant l’écoute, le widget affiche « Écoute… », la mascotte pulse en rouge, et **Terminer** remplace **Dicter**, dans les trois vues.
 - Le texte arrive dans le brouillon phrase par phrase. Une pause de 200 ms envoie la phrase au moteur ; le micro reste ouvert. Une pause pour réfléchir, un « euh » ou un souffle ne ferment pas le micro.
 - Le micro se ferme seulement :
@@ -494,7 +494,77 @@ Mesurées le 2026-12-21 sur un Intel Core i7-9700F (8 cœurs, 31 Gio), machine p
 - Un brouillon rendu au chat vit en mémoire jusqu’à la confirmation de la page. Si l’application quitte avant, il est perdu.
 - Cas étroit : un envoi accepté, puis la fin du mode avant que le widget l’apprenne, puis un rechargement hors du chat et la fin du travail du Bot avant le retour dans le chat. Le carnet d’envoi a alors oublié cet envoi, et le texte déjà envoyé revient dans le champ de message. Il ne repart pas seul ; le fil montre le message envoyé.
 - La limite de 500 ms pour confirmer la fermeture est mesurée avec la source de test. Si le vrai pipeline PipeWire met plus de temps, chaque **Terminer** tue l’auxiliaire et la dictée suivante le relance à froid.
-- La dictée existe dans le widget seulement. Dire « arrête » n’est pas un arrêt (#393).
+- La dictée existe dans le widget seulement. Dire « arrête » arrête le Bot seulement pendant qu’il [agit sur le bureau](#arrêter-le-bot-à-la-voix).
+
+## Arrêter le Bot à la voix
+
+Pendant que le Bot [agit sur le bureau](#agir-sur-mon-bureau), la personne dit « arrête » ou « stop » et le Bot s’arrête (#470). La voix peut seulement arrêter. Elle ne confirme jamais un geste.
+
+**Quand le micro écoute.** Il faut les deux conditions : le Bot agit, et la personne a déjà ouvert le micro avec **Dicter** dans ce mode bureau. Sinon, le micro reste fermé.
+
+| Ce qui donne l’accord | Ce qui le termine |
+| --- | --- |
+| **Dicter**, une fois le micro vraiment ouvert | **Couper le micro** ou **Terminer** |
+| | la fin de la session du Bot, sauf si la personne dicte à ce moment |
+| | la fin du mode bureau, verrouillage et veille compris |
+| | la dictée décochée dans les préférences |
+| | une panne du moteur ou du micro pendant qu’il est ouvert |
+
+- Une fermeture automatique de la dictée (silence, une minute, **Envoyer**) garde l’accord. Pour parler à la prochaine session du Bot, dictez l’ordre puis appuyez sur **Envoyer** sans passer par **Terminer**.
+- Pendant l’accord de GNOME, le Bot n’agit pas encore : le micro reste fermé.
+- Le widget affiche « Agit… · Micro ouvert » et le bouton **Couper le micro**, dans les trois vues (l’icône montre seulement le bouton). Il n’y a ni fermeture après un silence, ni limite d’une minute.
+
+**Ce qui arrête.** « arrête », « arrêtez », « stop », « arrête-toi », « arrête tout », seuls ou dans un ordre court : « non, arrête », « arrête de cliquer », « Pixel, stop ». Une phrase qui parle d’arrêter n’arrête rien : « il ne faut pas arrêter », « le bus s’arrête », « n’arrête pas », « le panneau stop est au coin ». Dans le doute sur un ordre court, le Bot s’arrête.
+
+**Effet.** C’est l’arrêt `interrupt` du [contrat](#arrêt-et-reprise-de-la-main), comme **Interrompre la réponse** : le geste en cours est coupé, aucun geste ne part ensuite, la question en attente est refusée, le tour du Bot et la session GNOME finissent. Le mode bureau reste ouvert.
+
+**Dicter pendant que le Bot agit.** **Dicter** reprend le micro déjà ouvert. Un ordre normal va dans le brouillon, comme d’habitude. Un ordre d’arrêt arrête le Bot et n’entre pas dans le brouillon.
+
+**Vie privée.** Le son va seulement au moteur local de la dictée. Hors dictée, ce que le micro entend n’entre ni dans le brouillon, ni dans un message, ni sur le serveur, ni dans un fichier, ni dans le journal. Le journal note seulement `stop-words-opened`, `dictation-closed` et les délais de l’arrêt.
+
+**Panne.** Si le moteur ou le micro tombe en panne, le widget ouvre son panneau et affiche « Agit… · Voix en panne », avec la cause et les autres arrêts : la souris, Ctrl+Alt+B et **Arrêter le Bot**. Ils marchent toujours. Un moteur mort pendant que le micro était fermé redémarre une fois quand le Bot agit.
+
+**Fonctionnement.**
+
+- `dictation.ts` tient l’accord et le micro. `mode-stops.ts` lui dit quand le pilote agit, et relie l’ordre au contrat.
+- Une pause de 120 ms coupe la phrase, au lieu de 200 ms pour la dictée. Un son plus de 30 dB sous le bloc le plus fort de la phrase compte comme une pause : la fin d’un mot qui s’éteint ne retarde pas l’arrêt.
+- Seul, « arrête » est souvent pris pour de l’anglais par le moteur. `stop-ear.ts` met donc le son de « Attention, » devant la phrase, au même niveau, puis retire ce mot du texte. Si le moteur n’entend rien dans une phrase d’une seconde ou moins, il l’écoute une seconde fois, dite deux fois.
+- `stop-words.ts` juge le texte. Le dernier mot de la phrase d’avant compte si la pause dure moins d’une seconde : « il ne faut pas… arrêter » n’arrête rien.
+- Pendant une dictée, chaque phrase passe deux fois au moteur : une fois pour l’arrêt, une fois pour le brouillon. Le brouillon arrive donc un peu plus tard pendant que le Bot agit.
+- « Attention, » est dit par la voix de synthèse [Piper « siwis »](https://huggingface.co/rhasspy/piper-voices/tree/main/fr/fr_FR/siwis/medium), faite avec le corpus [SIWIS](https://datashare.is.ed.ac.uk/handle/10283/2353) (CC BY 4.0).
+
+**Mesures.** Prises le 2026-12-21 sur le même PC que la [dictée](#dictée-locale-dans-le-widget), avec le vrai moteur, sur du son injecté ; aucun vrai micro. Les phrases sont dites par quatre voix de synthèse françaises (Piper « siwis », « tom », et deux voix « upmc »). Elles sont dans `desktop/test/stop-phrases.ts`, écrites avant toute mesure. La règle est réglée sur la partie `essai` seulement.
+
+| Sons | Arrêts manqués | Faux arrêts |
+| --- | --- | --- |
+| `essai`, qui a servi au réglage | 1 sur 40 | 0 sur 48 |
+| `controle` | 4 sur 80 | 0 sur 120 |
+| `confirmation` | 7 sur 60 | 2 sur 80 |
+| `controle` et `confirmation` ensemble | **11 sur 140 (8 %)** | **2 sur 200 (1 %)** |
+| 60 lectures publiques FLEURS, 586 s | — | 0 |
+| bruits de synthèse (souffle, clavier, rafales, accords, sonnerie), 120 s | — | 0 |
+
+- Premier passage de `controle`, avant correction : 8 manqués sur 80, 0 faux sur 120. Quatre venaient de « Hé, stop ! », entendu « Et stop. », que la règle refusait. `confirmation` a été écrite après cette correction, et la règle n’a plus changé.
+- Les arrêts manqués viennent de mots que le moteur n’entend pas ou change (« Oh, stop » → « Ups top »). « Nova, arrête » est manqué par trois voix sur quatre. Les deux faux arrêts sont la même phrase, « On n’arrête pas le progrès. », coupée après « on arrête ».
+- Mots isolés, extraits de lectures de vraies personnes (MLCommons Spoken Words, CC BY 4.0) : « arrête » arrête 7 fois sur 11, « arrêtez » 5 fois sur 5, « stop » 1 fois sur 3. Ces extraits sont courts et parfois coupés. Sur 341 autres extraits, trois arrêtent : « stop », « l’arrêter » et « stoppée ».
+
+| Fin de l’ordre → droits du Bot retirés | p50 | p95 | max | Charge (1 min) |
+| --- | --- | --- | --- | --- |
+| pause de 120 ms, 59 ordres | 153 ms | 344 ms | 612 ms | 4 à 5 |
+| pause de 120 ms, 58 ordres | 183 ms | 491 ms | 1 052 ms | 17 à 7 |
+| pause de 200 ms, 57 ordres, pour comparer | 332 ms | 408 ms | 776 ms | 7 à 4 |
+
+- La fin de l’ordre est le dernier bloc de 20 ms à moins de 30 dB du plus fort. Le délai va jusqu’au retrait des droits, dans la même étape que l’arrêt. Les ordres manqués ne comptent pas dans les délais. Aucun geste n’est parti après un arrêt.
+- La limite vient de la pause de 120 ms et du moteur (p50 139 ms, p95 253 ms à charge 4 à 5). Un délai plus court que la pause arrive quand le moteur reconnaît « arrête » avant le dernier son du mot.
+- La coupure du geste déjà commencé s’ajoute : environ 30 ms au p95 (voir [Arrêt et reprise de la main](#arrêt-et-reprise-de-la-main)).
+
+**Limites.**
+
+- La voix est un arrêt de plus, pas le seul. Un ordre sur douze environ est manqué dans ces mesures : redites-le, bougez la souris ou pressez Ctrl+Alt+B.
+- Pas vérifié avec un vrai micro, dans une vraie pièce, avec un accent québécois, ni pendant que les haut-parleurs jouent du son. Une autre personne, une vidéo ou la voix du Bot qui dit « arrête » arrête le Bot.
+- Une parole continue ou un bruit fort sans pause retarde l’arrêt : la phrase est coupée après 3 s seulement.
+- Pendant une dictée, la pause reste de 200 ms, et chaque phrase passe deux fois au moteur : l’arrêt est plus lent. Ce délai n’est pas mesuré.
+- Seuls « arrête », « stop » et leurs formes proches comptent. « Attends », « non » ou « annule » n’arrêtent rien.
 
 ## Arrêt et reprise de la main
 
@@ -502,8 +572,8 @@ La personne garde le dernier mot sur tout ce que le Bot fait au PC. Quatre arrê
 
 | Arrêt | Micro | Tour du Bot | Pilotes | Autorisation | Mode bureau | Geste dans le widget |
 | --- | --- | --- | --- | --- | --- | --- |
-| `mute` couper le micro | fermé | continue | continuent | gardée | ouvert | **Terminer** pendant la [dictée](#dictée-locale-dans-le-widget) |
-| `interrupt` interrompre | — | arrêté | révoqués | gardée | ouvert | **Interrompre la réponse** |
+| `mute` couper le micro | fermé | continue | continuent | gardée | ouvert | **Terminer** pendant la [dictée](#dictée-locale-dans-le-widget), **Couper le micro** pendant l’écoute d’un arrêt |
+| `interrupt` interrompre | — | arrêté | révoqués | gardée | ouvert | **Interrompre la réponse**, ou dire [« arrête »](#arrêter-le-bot-à-la-voix) pendant que le Bot agit |
 | `takeover` reprendre la main | — | arrêté | révoqués, bloqués | terminée | ouvert | **Reprendre la main**, puis **Rendre la main au Bot** |
 | `quit` quitter | fermé | arrêté | révoqués | terminée | fermé | carré rouge, Échap, menu, fermeture du widget ; toute autre fin du mode bureau |
 | hors contrat : arrêter le pilote du bureau | — | continue | session GNOME fermée, les autres continuent | gardée | ouvert | **Arrêter le Bot**, pendant l’accord de GNOME ou l’action |
@@ -549,7 +619,7 @@ serveur → app  desktop:stop:done       { driver: 'browser', generation, at, la
 
 Le serveur valide chaque message avec un schéma strict. L’application n’accepte qu’un `nonce` UUID. Le journal note `stop-requested`, `stop-settled` (délais au dixième de ms : révocation, confirmation ou expiration de chaque pilote, dernier départ) et `stop-restored`, jamais la référence du mode.
 
-`desktop/test/desktop-pilot.test.ts` vérifie le pilote branché à une vraie autorité ; `desktop/test/driver-lease.test.ts` et `server/test/driver-lease.test.ts` montrent le contrat sur un faux pilote. Pendant une question, la voix ne peut rien confirmer. L’arrêt dit à la voix (« arrête ») passera par le même `stops.stop(...)` (#286, #393).
+`desktop/test/desktop-pilot.test.ts` vérifie le pilote branché à une vraie autorité ; `desktop/test/driver-lease.test.ts` et `server/test/driver-lease.test.ts` montrent le contrat sur un faux pilote. Pendant une question, la voix ne peut rien confirmer. L’arrêt [dit à la voix](#arrêter-le-bot-à-la-voix) passe par le même `stops.stop('interrupt')` que **Interrompre la réponse**.
 
 **Limites.**
 
@@ -597,6 +667,11 @@ desktop/src/widget-window.ts   fenêtre isolée du widget
 desktop/src/widget-preload.ts  dessine le widget et le brouillon, envoie une commande sur une vraie entrée
 desktop/src/widget-dictation.ts  commandes et dessin de la dictée dans le widget, sans Electron
 desktop/src/dictation.ts       seul propriétaire de la dictée : accord, moteur chaud, micro, brouillon, envoi, sans Electron
+desktop/src/dictation-mic.ts   micro du mode : ouverture, fermeture confirmée et pannes, sans Electron
+desktop/src/dictation-notices.ts  limites et messages de la dictée
+desktop/src/stop-ear.ts        demande au moteur si une phrase est un ordre d'arrêt, sans Electron
+desktop/src/stop-words.ts      règle des mots d'arrêt, sur le texte seulement
+desktop/assets/attention.s16   « Attention, » dit par une voix de synthèse, placé avant chaque phrase jugée
 desktop/src/dictation-segmenter.ts  découpage de la voix en blocs de 20 ms, sans Electron
 desktop/src/dictation-text.ts  « euh » retirés, mots en double retirés aux coupures forcées
 desktop/src/dictation-engine.ts  lance le moteur Parakeet de Baruch et parle son protocole
