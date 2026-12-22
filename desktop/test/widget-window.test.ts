@@ -159,7 +159,8 @@ test('while the microphone listens, the widget says « Écoute… », « Termine
 
 test('the draft is the keyboard: real keys edit it and reach main, main’s echo leaves the caret alone, Échap leaves the field, Ctrl+Entrée sends', async () => {
   const seen = await widget('draft');
-  const { typed, afterEcho, afterEscape } = seen.page as { typed: string; afterEcho: string; afterEscape: Page };
+  const { clicked, typed, afterEcho, afterEscape } = seen.page as { clicked: boolean[]; typed: string; afterEcho: string; afterEscape: Page };
+  assert.deepEqual(clicked, [true, true], 'each real click gave the draft the keyboard before the keys that follow it');
   assert.equal(typed, 'Bonjour Zoé', 'Ctrl+Fin and Retour arrière edit the field: the widget lets the editing keys through');
   assert.equal(seen.drafts.at(-1), 'Bonjour Zoé');
   assert.equal(afterEcho, 'Bonjour Zoé', 'a late echo of main does not undo what the person is typing');

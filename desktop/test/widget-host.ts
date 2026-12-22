@@ -487,8 +487,18 @@ async function run(): Promise<void> {
   /** The person corrects the dictated name with the keyboard, while main echoes the draft; then Échap and Ctrl+Entrée. */
   async function typeInDraft(contents: WebContents, widget: ReturnType<typeof openWidgetWindow>): Promise<unknown> {
     const value = () => read(contents, "document.getElementById('draft').value");
+    const clickDraft = async (): Promise<boolean> => {
+      await until(async () => (await read(contents, `(() => { const field = document.getElementById('draft'), r = field.getBoundingClientRect();
+        return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === field; })()`)) === true, 2000);
+      await read(contents, "globalThis.draftClicked = false; document.getElementById('draft').addEventListener('click', () => { draftClicked = true; }, { once: true });");
+      await click(contents, 'draft');
+      let focused = false;
+      await until(async () => (focused = (await read(contents, "draftClicked && document.getElementById('draft').matches(':focus')")) === true), 2000);
+      return focused;
+    };
     contents.focus();
-    await click(contents, 'draft');
+    const clicked = [await clickDraft()];
+    if (!clicked[0]) return { clicked };
     await key(contents, 'End', ['control']);
     for (let i = 0; i < 3; i++) await key(contents, 'Backspace');
     for (const char of 'Zoé') {
@@ -502,9 +512,9 @@ async function run(): Promise<void> {
     const afterEcho = await value();
     await key(contents, 'Escape');
     const afterEscape = await read(contents, PAGE);
-    await click(contents, 'draft');
-    await key(contents, 'Return', ['control']);
-    return { typed, afterEcho, afterEscape };
+    clicked.push(await clickDraft());
+    if (clicked[1]) await key(contents, 'Return', ['control']);
+    return { clicked, typed, afterEcho, afterEscape };
   }
 
   function report(): void {
