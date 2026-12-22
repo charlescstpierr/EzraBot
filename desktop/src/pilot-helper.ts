@@ -16,17 +16,23 @@ export type PilotEndReason = (typeof PILOT_END_REASONS)[number];
 /** `done`: every event of the gesture left. `refused`: none left. `cut`: a stop came in the middle, what was pressed was released. */
 export const GESTURE_OUTCOMES = ['done', 'refused', 'cut'] as const;
 export type GestureOutcome = (typeof GESTURE_OUTCOMES)[number];
-export const GESTURE_REASONS = ['sent', 'busy', 'no_frame', 'human', 'stopped'] as const;
+export const GESTURE_REASONS = ['sent', 'busy', 'no_frame', 'changed', 'human', 'stopped'] as const;
 export type GestureReason = (typeof GESTURE_REASONS)[number];
 
 export type Point = { x: number; y: number };
+/**
+ * The image a gesture was decided from, by the name its `frame` gave. The gesture then leaves only if its place still looks
+ * like this image: around its point, with `zone` when given. A gesture of the keyboard has no point: its place is `zone`, or
+ * the whole screen. Otherwise it is refused as `changed`.
+ */
+export type Seen = { image: string; zone?: Point & { width: number; height: number } };
 /** Coordinates are pixels of the last image, the space Mutter uses for a monitor stream. */
-export type DesktopGesture =
+export type DesktopGesture = { seen?: Seen } & (
   | { kind: 'move'; x: number; y: number }
   | { kind: 'click'; x: number; y: number; button: 'left' | 'right'; count: 1 | 2 }
   | { kind: 'scroll'; x: number; y: number; dx: number; dy: number }
   | { kind: 'keys'; keys: string[] }
-  | { kind: 'type'; text: string };
+  | { kind: 'type'; text: string });
 
 export type PilotStarted = { width: number; height: number; logicalWidth: number; logicalHeight: number; shortcut: boolean };
 
@@ -34,7 +40,7 @@ export type PilotHelperMessage =
   | { event: 'consenting' }
   | ({ event: 'started' } & PilotStarted)
   | { event: 'done'; id: number; outcome: GestureOutcome; reason: GestureReason }
-  | { event: 'frame'; id: number; width: number; height: number; pointer: Point | null; ageMs: number; jpeg: Buffer }
+  | { event: 'frame'; id: number; image: string; width: number; height: number; pointer: Point | null; ageMs: number; jpeg: Buffer }
   /** The pause started: a hand no longer ends the session. `shortcut`: GNOME accepted the confirm shortcut. */
   | { event: 'held'; id: number; shortcut: boolean }
   /** The confirm shortcut was pressed. `at`: the time GNOME gave, in milliseconds. The signal may come long after the press. */
@@ -73,6 +79,18 @@ const count = (value: unknown, max = Number.MAX_SAFE_INTEGER): value is number =
 const sideOf = (value: unknown): value is number => count(value, MAX_SIDE) && value > 0;
 const oneOf = <T extends string>(values: readonly T[], value: unknown): value is T => values.includes(value as T);
 
+const isImage = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_-]{16}$/.test(value);
+
+/** The image a gesture names, or null. The same rules hold in the server and in the helper. */
+export function parseSeen(value: unknown): Seen | null {
+  if (!isRecord(value) || !isImage(value.image) || Object.keys(value).some(key => key !== 'image' && key !== 'zone')) return null;
+  const { image, zone } = value;
+  if (zone === undefined) return { image };
+  if (!isRecord(zone) || Object.keys(zone).length !== 4) return null;
+  const { x, y, width, height } = zone;
+  return count(x, MAX_SIDE) && count(y, MAX_SIDE) && sideOf(width) && sideOf(height) ? { image, zone: { x, y, width, height } } : null;
+}
+
 type FrameHeader = Omit<Extract<PilotHelperMessage, { event: 'frame' }>, 'jpeg'>;
 /** A message, or the header of a frame whose image comes next. */
 type Parsed = PilotHelperMessage | FrameHeader;
@@ -93,12 +111,12 @@ const EVENTS: Record<PilotHelperMessage['event'], { fields: string[]; parse(valu
       (count(id) && oneOf(GESTURE_OUTCOMES, outcome) && oneOf(GESTURE_REASONS, reason) ? { event: 'done', id, outcome, reason } : null),
   },
   frame: {
-    fields: ['id', 'width', 'height', 'pointer', 'ageMs'],
-    parse: ({ id, width, height, pointer, ageMs }) => {
-      if (!count(id) || !count(ageMs) || !count(width, MAX_SIDE) || !count(height, MAX_SIDE)) return null;
-      if (pointer === null) return { event: 'frame', id, width, height, pointer: null, ageMs };
+    fields: ['id', 'image', 'width', 'height', 'pointer', 'ageMs'],
+    parse: ({ id, image, width, height, pointer, ageMs }) => {
+      if (!count(id) || !isImage(image) || !count(ageMs) || !count(width, MAX_SIDE) || !count(height, MAX_SIDE)) return null;
+      if (pointer === null) return { event: 'frame', id, image, width, height, pointer: null, ageMs };
       const point = Array.isArray(pointer) && pointer.length === 2 && pointer.every(side => Number.isSafeInteger(side)) ? pointer as number[] : null;
-      return point ? { event: 'frame', id, width, height, pointer: { x: point[0]!, y: point[1]! }, ageMs } : null;
+      return point ? { event: 'frame', id, image, width, height, pointer: { x: point[0]!, y: point[1]! }, ageMs } : null;
     },
   },
   held: { fields: ['id', 'shortcut'], parse: ({ id, shortcut }) => (count(id) && typeof shortcut === 'boolean' ? { event: 'held', id, shortcut } : null) },

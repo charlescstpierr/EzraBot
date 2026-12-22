@@ -10,8 +10,9 @@
 import { randomBytes } from 'node:crypto';
 import { createDriverLease, type Clock, type DriverLease, type LeaseRefusal, type StopAuthority, type StopKind } from './driver-lease';
 import { createPilotQuestion, isPersonChord, usesKeyboard, type ConfirmAnswer, type ConfirmRequest, type PilotQuestion } from './pilot-confirm';
-import type {
-  DesktopGesture, GestureOutcome, PilotEndReason, PilotHelper, PilotHelperCallbacks, PilotHelperMessage, PilotStarted, Point,
+import {
+  parseSeen, type DesktopGesture, type GestureOutcome, type PilotEndReason, type PilotHelper, type PilotHelperCallbacks, type PilotHelperMessage,
+  type PilotStarted, type Point,
 } from './pilot-helper';
 
 export type PilotKind = 'idle' | 'consenting' | 'acting' | 'stopping';
@@ -41,8 +42,9 @@ export type PilotIndicator = {
 
 /** `unknown`: the helper died with the gesture in flight, so no one knows how much of it left. */
 export type GestureResult = { outcome: GestureOutcome | 'unknown'; reason: string };
+/** `image`: the name a gesture decided from this image gives back in `seen`. */
 export type FrameResult =
-  | { ok: true; jpeg: Buffer; width: number; height: number; pointer: Point | null; ageMs: number }
+  | { ok: true; image: string; jpeg: Buffer; width: number; height: number; pointer: Point | null; ageMs: number }
   | { ok: false; reason: string };
 
 export type DesktopPilotDeps = {
@@ -143,8 +145,12 @@ const GESTURES: Record<DesktopGesture['kind'], { fields: string[]; parse(value: 
 /** A gesture from the server, or null. The same rules hold in the server and in the helper. */
 export function parseGesture(value: unknown): DesktopGesture | null {
   if (!isRecord(value) || typeof value.kind !== 'string' || !Object.hasOwn(GESTURES, value.kind)) return null;
-  const gesture = GESTURES[value.kind as DesktopGesture['kind']];
-  return exactly(value, ['kind', ...gesture.fields]) ? gesture.parse(value) : null;
+  const parser = GESTURES[value.kind as DesktopGesture['kind']];
+  const named = Object.hasOwn(value, 'seen');
+  const gesture = exactly(value, ['kind', ...parser.fields, ...(named ? ['seen'] : [])]) ? parser.parse(value) : null;
+  if (!gesture || !named) return gesture;
+  const seen = parseSeen(value.seen);
+  return seen && { ...gesture, seen };
 }
 
 const ENDED_MESSAGES: Partial<Record<PilotStop, string>> = {
@@ -382,7 +388,9 @@ function questionOf(owner: Owner, current: () => Active): PilotQuestion {
 
 /** Why this session never sends this gesture, asked for or not, or null. */
 function neverSent(session: PilotSession, gesture: DesktopGesture): string | null {
+  const zone = gesture.seen?.zone;
   if ('x' in gesture && (gesture.x >= session.width || gesture.y >= session.height)) return 'outside';
+  if (zone && (zone.x + zone.width > session.width || zone.y + zone.height > session.height)) return 'outside';
   return isPersonChord(gesture) ? 'reserved' : null;
 }
 
@@ -467,8 +475,8 @@ export function createDesktopPilot(deps: DesktopPilotDeps): DesktopPilot {
       const answer = await command(owner, instance, id => ({ op: 'frame', id }));
       if (typeof answer === 'string') return { ok: false, reason: answer };
       if (answer?.event === 'frame') {
-        const { jpeg, width, height, pointer, ageMs } = answer;
-        return { ok: true, jpeg, width, height, pointer, ageMs };
+        const { image, jpeg, width, height, pointer, ageMs } = answer;
+        return { ok: true, image, jpeg, width, height, pointer, ageMs };
       }
       return { ok: false, reason: answer?.event === 'done' ? answer.reason : 'helper_exit' };
     },

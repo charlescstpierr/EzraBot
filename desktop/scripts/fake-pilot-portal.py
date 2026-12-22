@@ -14,7 +14,8 @@ the pointer to another monitor: the metadata says id 0 until the next move), `sh
 [T]` (the confirm shortcut, which GNOME says was pressed at T: now by default, in milliseconds of the monotonic clock
 cut to 32 bits; again while the keys stay down), `confirm-release` (its keys are up), `gnome-stop` (GNOME's own stop),
 `gnome-stop-on-call` (GNOME's own stop while the next input call runs: Closed leaves first, then that call fails),
-`lock`, `portal-crash` (the portal leaves the bus), `respond` (answers a held Start). It prints "ready" once every name
+`lock`, `scene X,Y,WIDTH,HEIGHT,RRGGBB…` (what the screen shows from now on, rectangles from back to front; clicks no
+longer change its colour), `freeze MS` (Mutter answers and draws nothing for this long), `portal-crash` (the portal leaves the bus), `respond` (answers a held Start). It prints "ready" once every name
 is owned. Like the real portal, it closes the sessions of a client that leaves the bus.
 
 Scenarios: accept, slow (each input call answers after 10 ms, so a stop lands in the middle of a gesture), scaled (logical
@@ -37,6 +38,7 @@ import gi
 gi.require_version('Gio', '2.0')
 gi.require_version('GLib', '2.0')
 from gi.repository import Gio, GLib
+from PIL import Image
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 # No __pycache__ in the source tree.
@@ -102,6 +104,7 @@ class Screen(pilot.VideoStream):
     def __init__(self):
         self.cursor = (WIDTH // 2, HEIGHT // 2)
         self.gestures = 0
+        self.scene = None
         self.content_dirty = True
         self.cursor_dirty = True
         self.lock = threading.Lock()
@@ -139,6 +142,14 @@ class Screen(pilot.VideoStream):
             self.gestures += 1
             self.content_dirty = True
 
+    def show(self, rectangles):
+        scene = Image.new('RGB', (WIDTH, HEIGHT))
+        for x, y, width, height, colour in rectangles:
+            scene.paste(f'#{colour}', (int(x), int(y), int(x) + int(width), int(y) + int(height)))
+        with self.lock:
+            self.scene = scene.tobytes('raw', 'BGRX')
+            self.content_dirty = True
+
     def clock(self):
         while self.stream:
             time.sleep(1 / pilot.MAX_FPS)
@@ -155,11 +166,11 @@ class Screen(pilot.VideoStream):
         data = spa.datas[0]
         chunk = data.chunk.contents
         with self.lock:
-            full, cursor, gestures = self.content_dirty, self.cursor, self.gestures
+            full, cursor, gestures, scene = self.content_dirty, self.cursor, self.gestures, self.scene
             self.content_dirty = self.cursor_dirty = False
         if full and data.data and data.maxsize >= WIDTH * HEIGHT * 4:
             colour = struct.pack('<I', 0xff2e7d32 if gestures % 2 == 0 else 0xff1565c0)
-            ctypes.memmove(data.data, colour * (WIDTH * HEIGHT), WIDTH * HEIGHT * 4)
+            ctypes.memmove(data.data, scene or colour * (WIDTH * HEIGHT), WIDTH * HEIGHT * 4)
             chunk.offset, chunk.size, chunk.stride = 0, WIDTH * HEIGHT * 4, WIDTH * 4
         else:
             chunk.offset, chunk.size, chunk.stride = 0, 0, WIDTH * 4
@@ -337,6 +348,12 @@ def action(_fd, _condition):
         bus.emit_signal(state['sender'], state['session'], 'org.freedesktop.portal.Session', 'Closed', GLib.Variant('(a{sv})', ({},)))
     elif words == ['gnome-stop-on-call']:
         state['stop_on_call'] = True
+    elif words[:1] == ['scene']:
+        screen.show(rectangle.split(',') for rectangle in words[1:])
+    elif words[:1] == ['freeze']:
+        # Mutter answers and draws on one thread: the screen shows what it showed, then the scene drawn meanwhile.
+        with screen.lock:
+            time.sleep(int(words[1]) / 1000)
     elif words == ['lock']:
         bus.emit_signal(None, '/org/gnome/ScreenSaver', 'org.gnome.ScreenSaver', 'ActiveChanged', GLib.Variant('(b)', (True,)))
     elif words == ['portal-crash']:

@@ -8,6 +8,7 @@ import { createStopAuthority, LEASE_MS, type Clock, type StopAuthority } from '.
 import type { PilotCommand, PilotHelperCallbacks, PilotHelperMessage } from '../src/pilot-helper';
 import { holdServerLink, PILOT_MESSAGES, pilotState, servePilotLink, type ServerLink } from '../src/pilot-link';
 
+const IMAGE = 'image-fictive-01';
 const JPEG = Buffer.from([0xff, 0xd8, 1, 2, 0xff, 0xd9]);
 const STARTED: PilotHelperMessage = { event: 'started', width: 1920, height: 1080, logicalWidth: 1280, logicalHeight: 720, shortcut: true };
 const CLICK = { kind: 'click', x: 10, y: 20, button: 'left', count: 1 } as const;
@@ -118,8 +119,24 @@ test('the consent opens one session: its gestures leave one at a time and only w
   h.send({ event: 'done', id: 1, outcome: 'done', reason: 'sent' });
   assert.deepEqual(await first, { outcome: 'done', reason: 'sent' });
   const image = h.pilot.frame(instance);
-  h.send({ event: 'frame', id: 2, width: 1920, height: 1080, pointer: { x: 10, y: 20 }, ageMs: 12, jpeg: JPEG });
-  assert.deepEqual(await image, { ok: true, jpeg: JPEG, width: 1920, height: 1080, pointer: { x: 10, y: 20 }, ageMs: 12 });
+  h.send({ event: 'frame', id: 2, image: IMAGE, width: 1920, height: 1080, pointer: { x: 10, y: 20 }, ageMs: 12, jpeg: JPEG });
+  assert.deepEqual(await image, { ok: true, image: IMAGE, jpeg: JPEG, width: 1920, height: 1080, pointer: { x: 10, y: 20 }, ageMs: 12 });
+  h.press();
+  h.exit();
+});
+
+test('a gesture carries the image it was decided from to the helper, and « changed » comes back; a zone off the screen never leaves', async t => {
+  const h = harness(t);
+  const instance = h.acting();
+  const gesture = { ...CLICK, seen: { image: IMAGE, zone: { x: 0, y: 0, width: 1920, height: 1080 } } };
+  const click = h.pilot.gesture(instance, gesture);
+  assert.deepEqual(h.seen.sent, [{ op: 'gesture', id: 1, gesture }]);
+  h.send({ event: 'done', id: 1, outcome: 'refused', reason: 'changed' });
+  assert.deepEqual(await click, { outcome: 'refused', reason: 'changed' });
+  assert.equal(h.pilot.kind(), 'acting', 'the session goes on: the Bot can look again');
+  const off = { ...CLICK, seen: { image: IMAGE, zone: { x: 1, y: 0, width: 1920, height: 1080 } } };
+  assert.deepEqual(await h.pilot.gesture(instance, off), { outcome: 'refused', reason: 'outside' });
+  assert.equal(h.seen.sent.length, 1);
   h.press();
   h.exit();
 });
@@ -280,6 +297,7 @@ test('gestures follow one shape everywhere: bounded, printable, no repeated key,
     { kind: 'move', x: 0, y: 0 }, CLICK, { kind: 'click', x: 1, y: 1, button: 'left', count: 2 }, { kind: 'click', x: 1, y: 1, button: 'right', count: 1 },
     { kind: 'scroll', x: 5, y: 5, dx: 0, dy: -3 }, { kind: 'keys', keys: ['ctrl', 'shift', 't'] }, { kind: 'keys', keys: ['é'] },
     { kind: 'type', text: 'Montréal' }, { kind: 'type', text: 'deux\nlignes' },
+    { ...CLICK, seen: { image: IMAGE } }, { kind: 'keys', keys: ['enter'], seen: { image: IMAGE, zone: { x: 0, y: 0, width: 1, height: 1 } } },
   ];
   for (const gesture of valid) assert.deepEqual(parseGesture(gesture), gesture, JSON.stringify(gesture));
   const invalid = [
@@ -289,6 +307,8 @@ test('gestures follow one shape everywhere: bounded, printable, no repeated key,
     { kind: 'keys', keys: [] }, { kind: 'keys', keys: ['a', 'a'] }, { kind: 'keys', keys: ['ctrl', 'alt', 'shift', 'super', 'x'] },
     { kind: 'keys', keys: ['\u0007'] }, { kind: 'keys', keys: ['ab'] }, { kind: 'type', text: '' }, { kind: 'type', text: 'a\tb' },
     { kind: 'type', text: 'é'.repeat(201) }, { kind: 'shell', command: 'ls' },
+    ...[undefined, null, {}, { image: 'court' }, { image: 7 }, { image: IMAGE, x: 1 }, { image: IMAGE, zone: null }, { image: IMAGE, zone: { x: 0, y: 0, width: 0, height: 1 } },
+      { image: IMAGE, zone: { x: 0, y: 0, width: 1 } }, { image: IMAGE, zone: { x: -1, y: 0, width: 1, height: 1 } }].map(seen => ({ ...CLICK, seen })),
   ];
   for (const gesture of invalid) assert.equal(parseGesture(gesture), null, JSON.stringify(gesture));
 });
@@ -370,11 +390,11 @@ test('the server link reads the newest image of the session with its scale, and 
   listener!({ type: PILOT_MESSAGES.frame, id: 'f1', instance: 'ancienne-session' });
   await h.flush();
   listener!({ type: PILOT_MESSAGES.frame, id: 'f2', instance });
-  h.send({ event: 'frame', id: 1, width: 1920, height: 1080, pointer: { x: 5, y: 6 }, ageMs: 40, jpeg: JPEG });
+  h.send({ event: 'frame', id: 1, image: IMAGE, width: 1920, height: 1080, pointer: { x: 5, y: 6 }, ageMs: 40, jpeg: JPEG });
   await h.flush();
   assert.deepEqual(sent, [
     { type: PILOT_MESSAGES.image, id: 'f1', ok: false, reason: 'no_session' },
-    { type: PILOT_MESSAGES.image, id: 'f2', ok: true, jpeg: JPEG.toString('base64'), width: 1920, height: 1080, logicalWidth: 1280, logicalHeight: 720, pointer: { x: 5, y: 6 }, ageMs: 40 },
+    { type: PILOT_MESSAGES.image, id: 'f2', ok: true, image: IMAGE, jpeg: JPEG.toString('base64'), width: 1920, height: 1080, logicalWidth: 1280, logicalHeight: 720, pointer: { x: 5, y: 6 }, ageMs: 40 },
   ]);
   assert.deepEqual(h.seen.sent, [{ op: 'frame', id: 1 }], 'the request for another session never reached the helper');
   h.press();

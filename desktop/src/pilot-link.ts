@@ -57,9 +57,9 @@ async function serveFrame(pilot: DesktopPilot, link: PilotLink, id: string, inst
     link.send({ type: PILOT_MESSAGES.image, id, ok: false, reason: frame.ok ? 'no_session' : frame.reason });
     return;
   }
-  const { jpeg, width, height, pointer, ageMs } = frame;
+  const { image, jpeg, width, height, pointer, ageMs } = frame;
   link.send({
-    type: PILOT_MESSAGES.image, id, ok: true, jpeg: jpeg.toString('base64'), width, height,
+    type: PILOT_MESSAGES.image, id, ok: true, image, jpeg: jpeg.toString('base64'), width, height,
     logicalWidth: session.logicalWidth, logicalHeight: session.logicalHeight, pointer, ageMs,
   });
 }

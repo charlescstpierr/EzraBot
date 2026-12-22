@@ -7,7 +7,8 @@ and reads its standard output, a stream of messages framed as a 4-byte big-endia
   J  a JSON event:
        {"event": "consenting"}                          GNOME shows its dialog
        {"event": "started", "width", "height", "logicalWidth", "logicalHeight", "shortcut"}
-       {"event": "frame", "id", "width", "height", "pointer": [x, y] or null, "ageMs"}, always followed by one F
+       {"event": "frame", "id", "image", "width", "height", "pointer": [x, y] or null, "ageMs"}, always followed by one F;
+                                                        "image": the random name a gesture gives back as "seen"
        {"event": "done", "id", "outcome": "done" | "refused" | "cut", "reason"}
        {"event": "held", "id", "shortcut"}              the pause started; "shortcut": GNOME accepted the confirm shortcut
        {"event": "confirm", "at"}                       the confirm shortcut during a pause; "at": when its keys went down, as GNOME says
@@ -29,13 +30,19 @@ releases what it pressed, and sends nothing more. A pointer that leaves the shar
 too: the Bot never sends it there. It also stops on the stop shortcut (GlobalShortcuts portal, when GNOME accepts it),
 when GNOME closes the session, when GNOME Shell or the portal leaves, when the screen locks, and on any doubt. Between
 "hold" and "armed", the person answers a question of EzraBot with their own mouse and keyboard: a hand does not end the
-session, and no gesture or image leaves. The helper never presses the keys of its two shortcuts. Nothing is written to
-disk; text, screen content and window titles are never printed.
+session, and no gesture or image leaves. The helper never presses the keys of its two shortcuts.
+
+A gesture may name the image it was decided from: "seen": {"image", "zone"?}, "zone" being {"x", "y", "width", "height"}.
+It then leaves only if the place around its point, with this zone, still looks like that image. A gesture of the keyboard
+has no point: its place is the zone, or the whole screen. Otherwise it is refused as "changed" before any input, the
+pointer included. The pixels of the last images stay in the memory of this process, and go with the session.
+Nothing is written to disk; text, screen content and window titles are never printed.
 """
 import ctypes
 import io
 import json
 import os
+import secrets
 import signal
 import struct
 import sys
@@ -77,6 +84,15 @@ NEAR_PX = 2
 STILL_S = 0.7
 RESUME_LIMIT_S = 5
 RESUME_POLL_MS = 50
+# The images a gesture may name: the last one, and the one before, since EzraBot may read a new image between the person's
+# yes and the gesture. The time covers the choice of the gesture, the longest question (90 s) and its approval (15 s).
+IMAGES_KEPT = 2
+IMAGE_MAX_S = 180
+# Mutter sends an image after each change, at most 30 per second: it holds a change back for 33 ms, then until its next
+# refresh. After this delay, what changed before the gesture was asked is here.
+FRESH_S = 0.08
+# After a question, EzraBot's widget may still cover the place while it shrinks back.
+UNCOVER_S = 1.5
 BTN = {'left': 0x110, 'right': 0x111}
 VERTICAL, HORIZONTAL = 0, 1
 MAX_TEXT = 200
@@ -116,7 +132,7 @@ try:
     gi.require_version('GLib', '2.0')
     gi.require_version('Gio', '2.0')
     from gi.repository import Gio, GLib
-    from PIL import Image
+    from PIL import Image, ImageChops
     PW = ctypes.CDLL('libpipewire-0.3.so.0')
 except (ImportError, ValueError, OSError):
     PW = None
@@ -427,12 +443,103 @@ class Capture(VideoStream):
         return self.locked(copy)
 
 
-def jpeg(snapshot):
+def picture(snapshot, top=0, bottom=None):
+    """The image of a snapshot, or only its rows from `top` to `bottom`: a whole 4K screen takes longer than a click should wait."""
     mode, width, height, stride, raw, _ = snapshot
-    image = Image.frombuffer('RGB', (width, height), raw, 'raw', mode, stride, 1)
+    bottom = height if bottom is None else bottom
+    return Image.frombuffer('RGB', (width, bottom - top), memoryview(raw)[top * stride:bottom * stride], 'raw', mode, stride, 1)
+
+
+def jpeg(image):
     out = io.BytesIO()
     image.save(out, 'JPEG', quality=JPEG_QUALITY)
     return out.getvalue()
+
+
+# ---- Whether the place a gesture aims at still looks like the image the Bot saw. Sizes are GNOME's logical pixels ----
+
+# A smaller difference of colour, such as the one a pointer makes on a button of GNOME, is no change. Out of 255.
+CONTRAST = 24
+# What a point aims at: this far on each side, and above and below. A row of a list and a button both fit.
+TARGET = (160, 24)
+# The place also goes this far above and below the target.
+AROUND = 56
+# A blinking text cursor: the most a target may change.
+CARET = (3, 40)
+# Around the target, a small animation may change this many squares of CELL pixels: 24 x 24 pixels touch 4 x 4 of them.
+CELL = 8
+MOVING_CELLS = 16
+# A place that would look the same after a move this long proves nothing.
+SHIFT = 3
+
+
+def changed(before, after, target, scale):
+    """Whether two pictures of one place differ by more than a text cursor in `target` and a small animation around it."""
+    mask = ImageChops.difference(before, after).point([255 * (level > CONTRAST) for level in range(256)] * 3)
+    spot = mask.crop(target).getbbox() if target else None
+    if spot and (spot[2] - spot[0] > CARET[0] * scale or spot[3] - spot[1] > CARET[1] * scale):
+        return True
+    red, green, blue = mask.reduce(round(CELL * scale)).split()
+    return sum(ImageChops.lighter(ImageChops.lighter(red, green), blue).histogram()[1:]) > MOVING_CELLS
+
+
+def grown(box, dx, dy, size):
+    return max(0, box[0] - dx), max(0, box[1] - dy), min(size[0], box[2] + dx), min(size[1], box[3] + dy)
+
+
+def telling(image, scale):
+    """Whether this place shows enough for a small move of its window to be seen, in both directions."""
+    width, height = image.size
+    shift = round(SHIFT * scale)
+    return (width > shift and height > shift
+            and changed(image.crop((shift, 0, width, height)), image.crop((0, 0, width - shift, height)), None, scale)
+            and changed(image.crop((0, shift, width, height)), image.crop((0, 0, width, height - shift)), None, scale))
+
+
+class Place:
+    """What one gesture must find on the screen: a part of the image it names. Its `target` hardly may change."""
+
+    def __init__(self, image, scale, point, zone):
+        # Compared in about GNOME's logical pixels: what a person sees, and four times less to read at the scale 2.
+        self.step = max(1, round(scale))
+        self.scale, self.size = scale / self.step, image.size
+        whole = (0, 0, *self.size)
+        target = zone
+        if point:
+            band = grown((*point, *point), round(TARGET[0] * scale), round(TARGET[1] * scale), self.size)
+            target = (*map(min, band[:2], zone[:2]), *map(max, band[2:], zone[2:])) if zone else band
+        box = grown(target, 0, round(AROUND * scale), self.size) if point else target or whole
+        # A blank place looks like any other blank place: it grows until it shows something, up to the whole screen.
+        while box != whole and not telling(image.crop(box).reduce(self.step), self.scale):
+            box = grown(box, box[2] - box[0], box[3] - box[1], self.size)
+        self.box, self.before = box, image.crop(box).reduce(self.step)
+        # Rounded outwards: the smallest target still covers something.
+        self.target = target and tuple((side - box[n % 2] + (self.step - 1 if n > 1 else 0)) // self.step for n, side in enumerate(target))
+
+    def changed(self, snapshot):
+        left, top, right, bottom = self.box
+        if snapshot[1:3] != self.size:
+            return True
+        after = picture(snapshot, top, bottom).crop((left, 0, right, bottom - top)).reduce(self.step)
+        return changed(self.before, after, self.target, self.scale)
+
+
+class Images:
+    """The last images sent to EzraBot, each under a random name that no other session gives."""
+
+    def __init__(self):
+        self.kept = []
+
+    def keep(self, image):
+        name = secrets.token_urlsafe(12)
+        self.kept = [*self.kept, (name, time.monotonic(), image)][-IMAGES_KEPT:]
+        return name
+
+    def find(self, name):
+        return next((image for kept, at, image in self.kept if kept == name and time.monotonic() - at < IMAGE_MAX_S), None)
+
+    def clear(self):
+        self.kept = []
 
 
 # ---- The session: portals, the pointer watch, and the gestures ----
@@ -486,6 +593,9 @@ class Pilot:
         # Where the pointer rests, and since when.
         self.rest = None
         self.rest_since = 0.0
+        self.images = Images()
+        # A question just ended: the next gesture may wait for the widget to uncover its place.
+        self.uncovering = False
 
     def token(self):
         self.tokens += 1
@@ -752,7 +862,7 @@ class Pilot:
             if self.hand:
                 return
             self.allowed = None
-        self.pause = HELD
+        self.pause, self.uncovering = HELD, True
         event('held', id=ident, shortcut=self.confirm_shortcut)
         if self.confirm_shortcut and self.confirm_down:
             event('keys', up=False)
@@ -845,9 +955,10 @@ class Pilot:
             return
         with self.watch:
             pointer = list(self.pointer) if isinstance(self.pointer, tuple) else None
-        image = jpeg(snapshot)
-        event('frame', id=ident, width=snapshot[1], height=snapshot[2], pointer=pointer, ageMs=round(snapshot[5] * 1000))
-        send(FRAME, image)
+        image = picture(snapshot)
+        payload = jpeg(image)
+        event('frame', id=ident, image=self.images.keep(image), width=snapshot[1], height=snapshot[2], pointer=pointer, ageMs=round(snapshot[5] * 1000))
+        send(FRAME, payload)
 
     def steps(self, gesture, width, height):
         """The D-Bus calls of one gesture, or None when it is malformed. Every press is followed by its release."""
@@ -891,17 +1002,81 @@ class Pilot:
             return [step for char in text for step in (('key', (keysym(char), 1)), ('key', (keysym(char), 0)))]
         return None
 
+    def place(self, gesture, seen, width, height):
+        """The place `seen` names for this gesture, `changed` when its image is gone, or None when it is malformed."""
+        if not isinstance(seen, dict) or not isinstance(seen.get('image'), str) or not set(seen) <= {'image', 'zone'}:
+            return None
+        zone = seen.get('zone')
+        if zone is not None:
+            x, y, across, down = (zone[side] for side in ('x', 'y', 'width', 'height'))
+            if not (all(isinstance(side, int) for side in (x, y, across, down)) and 0 <= x < x + across <= width and 0 <= y < y + down <= height):
+                return None
+            zone = (x, y, x + across, y + down)
+        image = self.images.find(seen['image'])
+        point = (gesture['x'], gesture['y']) if 'x' in gesture else None
+        return Place(image, width / self.logical[0], point, zone) if image else 'changed'
+
     def gesture(self, ident, gesture):
+        uncovering, self.uncovering = self.uncovering, False
         if self.current is not None or not self.started:
             event('done', id=ident, outcome='refused', reason='busy' if self.current else 'no_frame')
             return
         snapshot_size = self.capture.format[1:] if self.capture and self.capture.format else (0, 0)
+        seen = gesture.pop('seen', None) if isinstance(gesture, dict) else None
         steps = self.steps(gesture, *snapshot_size)
-        if steps is None:
+        place = self.place(gesture, seen, *snapshot_size) if steps and seen is not None else None
+        if steps is None or (seen is not None and place is None):
             self.end('protocol')
             return
         self.current = {'id': ident, 'steps': steps, 'next': 0}
-        GLib.idle_add(self.step)
+        if place == 'changed':
+            self.refuse_changed()
+        elif place:
+            self.look(self.current, place, UNCOVER_S if uncovering else 0)
+        else:
+            GLib.idle_add(self.step)
+
+    def refuse_changed(self):
+        ident, self.current = self.current['id'], None
+        event('done', id=ident, outcome='refused', reason='changed')
+
+    def look(self, current, place, patience):
+        """
+        Lets the gesture leave once its place looks like the image it names, within `patience` seconds, or refuses it.
+        No image from Mutter means that nothing changed only if Mutter runs: it answers a call first. FRESH_S later, every
+        change it made before that answer is here. The watch for a hand is on, and a stop still finds nothing sent.
+        """
+        def compare(until):
+            if self.ended or self.current is not current:
+                return False
+            snapshot = self.capture.snapshot()
+            if snapshot and not place.changed(snapshot):
+                # Not in this same call: a stop or a hand that came during the comparison goes first.
+                GLib.idle_add(self.step)
+                return False
+            if time.monotonic() < until:
+                return True
+            self.refuse_changed()
+            return False
+
+        def fresh():
+            until = time.monotonic() + patience
+            if compare(until):
+                GLib.timeout_add(RESUME_POLL_MS, compare, until)
+            return False
+
+        def answered(_bus, result):
+            if self.ended or self.current is not current:
+                return
+            try:
+                self.bus.call_finish(result)
+            except GLib.Error:
+                self.refuse_changed()
+                return
+            GLib.timeout_add(round(FRESH_S * 1000), fresh)
+
+        self.bus.call(MUTTER_SCREENCAST, '/org/gnome/Mutter/ScreenCast', 'org.freedesktop.DBus.Properties', 'Get',
+                      GLib.Variant('(ss)', (MUTTER_SCREENCAST, 'Version')), None, Gio.DBusCallFlags.NONE, CALL_TIMEOUT_MS, None, answered)
 
     def notify(self, method, signature, args):
         self.bus.call_sync(DESKTOP, DESKTOP_PATH, REMOTE, method, GLib.Variant(signature, (self.session, {}, *args)), None,
@@ -970,6 +1145,7 @@ class Pilot:
             current, self.current = self.current, None
             if current is not None:
                 event('done', id=current['id'], outcome='cut' if current['next'] else 'refused', reason='human' if reason == 'human' else 'stopped')
+            self.images.clear()
             if self.capture is not None:
                 self.capture.close()
         finally:
