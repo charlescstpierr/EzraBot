@@ -120,6 +120,7 @@ class Screen(pilot.VideoStream):
         self.cursor_dirty = True
         self.lock = threading.Lock()
         self.frame_pending = False
+        self.next_frame = 0.0
         super().__init__('ezrabot-faux-ecran', None, pilot.ANY_NODE, pilot.FLAG_DRIVER | pilot.FLAG_MAP_BUFFERS, pilot.DIRECTION_OUTPUT,
                          pilot.video_format((WIDTH, HEIGHT)))
         self.closing = threading.Event()
@@ -151,16 +152,19 @@ class Screen(pilot.VideoStream):
                 self.restart_lag = 0.0
             self.content_dirty = self.content_dirty or self.enabled
         self.frame_pending = False
+        self.next_frame = 0.0
         self.request_frame()
 
     def move(self, x, y):
-        self.place((int(round(x)), int(round(y))))
+        return self.place((int(round(x)), int(round(y))))
 
     def place(self, cursor):
         """None: the pointer is on another monitor."""
         with self.lock:
+            moved_at = time.monotonic()
             self.cursor = cursor
             self.cursor_dirty = True
+            return moved_at
 
     def changed(self):
         with self.lock:
@@ -191,13 +195,16 @@ class Screen(pilot.VideoStream):
         super().close()
 
     def clock(self):
-        while not self.closing.wait(1 / pilot.MAX_FPS):
+        delay = 1 / pilot.MAX_FPS
+        while not self.closing.wait(delay):
             if self.enabled and not self.frame_pending:
                 self.locked(self.request_frame)
+            remaining = self.next_frame - time.monotonic()
+            delay = remaining if remaining > 0 else 1 / pilot.MAX_FPS
 
     def request_frame(self):
         with self.lock:
-            if not self.enabled or self.frame_pending or time.monotonic() < self.lag_until:
+            if not self.enabled or self.frame_pending or time.monotonic() < max(self.next_frame, self.lag_until):
                 return
             if not (self.content_dirty or self.cursor_dirty):
                 return
@@ -218,6 +225,7 @@ class Screen(pilot.VideoStream):
             self.content_dirty = self.cursor_dirty = False
             late, self.late = self.late, 0.0
             captured_ns = time.monotonic_ns()
+            self.next_frame = captured_ns / 1e9 + 1 / pilot.MAX_FPS
         header = pilot.find_meta(spa, pilot.META_HEADER, ctypes.sizeof(pilot.Header))
         if header:
             pilot.Header.from_address(header).pts = captured_ns - self.old_ns
@@ -398,9 +406,9 @@ def action(_fd, _condition):
     elif words[:1] == ['price']:
         screen.price(words[1])
     elif words[:1] == ['human'] and len(words) == 3:
-        screen.move(int(words[1]), int(words[2]))
+        started = screen.move(int(words[1]), int(words[2]))
     elif words == ['leave']:
-        screen.place(None)
+        started = screen.place(None)
     elif words[:1] in (['shortcut'], ['confirm'], ['confirm-release']) and state['shortcuts']:
         at = int(words[1]) if len(words) > 1 else int(time.monotonic() * 1000) % 2**32
         bus.emit_signal(state['sender'], PATH, 'org.freedesktop.portal.GlobalShortcuts', 'Deactivated' if words[0] == 'confirm-release' else 'Activated',
