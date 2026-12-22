@@ -11,6 +11,7 @@ and reads its standard output, a stream of messages framed as a 4-byte big-endia
        {"event": "done", "id", "outcome": "done" | "refused" | "cut", "reason"}
        {"event": "held", "id", "shortcut"}              the pause started; "shortcut": GNOME accepted the confirm shortcut
        {"event": "confirm", "at"}                       the confirm shortcut during a pause; "at": when its keys went down, as GNOME says
+       {"event": "keys", "up"}                          during a pause: false while the confirm shortcut waits for a release, then true
        {"event": "pointer", "shared"}                   after "resume": false while the pointer is not on the shared screen, then true
        {"event": "armed", "id"}                         the pause is over, a hand is seen again
        {"event": "ended", "reason"}                     always the last event
@@ -65,11 +66,6 @@ CONFIRM_SHORTCUT = 'confirm'
 CONFIRM_TRIGGER = 'CTRL+ALT+O'
 # The Bot never presses these with Ctrl and Alt: only the person confirms or stops.
 PERSON_KEYS = ('o', 'b')
-# GNOME says Activated again, with a fresh time, while the keys stay down: first after the repeat delay of the person's
-# keyboard settings, then at each interval. GNOME says no Deactivated when Ctrl or Alt goes up first, so a silence longer than
-# both, by this margin, also ends a press.
-KEYBOARD_SETTINGS = 'org.gnome.desktop.peripherals.keyboard'
-REPEAT_MARGIN_MS = 2000
 CALL_TIMEOUT_MS = 5000
 FIRST_FRAME_S = 5
 JPEG_QUALITY = 70
@@ -134,16 +130,6 @@ def keysym(char):
     if 0x20 <= code <= 0x7e or 0xa0 <= code <= 0xff:
         return code
     return 0x01000000 | code
-
-
-def release_silence():
-    """The silence in ms after which the keys of a shortcut are surely up, or None when only Deactivated can tell."""
-    source = Gio.SettingsSchemaSource.get_default()
-    schema = source.lookup(KEYBOARD_SETTINGS, True) if source else None
-    if schema is None or not (schema.has_key('delay') and schema.has_key('repeat-interval')):
-        return None
-    settings = Gio.Settings.new(KEYBOARD_SETTINGS)
-    return max(settings.get_uint('delay'), settings.get_uint('repeat-interval')) + REPEAT_MARGIN_MS
 
 
 def person_chord(keys):
@@ -477,8 +463,10 @@ class Pilot:
         self.capture = None
         self.shortcut = False
         self.confirm_shortcut = False
-        # GNOME's time of the last Activated of the confirm shortcut, None once its keys are up.
-        self.confirm_at = None
+        # GNOME says Activated again, with a fresh time, while the keys of the confirm shortcut stay down, and may stop saying
+        # it for a while: a menu of its panel does that. Only Deactivated proves a release. GNOME does not say it when Ctrl or
+        # Alt goes up first: the shortcut then waits, and the widget asks for one more press, with O going up first.
+        self.confirm_down = False
         self.consenting = False
         self.started = False
         self.ended = False
@@ -629,16 +617,17 @@ class Pilot:
         if shortcut == STOP_SHORTCUT:
             self.end('shortcut')
         elif shortcut == CONFIRM_SHORTCUT:
-            last, self.confirm_at = self.confirm_at, at
-            silence = release_silence()
-            pressed = last is None or (silence is not None and (at - last) % 2**32 > silence)
+            pressed, self.confirm_down = not self.confirm_down, True
             if pressed and self.confirm_shortcut and self.pause == HELD:
                 event('confirm', at=at)
+                event('keys', up=False)
 
     def deactivated(self, _conn, _sender, _path, _iface, _signal, params):
         session, shortcut = params.unpack()[:2]
         if session == self.shortcut_session and shortcut == CONFIRM_SHORTCUT:
-            self.confirm_at = None
+            released, self.confirm_down = self.confirm_down, False
+            if released and self.confirm_shortcut and self.pause == HELD:
+                event('keys', up=True)
 
     def screensaver(self, _conn, _sender, _path, _iface, _signal, params):
         if params.unpack()[0]:
@@ -765,6 +754,8 @@ class Pilot:
             self.allowed = None
         self.pause = HELD
         event('held', id=ident, shortcut=self.confirm_shortcut)
+        if self.confirm_shortcut and self.confirm_down:
+            event('keys', up=False)
 
     def resume(self, ident):
         if self.pause != HELD:

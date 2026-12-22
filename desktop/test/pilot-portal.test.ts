@@ -4,8 +4,7 @@
 // touches the session of the person running the tests. Skipped when the tools are missing.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { pathToFileURL } from 'node:url';
@@ -69,10 +68,10 @@ type Pilot = {
 };
 
 /** Runs the real helper on the private bus, as Electron does: stdin commands, framed stdout. */
-async function run(scenario: string, settings: NodeJS.ProcessEnv = {}): Promise<Pilot> {
+async function run(scenario: string): Promise<Pilot> {
   if (!desktop) throw new Error('no private desktop');
   await desktop.pilotPortal(scenario);
-  const child = spawn('/usr/bin/python3', ['-I', HELPER], { env: { ...helperEnvironment(desktop.env), ...settings }, stdio: ['pipe', 'pipe', 'ignore'] });
+  const child = spawn('/usr/bin/python3', ['-I', HELPER], { env: helperEnvironment(desktop.env), stdio: ['pipe', 'pipe', 'ignore'] });
   child.stdin.on('error', () => undefined);
   const messages: PilotHelperMessage[] = [];
   const waiters = new Set<() => void>();
@@ -448,8 +447,8 @@ test('a consent never given: stopping during the dialog closes the request and s
 });
 
 /** The pause after the Bot's first gesture: the watch for a hand was on, so what follows shows that the pause takes it off. */
-async function paused(scenario = 'accept', settings: NodeJS.ProcessEnv = {}) {
-  const pilot = await run(scenario, settings);
+async function paused(scenario = 'accept') {
+  const pilot = await run(scenario);
   await pilot.next('started');
   await pilot.gesture({ kind: 'move', x: 600, y: 300 });
   await sleep(150);
@@ -572,33 +571,37 @@ test('the confirm shortcut gives the time of the press; GNOME repeats it with fr
   await confirm(start);
   for (let held = 2_000; held < 4_000; held += 500) await confirm(start + held);
   assert.deepEqual(heard(), [start % 2 ** 32], 'one press, however long it lasts');
+  await confirm(start + 60_000);
+  assert.equal(heard().length, 1, 'a silence proves no release: a menu of GNOME also stops the repeats');
+  assert.equal((await pilot.next('keys')).up, false, 'the widget can ask for a release');
   desktop!.act('confirm-release');
-  await confirm(start + 4_000);
+  await pilot.next('keys', m => m.up);
+  await confirm(start + 61_000);
   assert.equal(heard().length, 2, 'a press after the release');
-  await confirm(start + 7_000);
-  assert.equal(heard().length, 3, 'GNOME says no release when Ctrl goes up first: after a long silence, it is a new press');
   pilot.closeInput();
   await ended(pilot);
 });
 
-test('a repeat that comes late, as the person’s keyboard settings allow, is no new press: one press never answers two questions', async t => {
+test('one press never answers two questions, however long GNOME stays silent; a release makes the shortcut speak again', async t => {
   if (skip) return t.skip(skip);
-  const config = mkdtempSync(join(tmpdir(), 'ezkeys-'));
-  t.after(() => rmSync(config, { recursive: true, force: true }));
-  mkdirSync(join(config, 'glib-2.0/settings'), { recursive: true });
-  writeFileSync(join(config, 'glib-2.0/settings/keyfile'), '[org/gnome/desktop/peripherals/keyboard]\ndelay=uint32 4000\n');
-  const { pilot } = await paused('accept', { GSETTINGS_BACKEND: 'keyfile', XDG_CONFIG_HOME: config });
+  const { pilot } = await paused();
   const heard = () => pilot.messages.filter(m => m.event === 'confirm').length;
-  const confirm = async (at: number) => { desktop!.act(`confirm ${at % 2 ** 32}`); await sleep(60); };
   const start = Math.floor(now() * 1000);
-  await confirm(start);
+  desktop!.act(`confirm ${start % 2 ** 32}`);
+  await pilot.next('confirm');
   const resumed = pilot.resume();
   await pilot.next('armed', m => m.id === resumed);
+  const before = pilot.messages.length;
   await pilot.hold();
-  await confirm(start + 4_000);
-  assert.equal(heard(), 1, 'the first repeat of keys still down, during the next question');
-  await confirm(start + 10_100);
-  assert.equal(heard(), 2, 'a silence longer than any repeat');
+  desktop!.act(`confirm ${(start + 600_000) % 2 ** 32}`);
+  await sleep(150);
+  assert.equal(heard(), 1, 'keys still down, or up without a word from GNOME: this press does not count');
+  assert.deepEqual(pilot.messages.slice(before).flatMap(m => (m.event === 'keys' ? [m.up] : [])), [false], 'the next question hears it at once');
+  desktop!.act('confirm-release');
+  await pilot.next('keys', m => m.up);
+  desktop!.act('confirm');
+  await sleep(150);
+  assert.equal(heard(), 2);
   pilot.closeInput();
   await ended(pilot);
 });

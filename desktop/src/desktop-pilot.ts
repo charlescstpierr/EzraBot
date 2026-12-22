@@ -278,6 +278,8 @@ function onMessage(owner: Owner, current: Active, message: PilotHelperMessage): 
   if (!live(owner, current)) return;
   if (message.event === 'confirm') {
     current.question.shortcut(message.at);
+  } else if (message.event === 'keys') {
+    current.question.keys(message.up);
   } else if (message.event === 'pointer') {
     current.question.pointer(message.shared);
   } else if (message.event === 'consenting' && current.step === 'helper') {

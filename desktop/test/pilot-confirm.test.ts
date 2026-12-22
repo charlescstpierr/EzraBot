@@ -241,6 +241,51 @@ test('a question the person no longer sees whole takes no answer: it opens again
   h.finish();
 });
 
+test('the loss of the view heard once the second is over, before its late timer, still keeps the question closed', async t => {
+  const h = setup(t);
+  await h.ask(h.open());
+  await h.held();
+  h.pilot.question.shown('q1');
+  h.stuck(SETTLE_MS + 90);
+  h.pilot.question.hidden('q1');
+  assert.equal(h.pilot.question.view()?.stage.kind, 'settling');
+  await h.chord();
+  assert.equal(h.sent.at(-1)!.op, 'hold');
+  await h.tick(SHOWN_MS);
+  await h.armed();
+  assert.equal(h.answer()?.reason, 'not_shown');
+  h.finish();
+});
+
+test('a question that opens again gets no new minute', async t => {
+  const h = setup(t);
+  await h.waiting(h.open());
+  await h.tick(ANSWER_MS - 2_000);
+  h.pilot.question.hidden('q1');
+  await h.tick(500);
+  h.pilot.question.shown('q1');
+  await h.tick(SETTLE_MS);
+  assert.equal(h.pilot.question.view()?.stage.kind, 'open');
+  h.stuck(500);
+  h.pilot.question.decide('q1', true);
+  await h.flush();
+  await h.armed();
+  assert.equal(h.answer()?.reason, 'silence');
+  h.finish();
+});
+
+test('the widget hears when the shortcut waits for a release, from the start of a question', async t => {
+  const h = setup(t);
+  await h.ask(h.open());
+  h.say({ event: 'held', id: h.sent.at(-1)!.id, shortcut: true });
+  h.say({ event: 'keys', up: false });
+  await h.flush();
+  assert.equal(h.pilot.question.view()?.waits, true);
+  h.say({ event: 'keys', up: true });
+  assert.equal(h.pilot.question.view()?.waits, false);
+  h.finish();
+});
+
 test('an activation of a shortcut GNOME did not grant confirms nothing', async t => {
   const h = setup(t);
   h.screen.shortcut = false;

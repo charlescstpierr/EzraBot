@@ -46,8 +46,9 @@ type Asked = { request: ConfirmRequest; decide: (verdict: string) => void };
 type State =
   | { phase: 'none' }
   | ({ phase: 'holding' } & Asked)
-  | ({ phase: 'showing' | 'settling'; shortcut: boolean } & Asked)
-  | ({ phase: 'open'; shortcut: boolean; openedAt: number } & Asked)
+  /** `until`: the end of the person's minute, set when the question first opened. A question that opens again gets no new minute. */
+  | ({ phase: 'showing' | 'settling'; shortcut: boolean; until: number | null } & Asked)
+  | ({ phase: 'open'; shortcut: boolean; openedAt: number; until: number } & Asked)
   | { phase: 'resuming'; request: ConfirmRequest; verdict: string; away: boolean }
   | { phase: 'approved'; request: ConfirmRequest; until: number }
   /** The session is over, for good. */
@@ -55,10 +56,11 @@ type State =
 
 /**
  * What the widget shows. `closed` has no button any more: the helper waits for the person to let go of the mouse. `away`: the
- * mouse is not on the shared screen, where the helper must see it rest.
+ * mouse is not on the shared screen, where the helper must see it rest. `waits`: GNOME did not say that the keys of the shortcut
+ * went up since the last press, so the next press does not count.
  */
 export type QuestionView = {
-  id: string; effect: Effect; summary: string; gesture: DesktopGesture; shortcut: boolean;
+  id: string; effect: Effect; summary: string; gesture: DesktopGesture; shortcut: boolean; waits: boolean;
   stage: { kind: 'settling' | 'open' } | { kind: 'closed'; verdict: string; away: boolean };
 };
 
@@ -87,6 +89,8 @@ export type PilotQuestion = {
   decide(id: string, confirm: boolean): void;
   /** The person pressed the confirm shortcut `at` this time, as GNOME's signal says it. */
   shortcut(at: number): void;
+  /** Whether GNOME said that the keys of the shortcut are up. */
+  keys(up: boolean): void;
   /** The mouse left the shared screen or came back to it, after the answer. */
   pointer(shared: boolean): void;
   /** The server no longer needs the answer, or the approval. */
@@ -122,6 +126,8 @@ const refused = (reason: string): ConfirmAnswer => ({ outcome: 'refused', reason
 type Limit = { at: number; run: () => void };
 type Box = {
   deps: QuestionDeps; state: State; limit: Limit | null; timer?: NodeJS.Timeout;
+  /** Whether the shortcut can speak. Each pause starts at true, and the helper corrects it at once. */
+  keysUp: boolean;
   /** Resolves with the reason once the session stops. */
   stopped: Promise<string>;
 };
@@ -157,6 +163,7 @@ async function ask(box: Box, request: ConfirmRequest): Promise<ConfirmAnswer> {
   if (isPending(box)) return refused('confirming');
   let decide: (verdict: string) => void = () => {};
   const verdict = new Promise<string>(resolve => { decide = resolve; });
+  box.keysUp = true;
   go(box, { phase: 'holding', request, decide });
   const held = await Promise.race([deps.hold(), stopped]);
   if (typeof held === 'string') {
@@ -166,7 +173,7 @@ async function ask(box: Box, request: ConfirmRequest): Promise<ConfirmAnswer> {
   const { shortcut } = held;
   // Only the shortcut confirms without taking the keyboard from the window the gesture is for.
   if (usesKeyboard(request.gesture) && !shortcut) decide('no_shortcut');
-  else go(box, { phase: 'showing', request, decide, shortcut }, { ms: SHOWN_MS, run: () => decide('not_shown') });
+  else go(box, { phase: 'showing', request, decide, shortcut, until: null }, { ms: SHOWN_MS, run: () => decide('not_shown') });
   const said = await Promise.race([verdict, stopped]);
   go(box, { phase: 'resuming', request, verdict: said, away: false });
   const failure = await Promise.race([deps.resume(), stopped]);
@@ -190,27 +197,34 @@ function take(box: Box, gesture: DesktopGesture, approval: string | null): strin
   return valid && isDeepStrictEqual(gesture, state.request.gesture) ? null : 'approval';
 }
 
-function viewOf({ state }: Box): QuestionView | null {
+function viewOf({ state, keysUp }: Box): QuestionView | null {
   if (!('request' in state) || state.phase === 'holding' || state.phase === 'approved') return null;
   const { id, effect, summary, gesture } = state.request;
   const about = { id, effect, summary, gesture };
-  if (state.phase === 'resuming') return { ...about, shortcut: false, stage: { kind: 'closed', verdict: state.verdict, away: state.away } };
-  return { ...about, shortcut: state.shortcut, stage: { kind: state.phase === 'open' ? 'open' : 'settling' } };
+  if (state.phase === 'resuming') return { ...about, shortcut: false, waits: false, stage: { kind: 'closed', verdict: state.verdict, away: state.away } };
+  return { ...about, shortcut: state.shortcut, waits: state.shortcut && !keysUp, stage: { kind: state.phase === 'open' ? 'open' : 'settling' } };
 }
 
 function shown(box: Box, id: string): void {
   const asked = drawn(box, id);
   if (asked?.phase !== 'showing' || overdue(box)) return;
-  const open = () => go(box, { ...asked, phase: 'open', openedAt: box.deps.clock.now() }, { ms: ANSWER_MS, run: () => asked.decide('silence') });
+  const open = () => {
+    const openedAt = box.deps.clock.now();
+    const until = asked.until ?? openedAt + ANSWER_MS;
+    go(box, { ...asked, phase: 'open', openedAt, until }, { ms: Math.max(0, until - openedAt), run: () => asked.decide('silence') });
+  };
   go(box, { ...asked, phase: 'settling' }, { ms: SETTLE_MS, run: open });
 }
 
-/** The person zoomed, or the window went away: the question starts again from its drawing. */
+/**
+ * The person zoomed, or the window went away: the question starts again from its drawing. While it settles, no late timer may open
+ * it first: the page says this once.
+ */
 function hidden(box: Box, id: string): void {
   const asked = drawn(box, id);
-  if (!asked || asked.phase === 'showing' || overdue(box)) return;
-  const { request, decide, shortcut } = asked;
-  go(box, { phase: 'showing', request, decide, shortcut }, { ms: SHOWN_MS, run: () => decide('not_shown') });
+  if (!asked || asked.phase === 'showing' || (asked.phase === 'open' && overdue(box))) return;
+  const { request, decide, shortcut, until } = asked;
+  go(box, { phase: 'showing', request, decide, shortcut, until }, { ms: SHOWN_MS, run: () => decide('not_shown') });
 }
 
 /** An answer counts only while the question is open, and before its minute is over. */
@@ -227,7 +241,7 @@ function withdraw(box: Box, id: string): void {
 
 export function createPilotQuestion(deps: QuestionDeps): PilotQuestion {
   let stop: (reason: string) => void = () => {};
-  const box: Box = { deps, state: { phase: 'none' }, limit: null, stopped: new Promise(resolve => { stop = resolve; }) };
+  const box: Box = { deps, state: { phase: 'none' }, limit: null, keysUp: true, stopped: new Promise(resolve => { stop = resolve; }) };
   return {
     ask: request => ask(box, request),
     take: (gesture, approval) => take(box, gesture, approval),
@@ -238,6 +252,10 @@ export function createPilotQuestion(deps: QuestionDeps): PilotQuestion {
     decide: (id, confirm) => answer(box, confirm ? 'approved' : 'refused',
       ({ request }) => request.id === id && !(confirm && usesKeyboard(request.gesture))),
     shortcut: at => answer(box, 'approved', ({ shortcut, openedAt }) => shortcut && pressedBetween(at, openedAt, deps.clock.now())),
+    keys(up) {
+      box.keysUp = up;
+      if (viewOf(box)) deps.onChange();
+    },
     pointer(shared) {
       if (box.state.phase !== 'resuming') return;
       box.state = { ...box.state, away: !shared };

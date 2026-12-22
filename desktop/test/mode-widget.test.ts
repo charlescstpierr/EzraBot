@@ -350,7 +350,7 @@ test('the widget’s mute is a `mute` of the stop contract: it carries the press
 });
 
 const QUESTION: QuestionView = {
-  id: 'q1', effect: 'send', summary: 'Envoyer le courriel à Léa', gesture: { kind: 'click', x: 10, y: 20, button: 'left', count: 1 }, shortcut: true,
+  id: 'q1', effect: 'send', summary: 'Envoyer le courriel à Léa', gesture: { kind: 'click', x: 10, y: 20, button: 'left', count: 1 }, shortcut: true, waits: false,
   stage: { kind: 'settling' },
 };
 
@@ -397,6 +397,8 @@ test('a keyboard gesture shows no « Confirmer », only the shortcut, and never 
   assert.deepEqual([drawing.refuse, drawing.confirm, drawing.gesture], [true, false, 'Saisie au clavier, 13 caractères']);
   assert.match(drawing.hint, /^Confirmez avec Ctrl\+Alt\+O/);
   assert.doesNotMatch(JSON.stringify(drawing), /secret-fictif/);
+  h.setQuestion({ ...QUESTION, waits: true });
+  assert.match(widgetDrawing(h.shown.at(-1)!).question!.hint, /relâchant O en premier/, 'the way out when GNOME said no release');
   h.setQuestion({ ...QUESTION, id: 'q2', gesture: { kind: 'keys', keys: ['ctrl', 'enter'] } });
   assert.equal(widgetDrawing(h.shown.at(-1)!).question!.gesture, 'Touches Ctrl + Entrée');
 });

@@ -18,7 +18,7 @@ const state = (patch: Partial<WidgetState> = {}): WidgetState => ({
   stopping: false, held: false, dictation: dictation(), pilot: 'idle', question: null, ...patch,
 });
 const question = (patch: Partial<QuestionView> = {}): QuestionView => ({
-  id: 'q1', effect: 'send', summary: 'Envoyer le courriel « Souper de samedi » à Léa', shortcut: true, stage: { kind: 'settling' },
+  id: 'q1', effect: 'send', summary: 'Envoyer le courriel « Souper de samedi » à Léa', shortcut: true, waits: false, stage: { kind: 'settling' },
   gesture: { kind: 'click', x: 40, y: 50, button: 'left', count: 1 }, ...patch,
 });
 const dictation = (patch: Partial<DictationView> = {}): DictationView => ({
