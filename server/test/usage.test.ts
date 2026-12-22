@@ -113,29 +113,33 @@ test('the engine reports parsed usage for its thread before it starts the turn, 
 test('usage sent after turn/completed still reaches the finished attempt, with no wait inside the call', async t => {
   for (const scenario of ['usage-after', 'one-read:usage-after']) {
     const usageGate = join(mkdtempSync(join(tmpdir(), 'mino-gate-')), 'open');
-    // The usage leaves only once the reply is recorded, and the server's clock stays still. An engine that waits for the usage, or for a delay, never answers.
-    t.mock.timers.enable({ apis: ['setTimeout'] });
     const mino = app(scenario, usageGate);
-    let recorded: StoreView | null = null;
-    const unsubscribe = mino.store.onChange(() => {
-      const view = mino.store.view();
-      if (recorded || !view.works.some(w => w.state === 'done')) return;
-      recorded = view;
-      writeFileSync(usageGate, '');
-    });
+    // The answer must reach the store without a usage notification or a timeout to release it.
+    t.mock.timers.enable({ apis: ['setTimeout'] });
     try {
       const workId = mino.send('Bonjour');
-      const done = await eventually(() => recorded, `${scenario} reply recorded`);
-      assert.equal(attempt(done, workId)?.usage, null, `${scenario}: the reply is recorded before the late usage arrives`);
+      const done = await eventually(() => {
+        const view = mino.store.view();
+        return view.works.some(w => w.id === workId && w.state === 'done') ? view : null;
+      }, `${scenario} reply recorded`);
+      const before = attempt(done, workId);
+      assert(before?.threadId && before.turnId);
+      assert.equal(before.state, 'succeeded');
+      assert.equal(before.usage, null, `${scenario}: the reply is recorded before the late usage arrives`);
+      const answers = (view: StoreView) => view.messages.filter(m => m.role === 'assistant' && m.workId === workId);
+      const [reply] = answers(done);
+      assert(reply);
+      assert.equal(reply.text, 'Bonjour depuis le faux moteur.');
+      assert.deepEqual([reply.stamp?.threadId, reply.stamp?.turnId], [before.threadId, before.turnId]);
+
+      writeFileSync(usageGate, '');
       const usage = await eventually(() => attempt(mino.store.view(), workId)?.usage, `${scenario} late usage`);
       assert.deepEqual([usage.total.input, usage.total.cachedInput, usage.total.output, usage.total.reasoningOutput, usage.total.total], [2000, 1000, 200, 100, 2200], scenario);
       const view = mino.store.view();
-      const stamp = view.messages.find(m => m.role === 'assistant')?.stamp;
-      assert.deepEqual([attempt(view, workId)?.state, attempt(view, workId)?.threadId], ['succeeded', stamp?.threadId], scenario);
+      assert.deepEqual(attempt(view, workId), { ...before, usage }, scenario);
+      assert.deepEqual(answers(view), [reply], scenario);
     } finally {
-      unsubscribe();
       const stopped = mino.stop();
-      // Releases whatever a failing engine still waits for, so the close always ends.
       writeFileSync(usageGate, '');
       t.mock.timers.runAll();
       t.mock.timers.reset();
