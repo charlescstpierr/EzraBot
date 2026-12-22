@@ -1,4 +1,4 @@
-export const UNDO_V38 = `
+export const UNDO_V39 = `
 DROP TRIGGER mission_check_evidence;
 DROP TRIGGER reservation_mission_evidence;
 ALTER TABLE mission_checks DROP COLUMN folder;
