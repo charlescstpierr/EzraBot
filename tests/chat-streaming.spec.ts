@@ -106,6 +106,20 @@ test("deux Bots écrivent en même temps, la bulle grandit avant la fin du tour,
   await expect(live).toHaveCount(0);
   await page.screenshot({ path: `${EVIDENCE}/3-apres.png` });
 
+  await expect
+    .poll(
+      () =>
+        page.evaluate((ids) => {
+          const { events } = (window as unknown as { recorded: Recorded })
+            .recorded;
+          return ids.filter((id) =>
+            events.some((event) => event.botId === id && event.final),
+          );
+        }, [firstId, secondId]),
+      { message: "fin des deux réponses" },
+    )
+    .toEqual([firstId, secondId]);
+
   const recorded = await page.evaluate(
     () => (window as unknown as { recorded: Recorded }).recorded,
   );
