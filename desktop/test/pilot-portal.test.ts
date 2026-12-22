@@ -301,8 +301,9 @@ function assertCut(calls: Call[], stoppedAt: number, endedAt: number, seenWithin
   if (helperReleases) assert.deepEqual(lastHeld(calls), [], 'no key or button left pressed');
   else {
     // A call already on its way when GNOME closes still lands; once GNOME refuses one, the helper tries nothing more.
-    const refused = notifies(calls).find(c => c.t > stoppedAt && !c.live);
-    assert.deepEqual(refused ? notifies(calls).filter(c => c.t > refused.t && isInput(c)) : [], [], 'nothing more once GNOME refused a call');
+    const notifications = notifies(calls);
+    const refused = notifications.findIndex(c => c.t > stoppedAt && c.live === false);
+    if (refused >= 0) assert.deepEqual(notifications.slice(refused + 1).filter(isInput), [], 'nothing more once GNOME refused a call');
   }
 }
 
@@ -388,7 +389,7 @@ test('GNOME’s own stop that lands during an input call still ends as portal-cl
   assert.deepEqual([done.outcome, done.reason], ['cut', 'stopped']);
   assert.equal(await ended(pilot), 'portal-closed');
   const calls = desktop!.calls();
-  const closingCall = notifies(calls).find(c => c.t > stoppedAt && !c.live);
+  const closingCall = notifies(calls).find(c => c.t > stoppedAt && c.live === false);
   assert.ok(closingCall, 'GNOME closed the session during an input call');
   assertCut(calls, stoppedAt, pilot.endedAt()!, 0.05, false, closingCall);
 });
