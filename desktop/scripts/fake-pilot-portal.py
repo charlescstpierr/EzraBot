@@ -17,7 +17,9 @@ cut to 32 bits; again while the keys stay down), `confirm-release` (its keys are
 `gnome-stop-on-call` (GNOME's own stop while the next input call runs: Closed leaves first, then that call fails),
 `lock`, `scene X,Y,WIDTH,HEIGHT,RRGGBB…` (what the screen shows from now on, rectangles from back to front; clicks no
 longer change its colour), `price TEXT` (a window with a button « Payer TEXT $ » in small letters at its centre), `freeze MS`
-(Mutter answers and draws nothing for this long), `lag MS` (only the video is late: no buffer is free for this long), `restart-lag MS` (the same delay at the next stream restart), `late MS`
+(Mutter answers and draws nothing for this long), `lag MS` (only the video is late: no buffer is free for this long),
+`hold-until-restart` (no frame until the stream restarts, even after `lag 0`), `restart-lag MS` (a delay at the next
+restart). A restart during `lag MS` is logged as `restart-held`. Other actions include `late MS`
 (only the video is late: the next image is made now and arrives after this long), `old MS` (each image from now on says it was
 made this long ago), `corrupted header|chunk|empty` (each image from now on says there that its pixels are corrupted, or that it has none), `portal-crash` (the portal leaves the
 bus), `respond` (answers a held Start, whose dialog is logged as `dialog` once it can be closed). It prints "ready" once every name is owned. Like the real portal, it closes the
@@ -111,6 +113,7 @@ class Screen(pilot.VideoStream):
         self.gestures = 0
         self.scene = None
         self.enabled = False
+        self.hold_until_restart = False
         self.restart_lag = 0.0
         self.lag_until = 0.0
         self.late = 0.0
@@ -145,8 +148,10 @@ class Screen(pilot.VideoStream):
         """As Mutter does (meta_screen_cast_stream_src_enable): a stream that starts redraws the whole screen."""
         with self.lock:
             self.enabled = state == pilot.STREAM_STREAMING
-            if self.enabled and time.monotonic() < self.lag_until:
-                log(call='restart-held')
+            if self.enabled:
+                self.hold_until_restart = False
+                if time.monotonic() < self.lag_until:
+                    log(call='restart-held')
             if self.enabled and self.restart_lag:
                 self.lag_until = time.monotonic() + self.restart_lag
                 self.restart_lag = 0.0
@@ -199,7 +204,7 @@ class Screen(pilot.VideoStream):
 
     def request_frame(self):
         with self.lock:
-            if not self.enabled or self.frame_pending or time.monotonic() < max(self.next_frame, self.lag_until):
+            if not self.enabled or self.frame_pending or self.hold_until_restart or time.monotonic() < max(self.next_frame, self.lag_until):
                 return
             if not (self.content_dirty or self.cursor_dirty):
                 return
@@ -418,6 +423,9 @@ def action(_fd, _condition):
         bus.emit_signal(state['sender'], state['session'], 'org.freedesktop.portal.Session', 'Closed', GLib.Variant('(a{sv})', ({},)))
     elif words == ['gnome-stop-on-call']:
         state['stop_on_call'] = True
+    elif words == ['hold-until-restart']:
+        with screen.lock:
+            screen.hold_until_restart = True
     elif words[:1] == ['lag']:
         with screen.lock:
             screen.lag_until = time.monotonic() + int(words[1]) / 1000
