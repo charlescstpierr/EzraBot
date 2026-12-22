@@ -16,6 +16,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { contrastRatio } from "../src/theme/contrast";
 import type { EngineOutcome } from "../server/src/domain";
 import { loadMascots } from "../server/src/domain";
+import { INLINE_VISUAL_LIMITS } from "../server/src/inline-visuals";
 import type { Engine, RunInput } from "../server/src/engine";
 import { createAgentRoutes } from "../server/src/agent-http";
 import { createBrowserSessionRegistry } from "../server/src/browser-session";
@@ -397,23 +398,94 @@ async function settledAtDrawnHeight(frame: Locator) {
     .toBe(drawnHeight);
 }
 
-/** Notes the format of the image each frame sent, by window: the image of a closed frame never counts for its replacement. */
+type Capture = { origin: string; format: string; data: string };
+type CapturePage = typeof window & {
+  __captures: WeakMap<MessageEventSource, Capture>;
+};
+
+/** Keep the image each frame sent. Closing the dialog creates a new inline frame at the same address. */
 const recordCaptures = () => {
-  const captures = new Map<unknown, unknown>();
-  (window as unknown as { __captures: typeof captures }).__captures = captures;
-  window.addEventListener("message", ({ source, data }) => {
+  if (window !== window.top) return;
+  const captures = new WeakMap<MessageEventSource, Capture>();
+  (window as CapturePage).__captures = captures;
+  window.addEventListener("message", ({ origin, source, data }) => {
     if (source && data?.type === "ezrabot:visual-snapshot")
-      captures.set(source, data.format);
+      captures.set(source, { origin, format: data.format, data: data.data });
   });
 };
-/** The format of the image sent by the frame shown now, `null` until it sends one. */
-const captureFormat = (frame: Locator) =>
-  frame.evaluate(
-    (el: HTMLIFrameElement) =>
-      (
-        window as unknown as { __captures: Map<unknown, unknown> }
-      ).__captures.get(el.contentWindow) ?? null,
+
+async function captureFrom(frame: Locator, format: string) {
+  const capture = () =>
+    frame.evaluate((el: HTMLIFrameElement) =>
+      (window as CapturePage).__captures.get(el.contentWindow!),
+    );
+  await expect
+    .poll(async () => (await capture())?.format, { timeout: 20_000 })
+    .toBe(format);
+  const { origin, data } = (await capture())!;
+  expect(origin).toBe("null");
+  expect(typeof data).toBe("string");
+  expect(data.length).toBeGreaterThan(0);
+  expect(data.length).toBeLessThanOrEqual(
+    format === "svg"
+      ? INLINE_VISUAL_LIMITS.svgSnapshotMaxBytes
+      : INLINE_VISUAL_LIMITS.pngSnapshotMaxBytes,
   );
+  return data;
+}
+
+/** Compare the labels and the paths of the drawing, leaving out styling filtered for the static file. */
+const drawing = (svg: Locator) =>
+  svg.evaluate((root) => ({
+    labels: Array.from(
+      root.querySelectorAll("text"),
+      (text) => text.textContent,
+    ),
+    lines: Array.from(root.querySelectorAll("path"), (path) =>
+      path.getAttribute("d"),
+    ),
+    shapes: Array.from(root.querySelectorAll("rect, polygon"), (shape) => [
+      shape.localName,
+      shape.getAttribute("width"),
+      shape.getAttribute("height"),
+      shape.getAttribute("points"),
+    ]),
+  }));
+
+async function checkChart(image: Locator, frame: Locator, capture: string) {
+  expect(
+    (await image.getAttribute("src")) === capture,
+    "the file embeds the captured PNG",
+  ).toBe(true);
+  const { width, height, painted } = await image.evaluate(
+    async (img: HTMLImageElement) => {
+      await img.decode();
+      const canvas = document.createElement("canvas");
+      canvas.width = img.naturalWidth;
+      canvas.height = img.naturalHeight;
+      const ctx = canvas.getContext("2d")!;
+      ctx.drawImage(img, 0, 0);
+      const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+      let painted = 0;
+      for (let i = 3; i < pixels.length; i += 4) if (pixels[i]! > 0) painted++;
+      return { width: canvas.width, height: canvas.height, painted };
+    },
+  );
+  expect(painted).toBeGreaterThan(1000);
+  // Chart.js redraws on resize. Only compare the live pixels at the original dimensions.
+  const drawn = await frame
+    .contentFrame()
+    .locator("canvas")
+    .evaluate(
+      (canvas: HTMLCanvasElement, size) =>
+        canvas.width === size.width && canvas.height === size.height
+          ? canvas.toDataURL("image/png")
+          : null,
+      { width, height },
+    );
+  if (drawn !== null)
+    expect(drawn === capture, "the PNG shows the chart on screen").toBe(true);
+}
 
 const HEIGHTS_KEY = "ezrabot.visualHeights";
 
@@ -856,10 +928,8 @@ test("Agrandir et Télécharger HTML : la fenêtre se ferme à Échap, l’expor
     inlineFrame(page, 1).contentFrame().locator("canvas"),
   ).toBeVisible({ timeout: 20_000 });
   for (const [index, format] of ["svg", "png"].entries()) {
-    // The button exports the last image the page received: click once this frame has sent its own.
-    await expect
-      .poll(() => captureFormat(inlineFrame(page, index)), { timeout: 20_000 })
-      .toBe(format);
+    const frame = inlineFrame(page, index);
+    const capture = await captureFrom(frame, format);
     const { path, html } = await download(index);
     expect(html).toContain(
       index === 0 ? "<svg" : '<img src="data:image/png;base64,',
@@ -883,15 +953,25 @@ test("Agrandir et Télécharger HTML : la fenêtre se ferme à Échap, l’expor
     );
     await expect(image).toBeVisible();
     if (index === 0) {
-      for (const label of ["Demande", "Visuel ?", "Rendu isolé", "Markdown"])
-        await expect(image).toContainText(label);
+      const live = frame.contentFrame().locator("#root svg");
+      expect(
+        (await live.evaluate((el) => el.outerHTML)) === capture,
+        "the current frame sent this diagram",
+      ).toBe(true);
+      const saved = await drawing(image);
+      expect(saved).toEqual(await drawing(live));
+      expect(saved.labels).toEqual(
+        expect.arrayContaining([
+          "Demande",
+          "Visuel ?",
+          "Oui",
+          "Non",
+          "Rendu isolé",
+          "Markdown",
+        ]),
+      );
     } else {
-      // The same pixels as the chart on screen.
-      const drawn = await inlineFrame(page, 1)
-        .contentFrame()
-        .locator("canvas")
-        .evaluate((el: HTMLCanvasElement) => el.toDataURL("image/png"));
-      expect((await image.getAttribute("src")) === drawn).toBe(true);
+      await checkChart(image, frame, capture);
     }
     const inert = await exported.evaluate(() => ({
       scripts: document.scripts.length,
