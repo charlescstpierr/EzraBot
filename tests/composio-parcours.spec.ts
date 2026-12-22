@@ -546,14 +546,26 @@ test("un envoi vers les services garde sa commande exacte après un rechargement
 
   await services.uncheck();
   await input.fill("Rédige un document de bilan");
+  const sent = page.waitForRequest(
+    (candidate) =>
+      candidate.url().endsWith("/api/commands") &&
+      candidate.method() === "POST",
+  );
   await page.getByRole("button", { name: "Envoyer le message" }).click();
   await expect.poll(() => commands.length).toBe(3);
   expect(commands[2]?.type).toBe("message.say");
-  await expect
-    .poll(async () => (await pcView(request)).tasks.length)
-    .toBeGreaterThan(0);
-  const view = await pcView(request);
-  expect(view.tasks.at(-1)?.threadBotId).toBe("atlas");
+  const receipt = await (await sent).response();
+  expect(receipt?.status()).toBe(200);
+  const { result } = await receipt!.json();
+  // `page.request` opens its own connection: the server may have closed the one `request` left idle since the setup.
+  const view = await pcView(page.request);
+  expect(view.tasks.at(-1)).toMatchObject({
+    id: result.taskId,
+    requestMessageId: result.messageId,
+    authorWorkId: result.workId,
+    threadBotId: "atlas",
+    goal: "Rédige un document de bilan",
+  });
   expect(
     view.tools.proposals.filter((proposal) => proposal.botId === "atlas"),
   ).toHaveLength(1);
