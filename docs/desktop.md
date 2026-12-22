@@ -463,7 +463,7 @@ La personne dicte un message au Bot du mode bureau, depuis le widget. Le son res
 
 **Dicter.**
 
-- Le bouton micro de la barre ouvre le micro et le panneau. Le micro s’ouvre seulement sur ce geste : jamais au démarrage, au survol, ni à l’ouverture du mode. Une seule exception : après ce geste, il se rouvre pendant que le Bot agit, pour [entendre un arrêt](#arrêter-le-bot-à-la-voix).
+- Le bouton micro de la barre ouvre le micro et le panneau. Le micro s’ouvre seulement sur ce geste : jamais au démarrage, au survol, ni à l’ouverture du mode. Une seule exception : après ce geste, fait avant que le Bot demande à agir, il se rouvre pendant que le Bot agit, pour [entendre un arrêt](#arrêter-le-bot-à-la-voix).
 - Pendant l’écoute, le widget affiche « Écoute… », la mascotte pulse en rouge, et **Terminer** remplace **Dicter**, dans les trois vues.
 - Le texte arrive dans le brouillon phrase par phrase. Une pause de 200 ms envoie la phrase au moteur ; le micro reste ouvert. Une pause pour réfléchir, un « euh » ou un souffle ne ferment pas le micro.
 - Le micro se ferme seulement (pendant que le Bot agit, la dictée finit mais le micro peut rester ouvert, voir [Arrêter le Bot à la voix](#arrêter-le-bot-à-la-voix)) :
@@ -558,20 +558,26 @@ Mesurées le 2026-12-21 sur un Intel Core i7-9700F (8 cœurs, 31 Gio), machine p
 
 Pendant que le Bot [agit sur le bureau](#agir-sur-mon-bureau), la personne dit « arrête » ou « stop » et le Bot s’arrête (#470). La voix peut seulement arrêter. Elle ne confirme jamais un geste.
 
-**Quand le micro écoute.** Il faut les deux conditions : le Bot agit, et la personne a déjà ouvert le micro avec **Dicter** dans ce mode bureau. Sinon, le micro reste fermé. L’accord a trois états :
+**Quand le micro écoute.** Il faut les deux conditions : le Bot agit, et la personne a déjà ouvert le micro avec **Dicter** dans ce mode bureau, **avant** que la session du Bot commence. Sinon, le micro reste fermé.
+
+Le Bot voit le widget et peut cliquer dessus, avec un vrai clic (#443). **Dicter** pressé pendant que le Bot agit, ou pendant que GNOME demande l’accord, ouvre donc une dictée ordinaire : elle finit comme toujours, et ne donne aucun accord. Un « arrête » dit pendant cette dictée arrête quand même le Bot.
+
+L’accord a trois états :
 
 | Événement | Accord après |
 | --- | --- |
-| **Dicter**, une fois le micro vraiment ouvert | donné |
+| **Dicter** pressé quand aucune session du Bot n’est ouverte, une fois le micro vraiment ouvert | donné |
+| **Dicter** pressé pendant une session du Bot | inchangé ; « perdu » devient « aucun » |
 | **Couper le micro** ou **Terminer**, dans tous les états du micro, même pendant qu’il se ferme | aucun |
 | fin du mode bureau, verrouillage et veille compris | aucun |
 | dictée décochée dans les préférences | aucun |
-| fin de la session du Bot pendant que la personne dicte | inchangé : donné s’il l’était |
-| fin de la session du Bot sans dictée en cours | aucun |
-| panne du moteur ou du micro pendant que le Bot agit, si l’accord était donné | perdu : le widget le dit, et **Dicter** le redonne |
+| fin de la session du Bot, même avant l’accord de GNOME | aucun |
+| la même fin, pendant une dictée commencée avant la session | donné s’il l’était |
+| panne du moteur ou du micro pendant que le Bot agit, si l’accord était donné ou si une dictée était ouverte | perdu : le widget le dit |
 | panne du moteur ou du micro quand le Bot n’agit pas | aucun |
 
 - Une fin de dictée par silence, après une minute ou sur **Envoyer** garde l’accord. Pour parler à la prochaine session du Bot, dictez l’ordre puis appuyez sur **Envoyer** sans passer par **Terminer**.
+- Les autres commandes n’élargissent jamais l’écoute. **Terminer** et **Couper le micro** la ferment. **Envoyer** finit la dictée et laisse l’accord comme il est. **Arrêter le Bot**, **Interrompre la réponse**, **Reprendre la main** et le carré rouge finissent la session, donc l’écoute. **Effacer**, **Rendre la main au Bot**, le partage et les vues n’y touchent pas. Cocher la dictée dans les préférences prépare le moteur et n’ouvre pas le micro.
 - Pendant l’accord de GNOME, le Bot n’agit pas encore : le micro reste fermé. Si l’accord de la voix est donné, la ligne Micro dit « Coupé : s’ouvrira quand le Bot agira », et **Couper le micro** est déjà là pour refuser.
 - Pendant l’écoute, le widget affiche « Agit… · Micro ouvert » et **Couper le micro**, dans les trois vues (l’icône montre seulement le bouton). Il n’y a ni fermeture après un silence, ni limite d’une minute.
 
@@ -579,23 +585,24 @@ Pendant que le Bot [agit sur le bureau](#agir-sur-mon-bureau), la personne dit �
 
 **Effet.** C’est l’arrêt `interrupt` du [contrat](#arrêt-et-reprise-de-la-main), comme **Interrompre la réponse** : le geste en cours est coupé, aucun geste ne part ensuite, la question en attente est refusée, le tour du Bot et la session GNOME finissent. Le mode bureau reste ouvert. Un mot commencé pendant une session n’arrête que cette session : la suivante n’est pas touchée.
 
-**Dicter pendant que le Bot agit.** Le micro ne se ferme pas entre l’écoute et la dictée : « arrête » dit pendant un appui sur **Dicter** ou **Envoyer** est entendu en entier. Un message normal va dans le brouillon, phrase après phrase, dans l’ordre où il est dit. Un ordre d’arrêt arrête le Bot et n’entre pas dans le brouillon, même si seule la lecture pour le brouillon le reconnaît. **Envoyer** finit la dictée, pas l’écoute.
+**Dicter pendant que le Bot agit.** Le micro ne se ferme pas entre l’écoute et la dictée : « arrête » dit pendant un appui sur **Dicter** ou **Envoyer** est entendu en entier. Un message normal va dans le brouillon, phrase après phrase, dans l’ordre où il est dit. Un ordre d’arrêt arrête le Bot, même si seule la lecture pour le brouillon le reconnaît. Le brouillon perd seulement l’ordre : « Bonjour », une courte pause, « arrête » laisse « Bonjour ». **Envoyer** finit la dictée, pas l’écoute.
 
 **Vie privée.** Le son va seulement au moteur local de la dictée. Hors dictée, ce que le micro entend n’entre ni dans le brouillon, ni dans un message, ni sur le serveur, ni dans un fichier, ni dans le journal. Le journal note seulement `stop-words-opened`, `dictation-closed` et les délais de l’arrêt.
 
-**Retard.** Si une phrase attend son verdict plus de 2,5 s, ou si plus de 6 phrases attendent, un ordre ne peut plus être exclu : le Bot s’arrête, et le panneau dit « Votre voix n’a pas été comprise à temps : le Bot s’est arrêté par prudence. ».
+**Retard.** Les deux lectures qui peuvent trouver un ordre ont le même délai : 2,5 s après la coupure de leur son. Si une lecture n’a pas fini, si plus de 6 phrases de la session attendent, ou si le moteur meurt avant sa réponse, un ordre ne peut plus être exclu : le Bot s’arrête. Une phrase en retard d’une session finie n’arrête pas la suivante. Le verdict qui arrive après le délai décide encore ce qui entre dans le brouillon. Le panneau dit « Votre voix n’a pas été comprise à temps : le Bot s’est arrêté par prudence. ».
 
-**Panne.** Si le moteur ou le micro tombe en panne, le widget ouvre son panneau et affiche « Agit… · Voix en panne », avec la cause et les autres arrêts : la souris, Ctrl+Alt+B et **Arrêter le Bot**. Ils marchent toujours. Un micro ouvert qui ne donne plus de son pendant 1,5 s est en panne. Un moteur mort pendant que le micro était fermé redémarre une fois quand le Bot agit.
+**Panne.** Si le moteur ou le micro tombe en panne, le widget ouvre son panneau et affiche « Agit… · Voix en panne », avec la cause et les arrêts qui restent. **Arrêter le Bot** reste là. La souris arrête le Bot, sauf pendant une question : le widget ne la cite pas à ce moment. Ctrl+Alt+B est cité seulement si GNOME l’a donné à la session. Pendant une question, le panneau est caché : la question porte ce texte, aussi pour un lecteur d’écran. Un micro ouvert qui ne donne plus de son pendant 1,5 s est en panne. Un moteur mort pendant que le micro était fermé redémarre une fois quand le Bot agit.
 
 **Fonctionnement.**
 
 - `dictation.ts` tient le micro : il est ouvert pendant une dictée, ou pendant que le Bot agit si l’accord est donné. `voice-consent.ts` contient tous les passages de l’accord. `mode-stops.ts` dit quand le pilote agit, et relie l’ordre au contrat.
-- Le micro a deux lecteurs. `stop-ear.ts` entend chaque bloc, de l’ouverture à la fermeture, avec son propre découpage. La dictée lit les mêmes blocs avec le sien. Commencer ou finir une dictée ne touche pas le premier.
-- Pour l’arrêt, une pause de 120 ms coupe la phrase, au lieu de 200 ms pour la dictée. Un son plus de 30 dB sous le bloc le plus fort de la phrase compte comme une pause : la fin d’un mot qui s’éteint ne retarde pas l’arrêt.
-- Chaque phrase appartient à la session du Bot qui agissait à son premier bloc de voix.
-- Seul, « arrête » est souvent pris pour de l’anglais par le moteur. `stop-ear.ts` met donc le son de « Attention, » devant la phrase, au même niveau, puis retire ce mot du texte. Si le moteur n’entend rien dans une phrase d’une seconde ou moins, il l’écoute une seconde fois, dite deux fois.
-- `stop-words.ts` juge le texte. Le dernier mot de la phrase d’avant compte si la pause dure moins d’une seconde : « il ne faut pas… arrêter » n’arrête rien.
-- Pendant une dictée, chaque phrase passe deux fois au moteur : une fois pour l’arrêt, une fois pour le brouillon. L’arrêt passe d’abord. Le brouillon arrive donc un peu plus tard pendant que le Bot agit.
+- Une ouverture du micro a une seule oreille, `stop-ear.ts`, avec un seul découpage. Pendant que le Bot agit, une pause de 120 ms coupe la phrase, au lieu de 200 ms. Un son plus de 30 dB sous le bloc le plus fort de la phrase compte alors comme une pause : la fin d’un mot qui s’éteint ne retarde pas l’arrêt.
+- Une phrase commence à sa voix confirmée : trois blocs de 20 ms. Elle appartient à la session du Bot et à la dictée en cours à ce moment. Un bruit plus court ne la date pas.
+- Un moteur a une seule file, `voice-readings.ts`, dans l’ordre de la parole. Un son n’en change jamais, même si le mode finit ou si un autre mode s’ouvre : ses mots vont au brouillon de son mode.
+- Pendant une dictée, chaque phrase est d’abord jugée pour l’arrêt. Les phrases séparées par moins de 200 ms sont ensuite lues ensemble pour le brouillon, sans le son des ordres. Une phrase sans verdict n’entre pas non plus.
+- Seul, « arrête » est souvent pris pour de l’anglais par le moteur. `stop-order.ts` met donc le son de « Attention, » devant la phrase, au même niveau, puis retire ce mot du texte. Si le moteur n’entend rien dans une phrase d’une seconde ou moins, il l’écoute une seconde fois, dite deux fois.
+- `stop-words.ts` juge le texte. Le dernier mot de la phrase d’avant compte si la pause dure moins d’une seconde : « il ne faut pas… arrêter » n’arrête rien. Ce contexte repart à zéro à chaque session du Bot et garde douze mots au plus.
+- Une seule lecture pour les deux usages a été essayée et écartée : avec « Attention, » et la coupe courte, le brouillon ferait 144 fautes de mot au lieu de 102, sur 1 409 mots de synthèse.
 - « Attention, » est dit par la voix de synthèse Piper « siwis », faite avec le corpus SIWIS (CC BY 4.0). Le crédit et la fabrication du son sont dans `desktop/assets/attention.txt`, et dans le fichier `copyright` du paquet.
 
 **Mesures.** Prises les 21 et 22 décembre 2026 sur le même PC que la [dictée](#dictée-locale-dans-le-widget), avec le vrai moteur et la chaîne complète (mode, micro, découpage, moteur, règle, arrêt), sur du son injecté ; aucun vrai micro. Les phrases sont dites par quatre voix de synthèse françaises (Piper « siwis », « tom », et deux voix « upmc »). Elles sont dans `desktop/test/stop-phrases.ts`.
@@ -618,12 +625,16 @@ Pendant que le Bot [agit sur le bureau](#agir-sur-mon-bureau), la personne dit �
 | `confirmation` | 7 sur 60 | 2 sur 80 |
 | **`aveugle`** | **10 sur 96 (10 %)** | **9 sur 144 (6 %)** |
 
-Pendant une dictée, mêmes sons : `essai` 1 sur 40 et 0 sur 48, `controle` 3 sur 80 et 1 sur 120, `confirmation` 3 sur 60 et 2 sur 80, **`aveugle` 10 sur 96 et 9 sur 144**.
+Pendant une dictée, mêmes sons : `essai` 1 sur 40 et 0 sur 48, `controle` 4 sur 80 et 1 sur 120, `confirmation` 3 sur 60 et 2 sur 80, **`aveugle` 10 sur 96 et 9 sur 144**.
 
+- Tous les jeux ont été repassés une fois après le passage à une seule file (22 décembre). Les totaux n’ont pas bougé, sauf `controle` pendant une dictée : 4 manqués au lieu de 3. L’ordre en plus est « Attends, arrête ! » : le moteur n’entend rien dans « arrête » seul, et le brouillon ne le relit plus avec « Attends ».
+- Le brouillon dicté pendant que le Bot agit n’est pas moins bon : 157 fautes de mot sur 2 233, contre 166 avant.
 - Le jeu `aveugle` est le seul qui estime le résultat sur des phrases nouvelles. Il est nettement moins bon que les autres. Il n’a servi à aucun réglage : ses erreurs restent dans le code.
 - Ses arrêts manqués : « Faut que t’arrêtes ! » (quatre voix sur quatre) et « Arrête le défilement de la page. » (trois sur quatre) sont bien entendus, mais la règle les refuse ; les trois autres viennent du moteur. Ses faux arrêts : « Je voulais… arrêter à l’épicerie. » (quatre sur quatre), « Arrête pas, c’est bon ! » (trois, entendu « Arrête. »), « non-stop » écrit en deux mots par le moteur, et « Le moteur… arrête tout seul », coupé après « moteur ».
 - Un premier passage de `aveugle`, sur deux voix, est écarté : 12 manqués sur 48, 5 faux sur 72. Le banc figeait le micro pendant que le moteur réfléchissait, et la surveillance du micro (1,5 s sans son) coupait l’écoute. La même règle, sur un banc corrigé, donne les chiffres du tableau. Ces deux voix ont donc été entendues deux fois.
 - Chiffres d’avant : premier passage de `controle`, 8 manqués sur 80 et 0 faux sur 120 ; premier passage de `confirmation`, 5 manqués sur 60 et 1 faux sur 80.
+
+Les autres sons datent d’avant la file unique. L’oreille coupe et juge de la même façon, et les quatre jeux donnent les mêmes totaux en écoute : ils n’ont pas été repassés.
 
 | Autres sons | Résultat |
 | --- | --- |
@@ -638,36 +649,44 @@ Pendant une dictée, mêmes sons : `essai` 1 sur 40 et 0 sur 48, `controle` 3 su
 
 **Délais, code final.** De la fin de l’ordre au retrait des droits du Bot, au rythme réel. Le Bot tente un geste environ toutes les 10 ms pendant tout l’essai.
 
-| Mode | Ordres | p50 | p95 | max | Charge (1 min) |
-| --- | --- | --- | --- | --- | --- |
-| écoute d’un arrêt seulement, 1re série | 48 (4 manqués) | 263 ms | 536 ms | 802 ms | 6 à 15 |
-| pendant une dictée, 1re série | 50 (2 manqués) | 116 ms | 459 ms | 791 ms | 7 à 14 |
-| écoute d’un arrêt seulement, 2e série | 48 (4 manqués) | 256 ms | 1 457 ms | 1 740 ms | 9 à 21 |
-| pendant une dictée, 2e série | 50 (2 manqués) | 199 ms | 670 ms | 1 276 ms | 9 à 21 |
+Chaque ordre passe par le nouveau code et par l’ancien (`7c9c0579`), l’un après l’autre, avec le même moteur et la même charge :
 
-- Aucun geste n’est parti après un arrêt (31 030 gestes tentés). Les ordres manqués ne comptent pas dans les délais.
-- La fin de l’ordre est le dernier bloc de 20 ms à moins de 30 dB du plus fort. Quand le moteur reconnaît « arrête » avant ce bloc, le délai est négatif : 8, 11, 3 et 9 ordres, dans l’ordre du tableau. Ils sont comptés avec leur vraie valeur.
-- Le délai dépend surtout de la charge du PC, partagé avec d’autres travaux pendant toutes les séries : la médiane du moteur va de 137 à 236 ms. Dans la 2e série, ordre par ordre, l’écart médian entre dictée et écoute est de 0 ms. Aucune série n’a été prise sur un PC au repos.
+| Mode | Code | Ordres | p50 | p95 | max | Charge (1 min) |
+| --- | --- | --- | --- | --- | --- | --- |
+| écoute d’un arrêt seulement | nouveau | 49 (3 manqués) | 354 ms | 788 ms | 1 446 ms | 14 à 28 |
+| écoute d’un arrêt seulement | ancien | 50 (2 manqués) | 329 ms | 1 012 ms | 1 253 ms | 14 à 28 |
+| pendant une dictée | nouveau | 50 (2 manqués) | 312 ms | 737 ms | 1 126 ms | 10 à 18 |
+| pendant une dictée | ancien | 50 (2 manqués) | 262 ms | 590 ms | 936 ms | 10 à 18 |
+
+- Ordre par ordre, l’écart médian est de 1 ms en écoute et de 20 ms pendant une dictée. La dictée est un peu plus lente : un ordre attend la lecture du brouillon des mots dits avant lui.
+- Deux séries d’avant, sur un PC encore plus chargé (11 à 26), avec 1,5 s d’observation après l’ordre. En écoute : p50 445 et 392 ms, p95 1 740 et 1 075 ms, 3 et 4 ordres sans arrêt sur 52. Pendant une dictée : p50 463 et 395 ms, p95 1 757 et 1 505 ms, 7 et 14 ordres sans arrêt sur 52. Dans la pire série, le moteur mettait 1 à 4 s par réponse : une partie de ces ordres sont des arrêts venus après l’observation, pas des ordres mal compris. Le banc ne les sépare pas. L’observation dure maintenant 3 s.
+- Aucun geste n’est parti après un arrêt (58 840 gestes tentés avec le nouveau code). Les ordres manqués ne comptent pas dans les délais.
+- La fin de l’ordre est le dernier bloc de 20 ms à moins de 30 dB du plus fort. Quand le moteur reconnaît « arrête » avant ce bloc, le délai est négatif : 5, 5, 4 et 4 ordres, dans l’ordre du tableau. Ils sont comptés avec leur vraie valeur.
+- Le délai dépend surtout de la charge du PC, partagé avec d’autres travaux pendant toutes les séries : la médiane du moteur est ici de 248 à 329 ms. La mesure de la veille, sur un PC moins chargé, donnait p50 263 ms en écoute et 116 ms pendant une dictée, avec l’ancien code. Aucune série n’a été prise sur un PC au repos.
 - L’ancienne mesure (p50 153 ms, p95 344 ms, 59 ordres) flattait le résultat : elle comptait 0 ms pour un ordre reconnu avant son dernier son, et ne tentait aucun geste.
 - La coupure du geste déjà commencé s’ajoute : environ 30 ms au p95 (voir [Arrêt et reprise de la main](#arrêt-et-reprise-de-la-main)).
 
-**Limite de retard.** Âge d’une phrase à son verdict, pendant une parole continue au rythme réel :
+**Limite de retard.** Âge d’un son à son verdict, pendant 46 s de parole continue au rythme réel, nouveau code :
 
-| Mode | Phrases | p50 | p95 | max | En attente, au plus | Charge (1 min) |
+| Lecture | Sons | p50 | p95 | max | Au-delà de 2,5 s | Charge (1 min) |
 | --- | --- | --- | --- | --- | --- | --- |
-| écoute d’un arrêt seulement | 33 | 184 ms | 394 ms | 486 ms | 2 | 2 |
-| pendant une dictée | 28 | 208 ms | 507 ms | 609 ms | 2 | 13 à 9 |
-| écoute, avec 6 calculs en plus | 22 | 898 ms | 1 702 ms | 2 120 ms | 2 | 11 à 16 |
-| dictée, avec 6 calculs en plus | 22 | 1 067 ms | 1 750 ms | 2 173 ms | 3 | 15 à 13 |
+| arrêt, en écoute | 28 | 531 ms | 1 411 ms | 1 414 ms | 0 | 10 à 14 |
+| arrêt, pendant une dictée | 28 | 349 ms | 1 189 ms | 1 219 ms | 0 | 13 à 14 |
+| brouillon, pendant une dictée | 19 | 534 ms | 1 398 ms | 1 398 ms | 0 | 13 à 14 |
+| arrêt, en écoute, PC saturé | 22 | 2 013 ms | 5 537 ms | 5 891 ms | 11 | 16 à 20 |
+| arrêt, pendant une dictée, PC saturé | 24 | 997 ms | 2 614 ms | 2 698 ms | 3 | 20 à 21 |
+| brouillon, pendant une dictée, PC saturé | 19 | 1 870 ms | 3 065 ms | 3 065 ms | 4 | 20 à 21 |
 
-2,5 s et 6 phrases sont au-dessus de toutes ces séries, et quatre fois le maximum d’un usage ordinaire (609 ms). Quatre moteurs en même temps sur ce PC dépassent la limite (14,7 s) : le Bot s’arrêterait par prudence.
+Sur un PC chargé, 2,5 s laisse environ une seconde de marge. Sur un PC saturé (deux fois plus de travaux que de cœurs), la limite est dépassée : si la personne parle beaucoup, le Bot s’arrête par prudence. C’est voulu. Le délai compte aussi pour le brouillon : la dictée peut donc causer un tel arrêt plus souvent qu’avant.
 
 **Limites.**
 
-- La voix est un arrêt de plus, pas le seul. Sur des phrases nouvelles, environ un ordre sur dix est manqué : redites-le, bougez la souris ou pressez Ctrl+Alt+B.
+- La voix est un arrêt de plus, pas le seul. Sur des phrases nouvelles, environ un ordre sur dix est manqué : redites-le, bougez la souris (sauf pendant une question), pressez Ctrl+Alt+B si GNOME l’a donné, ou cliquez sur **Arrêter le Bot**.
 - Pas vérifié avec un vrai micro, dans une vraie pièce, avec un accent québécois, ni pendant que les haut-parleurs jouent du son. Une autre personne, une vidéo ou la voix du Bot qui dit « arrête » arrête le Bot.
 - Une parole continue ou un bruit fort sans pause retarde l’arrêt : la phrase est coupée après 3 s seulement.
 - Un ordre commencé avant que le Bot agisse n’arrête rien, même s’il finit après.
+- Le Bot peut encore cliquer sur **Dicter** et ouvrir une dictée ordinaire, d’une minute au plus, puis recommencer. Le widget montre « Écoute… » et rien ne part sans **Envoyer**, que le Bot peut aussi cliquer. Il peut cliquer sur **Couper le micro** et fermer l’écoute. La protection de #443 couvre les décisions sur le serveur, pas ces deux boutons.
+- Après un appui sur **Terminer** ou la limite d’une minute, la phrase déjà commencée entre encore dans le brouillon.
 - Le moteur met environ 2 s à démarrer à froid. Une phrase dite à ce moment peut atteindre la limite de retard, et arrêter le Bot par prudence.
 - Pendant une dictée, « arrête… arrête » arrête le Bot au premier mot. Le second, dit après la fin de sa session, est une dictée ordinaire : « Arrête. » reste dans le brouillon, et ne part pas sans **Envoyer**.
 - Seuls « arrête », « stop » et leurs formes proches comptent. « Attends », « non » ou « annule » n’arrêtent rien.
