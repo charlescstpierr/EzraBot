@@ -172,28 +172,39 @@ test('the server gets a stripped environment plus its own declared variables, ne
 });
 
 for (const way of ['timeout', 'abort', 'close'] as const) {
-  test(`a hung call ends the whole process group, a helper that ignores SIGTERM included (${way})`, async () => {
+  test(`a hung call ends the whole process group, a helper that ignores SIGTERM included (${way})`, async t => {
     const probe = probes();
+    const callTimeoutMs = way === 'timeout' ? 300 : 30_000;
     const client = createMcpClient(server('hang', { MINO_TEST_MCP_PIDS: probe.pids, MINO_TEST_MCP_LOG: probe.log }), {
-      clientVersion: 'test', callTimeoutMs: way === 'timeout' ? 300 : 30_000, killGraceMs: 200,
+      clientVersion: 'test', callTimeoutMs, killGraceMs: 200,
     });
-    const controller = new AbortController();
-    try {
-      await client.start();
-      const pending = client.call('list_notes', {}, controller.signal);
-      for (let i = 0; i < 200 && !lines(probe.pids).length; i += 1) await new Promise(r => setTimeout(r, 10));
-      const helper = Number(lines(probe.pids)[0]);
+    const deadlines = way === 'timeout' ? holdDeadlines(t, callTimeoutMs) : [];
+    const endHungCall = async (nth: number, tool: string, args: unknown) => {
+      const controller = new AbortController();
+      const pending = client.call(tool, args, controller.signal);
+      for (let i = 0; i < 200 && !lines(probe.log).includes(`tools/call ${tool}`); i += 1) await new Promise(r => setTimeout(r, 10));
+      assert(lines(probe.log).includes(`tools/call ${tool}`), `call ${nth} reached the server`);
+      for (let i = 0; i < 200 && lines(probe.pids).length < nth; i += 1) await new Promise(r => setTimeout(r, 10));
+      assert.equal(lines(probe.pids).length, nth, `call ${nth} started its own helper`);
+      const helper = Number(lines(probe.pids)[nth - 1]);
       assert(alive(helper), 'the helper runs while the call hangs');
       if (way === 'abort') controller.abort();
-      if (way === 'close') await client.close();
-      const reply = (await pending).reply;
-      assert.equal(reply.success, false);
+      else if (way === 'close') await client.close();
+      else {
+        assert.equal(deadlines.length, nth, 'each call has its own deadline');
+        deadlines[nth - 1]?.();
+      }
+      const { kind, reply } = await pending;
+      assert.deepEqual([kind, reply.success], ['unknown', false], 'this server hangs on every call');
+      assert.match(reply.text, { timeout: /pas répondu à temps/, abort: /annulée avec le tour/, close: /Mino s’arrête/ }[way]);
       assert(await gone(helper), 'SIGKILL reached the group after the leader left');
+    };
+    try {
+      await client.start();
+      await endHungCall(1, 'list_notes', {});
       if (way !== 'close') {
-        const again = (await client.call('read_note', { id: 'n1' }, AbortSignal.timeout(300))).reply;
+        await endHungCall(2, 'read_note', { id: 'n1' });
         assert.equal(lines(probe.log).filter(line => line === 'initialize').length, 2, 'the next call starts the server again');
-        assert.equal(again.success, false, 'this server hangs on every call');
-        assert(await gone(Number(lines(probe.pids)[1])));
       }
     } finally {
       await client.close();
