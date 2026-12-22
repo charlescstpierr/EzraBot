@@ -132,12 +132,18 @@ type Box = {
   stopped: Promise<string>;
 };
 
+/** Node drops the fraction of a delay, and its timer can fire before `at`: the clock decides, never the timer. */
+function arm(box: Box, limit: Limit): void {
+  const left = limit.at - box.deps.clock.now();
+  box.timer = setTimeout(() => { if (box.deps.clock.now() < limit.at) arm(box, limit); else limit.run(); }, Math.max(0, Math.ceil(left)));
+}
+
 /** `limit`: what happens once the clock reaches `at`. The time is absolute: a pause of the process between two lines moves nothing. Nothing follows `ended`. */
 function go(box: Box, next: State, limit: Limit | null = null): void {
   if (box.state.phase === 'ended') return;
   clearTimeout(box.timer);
   box.limit = limit;
-  if (limit) box.timer = setTimeout(limit.run, Math.max(0, limit.at - box.deps.clock.now()));
+  if (limit) arm(box, limit);
   box.state = next;
   if ('request' in next) box.deps.log({ event: 'pilot-confirm', step: next.phase, effect: next.request.effect, kind: next.request.gesture.kind });
   if (next.phase !== 'ended') box.deps.onChange();

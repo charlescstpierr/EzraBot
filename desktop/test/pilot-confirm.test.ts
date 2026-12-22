@@ -52,6 +52,8 @@ function setup(t: TestContext, start = START) {
     closeIndicator: () => indicator!.stop('indicator-closed'),
     async tick(ms: number) { now += ms; t.mock.timers.tick(ms); await flush(); },
     now: () => now,
+    /** The timers run ahead of the clock. */
+    earlyTimers(ms: number) { t.mock.timers.tick(ms); },
     /** Time goes by while the process is stuck: no timer runs. */
     stuck(ms: number) { now += ms; },
     /** The confirm shortcut, with the time GNOME gave to the key press. */
@@ -292,6 +294,24 @@ test('the minute has one end: neither a pause of the process at the opening nor 
   await h.flush();
   await h.armed();
   assert.equal(h.answer()?.reason, 'silence');
+  h.finish();
+});
+
+test('a timer that fires early opens nothing: a press from the first second never confirms', async t => {
+  const h = setup(t, 5_000.75);
+  await h.ask(h.open());
+  await h.held();
+  h.pilot.question.shown('q1');
+  await h.tick(SETTLE_MS - 0.99);
+  h.earlyTimers(1);
+  await h.flush();
+  assert.equal(h.pilot.question.view()?.stage.kind, 'settling', 'the clock has not reached the end of the second');
+  const early = Math.floor(h.now()) + 1;
+  await h.tick(5);
+  assert.equal(h.pilot.question.view()?.stage.kind, 'open');
+  assert.ok(early < 5_000.75 + SETTLE_MS);
+  await h.chord(early);
+  assert.equal(h.sent.at(-1)!.op, 'hold');
   h.finish();
 });
 
