@@ -411,6 +411,19 @@ La première vue valide applique ses purges avant de rendre les éléments en at
 
 Le téléphone tente les deux sauvegardes même si l’une échoue. Si seule la vue est enregistrée, le démarrage suivant termine le nettoyage des brouillons. Si la vue manque, l’actualisation suivante la redemande sans attendre une révision plus récente. Une vue identique déjà enregistrée ne déclenche aucune écriture. Si les deux écritures échouent, les données antérieures peuvent revenir au redémarrage.
 
+### Plusieurs onglets du même navigateur
+
+Les onglets d’un même navigateur partagent l’association, la file et les brouillons. Avant chaque écriture, un onglet prend le verrou `mino:local` de [Web Locks](https://developer.mozilla.org/docs/Web/API/Web_Locks_API) et relit les données enregistrées.
+
+- La file enregistrée fait foi. Un onglet en retard garde les commandes des autres onglets. Il ne rétablit pas une commande retirée, acceptée, refusée ou purgée.
+- Si un autre onglet a mis fin à l’association, l’onglet efface ses données en mémoire. Il n’écrit et n’envoie plus rien.
+- Un second verrou, `mino:send`, réserve l’envoi à un seul onglet. Les autres onglets restent utilisables pendant une requête lente. L’onglet qui envoie prend aussi leurs nouvelles commandes, dans l’ordre de la file.
+- Après une réponse perdue, tout onglet peut renvoyer les mêmes octets avec le même identifiant. Une approbation incertaine attend un nouvel accord dans tous les onglets.
+
+Un navigateur sans Web Locks affiche les données du PC, mais il refuse les nouvelles commandes et n’envoie pas la file. Le brouillon et les commandes enregistrées restent en place. Mettez le navigateur à jour pour reprendre les envois. L’application native n’a qu’un processus et n’utilise pas ces verrous.
+
+Après une mise à jour, rechargez tous les onglets. Un onglet resté sur l’ancienne version n’applique pas ces règles.
+
 ### Association et déconnexion
 
 Après une panne du cache, vous pouvez effacer une association lisible ou la remplacer par QR. Si l’association elle-même est illisible, rétablissez d’abord l’accès au stockage.

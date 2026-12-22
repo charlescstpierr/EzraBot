@@ -8,7 +8,8 @@ import {
 } from "./controller";
 let webSecret: string | null = null;
 export const allowDevWeb = Platform.OS === "web" && __DEV__;
-const cache = {
+const cache: Pick<Storage, 'read' | 'write' | 'remove' | 'locks'> = {
+  ...(Platform.OS === 'web' ? { locks: globalThis.navigator?.locks ?? null } : {}),
   read: (key: string) => AsyncStorage.getItem(key),
   write: (key: string, value: string) => AsyncStorage.setItem(key, value),
   remove: (key: string) => AsyncStorage.removeItem(key),
