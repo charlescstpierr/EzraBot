@@ -3,7 +3,7 @@
 // every process gets a new XDG_RUNTIME_DIR and DBUS_SESSION_BUS_ADDRESS, WirePlumber runs its `policy`
 // profile, which opens no audio, video or Bluetooth device.
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -91,6 +91,11 @@ export async function startPrivateDesktop({ pipewire, windows = true }) {
     if (pipewire) {
       start('pipewire', []);
       await waitFor(() => existsSync(join(runtime, 'pipewire-0')), 5000, 'PipeWire privé');
+      if (!windows) {
+        const profile = join(env.XDG_CONFIG_HOME, 'wireplumber', 'wireplumber.conf.d');
+        mkdirSync(profile, { recursive: true });
+        writeFileSync(join(profile, 'no-stream-state.conf'), 'wireplumber.profiles = { policy = { hooks.stream.state = disabled } }\n');
+      }
       start('wireplumber', ['-p', 'policy']);
       if (windows) {
         for (const args of SOURCES) start('gst-launch-1.0', args);
