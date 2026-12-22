@@ -459,7 +459,7 @@ La trace s'écrit après le geste et son image. Elle ne retarde donc aucun geste
 - Un arrêt par prudence de la dictée, quand son moteur répond trop tard, envoie le même code qu'un « arrête » prononcé (`interrupt`). La ligne dit « arrêté par vous ».
 - Le bouton rouge du widget envoie le même code que la panne du widget, le verrouillage de l'écran et la fermeture de l'application (`quit`). La ligne dit « contrôle du bureau arrêté pendant le tour », même si la personne a cliqué.
 - Une question coupée avant toute réponse, par une panne ou par l'annulation du tour dans le fil, n'est pas comptée. Son temps reste dans la durée du geste.
-- Si l'écriture de la fin du tour échoue aussi, la durée est « incomplète » et la trace ne sait pas dire si une étape manque après la dernière gardée.
+- Si l'écriture de la fin du tour échoue aussi, la durée est « incomplète » et la trace ne sait pas dire si une étape manque après la dernière gardée. S'il ne reste aucune étape ni aucun reçu, la ligne n'apparaît pas.
 - Si le serveur s'arrête pendant un tour, les dernières étapes perdues ne sont pas comptées.
 - Un tour d'avant la version 39 montre ses gestes sans durée, et sans les appels qui n'ont rien envoyé.
 - La trace ne montre pas les appels mal formés ni ceux qui dépassent les limites du tour.
