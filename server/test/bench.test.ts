@@ -186,18 +186,32 @@ test('known delays and errors land in the trace, and timeouts stay in the denomi
 });
 
 test('compare refuses runs it cannot pair, fails a slower or riskier candidate, and passes only the full protocol', async () => {
+  const steadyTraceOf = async (options: Partial<RunOptions>) => {
+    const { trace } = await traceOf(options);
+    const trials = trace.trials.map(trial => trial.outcome !== 'ok' ? trial : {
+      ...trial, ns: 1e6, ...(trial.boundaryNs === undefined ? {} : { boundaryNs: 1e6 }),
+    });
+    const text = [trace.header, ...trials, trace.footer].map(record => JSON.stringify(record)).join('\n');
+    const copy = parseTrace(text);
+    assert.ok(copy.ok, copy.ok ? '' : copy.problems.join('\n'));
+    return { text, trace: copy.trace };
+  };
+  const extraEffect = (trace: Trace): Trace => ({ ...trace, footer: { ...trace.footer, effects: { ...trace.footer.effects, observed: trace.footer.effects.observed + 1 } } });
   const full = { warmup: PROTOCOL.warmup, trials: PROTOCOL.trials };
-  const off = await traceOf({ ...full, probe: 'off' });
-  const on = await traceOf({ ...full, probe: 'on' });
+  const off = await steadyTraceOf({ ...full, probe: 'off' });
+  const on = await steadyTraceOf({ ...full, probe: 'on' });
   assert.equal(compare('probe', off.trace, on.trace, 5).verdict, 'pass');
   assert.equal(compare('probe', on.trace, off.trace, 5).verdict, 'incompatible', 'the probe goes from off to on');
 
-  const short = await traceOf({ probe: 'on' });
-  const shortOff = await traceOf({ probe: 'off' });
+  const short = await steadyTraceOf({ probe: 'on' });
+  const shortOff = await steadyTraceOf({ probe: 'off' });
   assert.equal(compare('probe', shortOff.trace, short.trace, 5).verdict, 'incomplete', 'a short plan is never a pass');
+  const lateRead = { ...short.trace, trials: short.trace.trials.map((trial, at) => at === 1 ? { ...trial, ns: trial.ns + 6e6 } : trial) };
+  assert.equal(compare('probe', shortOff.trace, lateRead, 5).verdict, 'fail', 'one late read out of four fails even a short plan');
+  assert.equal(compare('probe', shortOff.trace, extraEffect(short.trace), 5).verdict, 'fail', 'an extra effect fails even a short plan');
   assert.equal(compare('probe', off.trace, short.trace, 5).verdict, 'incompatible', 'different plans');
 
-  const base = await traceOf({ ...full, role: 'base' });
+  const base = await steadyTraceOf({ ...full, role: 'base' });
   const other = parseTrace(on.text.replace(/"cpuModel":"[^"]*"/, '"cpuModel":"Other CPU"'));
   assert.ok(other.ok);
   assert.equal(compare('probe', off.trace, other.trace, 5).verdict, 'incompatible', 'another machine');
@@ -208,6 +222,12 @@ test('compare refuses runs it cannot pair, fails a slower or riskier candidate, 
   const late = compare('release', base.trace, slower(off.trace, 6e6), 5);
   assert.equal(late.verdict, 'fail', 'a p95 6 ms slower than main fails a 5 ms budget');
   assert.equal(compare('release', base.trace, { ...off.trace, footer: { ...off.trace.footer, mediaWrites: 1 } }, 5).verdict, 'fail', 'one media write fails');
+
+  for (const [mode, before, after] of [['probe', off.trace, on.trace], ['release', base.trace, off.trace]] as const) {
+    assert.equal(compare(mode, before, slower(after, 5e6), 5).verdict, 'pass', `${mode}: the budget itself is accepted`);
+    assert.equal(compare(mode, before, slower(after, 5e6 + 1), 5).verdict, 'fail', `${mode}: one nanosecond over the budget fails`);
+    assert.equal(compare(mode, before, extraEffect(after), 5).verdict, 'fail', `${mode}: an extra effect fails`);
+  }
 });
 
 test('the media scan counts an image written during a run, by name or by its first bytes', () => {
