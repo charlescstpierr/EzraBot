@@ -10,7 +10,7 @@ import type { ChannelKind } from '../src/channel-adapter.js';
 import { createChannelRuntime, createThreadReplyHandler, parseChannelAllowlist, type ChannelEnvConfig, type ChannelRuntime } from '../src/channel-runtime.js';
 import { loadMascots, type EngineOutcome } from '../src/domain.js';
 import type { Engine, RunInput } from '../src/engine.js';
-import type { Command, EngineStatus } from '../src/protocol.js';
+import { LIMITS, type Command, type EngineStatus } from '../src/protocol.js';
 import { openStore, type Store } from '../src/store.js';
 import { createWorker } from '../src/worker.js';
 import { SLACK_IDENTITY, fakeSlack, fakeTelegram, reply, until } from './fixtures/channel-fakes.js';
@@ -44,8 +44,13 @@ async function telegramPlatform() {
   const held: ServerResponse[] = [];
   let holdFrom = Infinity;
   let served = 0;
+  let refusePoll = false;
   const fake = await fakeTelegram({
     getUpdates: (res, call) => {
+      if (refusePoll) {
+        reply(res, 400, { ok: false, description: 'réception refusée' });
+        return true;
+      }
       const offset = typeof call.body.offset === 'number' ? call.body.offset : 0;
       const batch = offset > 940 || call.token === ids.tokens.other ? [] : [...updates];
       if (batch.length) served += 1;
@@ -58,18 +63,24 @@ async function telegramPlatform() {
     config: (token: Token, allowlist: string): ChannelEnvConfig => ({
       telegram: { kind: 'telegram', token: ids.tokens[token], allowlist: parseChannelAllowlist(allowlist), apiBaseUrl: fake.url }, slack: null, allowInsecureLoopbackForTest: true,
     }),
-    ask: (room: string) => void updates.splice(0, updates.length, {
+    refusePolling: () => { refusePoll = true; },
+    ask: (room: string, long = false) => void updates.splice(0, updates.length, {
       update_id: 940,
       message: {
-        message_id: Number(ids.message), from: { id: Number(ids.user), is_bot: false, username: 'ada' }, text: ASKED,
+        message_id: Number(ids.message), from: { id: Number(ids.user), is_bot: false, first_name: long ? 'a'.repeat(59) + '😀' : 'ada' }, text: ASKED,
         ...(room === ids.direct ? { chat: { id: Number(room), type: 'private' } } : { chat: { id: Number(room), type: 'supergroup' }, message_thread_id: Number(ids.thread) }),
       },
     }),
     confirmed: () => fake.calls.some((call) => call.method === 'getUpdates' && call.body.offset === 941),
     listening: (token: Token) => fake.calls.some((call) => call.method === 'getUpdates' && call.token === ids.tokens[token]),
+    connections: () => fake.calls.filter((call) => call.method === 'getMe').length,
     served: () => served,
     posts: (): Post[] => fake.sends().map(({ body }) => ({ room: String(body.chat_id), thread: String(body.message_thread_id ?? ''), text: String(body.text) })),
     holdFrom: (n: number) => { holdFrom = n; },
+    answerHeld: (code: number) => {
+      holdFrom = Infinity;
+      reply(held.shift()!, code, code === 200 ? { ok: true, result: { message_id: 9001 } } : { ok: false, description: 'envoi refusé' });
+    },
     close: fake.close,
   };
 }
@@ -85,19 +96,23 @@ async function slackPlatform(): Promise<Awaited<ReturnType<typeof telegramPlatfo
       telegram: null, allowInsecureLoopbackForTest: true,
       slack: { kind: 'slack', appToken: 'xapp-1-A0REPRISE-secret', botToken: ids.tokens[token], allowlist: parseChannelAllowlist(allowlist), apiBaseUrl: fake.api },
     }),
-    ask: (room) => {
+    refusePolling: () => assert.fail('Slack ne fait pas de polling'),
+    ask: (room, long) => {
       sends += 1;
       const direct = room === ids.direct;
+      const text = long ? ASKED.padEnd(LIMITS.messageChars - '[Slack] '.length - 1, 'a') + '😀' : ASKED;
       fake.push({
         envelope_id: `env-${sends}`, type: 'events_api',
-        payload: { type: 'event_callback', event_id: 'Ev940', event: { type: 'message', channel: room, channel_type: direct ? 'im' : 'channel', user: ids.user, text: ASKED, ts: ids.message, ...(direct ? {} : { thread_ts: ids.thread }) } },
+        payload: { type: 'event_callback', event_id: 'Ev940', event: { type: 'message', channel: room, channel_type: direct ? 'im' : 'channel', user: ids.user, text, ts: ids.message, ...(direct ? {} : { thread_ts: ids.thread }) } },
       });
     },
     confirmed: () => fake.acks.includes('env-1'),
     listening: (token) => fake.authorizations.includes(`Bearer ${ids.tokens[token]}`) && fake.opened() > 0,
+    connections: fake.opened,
     served: () => fake.acks.length,
     posts,
     holdFrom: () => assert.fail('la doublure Slack ne retient aucun envoi'),
+    answerHeld: () => assert.fail('la doublure Slack ne retient aucun envoi'),
     close: fake.close,
   };
 }
@@ -291,6 +306,77 @@ for (const kind of KINDS) {
     });
   }
 
+  test(`${kind} : une redélivrance après rétablissement du droit ne rend pas la réponse retirée`, async (t) => {
+    const platform = await platformOf(t, kind);
+    const server = serverOf(kind, platform);
+    await server.admit();
+    const withheld = await server.live({ allowlist: `user:${ids.otherUser}` });
+    assert.match(withheld.lastError ?? '', /Réponse retenue/);
+    raw(server.path, (db) => db.exec('DELETE FROM channel_receipts'));
+    if (kind === 'telegram') alter(server.path, 'UPDATE channel_cursors SET cursor = ?', '940');
+    const served = platform.served();
+    const connections = platform.connections();
+    await server.live({}, async () => {
+      await until(() => platform.connections() > connections, 'nouvelle connexion');
+      if (kind === 'slack') platform.ask(ids.room);
+      await until(() => platform.served() > served, 'redélivrance après retrait');
+    });
+    assert.deepEqual([platform.posts(), server.turns.count], [[], 1]);
+  });
+
+  test(`${kind} : la liste de démarrage retire le droit même si le PC avait arrêté le canal`, async (t) => {
+    const platform = await platformOf(t, kind);
+    const server = serverOf(kind, platform);
+    await server.admit();
+    const offline = server.boot();
+    await offline.runtime.stopChannel(kind);
+    await offline.stop();
+    const life = server.boot({ allowlist: `user:${ids.otherUser}` });
+    await life.runtime.start();
+    assert.equal(life.status().state, 'stopped');
+    const reason = life.status().lastError;
+    await life.runtime.configure(kind, { allowlist: { chatIds: [], userIds: [ids.user] } });
+    await life.work();
+    await life.runtime.startChannel(kind);
+    await server.identified(life);
+    await pause();
+    await life.stop();
+    await server.live();
+    assert.deepEqual(platform.posts(), []);
+    assert.match(reason ?? '', /Réponse retenue/);
+  });
+
+  test(`${kind} : une liste rétrécie sans jeton retient aussi les réponses de l’ancien compte`, async (t) => {
+    const platform = await platformOf(t, kind);
+    const server = serverOf(kind, platform);
+    await server.admit();
+    const offline = server.boot();
+    const allowlist = parseChannelAllowlist(`user:${ids.otherUser}`);
+    const runtime = createChannelRuntime({
+      config: { telegram: null, slack: null, allowInsecureLoopbackForTest: true, defaults: { telegram: { allowlist }, slack: { allowlist } } },
+      ledger: offline.store.channels, onMessage: () => assert.fail('aucun canal configuré'),
+    });
+    const status = await runtime.start();
+    await runtime.stop();
+    await offline.stop();
+    await server.live();
+    assert.deepEqual(platform.posts(), []);
+    assert.match(status.find((card) => card.kind === kind)?.lastError ?? '', /Réponse retenue/);
+  });
+
+  test(`${kind} : la coupure du prénom ou du texte devant un emoji garde la même demande après réouverture`, async (t) => {
+    const platform = await platformOf(t, kind);
+    const server = serverOf(kind, platform);
+    const first = server.boot();
+    await first.runtime.start();
+    await until(() => platform.listening('first'), 'connexion ouverte');
+    platform.ask(ids.room, true);
+    await until(() => workOf(first.store) !== undefined && platform.confirmed(), 'demande admise');
+    await first.stop();
+    const { lastError } = await server.live();
+    assert.deepEqual([lastError, platform.posts(), server.turns.count], [null, [homePost(kind)], 1]);
+  });
+
   test(`${kind} : un canal arrêté sur le PC ne reprend rien au lancement, et un droit retiré puis rendu pendant l’arrêt ne relance pas la réponse`, async (t) => {
     const platform = await platformOf(t, kind);
     const server = serverOf(kind, platform);
@@ -341,6 +427,10 @@ for (const kind of KINDS) {
     await life.runtime.start();
     await server.identified(life);
     await pause();
+    const [waiting] = life.store.channels.owed(kind);
+    assert.ok(waiting);
+    assert.equal(life.store.channels.seen(waiting), false);
+    assert.match(life.status().lastError ?? '', /en attente/);
     await life.stop();
     await server.live({}, () => until(() => platform.posts().length === 1, 'réponse reprise'));
     assert.deepEqual([platform.posts(), server.turns.count], [[homePost(kind)], 1]);
@@ -365,6 +455,26 @@ for (const kind of KINDS) {
       assert.deepEqual([state, platform.posts().length, server.turns.count], [state, expected, 1]);
       assert.ok(!bytesHold(server.path, ids.room), `${state} : la destination est effacée`);
     }
+  });
+
+  test(`${kind} : libérer un envoi incertain avant la fin du travail ne déclenche aucun envoi`, async (t) => {
+    const platform = await platformOf(t, kind);
+    const server = serverOf(kind, platform);
+    await server.admit();
+    const offline = server.boot();
+    const key = JSON.stringify([kind, ids.account, kind === 'telegram' ? 'reply:940' : 'reply:Ev940']);
+    offline.store.channels.outbox(kind).set(key, { state: 'sending' });
+    await offline.stop();
+    const life = server.boot();
+    await life.runtime.start();
+    await server.identified(life);
+    assert.equal(life.status().unknownOutboxCount, 1);
+    assert.equal(life.runtime.releaseUnknown(kind, life.status().accountRef!)?.unknownOutboxCount, 0);
+    await life.work();
+    await until(() => life.store.channels.owed(kind).length === 0, 'destination consommée');
+    await life.stop();
+    await server.live();
+    assert.deepEqual([platform.posts(), server.turns.count], [[], 1]);
   });
 
   test(`${kind} : une réponse longue avec un visuel est reprise en entier, chaque morceau une seule fois`, async (t) => {
@@ -439,6 +549,51 @@ for (const kind of KINDS) {
     assert.deepEqual([second.posts(), cancelled.turns.count], [[homePost(kind, 'La réponse n’a pas pu être produite. Réessayez depuis le PC.')], 0]);
   });
 }
+
+test('telegram : l’arrêt après une erreur de réception ne laisse pas partir la réponse en préparation', async (t) => {
+  const platform = await platformOf(t, 'telegram');
+  const server = serverOf('telegram', platform);
+  await server.admit();
+  platform.refusePolling();
+  const life = server.boot();
+  await life.runtime.start();
+  await until(() => life.status().state === 'error', 'réception refusée');
+  await life.runtime.stopChannel('telegram');
+  await life.work();
+  await life.stop();
+  assert.deepEqual([platform.posts(), server.turns.count], [[], 1]);
+});
+
+test('telegram : supprimer le Bot pendant la reprise empêche le second morceau', async (t) => {
+  const platform = await platformOf(t, 'telegram');
+  const server = serverOf('telegram', platform, `${'a'.repeat(4_000)} ${'b'.repeat(4_000)}`);
+  await server.admit();
+  platform.holdFrom(1);
+  const life = server.boot();
+  await life.work();
+  await life.runtime.start();
+  await until(() => platform.posts().length === 1, 'premier morceau');
+  const bot = life.store.view().bots.find((b) => b.id === BOT)!;
+  command(life.store, { type: 'bot.delete', botId: BOT, requestId: randomUUID(), confirmName: bot.name, expected: bot.deletion });
+  platform.answerHeld(200);
+  await pause();
+  await life.stop();
+  assert.equal(platform.posts().length, 1);
+});
+
+test('telegram : le refus d’une réponse reprise reste visible et ne déclenche aucun nouvel essai', async (t) => {
+  const platform = await platformOf(t, 'telegram');
+  const server = serverOf('telegram', platform);
+  await server.admit();
+  platform.holdFrom(1);
+  const status = await server.live({}, async () => {
+    await until(() => platform.posts().length === 1, 'envoi');
+    platform.answerHeld(403);
+  });
+  await server.live();
+  assert.equal(platform.posts().length, 1);
+  assert.match(status.lastError ?? '', /n’a pas pu être envoyée/);
+});
 
 for (const heldPart of [1, 2] as const) {
   test(`telegram : une panne brutale pendant le morceau ${heldPart} laisse un envoi incertain que rien ne relance`, async (t) => {
