@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import type { CheckView, MissionDetail } from '../generated/agent-protocol';
+import { inspectionLimits, inspectionNotes, inspectionReport, inspectionToRead, continueCommand, resumeCommand, type CheckView, type MissionDetail } from '../generated/agent-protocol';
 import { Button, Mascot, s } from '../ui';
 import type { MissionCommand } from './client';
 import { Evidence } from './Evidence';
@@ -26,6 +26,8 @@ export function Coordination({ m, projectName, busy, message, act, open, back, i
   const actions = coordinationActions(m);
   const has = (id: string) => actions.some(a => a.id === id);
   const label = (id: string) => inline && id === 'resume' ? 'Reprendre avec Mino' : actions.find(a => a.id === id)?.label ?? '';
+  const inspection = inspectionToRead(m);
+  const { inspect: unknownId, authorize: inspectionId } = m.can;
   const children = new Map(m.children.map(c => [c.id, c]));
   const unknown = unknownLeadTurn(m);
   return (
@@ -75,11 +77,21 @@ export function Coordination({ m, projectName, busy, message, act, open, back, i
 
         {m.can.accept && <Button title={label('accept')} solid disabled={busy} onPress={() => void act({ type: 'mission.accept', missionId: m.id, attemptId: m.can.accept ?? '' })} />}
         {has('stop') && <Button title={label('stop')} disabled={busy} onPress={() => void act({ type: 'mission.stop', missionId: m.id })} />}
-        {has('resume') && <Button title={label('resume')} solid={!m.can.accept} disabled={busy} onPress={() => void act({ type: 'mission.resume', missionId: m.id })} />}
+        {inspection && (
+          <View style={st.box}>
+            <Text style={s.label}>Constat de {lead.name} en lecture seule</Text>
+            <Text style={s.text} selectable>{plain(inspectionReport(inspection) ?? 'Aucun rapport fourni.')}</Text>
+            <Text style={s.muted}>{inspectionLimits(inspection)} Si tu l’autorises, il décide à nouveau et ses décisions pourront écrire dans le dossier.</Text>
+          </View>
+        )}
+        {inspectionNotes(m).map(note => <Text key={note} style={st.error}>{note}</Text>)}
+        {unknownId && <Button title={label('inspect')} solid={!inspectionId} disabled={busy} onPress={() => void act({ type: 'mission.inspect', missionId: m.id, unknownId })} />}
+        {has('resume') && <Button title={label('resume')} solid={!m.can.accept} disabled={busy} onPress={() => void act(resumeCommand(m))} />}
+        {inspectionId && <Button title={label('authorize')} solid disabled={busy} onPress={() => void act({ type: 'mission.authorize', missionId: m.id, inspectionId })} />}
         {has('continue') && (
           <View style={st.composer}>
             <TextInput accessibilityLabel={inline ? 'Précision à Mino pour la mission' : label('continue')} value={note} onChangeText={setNote} placeholder={inline ? 'Une précision pour la mission…' : `Une précision pour ${lead.name}…`} placeholderTextColor="#00000066" multiline style={st.noteInput} />
-            <Button title="Envoyer" label={inline ? 'Envoyer la précision à Mino' : `Envoyer la précision à ${lead.name}`} disabled={busy || !note.trim()} onPress={() => void act({ type: 'mission.continue', missionId: m.id, note: note.trim() }, () => clearSentNote(note))} />
+            <Button title="Envoyer" label={inline ? 'Envoyer la précision à Mino' : `Envoyer la précision à ${lead.name}`} disabled={busy || !note.trim()} onPress={() => void act({ ...(followup.draft ?? continueCommand(m, '')), note: note.trim() }, () => clearSentNote(note))} />
           </View>
         )}
         {has('revise') && (goalDraft === null

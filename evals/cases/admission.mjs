@@ -58,7 +58,13 @@ export default [
       context.defer(() => db.close());
       assert.throws(() => db.exec(`UPDATE reservations SET state = 'reserved'`), /only moves forward/);
       assert.throws(() => db.exec('DELETE FROM reservations'), /reservations are kept/);
-      assert.throws(() => db.exec(`INSERT INTO reservations SELECT 'x', capability, budget, day, source_kind, source_id, target_kind, 'other', target_revision, 'started', cost_kind, cost_micros, cost_currency, cost_note, reserved_at, NULL, NULL FROM reservations`), /starts reserved/);
+      assert.throws(() => db.exec(`
+        INSERT INTO reservations(id, capability, budget, day, source_kind, source_id, target_kind, target_id,
+          target_revision, state, cost_kind, cost_micros, cost_currency, cost_note, reserved_at)
+        SELECT 'x', capability, budget, day, source_kind, source_id, target_kind, 'other',
+          target_revision, 'started', cost_kind, cost_micros, cost_currency, cost_note, reserved_at
+        FROM reservations
+      `), /starts reserved/);
       return { secondDeparture: second.reason };
     },
   },

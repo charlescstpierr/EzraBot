@@ -1,8 +1,9 @@
 import { useCallback, useMemo, useSyncExternalStore } from 'react';
+import { continueCommand, type MissionDetail } from '../generated/agent-protocol';
 import type { MissionDrafts } from './client';
 import { createMissionFollowups } from './followup-state';
 
-export function useMissionFollowup(drafts: MissionDrafts | undefined, id: string) {
+export function useMissionFollowup(drafts: MissionDrafts | undefined, id: string, mission?: MissionDetail) {
   const fallback = useMemo(createMissionFollowups, []);
   const owner = drafts?.followups ?? fallback;
   const snapshot = useCallback(() => owner.get(id), [owner, id]);
@@ -12,7 +13,8 @@ export function useMissionFollowup(drafts: MissionDrafts | undefined, id: string
     busy: value.busy, message: value.message,
     begin: () => owner.begin(id),
     finish: (message: string) => owner.finish(id, message),
-    setNote: (note: string) => owner.edit(id, { note }),
+    setNote: (note: string) => { if (mission) owner.draftNote(continueCommand(mission, note)); },
+    draft: value.draft,
     setGoalDraft: (goal: string | null) => owner.edit(id, { goal }),
     clearSentNote: (sent: string) => owner.sentNote(id, sent),
     clearSentGoal: (sent: string | null) => owner.sentGoal(id, sent),

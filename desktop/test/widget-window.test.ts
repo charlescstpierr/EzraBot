@@ -172,7 +172,8 @@ test('while the microphone listens, the widget says « Écoute… », « Termine
 
 test('the draft is the keyboard: real keys edit it and reach main, main’s echo leaves the caret alone, Échap leaves the field, Ctrl+Entrée sends', async () => {
   const seen = await widget('draft');
-  const { typed, afterEcho, afterEscape } = seen.page as { typed: string; afterEcho: string; afterEscape: Page };
+  const { clicked, typed, afterEcho, afterEscape } = seen.page as { clicked: boolean[]; typed: string; afterEcho: string; afterEscape: Page };
+  assert.deepEqual(clicked, [true, true], 'each real click gave the draft the keyboard before the keys that follow it');
   assert.equal(typed, 'Bonjour Zoé', 'Ctrl+Fin and Retour arrière edit the field: the widget lets the editing keys through');
   assert.equal(seen.drafts.at(-1), 'Bonjour Zoé');
   assert.equal(afterEcho, 'Bonjour Zoé', 'a late echo of main does not undo what the person is typing');
@@ -183,9 +184,9 @@ test('the draft is the keyboard: real keys edit it and reach main, main’s echo
 
 test('the pilot’s question says what the Bot wants, with « Refuser » and « Confirmer »; a press before they open, or begun before, confirms nothing', async () => {
   const seen = await widget('question');
-  const { card, pressed, early, focused, closed, contrast, after } = seen.page as {
+  const { card, pressed, early, focused, refuseEvents, closed, contrast, after } = seen.page as {
     card: Page & { text: string; role: string; label: string; disabled: boolean[]; animation: string; muted: boolean };
-    pressed: boolean; early: number; focused: string; closed: Page; contrast: boolean; after: Page;
+    pressed: boolean; early: number; focused: string; refuseEvents: string[]; closed: Page; contrast: boolean; after: Page;
   };
   assert.deepEqual(seen.questions, ['q1'], 'the page tells main once that the person can see the question');
   assert.deepEqual([card.role, card.label], ['group', 'Le Bot demande votre accord : Envoyer']);
@@ -198,6 +199,7 @@ test('the pilot’s question says what the Bot wants, with « Refuser » and « 
   assert.equal(pressed, true);
   assert.equal(early, 0, 'a click while they are closed, and one that began then, decide nothing');
   assert.notEqual(focused, 'confirm');
+  assert.deepEqual(refuseEvents, ['pointerdown', 'pointerup'], 'the last click reached « Refuser » before the question closed');
   assert.deepEqual(seen.decisions, [['q1', true]], 'one answer, however many clicks');
   assert.ok(!closed.buttons.includes('confirm') && !closed.buttons.includes('refuse'));
   assert.equal(closed.live, 'Confirmé. Lâchez la souris : le Bot continue quand elle est immobile.');

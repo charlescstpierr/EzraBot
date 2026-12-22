@@ -720,6 +720,7 @@ const AGENT_KEYS = {
     "origin",
   ]),
   "mission.id": new Set(["type", "requestId", "missionId"]),
+  "mission.resume": new Set(["type", "requestId", "missionId", "attemptId"]),
   "mission.continue": new Set(["type", "requestId", "missionId", "note"]),
   "mission.revise": new Set([
     "type",
@@ -729,6 +730,13 @@ const AGENT_KEYS = {
     "start",
   ]),
   "mission.accept": new Set(["type", "requestId", "missionId", "attemptId"]),
+  "mission.authorize": new Set([
+    "type",
+    "requestId",
+    "missionId",
+    "inspectionId",
+  ]),
+  "mission.inspect": new Set(["type", "requestId", "missionId", "unknownId"]),
 } as const;
 const ORIGIN_KEYS = new Set(["messageId"]);
 
@@ -831,8 +839,20 @@ export function parseAgentCommand(v: unknown): ParseResult<AgentCommand> {
       }
       return ok(out as Extract<AgentCommand, { type: "mission.create" }>);
     }
-    case "mission.stop":
     case "mission.resume":
+      if (
+        !hasOnlyKeys(v, AGENT_KEYS["mission.resume"]) ||
+        !isId(v.missionId) ||
+        (v.attemptId !== undefined && !isId(v.attemptId))
+      )
+        return fail;
+      return ok({
+        type: "mission.resume",
+        requestId: v.requestId,
+        missionId: v.missionId,
+        ...(Object.hasOwn(v, "attemptId") && { attemptId: v.attemptId }),
+      });
+    case "mission.stop":
     case "mission.review":
     case "mission.budget":
       if (!hasOnlyKeys(v, AGENT_KEYS["mission.id"]) || !isId(v.missionId))
@@ -883,6 +903,32 @@ export function parseAgentCommand(v: unknown): ParseResult<AgentCommand> {
         requestId: v.requestId,
         missionId: v.missionId,
         attemptId: v.attemptId,
+      });
+    case "mission.authorize":
+      if (
+        !hasOnlyKeys(v, AGENT_KEYS["mission.authorize"]) ||
+        !isId(v.missionId) ||
+        !isId(v.inspectionId)
+      )
+        return fail;
+      return ok({
+        type: "mission.authorize",
+        requestId: v.requestId,
+        missionId: v.missionId,
+        inspectionId: v.inspectionId,
+      });
+    case "mission.inspect":
+      if (
+        !hasOnlyKeys(v, AGENT_KEYS["mission.inspect"]) ||
+        !isId(v.missionId) ||
+        !isId(v.unknownId)
+      )
+        return fail;
+      return ok({
+        type: "mission.inspect",
+        requestId: v.requestId,
+        missionId: v.missionId,
+        unknownId: v.unknownId,
       });
     default:
       return fail;
