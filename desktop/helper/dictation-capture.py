@@ -49,8 +49,6 @@ BLOCK_SAMPLES = 320
 BLOCK_BYTES = BLOCK_SAMPLES * 2
 BLOCK_S = BLOCK_SAMPLES / RATE
 MAX_LINE = 1024
-# The blocks whose pace says how late the source is: ten seconds.
-PACE_BLOCKS = 500
 PR_SET_PDEATHSIG = 1
 OUT = sys.stdout.buffer
 # Ten seconds of sound.
@@ -89,16 +87,15 @@ class Blocks:
         self.open = False
         self.rest = b''
         self.count = 0
-        # For each arrival of the last PACE_BLOCKS, the block count and when the capture would have begun if that arrival had
-        # no delay. The earliest is the truest. The first entry is when the source was asked to open.
-        self.begun = collections.deque()
+        # The earliest time the capture may have begun: when the source was asked to open, or before if it runs fast.
+        self.begun = 0.0
         # The block counts at which the marks are sent, in order.
         self.marks = collections.deque()
 
     def start(self, asked_at):
         with self.lock:
             self.open, self.rest, self.count = True, b'', 0
-            self.begun = collections.deque([(0, asked_at)])
+            self.begun = asked_at
             self.marks.clear()
 
     def feed(self, data):
@@ -112,18 +109,16 @@ class Blocks:
                 self.count += 1
                 self.send_marks()
             self.rest = data[whole:]
-            self.begun.append((self.count, time.monotonic() - (self.count + len(self.rest) / BLOCK_BYTES) * BLOCK_S))
-            while self.begun[0][0] < self.count - PACE_BLOCKS:
-                self.begun.popleft()
+            self.begun = min(self.begun, time.monotonic() - (self.count + len(self.rest) / BLOCK_BYTES) * BLOCK_S)
 
     def mark(self):
         """After a freeze or under load, sound captured before now is still on its way: the clock says how many blocks.
 
-        If the source lost sound or was slow to open, the mark comes late and the start of a dictation is lost, never the reverse."""
+        Lost sound and late sound look the same here: after either one, the mark comes late until the microphone closes. The
+        start of a dictation may be lost, but sound from before it never enters it."""
         with self.lock:
             if self.open:
-                begun = min(at for _, at in self.begun)
-                self.marks.append(math.ceil((time.monotonic() - begun) / BLOCK_S))
+                self.marks.append(math.ceil((time.monotonic() - self.begun) / BLOCK_S))
                 self.send_marks()
 
     def send_marks(self):
