@@ -17,6 +17,7 @@ import {
   stripInline,
   xmlText,
 } from "../src/documents/ooxml";
+import { expectFirstVersion } from "./fixtures/first-version";
 
 const INSPECT = String.raw`
 import json, sys, zipfile, posixpath, xml.etree.ElementTree as ET
@@ -578,8 +579,8 @@ const MARKDOWN = [
 ].join("\n");
 const PAGE = `<!doctype html><html><body><h1>Page seule</h1></body></html>`;
 
-const pcView = async (request: APIRequestContext): Promise<PcView> =>
-  (await request.get(`${TOOLS}/api/view`)).json();
+const pcView = async (request: APIRequestContext, timeout?: number): Promise<PcView> =>
+  (await request.get(`${TOOLS}/api/view`, { timeout })).json();
 
 async function command(request: APIRequestContext, data: object) {
   const response = await request.post(`${TOOLS}/api/commands`, {
@@ -622,17 +623,17 @@ async function botWithDocument(
   });
   const botId: string = created.result.botId;
   createdBots.push(botId);
-  await command(request, {
+  const sent = await command(request, {
     type: "message.send",
     botId,
     text: "Rédige la note synthétique",
     attachments: [],
   });
-  const note = async () =>
-    (await pcView(request)).works.find(
-      (work) => work.botId === botId && work.versions.length > 0,
+  const note = async (timeout?: number) =>
+    (await pcView(request, timeout)).works.find(
+      (work) => work.botId === botId && work.id === sent.result.workId,
     );
-  await expect.poll(async () => (await note())?.versions.length).toBe(1);
+  await expectFirstVersion(note);
   for (const body of bodies) {
     const work = await note();
     await command(request, {
