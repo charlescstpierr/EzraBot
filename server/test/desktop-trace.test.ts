@@ -150,8 +150,14 @@ test('a stop by the person is in the summary: work cancelled, question stopped, 
   assert.equal(only(gone.store).measures.stop, 'closed', 'the session ended and this server does not know why');
 });
 
-test('a stop of the desktop app is the person’s only when it is an explicit act: a quit, also sent by a widget that fails, is not', async t => {
-  for (const [kind, stop] of [['interrupt', 'person'], ['takeover', 'person'], ['quit', 'closed']] as const) {
+test('a stop of the desktop app is the person’s only when it says so: without a known cause it stops the turn all the same, and stays neutral', async t => {
+  for (const [kind, cause, stop, stopCause] of [
+    ['quit', 'user', 'person', 'user'], ['interrupt', 'user', 'person', 'user'], ['takeover', 'user', 'person', 'user'], ['interrupt', 'voice', 'person', 'voice'],
+    ['interrupt', 'caution', 'closed', 'caution'],
+    ['quit', undefined, 'closed', 'quit'], ['interrupt', undefined, 'closed', 'interrupt'], ['takeover', undefined, 'closed', 'takeover'],
+    ['quit', 'code_de_demain', 'closed', 'quit'], ['interrupt', 'Arrête tout', 'closed', 'interrupt'], ['quit', 42, 'closed', 'quit'], ['quit', { by: 'user' }, 'closed', 'quit'],
+  ] as const) {
+    const label = `${kind} ${JSON.stringify(cause)}`;
     const r = rig(t);
     // The test process has no IPC channel: the app's messages come as Node delivers them.
     const server = serveDesktopApp(r.store, () => {}, () => ({ activeWorkIds: [], sync: () => {} }));
@@ -167,11 +173,13 @@ test('a stop of the desktop app is the person’s only when it is an explicit ac
     const tools = r.actions.forClaim(claim);
     assert.ok(tools);
     await hand(tools).look();
-    process.emit('message', { type: 'desktop:stop', kind, generation: 1, epoch: 1, granted: true, ref }, undefined);
-    assert.equal(r.store.view().works.find(({ id }) => id === claim.workId)?.state, 'cancelled', `${kind} still stops the turn`);
+    process.emit('message', { type: 'desktop:stop', kind, generation: 1, epoch: 1, granted: true, ref, ...(cause === undefined ? {} : { cause }) }, undefined);
+    assert.equal(r.store.view().works.find(({ id }) => id === claim.workId)?.state, 'cancelled', `${label} still stops the turn`);
+    assert.equal(server.stops.lease.generation(), 1, `${label} still revokes the lease`);
+    await hand(tools).act(CLICK);
+    assert.equal(r.app.gestures.length, 0, label);
     tools.ended?.();
-    assert.equal(only(r.store).measures.stop, stop, kind);
-    assert.equal(only(r.store).measures.stopCause, kind);
+    assert.deepEqual([only(r.store).measures.stop, only(r.store).measures.stopCause], [stop, stopCause], label);
   }
 
   const unexplained = turn(t);
@@ -179,6 +187,41 @@ test('a stop of the desktop app is the person’s only when it is an explicit ac
   unexplained.tools.ended?.();
   unexplained.store.finishJob(unexplained.claim, { kind: 'cancelled' });
   assert.deepEqual([only(unexplained.store).measures.stop, only(unexplained.store).measures.stopCause], ['closed', null], 'cancelled, and nobody said why');
+});
+
+test('a session with GNOME that stops between two gestures says why: the person’s act is theirs, a failure or an unknown code is not', async t => {
+  for (const [cause, stop, stopCause] of [
+    ['shortcut', 'person', 'shortcut'], ['user', 'person', 'user'], ['human', 'person', 'human'], ['voice', 'person', 'voice'],
+    ['caution', 'closed', 'caution'], ['quit', 'closed', 'quit'], ['locked', 'closed', 'locked'], ['suspend', 'closed', 'suspend'], ['server_lost', 'closed', 'server_lost'],
+    ['helper_exit', 'closed', 'helper_exit'], ['indicator_closed', 'closed', 'indicator_closed'], ['code_de_demain', 'closed', 'code_de_demain'],
+    [undefined, 'closed', 'closed'], ['Arrête tout', 'closed', 'closed'], [42, 'closed', 'closed'], ['un_code_trop_long_pour_la_base', 'closed', 'closed'],
+  ] as const) {
+    const { app, bot, store, end } = turn(t);
+    await bot.look();
+    await bot.act(CLICK);
+    app.stopped(cause);
+    await bot.act(CLICK);
+    end();
+    const { measures } = only(store);
+    assert.deepEqual([measures.stop, measures.stopCause, measures.totalMs !== null, app.gestures.length], [stop, stopCause, true, 1], String(cause));
+  }
+});
+
+test('the person’s stop stays theirs when the mode then closes, or when another session opens and fails before the turn ends', async t => {
+  const left = turn(t);
+  await left.bot.look();
+  left.app.stopped('shortcut');
+  assert.equal(left.store.dispatch({ type: 'work.cancel', requestId: randomUUID(), workId: left.claim.workId }, { activeWorkIds: [], stop: 'quit' }).ok, true);
+  left.tools.ended?.();
+  assert.deepEqual([only(left.store).measures.stop, only(left.store).measures.stopCause], ['person', 'shortcut']);
+
+  const again = turn(t);
+  await again.bot.look();
+  again.app.stopped('shortcut');
+  again.app.open('session-gnome-2');
+  again.app.stopped('helper_exit');
+  again.end();
+  assert.deepEqual([only(again.store).measures.stop, only(again.store).measures.stopCause], ['person', 'shortcut']);
 });
 
 test('the time the person takes to answer is apart from the time of the gesture', async t => {
@@ -241,7 +284,7 @@ test('every reason of the desktop app has its meaning', () => {
   const [helper, stop, lease] = [source('pilot-helper.ts'), source('pilot-stop.ts'), source('driver-lease.ts')];
   const lists = [
     /PILOT_END_REASONS = \[(.*?)\]/s.exec(helper), /GESTURE_REASONS = \[(.*?)\]/s.exec(helper), /type IndicatorStop = (.*?);/s.exec(stop),
-    /type PilotStop =(.*?);/s.exec(stop), /STOP_KINDS = \[(.*?)\]/s.exec(lease), /type LeaseRefusal = (.*?);/s.exec(lease),
+    /type PilotStop =(.*?);/s.exec(stop), /STOP_CAUSES = \[(.*?)\]/s.exec(lease), /STOP_KINDS = \[(.*?)\]/s.exec(lease), /type LeaseRefusal = (.*?);/s.exec(lease),
   ].map(found => quoted(found?.[1]));
   // A reason written in place: `reason: 'x'`, `refused('x')`, `decide('x')`, `resolve('x')`, `return 'x'` and `? 'x'`.
   const placed = ['desktop-pilot.ts', 'pilot-confirm.ts'].map(name =>

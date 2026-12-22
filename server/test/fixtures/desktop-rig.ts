@@ -57,6 +57,12 @@ export function fakeDesktopApp(full = { width: 1920, height: 1080 }, shown = { w
       app.instance = instance;
       hear({ type: PILOT_MESSAGES.state, kind: instance ? 'acting' : 'idle', instance });
     },
+    /** The session with GNOME stops: the app says why, then that its helper is gone. */
+    stopped(cause: unknown) {
+      app.instance = null;
+      hear({ type: PILOT_MESSAGES.state, kind: 'stopping', instance: null, cause });
+      hear({ type: PILOT_MESSAGES.state, kind: 'idle', instance: null });
+    },
     channel: {
       send: (message: Message) => { void answer(message); },
       on: (listener: (raw: unknown) => void) => { hear = listener; },
