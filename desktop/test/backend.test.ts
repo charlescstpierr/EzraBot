@@ -27,7 +27,12 @@ async function until(condition: () => boolean, ms: number): Promise<void> {
 }
 
 async function firstLine(host: ChildProcessByStdio<null, Readable, null>): Promise<string> {
-  for await (const line of createInterface({ input: host.stdout })) return line;
+  const lines = createInterface({ input: host.stdout });
+  host.once('exit', () => {
+    lines.close();
+    host.stdout.destroy();
+  });
+  for await (const line of lines) return line;
   await until(() => host.exitCode !== null || host.signalCode !== null, 1000);
   const end = host.signalCode ?? host.exitCode;
   throw new Error(end === null ? 'the host closed its output without a pid and still runs' : `the host ended without a pid (${end})`);
