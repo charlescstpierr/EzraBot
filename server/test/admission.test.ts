@@ -303,6 +303,39 @@ test('the same call reserved again is the same reservation; another revision or 
   }
 });
 
+test('a mission permit keeps the original root, folder and write authority', () => {
+  const path = join(tempDir(), 'mino.sqlite');
+  const store = openStore({ path, mascots, policy: CODEX_ONLY(5) });
+  const source = { kind: 'human', id: 'step', rootId: 'root', folder: 'a'.repeat(64), writes: false } as const;
+  const target = { kind: 'mission', id: 'inspection', revision: '1' } as const;
+  const request = { capability: 'codex.mission', source, target };
+  try {
+    const first = store.admission.reserve(request);
+    assert(first.ok);
+    assert.deepEqual(store.admission.reserve(request), first);
+    for (const difference of [{ rootId: 'other' }, { folder: 'b'.repeat(64) }, { writes: true }]) {
+      const other = store.admission.reserve({ ...request, source: { ...source, ...difference } });
+      assert.equal(!other.ok && other.code, 'conflict');
+    }
+    assert.equal(codexUsage(store).calls, 1);
+    assert(store.admission.depart(request.capability, target).ok);
+    store.admission.departCheck('check', source.id, source.folder);
+    assert.deepEqual(store.admission.missionDepartures().map(d => [d.attemptId, d.folder, d.writes]).sort(),
+      [['check', source.folder, true], ['inspection', source.folder, false]]);
+  } finally {
+    store.close();
+  }
+  const db = new DatabaseSync(path);
+  try {
+    for (const column of ['source_root_id', 'source_folder', 'source_writes']) {
+      assert.throws(() => db.exec(`UPDATE reservations SET ${column}=NULL`), /mission evidence/);
+    }
+    assert.throws(() => db.exec('UPDATE mission_checks SET folder=NULL'), /mission evidence/);
+  } finally {
+    db.close();
+  }
+});
+
 test('an unused permit frees its slot, a used one never does, and the ceiling reopens on the next UTC day', () => {
   let clock = '2026-11-14T23:59:00.000Z';
   const store = openStore({ path: join(tempDir(), 'mino.sqlite'), mascots, policy: CODEX_ONLY(1), now: () => clock });
@@ -644,7 +677,7 @@ test('a database of the previous version keeps its works, gains their origin, an
   }
   const after = new DatabaseSync(path, { readOnly: true });
   try {
-    assert.equal(after.prepare('PRAGMA user_version').get()?.user_version, 38);
+    assert.equal(after.prepare('PRAGMA user_version').get()?.user_version, 39);
     assert.deepEqual(after.prepare('PRAGMA foreign_key_check').all(), []);
     assert.deepEqual(after.prepare('SELECT message_id, kind, occurrence FROM origins ORDER BY rowid LIMIT 2').all().map(row => ({ ...row })), [
       { message_id: 'm-done', kind: 'human', occurrence: 'legacy:m-done' }, { message_id: 'm-wait', kind: 'human', occurrence: 'legacy:m-wait' }]);

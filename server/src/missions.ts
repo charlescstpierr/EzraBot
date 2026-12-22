@@ -126,6 +126,7 @@ CREATE TABLE IF NOT EXISTS decisions(
   attempt_id TEXT NOT NULL UNIQUE REFERENCES attempts(id), goal_rev INTEGER NOT NULL,
   raw TEXT NOT NULL, kind TEXT, payload TEXT, outcome TEXT NOT NULL, refusal TEXT, child_mission_id TEXT, created_at TEXT NOT NULL,
   UNIQUE(mission_id, n)) STRICT;
+CREATE TABLE IF NOT EXISTS lost_writes(attempt_id TEXT PRIMARY KEY) STRICT;
 `;
 /** After ADDED_COLUMNS, since they index added columns. */
 const INDEXES = `
@@ -144,6 +145,7 @@ const ADDED_COLUMNS = [
   ['attempts', 'write_rev', 'INTEGER'],
   ['attempts', 'steps_rev', 'INTEGER'],
   ['projects', 'write_rev', 'INTEGER NOT NULL DEFAULT 0'],
+  ['projects', 'lost_write_rev', 'INTEGER NOT NULL DEFAULT 0'],
   ['projects', 'lead_bot_id', 'TEXT'],
   ['missions', 'mode', "TEXT NOT NULL DEFAULT 'direct'"],
   ['missions', 'parent_id', 'TEXT'],
@@ -167,6 +169,7 @@ const lostDeparture = (what: string, next: string) => `La copie restaurée du re
   + `Le résultat est inconnu : vérifiez les changements observés, puis ${next}.`;
 const LOST_STEP_NEXT = 'créez une nouvelle mission';
 const LOST_STEP = `La consigne de cette étape a disparu avec la restauration du registre des missions. Vérifiez le dossier, puis ${LOST_STEP_NEXT}.`;
+const LOST_WRITE = 'Un travail absent de la copie restaurée du registre des missions a pu écrire dans le dossier depuis ce constat.';
 const THREAD_MISMATCH = 'Mino a refusé la reprise car les fils enregistrés pour cette mission ne concordent pas.';
 const THREAD_LOST = 'Mino a refusé la reprise car il ne peut pas retrouver le fil du tour précédent.';
 const THREAD_REFUSAL = ' Pour cette tentative, aucun tour n’est parti. Vérifiez le dossier avant de créer une nouvelle mission.';
@@ -242,6 +245,7 @@ const LEAD_TURN_ATTEMPTS = 1;
 const LEAD_THEN_STEP_ATTEMPTS = 2;
 
 const CAPABILITY = 'codex.mission';
+const folderKey = (path: string): string => createHash('sha256').update(path).digest('hex');
 /** A lead's decision or a finished step queued the attempt; anything else was asked by the person. */
 const QUEUED_BY_LEAD = /^(decision|child):/;
 const queuedBy = (attempt: Row): AttemptClaim['queuedBy'] => QUEUED_BY_LEAD.test(sn(attempt, 'trigger') ?? '') ? 'lead' : 'human';
@@ -423,6 +427,7 @@ export function openMissions(options: {
     const project = requireProject(s(mission, 'project_id'));
     if (inspection.policy_rev !== project.check_rev) return 'Le contrôle du projet a changé depuis ce constat.';
     if (writtenSince(inspection, s(project, 'id'))) return 'Un autre travail a pu écrire dans le dossier depuis ce constat.';
+    if (n(project, 'lost_write_rev') > n(inspection, 'write_rev')) return LOST_WRITE;
     if (inspection.steps_rev !== stepGoalRevs(mission)) return 'Une étape a été modifiée depuis ce constat.';
     return folderChangedDuring(inspection) ?? unusableReport(mission, attemptView(inspection));
   }
@@ -1489,7 +1494,21 @@ export function openMissions(options: {
     }
     const message = (next: string) => lostDeparture('cette tentative, pourtant partie', next);
     if (isRoot(mission)) return { kind: 'lead', sandbox: 'read-only', message: message('réveillez le responsable') };
-    return { kind: 'continue', sandbox: 'workspace-write', message: message(n(mission, 'lost') === 1 ? LOST_STEP_NEXT : 'reprenez explicitement') };
+    const sandbox = departure.writes === false ? 'read-only' : 'workspace-write';
+    return { kind: 'continue', sandbox, message: message(n(mission, 'lost') === 1 ? LOST_STEP_NEXT : 'reprenez explicitement') };
+  }
+
+  /**
+   * The restored copy knows neither this mission nor its coordinated mission, and none is invented. Its possible write still ends
+   * the inspections already made of its folder, or of every folder when the departure does not say which. It counts once in this
+   * registry: a later inspection stays valid after a restart, and an older copy restored again counts it again.
+   */
+  function recordLostWrite({ attemptId, folder, writes }: MissionDeparture): void {
+    if (writes === false || run('INSERT OR IGNORE INTO lost_writes(attempt_id) VALUES (?)', attemptId) === 0) return;
+    for (const project of all('SELECT id, path FROM projects')) {
+      if (folder !== null && folder !== folderKey(s(project, 'path'))) continue;
+      run('UPDATE projects SET write_rev=write_rev+1, lost_write_rev=write_rev+1 WHERE id=?', s(project, 'id'));
+    }
   }
 
   /**
@@ -1502,7 +1521,10 @@ export function openMissions(options: {
       const { attemptId, missionId, rootId, at } = departure;
       if (get('SELECT 1 AS x FROM attempts WHERE id=?', attemptId)) continue;
       const mission = get('SELECT * FROM missions WHERE id=?', missionId) ?? restoreLostStep(missionId, rootId);
-      if (!mission) continue;
+      if (!mission) {
+        recordLostWrite(departure);
+        continue;
+      }
       run('UPDATE missions SET accepted_attempt_id=NULL WHERE id=? OR id=?', missionId, rootIdOf(mission));
       const { kind, sandbox, message } = lostAttemptOf(mission, departure);
       run(`INSERT INTO attempts(id, mission_id, n, kind, goal_rev, state, sandbox, created_at, started_at, ended_at,
@@ -1641,10 +1663,14 @@ export function openMissions(options: {
             refused = true;
             continue;
           }
+          const sandbox = pick(attempt, 'sandbox', ['workspace-write', 'read-only'] as const);
           if (kind !== 'final') {
             const reserved = gate.reserve({
               capability: CAPABILITY,
-              source: { kind: queuedBy(attempt), id: s(mission, 'id'), rootId: rootIdOf(mission) },
+              source: {
+                kind: queuedBy(attempt), id: s(mission, 'id'), rootId: rootIdOf(mission),
+                folder: folderKey(verdict.path), writes: sandbox === 'workspace-write',
+              },
               target: { kind: 'mission', id: s(attempt, 'id'), revision: String(n(attempt, 'goal_rev')) },
             });
             if (!reserved.ok) {
@@ -1656,7 +1682,6 @@ export function openMissions(options: {
               continue;
             }
           }
-          const sandbox = pick(attempt, 'sandbox', ['workspace-write', 'read-only'] as const);
           const checkCommand = sandbox === 'workspace-write' ? json(project, 'check_command', argvSchema) : null;
           const inspects = sn(attempt, 'inspects') ?? inspectedUnknownId(mission, attempt);
           const input = inputFor(mission, { ...attempt, inspects }, project);
@@ -1705,7 +1730,7 @@ export function openMissions(options: {
     },
     /** Before Mino's final check starts: a restored registry could otherwise start it a second time. A model turn has its permit. */
     departCheck(claim: AttemptClaim): void {
-      if (claim.kind === 'final') gate.departCheck(claim.attemptId, claim.missionId);
+      if (claim.kind === 'final') gate.departCheck(claim.attemptId, claim.missionId, folderKey(claim.cwd));
     },
     setBaseline(claim: AttemptClaim, observed: ObservedView): void {
       if (!this.owns(claim)) return;
