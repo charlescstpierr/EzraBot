@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
 import type { ChannelKind } from '../src/channel-adapter.js';
-import { createChannelRuntime, createThreadReplyHandler, parseChannelAllowlist, type ChannelEnvConfig, type ChannelRuntime } from '../src/channel-runtime.js';
+import { createChannelRuntime, createThreadReplyHandler, parseChannelAllowlist, takeChannelConfig, type ChannelEnvConfig, type ChannelRuntime } from '../src/channel-runtime.js';
 import { loadMascots, type EngineOutcome } from '../src/domain.js';
 import type { Engine, RunInput } from '../src/engine.js';
 import { LIMITS, type Command, type EngineStatus } from '../src/protocol.js';
@@ -357,6 +357,40 @@ for (const kind of KINDS) {
     assert.deepEqual(platform.posts(), []);
     assert.match(reason ?? '', /Réponse retenue/);
   });
+
+  const list = `EZRABOT_${kind.toUpperCase()}_ALLOWLIST`;
+  const otherList = kind === 'telegram' ? 'EZRABOT_SLACK_ALLOWLIST' : 'EZRABOT_TELEGRAM_ALLOWLIST';
+  for (const rule of [
+    { name: 'liste vidée', env: { [list]: '' }, deliver: false },
+    { name: 'liste retirée', env: {}, deliver: false },
+    { name: 'liste vidée avec un autre canal', env: { [list]: '', [otherList]: 'user:123' }, deliver: false },
+    { name: 'liste conservée', env: { [list]: `user:${ids.user}` }, deliver: true },
+    { name: 'liste du PC conservée', env: { [list]: '' }, saved: true, deliver: true },
+  ]) {
+    test(`${kind} : reprise sans jeton, ${rule.name}`, async (t) => {
+      const platform = await platformOf(t, kind);
+      const server = serverOf(kind, platform);
+      await server.admit();
+      const offline = server.boot();
+      const ledger = offline.store.channels;
+      if (rule.saved) assert.ok(ledger.saveSettings(kind, { enabled: true, botId: BOT, allowlist: parseChannelAllowlist(`user:${ids.user}`) }));
+      const runtime = createChannelRuntime({
+        config: takeChannelConfig(rule.env), ledger, onMessage: () => assert.fail('aucun jeton'),
+      });
+      const cards = await runtime.start();
+      const owed = ledger.owed(kind).length;
+      await runtime.stop();
+      await offline.stop();
+      await server.live({}, async () => {
+        if (rule.deliver) await until(() => platform.posts().length === 1, 'livraison du compte autorisé');
+      });
+      assert.deepEqual([platform.posts(), server.turns.count], [rule.deliver ? [homePost(kind)] : [], 1]);
+      assert.equal(owed, rule.deliver ? 1 : 0);
+      const reason = cards.find((card) => card.kind === kind)?.lastError;
+      if (rule.deliver) assert.equal(reason, null);
+      else assert.match(reason ?? '', /Réponse retenue/);
+    });
+  }
 
   test(`${kind} : une liste rétrécie sans jeton retient aussi les réponses de l’ancien compte`, async (t) => {
     const platform = await platformOf(t, kind);
