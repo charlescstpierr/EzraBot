@@ -73,26 +73,32 @@ async function grant(
   botId: string,
   toolSlug: string,
 ) {
-  const current = (await view(request)).tools.grants[botId]?.find(
-    (right) => right.toolSlug === toolSlug,
-  );
+  const alias = `Compte de ${botId}`;
+  const { accounts, grants } = (await view(request)).tools;
+  let account = accounts.find((candidate) => candidate.alias === alias);
+  if (!account) {
+    const link = await request.post(`${QA}/api/tools/link`, {
+      headers: HEADERS,
+      data: { serviceId: "ac_synthetique_gmail", alias },
+    });
+    expect(link.ok()).toBe(true);
+    const { linkId } = await link.json();
+    const check = await request.post(`${QA}/api/tools/links/${linkId}/check`, {
+      headers: HEADERS,
+      data: {},
+    });
+    expect(check.ok()).toBe(true);
+    account = (await view(request)).tools.accounts.find(
+      (candidate) => candidate.alias === alias,
+    );
+  }
+  expect(account?.status).toBe("ACTIVE");
+  const current = grants[botId]?.find((right) => right.toolSlug === toolSlug);
   if (current) {
-    expect(current.accountAlias).toBe(`Compte de ${botId}`);
+    expect(current.accountAlias).toBe(alias);
+    expect(current.accountId).toBe(account?.id);
     return;
   }
-  const link = await (
-    await request.post(`${QA}/api/tools/link`, {
-      headers: HEADERS,
-      data: { serviceId: "ac_synthetique_gmail", alias: `Compte de ${botId}` },
-    })
-  ).json();
-  await request.post(`${QA}/api/tools/links/${link.linkId}/check`, {
-    headers: HEADERS,
-    data: {},
-  });
-  const account = (await view(request)).tools.accounts.find(
-    (candidate) => candidate.alias === `Compte de ${botId}`,
-  );
   const granted = await request.post(`${QA}/api/tools/commands`, {
     headers: HEADERS,
     data: {
