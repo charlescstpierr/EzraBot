@@ -170,7 +170,8 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
   });
   const slots: Record<ChannelKind, Slot> = { telegram: fresh(options.config.telegram), slack: fresh(options.config.slack) };
   const { ledger } = options;
-  const defaultsOf = (kind: ChannelKind): ChannelDefaults => options.config.defaults?.[kind] ?? { allowlist: { chatIds: [], userIds: [] } };
+  const defaultsOf = (kind: ChannelKind): ChannelDefaults =>
+    options.config.defaults?.[kind] ?? options.config[kind] ?? { allowlist: { chatIds: [], userIds: [] } };
   /** The environment seeds the allowlist; once saved from the PC, the saved list wins. Tokens come from the environment or from the PC's vault. */
   const configOf = (kind: ChannelKind): ChannelConfig | null => {
     const config = slots[kind].config;
