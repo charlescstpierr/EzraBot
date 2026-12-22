@@ -347,11 +347,28 @@ test("sans navigateur configuré (503), la carte arrête de relire la liste, mê
       json: { ok: false, code: "failed", error: "Le navigateur des Bots n’est pas configuré." },
     });
   });
-  const unavailable = page.waitForResponse(
-    (response) => response.url().endsWith("/api/browser-sessions") && response.status() === 503,
-  );
+  type ListProbe = typeof window & { sessionReads: number; unavailableListRead: boolean };
+  await page.addInitScript(() => {
+    const probe = Object.assign(window, { sessionReads: 0, unavailableListRead: false });
+    const request = window.fetch.bind(window);
+    window.fetch = (...args) => {
+      const [input] = args;
+      const url = input instanceof Request ? input.url : String(input);
+      if (!url.endsWith("/api/browser-sessions")) return request(...args);
+      probe.sessionReads += 1;
+      return request(...args).then((response) => {
+        const read = response.json.bind(response);
+        response.json = async () => {
+          const value = await read();
+          if (response.status === 503) probe.unavailableListRead = true;
+          return value;
+        };
+        return response;
+      });
+    };
+  });
   await page.goto("/");
-  await unavailable;
+  await page.waitForFunction(() => (window as ListProbe).unavailableListRead);
   const input = page.getByRole("textbox", { name: "Message", exact: true });
   await expect(input).toBeEnabled();
   await expect.poll(() => reads).toBe(1);
@@ -365,8 +382,7 @@ test("sans navigateur configuré (503), la carte arrête de relire la liste, mê
     await expect(input).toHaveAttribute("placeholder", "Message");
   }
   await page.clock.runFor(20_000);
-  // Requests leave the page in order: a list read started by the clock is counted before this one answers.
-  await page.evaluate(() => fetch("/api/view"));
+  expect(await page.evaluate(() => (window as ListProbe).sessionReads)).toBe(1);
   expect(reads).toBe(1);
   await expect(page.locator(".ez-bss-card")).toHaveCount(0);
 });
