@@ -844,9 +844,9 @@ test('a text cursor that blinks as GNOME’s does only delays a click in its fie
   if (skip) return t.skip(skip);
   const { pilot } = await looking();
   let on = true;
+  const withoutCaret = await pilot.frame();
   await played(show([...OPEN, CARET]));
-  await sleep(100);
-  const { image } = await pilot.frame();
+  const { image } = await readUntil(pilot.frame, frame => !frame.jpeg.equals(withoutCaret.jpeg));
   const blinking = setInterval(() => { on = !on; show(on ? [...OPEN, CARET] : OPEN); }, 600);
   try {
     for (const wait of [100, 650]) {

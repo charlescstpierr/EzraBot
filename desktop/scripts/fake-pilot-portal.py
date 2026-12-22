@@ -111,7 +111,6 @@ class Screen(pilot.VideoStream):
         self.gestures = 0
         self.scene = None
         self.enabled = False
-        self.start_frame = threading.Event()
         self.restart_lag = 0.0
         self.lag_until = 0.0
         self.late = 0.0
@@ -120,10 +119,12 @@ class Screen(pilot.VideoStream):
         self.content_dirty = True
         self.cursor_dirty = True
         self.lock = threading.Lock()
-        self.processed = threading.Event()
+        self.frame_pending = False
         super().__init__('ezrabot-faux-ecran', None, pilot.ANY_NODE, pilot.FLAG_DRIVER | pilot.FLAG_MAP_BUFFERS, pilot.DIRECTION_OUTPUT,
                          pilot.video_format((WIDTH, HEIGHT)))
-        threading.Thread(target=self.clock, daemon=True).start()
+        self.closing = threading.Event()
+        self.ticker = threading.Thread(target=self.clock, daemon=True)
+        self.ticker.start()
 
     def properties(self):
         return {'media.class': 'Video/Source', 'node.name': 'ezrabot-faux-ecran', 'media.type': 'Video', 'media.category': 'Source',
@@ -145,13 +146,12 @@ class Screen(pilot.VideoStream):
         """As Mutter does (meta_screen_cast_stream_src_enable): a stream that starts redraws the whole screen."""
         with self.lock:
             self.enabled = state == pilot.STREAM_STREAMING
-            if self.enabled:
-                if self.restart_lag:
-                    self.lag_until = time.monotonic() + self.restart_lag
-                    self.restart_lag = 0.0
-                self.start_frame.set()
+            if self.enabled and self.restart_lag:
+                self.lag_until = time.monotonic() + self.restart_lag
+                self.restart_lag = 0.0
             self.content_dirty = self.content_dirty or self.enabled
-        self.processed.set()
+        self.frame_pending = False
+        self.request_frame()
 
     def move(self, x, y):
         self.place((int(round(x)), int(round(y))))
@@ -185,23 +185,30 @@ class Screen(pilot.VideoStream):
             self.scene = scene.tobytes('raw', 'BGRX')
             self.content_dirty = True
 
+    def close(self):
+        self.closing.set()
+        self.ticker.join()
+        super().close()
+
     def clock(self):
-        next_frame = time.monotonic()
-        while self.stream:
-            self.start_frame.wait(max(0, next_frame - time.monotonic()))
-            self.start_frame.clear()
-            next_frame = time.monotonic() + 1 / pilot.MAX_FPS
-            with self.lock:
-                due = self.enabled and time.monotonic() >= self.lag_until and (self.content_dirty or self.cursor_dirty)
-            if due:
-                self.processed.clear()
-                if self.locked(lambda: pilot.PW.pw_stream_trigger_process(self.stream) if self.stream else -1) >= 0:
-                    self.processed.wait()
+        while not self.closing.wait(1 / pilot.MAX_FPS):
+            if self.enabled and not self.frame_pending:
+                self.locked(self.request_frame)
+
+    def request_frame(self):
+        with self.lock:
+            if not self.enabled or self.frame_pending or time.monotonic() < self.lag_until:
+                return
+            if not (self.content_dirty or self.cursor_dirty):
+                return
+            self.frame_pending = True
+        if pilot.PW.pw_stream_trigger_process(self.stream) < 0:
+            self.frame_pending = False
 
     def process(self):
         buffer = pilot.PW.pw_stream_dequeue_buffer(self.stream)
         if not buffer:
-            self.processed.set()
+            self.frame_pending = False
             return
         spa = buffer.contents.buffer.contents
         data = spa.datas[0]
@@ -230,7 +237,7 @@ class Screen(pilot.VideoStream):
                 (0, 0, 0, 0, 0, 0, 0) if cursor is None else (1, 0, *cursor, 0, 0, 0))
         time.sleep(late)
         pilot.PW.pw_stream_queue_buffer(self.stream, buffer)
-        self.processed.set()
+        self.frame_pending = False
 
     def node(self):
         return self.locked(lambda: pilot.PW.pw_stream_get_node_id(self.stream))
