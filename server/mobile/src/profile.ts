@@ -8,8 +8,8 @@ export type MessageAuthor = { label: string; showPhoto: boolean; voice: boolean 
 
 const SYSTEM_LABELS = { routine: 'Routine', event: 'Événement', checkin: 'Bilan' } as const;
 
-/** Who asked a user message: the person of the profile, or the routine, event or check-in that asked for them. */
-export function userMessageAuthor(message: { trigger?: Trigger }, profile: MobileSnapshot['profile']): MessageAuthor {
+export function userMessageAuthor(message: { trigger?: Trigger }, profile: MobileSnapshot['profile'], room = false): MessageAuthor {
+  if (room) return { label: 'Salon', showPhoto: false, voice: false };
   const trigger = message.trigger;
   if (trigger && trigger.kind !== 'voice' && isAutomaticTrigger(trigger)) return { label: SYSTEM_LABELS[trigger.kind], showPhoto: false, voice: false };
   return { label: profile?.name ?? 'Vous', showPhoto: Boolean(profile?.photo), voice: trigger?.kind === 'voice' };

@@ -54,7 +54,7 @@ const TextMessage = z.object({
     message_id: z.number().int(),
     message_thread_id: z.number().int().optional(),
     from: z.object({ id: z.number().int(), is_bot: z.boolean(), first_name: z.string().optional(), username: z.string().optional() }),
-    chat: z.object({ id: z.number().int() }),
+    chat: z.object({ id: z.number().int(), type: z.unknown().optional() }),
     text: z.string(),
   }),
 });
@@ -139,6 +139,7 @@ export function createTelegramAdapter(options: TelegramAdapterOptions): Telegram
       senderName: message.from.username ?? message.from.first_name ?? null,
       text: boundInboundText(message.text),
       receivedAt: now().toISOString(),
+      conversation: message.chat.type === 'private' && message.chat.id > 0 && message.chat.id === message.from.id ? 'direct' : 'room',
       untrusted: true,
     };
   }

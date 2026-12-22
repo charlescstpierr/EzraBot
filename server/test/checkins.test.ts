@@ -18,6 +18,7 @@ import { openStore, type Store } from '../src/store.js';
 import { createWorker, type Worker } from '../src/worker.js';
 import { mkdtempSync } from './fixtures/temp.js';
 import { UNDO_V21 } from './fixtures/undo-v21.js';
+import { askFromRoom } from './fixtures/channel-fakes.js';
 
 const mascots = loadMascots(new URL('../../assets/mascots.json', import.meta.url));
 const fixture = fileURLToPath(new URL('./fixtures/fake-app-server.js', import.meta.url));
@@ -117,6 +118,25 @@ async function askedAndLeft(s: Space, text = 'Prépare la liste', threadId?: str
   minutes(s, 16);
   return sent;
 }
+
+test('un salon ne déclenche aucun bilan personnel et ne retarde pas celui du PC', async () => {
+  const s = space();
+  try {
+    activate(s);
+    askFromRoom(s.store, 'mino');
+    await settle(s);
+    minutes(s, 30);
+    assert.equal(await tick(s), false);
+    assert.equal(s.checkinCalls().length, 0);
+    await askedAndLeft(s);
+    minutes(s, 14);
+    askFromRoom(s.store, 'mino');
+    await settle(s);
+    assert.equal(await tick(s), true);
+    assert.equal(s.checkinCalls().length, 1);
+    assert.doesNotMatch(s.checkinCalls()[0]!.input, /Programme du salon/);
+  } finally { await s.close(); }
+});
 
 test('check-ins are off by default: hours of ticks after a finished request decide nothing and call nothing', async () => {
   const s = space();
@@ -589,7 +609,7 @@ test('check-in commands never touch proposals, rights, approvals or permits, and
     raw.exec(`INSERT INTO messages(id, bot_id, role, text, created_at) VALUES ('m_raw', 'mino', 'user', 'x', '2026-11-16T12:00:00.000Z')`);
     assert.throws(() => raw.exec(`INSERT INTO origins(message_id, bot_id, kind, occurrence, fingerprint, created_at) VALUES ('m_raw', 'mino', 'checkin', 'w99', '', 'now')`), /comes only from its decision/);
     assert.throws(() => raw.exec('DELETE FROM checkin_windows'), /check-in decisions are kept/);
-    assert.equal(raw.prepare('PRAGMA user_version').get()?.user_version, 32);
+    assert.equal(raw.prepare('PRAGMA user_version').get()?.user_version, 33);
   } finally { raw.close(); }
 });
 
@@ -687,7 +707,7 @@ test('a v20 database migrates to v21: its data stays, routines keep their daily 
   } finally { await s.close(); }
   const after = new DatabaseSync(path, { readOnly: true });
   try {
-    assert.equal(after.prepare('PRAGMA user_version').get()?.user_version, 32);
+    assert.equal(after.prepare('PRAGMA user_version').get()?.user_version, 33);
     assert.deepEqual(after.prepare('PRAGMA foreign_key_check').all(), []);
     assert.equal(after.prepare('SELECT repeat FROM routine_revisions').get()?.repeat, null);
   } finally { after.close(); }

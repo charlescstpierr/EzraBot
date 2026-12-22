@@ -16,7 +16,7 @@ import type { ChannelState, ChannelStatus } from './channel-protocol.js';
 import { createSlackAdapter, createSlackIdentity } from './channel-slack.js';
 import { createTelegramAdapter, createTelegramIdentity, runTelegramPollingLoop } from './channel-telegram.js';
 import { inlineVisuals } from './lazy-visuals.js';
-import { LIMITS, type CommandResult, type DispatchOutcome, type StoreView } from './protocol.js';
+import { LIMITS, THREAD_LIMITS, type CommandResult, type DispatchOutcome, type StoreView } from './protocol.js';
 import type { DispatchContext } from './store.js';
 
 export type { ChannelState, ChannelStatus };
@@ -406,14 +406,22 @@ export const channelRequestId = (message: Pick<ChannelInboundMessage, 'adapter' 
   `ch-${createHash('sha256').update(JSON.stringify([message.adapter, message.accountId, message.updateId])).digest('hex').slice(0, 40)}`;
 
 const channelOrigin = (message: ChannelInboundMessage) =>
-  JSON.stringify([message.adapter, message.accountId, message.chatId, message.threadKey, message.senderId, message.messageId]);
+  JSON.stringify([message.adapter, message.accountId, message.chatId, message.threadKey, message.senderId, message.messageId, message.conversation]);
+
+const roomKey = (m: ChannelInboundMessage) => createHash('sha256').update(JSON.stringify([m.adapter, m.accountId, m.chatId])).digest('hex');
 
 const LEGACY_ACCOUNT = 'default';
 
 const STALE_RECEIPT = 'Message refusé : ce numéro a déjà été reçu il y a plus de 24 h. Aucune réponse ni nouveau tour.';
 
+const REFUSALS: Partial<Record<string, string>> = {
+  request_conflict: 'Rejeu refusé : cette demande a déjà été reçue avec une autre origine ou un autre contenu, ou avant la séparation des salons.',
+  limit_reached: `Message refusé : ce Bot a déjà ${THREAD_LIMITS.activePerBot} fils ouverts. Archivez-en un sur le PC pour que ce salon reçoive une réponse.`,
+};
+const refusalOf = (code: string) => `${REFUSALS[code] ?? 'Message refusé : le Bot ne peut pas prendre cette demande.'} Aucune réponse ni nouveau tour.`;
+
 /**
- * The EzraBot side of a channel: the message enters the active character's first conversation as an ordinary chat
+ * The EzraBot side of a channel: a private chat enters the character's first conversation, a room its own, as an ordinary chat
  * request, then the finished reply goes back once. A replayed command starts no new turn. Its reply goes through the
  * outbox guard again, which keeps the first result of a sent key and blocks an `unknown` one: only a key the operator
  * released sends the reply already written. A replay whose origin or content differs, or whose first receipt names no
@@ -442,17 +450,14 @@ export function createThreadReplyHandler(options: {
     if (!botId) return;
     const label = message.adapter === 'telegram' ? 'Telegram' : 'Slack';
     const prefix = `[${label}${message.senderName ? ` · ${message.senderName.slice(0, 60)}` : ''}] `;
+    const conversation = message.conversation === 'direct' ? { kind: 'direct' as const }
+      : { kind: 'room' as const, key: roomKey(message), title: `Salon ${label} ${maskChannelId('chat', message.chatId).slice('chat:'.length)}` };
     const outcome = options.store.dispatch({
       type: 'message.send', requestId, botId,
       text: (prefix + message.text).slice(0, LIMITS.messageChars), attachments: [],
-    }, { activeWorkIds: [], channelKind: message.adapter, entry: 'channel', transport: channelOrigin(message) });
-    if (!outcome.ok && outcome.code === 'request_conflict') {
-      throw new Error('Rejeu refusé : cette demande a déjà été reçue avec une autre origine ou un autre contenu. Aucune réponse ni nouveau tour.');
-    }
-    if (!outcome.ok || outcome.result.kind !== 'message') {
-      options.log?.({ event: 'channel-message', kind: message.adapter, ok: outcome.ok });
-      return;
-    }
+    }, { activeWorkIds: [], channelKind: message.adapter, channelConversation: conversation, entry: 'channel', transport: channelOrigin(message) });
+    if (!outcome.ok) throw new Error(refusalOf(outcome.code));
+    if (outcome.result.kind !== 'message') return;
     if (outcome.replayed) options.log?.({ event: 'channel-message', kind: message.adapter, ok: true, replayed: true });
     else options.worker.sync();
     const text = await waitForReply(options.store, outcome.result.workId, signal, timeoutMs);

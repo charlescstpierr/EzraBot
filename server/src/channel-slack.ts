@@ -86,6 +86,7 @@ const SlackMessage = z.object({
     bot_id: z.string().optional(),
     user: z.string().max(64),
     channel: z.string().max(64),
+    channel_type: z.unknown().optional(),
     text: z.string(),
     ts: z.string().max(64),
     thread_ts: z.string().max(64).optional(),
@@ -210,6 +211,7 @@ export function createSlackAdapter(options: SlackAdapterOptions): SlackAdapter {
       senderName: null,
       text: boundInboundText(event.text),
       receivedAt: now().toISOString(),
+      conversation: event.channel_type === 'im' && event.channel.startsWith('D') ? 'direct' : 'room',
       untrusted: true,
     };
   }

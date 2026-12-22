@@ -64,6 +64,7 @@ export function ThreadList({ visible, focus, snapshot, online, client, choose, c
   const sections = [
     { title: 'Votre fil principal', rows: rows.filter(r => r.kind === 'conversation' && r.primary) },
     { title: 'Conversations des bots', rows: rows.filter(r => r.kind === 'conversation' && !r.primary) },
+    { title: 'Salons · lecture seule', rows: rows.filter(r => r.kind === 'room') },
     { title: 'Fils de projet · missions', rows: rows.filter(r => r.kind === 'mission') },
   ];
   const mino = snapshot.bots.find(b => b.id === 'mino');
@@ -101,19 +102,22 @@ export function ThreadList({ visible, focus, snapshot, online, client, choose, c
   </Modal>;
 }
 
+const OPEN = { conversation: 'la conversation', room: 'le salon', mission: 'la mission' } as const;
+
 function ThreadCard({ row, choose }: { row: ThreadRow; choose(): void }) {
   const conversation = row.kind === 'conversation';
+  const exchange = row.kind !== 'mission';
   const date = row.updatedAt && Number.isFinite(Date.parse(row.updatedAt))
     ? new Date(row.updatedAt).toLocaleDateString('fr', { day: 'numeric', month: 'short' }) : null;
-  return <Pressable accessibilityRole="button" accessibilityLabel={`Ouvrir ${conversation ? 'la conversation' : 'la mission'} ${row.title}`} onPress={choose} style={({ pressed }) => [st.card, conversation && row.primary && st.mainCard, pressed && st.cardPressed]}>
-    <View style={st.face}>{conversation ? <Mascot shape={row.bot.shape} color={row.bot.color} size={43} /> : <ChatIcon name="document" color="#333" size={24} />}</View>
+  return <Pressable accessibilityRole="button" accessibilityLabel={`Ouvrir ${OPEN[row.kind]} ${row.title}`} onPress={choose} style={({ pressed }) => [st.card, conversation && row.primary && st.mainCard, pressed && st.cardPressed]}>
+    <View style={st.face}>{exchange ? <Mascot shape={row.bot.shape} color={row.bot.color} size={43} /> : <ChatIcon name="document" color="#333" size={24} />}</View>
     <View style={st.cardBody}>
-      <View style={st.meta}><Text style={st.context} numberOfLines={1}>{conversation ? row.primary ? 'CONVERSATION PRINCIPALE' : 'CONVERSATION' : row.projectLabel}</Text>{date && <Text style={st.date}>{date}</Text>}</View>
+      <View style={st.meta}><Text style={st.context} numberOfLines={1}>{conversation ? row.primary ? 'CONVERSATION PRINCIPALE' : 'CONVERSATION' : exchange ? 'SALON · LECTURE SEULE' : row.projectLabel}</Text>{date && <Text style={st.date}>{date}</Text>}</View>
       <Text style={st.title} numberOfLines={2}>{row.title}</Text>
       {row.preview && <Text style={st.preview} numberOfLines={2}>{row.preview}</Text>}
-      {!conversation && <Text style={st.preview}>Mission · objectif v{row.goalRev}</Text>}
+      {!exchange && <Text style={st.preview}>Mission · objectif v{row.goalRev}</Text>}
       <View style={st.cardBottom}>
-        {conversation ? <Text style={st.participants} numberOfLines={1}>Vous{row.participants.map(p => ` · ${p.name}`).join('')}</Text> : <Text style={st.participants}>Mission de projet</Text>}
+        {exchange ? <Text style={st.participants} numberOfLines={1}>{conversation ? 'Vous' : 'Salon'}{row.participants.map(p => ` · ${p.name}`).join('')}</Text> : <Text style={st.participants}>Mission de projet</Text>}
         <View style={st.state}><View style={[st.stateDot, { backgroundColor: row.status.group === 'attention' ? '#946b19' : row.status.group === 'working' ? '#25784c' : '#999' }]} /><Text style={st.stateText}>{row.status.label}</Text></View>
       </View>
     </View>

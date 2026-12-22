@@ -710,6 +710,8 @@ export type ThreadView = {
   createdAt: string;
   updatedAt: string;
   archivedAt: string | null;
+  /** Set on the thread of a Telegram or Slack room: only that room writes in it. Absent elsewhere and from older servers. */
+  room?: true;
 };
 
 export type MessageView = {
