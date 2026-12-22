@@ -3,8 +3,8 @@
  * measure. « … » is a pause of 300 ms, longer than the one that cuts a phrase. The rule was tuned on `essai` only.
  * `controle` was heard once with that rule, and showed one fault: « Hé, stop ! », heard as « Et stop. ».
  * `confirmation` was written after the correction and before any measure of it. Its first pass moved the choice of the cut
- * in stop-ear.ts, so it is no blind set. `aveugle` was written before the rule's last change and heard once, after it: some
- * of its sentences are read wrong, and no test asks for them.
+ * in stop-ear.ts, so it is no blind set. `aveugle` was written before the rule's last change and heard only after it,
+ * with nothing changed since: some of its sentences are read wrong, and no test asks for them.
  */
 export type StopPhrase = { text: string; stop: boolean };
 
