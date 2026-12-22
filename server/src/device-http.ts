@@ -13,7 +13,7 @@ import { resolveChoice } from './domain.js';
 import type { Engine } from './engine.js';
 import { choiceEngine, isRouter } from './engine-pool.js';
 import { CommandSchema, ENGINE_KINDS, LIMITS, type AppView, type EngineKind } from './protocol.js';
-import { MobileSnapshotSchema, type AccessKeyReply } from './mobile-protocol.js';
+import { MobileSnapshotSchema, phoneRefusal, type AccessKeyReply } from './mobile-protocol.js';
 import { PHOTO_HEADERS, storeViewSoon } from './http.js';
 import { MEMORY_COMMAND_TYPES } from './memory-protocol.js';
 import type { Store } from './store.js';
@@ -296,22 +296,8 @@ export function createDeviceHandler(options: Options) {
       const parsed = CommandSchema.safeParse(input);
       if (!parsed.success) throw new DeviceError(422, 'invalid_command', 'Cette commande est invalide.');
       const command = parsed.data;
-      if (command.type === 'profile.update') throw new DeviceError(403, 'command_refused', 'Le profil se modifie sur l’ordinateur.');
-      if (command.type === 'preferences.update') throw new DeviceError(403, 'command_refused', 'Les préférences se modifient sur l’ordinateur.');
-      if (command.type === 'storage.purge' || command.type === 'bot.select') throw new DeviceError(403, 'command_refused', 'Cette commande se fait sur l’ordinateur.');
-      if (command.type === 'message.send' && command.source) throw new DeviceError(403, 'command_refused', 'Une action depuis une version de document se prépare sur l’ordinateur.');
-      if (command.type === 'routine.create' || command.type === 'routine.update' || command.type === 'routine.activate' || command.type === 'routine.delete') {
-        throw new DeviceError(403, 'command_refused', 'Une routine se crée, se modifie, s’active et se supprime sur l’ordinateur. Le téléphone peut la mettre en pause ou la reprendre.');
-      }
-      if (command.type.startsWith('subscription.') && command.type !== 'subscription.pause') {
-        throw new DeviceError(403, 'command_refused', 'Un abonnement à des événements se crée, se modifie, s’active, reprend et se révoque sur l’ordinateur. Le téléphone peut seulement le mettre en pause.');
-      }
-      if (command.type.startsWith('checkin.') && command.type !== 'checkin.pause') {
-        throw new DeviceError(403, 'command_refused', 'Les bilans de Mino s’activent, reprennent et se confirment sur l’ordinateur. Le téléphone peut seulement les mettre en pause.');
-      }
-      if (command.type === 'routine.resume' && command.confirmBlocker !== undefined) {
-        throw new DeviceError(403, 'command_refused', 'Un effet incertain se vérifie sur l’ordinateur avant de reprendre cette routine.');
-      }
+      const refused = phoneRefusal(command);
+      if (refused !== null) throw new DeviceError(403, 'command_refused', refused);
       let checkedEngine: EngineKind | null | undefined;
       if (command.type === 'bot.configure') {
         checkedEngine = command.engine === undefined ? options.store.botEngine(command.botId) ?? null : command.engine;
