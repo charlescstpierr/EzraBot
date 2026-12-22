@@ -58,6 +58,7 @@ function created(missions: Missions, box: Box): string {
 const claimed = (missions: Missions): AttemptClaim => {
   const claim = missions.claimNext();
   assert(claim, 'a queued attempt is claimable');
+  missions.setBaseline(claim, OBSERVED);
   return claim;
 };
 const lastAttempt = (missions: Missions, missionId: string) => {
@@ -813,7 +814,7 @@ test('a stopped attempt left without observation by an earlier version is observ
   let open = registries(box);
   const missionId = created(open.missions, box);
   const first = claimed(open.missions);
-  open.missions.setBaseline(first, []);
+  open.missions.setBaseline(first, OBSERVED);
   open.missions.bindThread(first, 'thread-1', 'fake-sol', 'low');
   assert.deepEqual(open.missions.depart(first), { ok: true });
   open.missions.bindTurn(first, 'turn-a1');
@@ -821,7 +822,7 @@ test('a stopped attempt left without observation by an earlier version is observ
   const other = open.missions.dispatch({ type: 'mission.create', requestId: rid(), projectId: open.missions.detail(missionId)?.projectId ?? '', goal: 'Autre mission, même dossier.', model: null, effort: null });
   assert.ok(other.ok, JSON.stringify(other));
   const second = claimed(open.missions);
-  open.missions.setBaseline(second, []);
+  open.missions.setBaseline(second, OBSERVED);
   assert.deepEqual(open.missions.depart(second), { ok: true });
   open.missions.bindTurn(second, 'turn-a2');
   assert.equal(open.missions.finish(second, { kind: 'completed', finalText: 'A2', threadId: 'thread-2', turnId: 'turn-a2' }), 'verifying');
@@ -1145,7 +1146,7 @@ test('an observation an earlier version stored although git was cut short is red
   const missionId = created(open.missions, box);
   const projectId = open.missions.detail(missionId)?.projectId ?? '';
   const first = claimed(open.missions);
-  open.missions.setBaseline(first, []);
+  open.missions.setBaseline(first, OBSERVED);
   departed(open.missions, first);
   assert.equal(open.missions.finish(first, { kind: 'completed', finalText: 'RAPPORT', threadId: 'x', turnId: 'y' }), 'verifying');
   const cancelledCheck = { command: ['verifie'], exitCode: null, output: '', at: OBSERVED.at, error: 'Contrôle arrêté avant sa fin.' };
@@ -1154,7 +1155,7 @@ test('an observation an earlier version stored although git was cut short is red
     const other = open.missions.dispatch({ type: 'mission.create', requestId: rid(), projectId, goal: `Autre mission : ${name}.`, model: null, effort: null });
     assert.ok(other.ok, JSON.stringify(other));
     const claim = claimed(open.missions);
-    open.missions.setBaseline(claim, []);
+    open.missions.setBaseline(claim, OBSERVED);
     departed(open.missions, claim);
     assert.equal(open.missions.finish(claim, { kind: 'stopped', threadId: 'x', turnId: 'y' }), 'stopped');
     return claim.attemptId;
@@ -1215,7 +1216,7 @@ for (const end of ['failed', 'stopped'] as const) {
     let open = registries(box);
     const a = created(open.missions, box);
     const first = claimed(open.missions);
-    open.missions.setBaseline(first, []);
+    open.missions.setBaseline(first, OBSERVED);
     departed(open.missions, first);
     const outcome: AgentRunOutcome = end === 'failed' ? { kind: 'failed', code: 'turn_failed', message: 'Le tour a échoué.', effects: true } : { kind: 'stopped', threadId: 'x', turnId: 'y' };
     assert.equal(open.missions.finish(first, outcome), end);
@@ -1254,7 +1255,7 @@ for (const end of ['failed', 'stopped'] as const) {
     const ended = queued('Mission terminée hors du travailleur.');
     const late = claimed(open.missions);
     assert.equal(late.missionId, ended);
-    open.missions.setBaseline(late, []);
+    open.missions.setBaseline(late, OBSERVED);
     departed(open.missions, late);
     assert.equal(open.missions.finish(late, { kind: 'stopped', threadId: 'x', turnId: 'y' }), 'stopped');
     worker.kick();
@@ -1291,7 +1292,7 @@ for (const first of ['stopped by Codex', 'failed after acting', 'interrupted', '
       assert.equal(lastAttempt(open.missions, missionId).errorMessage, 'Arrêtée avant son départ : aucun tour n’a été envoyé.');
     };
     const one = claimed(open.missions);
-    open.missions.setBaseline(one, []);
+    open.missions.setBaseline(one, OBSERVED);
     if (first === 'stopped before leaving') stoppedBeforeLeaving(one);
     else {
       departed(open.missions, one);
@@ -1309,7 +1310,8 @@ for (const first of ['stopped by Codex', 'failed after acting', 'interrupted', '
     assert.equal(status, first === 'interrupted' ? 'interrupted' : 'stopped');
     assert.ok(open.missions.dispatch({ type: 'mission.resume', requestId: rid(), missionId }).ok, 'the resume stays allowed');
     const input = claimed(open.missions).input;
-    assert.match(input, /Avant toute action, inspecte l’état réel du dossier/, 'the precautions stay');
+    if (first === 'interrupted') assert.match(input, /constat en lecture seule\. Inspecte l’état réel du dossier .* sans rien modifier ni rien refaire/, 'after an unknown result, the resume only inspects (#426)');
+    else assert.match(input, /Avant toute action, inspecte l’état réel du dossier/, 'the precautions stay');
     assert.doesNotMatch(input, /\(n° 2\)/, 'the resume that never left is not presented as having acted');
     if (first === 'stopped before leaving') {
       assert.match(input, /aucun tour n’a été envoyé/);
@@ -1723,8 +1725,14 @@ test('a resume re-reads only the unknown observation it quotes, never an older o
     const claim = claimed(open.missions);
     departed(open.missions, claim);
     assert.equal(open.missions.finish(claim, { kind: 'interrupted', message }), 'interrupted');
-    if (message.startsWith('Premier')) assert.ok(open.missions.dispatch({ type: 'mission.resume', requestId: rid(), missionId }).ok);
+    if (message.startsWith('Premier')) {
+      assert.ok(open.missions.dispatch({ type: 'mission.resume', requestId: rid(), missionId }).ok);
+      const inspection = claimed(open.missions);
+      completed(open.missions, inspection, 'Constat en lecture seule.');
+      assert.ok(open.missions.dispatch({ type: 'mission.authorize', requestId: rid(), missionId, inspectionId: inspection.attemptId }).ok);
+    }
   }
+  assert.ok(open.missions.dispatch({ type: 'mission.budget', requestId: rid(), missionId }).ok);
   let reads = 0;
   const departures: { reads: number; input: string }[] = [];
   const worker = createAgentWorker({ missions: open.missions, sandbox: null, engine: {
@@ -1747,10 +1755,10 @@ test('a resume re-reads only the unknown observation it quotes, never an older o
     worker.kick();
     await worker.idle();
     assert.equal(departures[0]?.reads, 4, 'the observation of attempt 2, then the read before the turn');
-    assert.match(departures[0]?.input ?? '', /La tentative précédente \(n° 2\)/);
+    assert.match(departures[0]?.input ?? '', /La tentative précédente \(n° 3\)/);
     assert.ok(departures[0]?.input.includes(FOUND));
-    const [one, two] = open.missions.detail(missionId)?.attempts ?? [];
-    assert.deepEqual([one?.observed, two?.observed?.status], [null, [FOUND]], 'attempt 1 is not quoted, so it is not read again');
+    const [one, , three] = open.missions.detail(missionId)?.attempts ?? [];
+    assert.deepEqual([one?.observed, three?.observed?.status], [null, [FOUND]], 'attempt 1 is not quoted, so it is not read again');
   } finally {
     await worker.close();
     open.close();

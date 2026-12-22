@@ -29,7 +29,7 @@ export const DECISION_COMMANDS: ReadonlySet<string> = new Set([
   'routine.create', 'routine.update', 'routine.activate', 'routine.resume', 'checkin.activate', 'checkin.resume',
   'subscription.create', 'subscription.update', 'subscription.activate', 'subscription.resume', 'subscription.reads',
   'project.add', 'project.update', 'mission.create', 'mission.resume', 'mission.continue', 'mission.revise', 'mission.review', 'mission.accept',
-  'mission.budget', 'task.continue',
+  'mission.budget', 'mission.inspect', 'mission.authorize', 'task.continue',
   // A consent to send a Bot's memory to its service.
   'memory.enable', 'memory.resume',
   // A deletion.

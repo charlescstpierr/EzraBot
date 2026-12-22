@@ -2,6 +2,12 @@ import { useEffect, useState } from "react";
 import {
   AGENT_LIMITS,
   currentThreadRefusal,
+  inspectionLimits,
+  inspectionNotes,
+  inspectionReport,
+  inspectionToRead,
+  continueCommand,
+  resumeCommand,
   type AgentCommand,
   type AttemptView,
   type EvidenceView,
@@ -66,6 +72,9 @@ function Evidence({
 }
 
 function Attempt({ attempt }: { attempt: AttemptView }) {
+  const report = attempt.inspects
+    ? inspectionReport(attempt)
+    : attempt.finalText;
   return (
     <details className="missions-attempt">
       <summary>
@@ -84,7 +93,7 @@ function Attempt({ attempt }: { attempt: AttemptView }) {
           {attempt.errorCode} · {attempt.errorMessage}
         </p>
       )}
-      {attempt.finalText && <Markdown text={attempt.finalText} />}
+      {report && <Markdown text={report} />}
       <p>
         {attempt.usage
           ? `${attempt.usage.total} tokens rapportés, dont ${attempt.usage.input} en entrée et ${attempt.usage.output} en sortie.`
@@ -170,6 +179,67 @@ function MissionHead({
   );
 }
 
+function InspectionActions({
+  mission,
+  locked,
+  send,
+}: {
+  mission: MissionDetail;
+  locked: boolean;
+  send: (input: AgentCommand) => Promise<void>;
+}) {
+  const inspection = inspectionToRead(mission);
+  const { inspect: unknownId, authorize: inspectionId } = mission.can;
+  return (
+    <>
+      {inspection && (
+        <section className="missions-card">
+          <h2>Constat en lecture seule · essai {inspection.n}</h2>
+          <Markdown
+            text={inspectionReport(inspection) ?? "Aucun rapport fourni."}
+          />
+          <p>{inspectionLimits(inspection)}</p>
+        </section>
+      )}
+      {inspectionNotes(mission).map((note) => (
+        <p key={note}>{note}</p>
+      ))}
+      {unknownId && (
+        <button
+          disabled={locked}
+          onClick={() =>
+            void send({
+              type: "mission.inspect",
+              requestId: uid(),
+              missionId: mission.id,
+              unknownId,
+            })
+          }
+        >
+          {inspection ? "Refaire" : "Faire"} un constat en lecture seule
+        </button>
+      )}
+      {inspectionId && (
+        <button
+          disabled={locked}
+          onClick={() =>
+            void send({
+              type: "mission.authorize",
+              requestId: uid(),
+              missionId: mission.id,
+              inspectionId,
+            })
+          }
+        >
+          {mission.mode === "coordinated"
+            ? "Autoriser le responsable à reprendre"
+            : "Autoriser la reprise en écriture"}
+        </button>
+      )}
+    </>
+  );
+}
+
 function MissionActions({
   mission,
   locked,
@@ -184,7 +254,7 @@ function MissionActions({
   const missionId = mission.id;
   const order = (
     type:
-      "mission.stop" | "mission.resume" | "mission.review" | "mission.budget",
+      "mission.stop" | "mission.review" | "mission.budget",
     label: string,
   ) => (
     <button
@@ -197,8 +267,17 @@ function MissionActions({
   return (
     <div className="missions-actions">
       {mission.can.stop && order("mission.stop", "Arrêter")}
-      {mission.can.resume &&
-        order("mission.resume", "Reprendre après vérification du dossier")}
+      {mission.can.resume && !mission.can.inspect && (
+        <button
+          disabled={locked}
+          onClick={() =>
+            void send({ ...resumeCommand(mission), requestId: uid() })
+          }
+        >
+          Reprendre après vérification du dossier
+        </button>
+      )}
+      <InspectionActions mission={mission} locked={locked} send={send} />
       {mission.can.continue && (
         <button disabled={locked} onClick={() => edit("continue")}>
           Préciser à Mino
@@ -327,7 +406,7 @@ function MissionContent({
   const [error, setError] = useState("");
   const [refresh, setRefresh] = useState(0);
   const [editing, setEditing] = useState<"continue" | "revise" | null>(null);
-  const [note, setNote] = useState("");
+  const [draft, setDraft] = useState<ReturnType<typeof continueCommand> | null>(null);
   const [goal, setGoal] = useState("");
   const [start, setStart] = useState(false);
   const command = useMissionCommand(port);
@@ -366,7 +445,7 @@ function MissionContent({
     const result = await command.send(input);
     if (result?.kind === "accepted") {
       setEditing(null);
-      setNote("");
+      setDraft(null);
     }
     if (result) setRefresh((value) => value + 1);
   }
@@ -426,7 +505,7 @@ function MissionContent({
               afterRetry={(result) => {
                 if (result.kind === "accepted") {
                   setEditing(null);
-                  setNote("");
+                  setDraft(null);
                 }
                 setRefresh((value) => value + 1);
               }}
@@ -438,10 +517,9 @@ function MissionContent({
                   event.preventDefault();
                   if (editing === "continue" && mission.can.continue)
                     void send({
-                      type: "mission.continue",
+                      ...(draft ?? continueCommand(mission, "")),
+                      note: draft?.note.trim() ?? "",
                       requestId: uid(),
-                      missionId,
-                      note: note.trim(),
                     });
                   if (editing === "revise" && mission.can.revise && goal.trim())
                     void send({
@@ -466,8 +544,8 @@ function MissionContent({
                       Précision pour Mino
                       <textarea
                         maxLength={AGENT_LIMITS.noteChars}
-                        value={note}
-                        onChange={(event) => setNote(event.target.value)}
+                        value={draft?.note ?? ""}
+                        onChange={(event) => setDraft(continueCommand(mission, event.target.value))}
                       />
                     </label>
                   ) : (

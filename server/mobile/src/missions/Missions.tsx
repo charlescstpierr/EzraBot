@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import type { AgentsView, AttemptView, MissionDetail, MissionMode, ProjectView } from '../generated/agent-protocol';
+import { inspectionLimits, inspectionNotes, inspectionReport, inspectionToRead, continueCommand, resumeCommand, type AgentsView, type AttemptView, type MissionDetail, type MissionMode, type ProjectView } from '../generated/agent-protocol';
 import { Button, Mascot, Sheet, s } from '../ui';
 import type { MissionCommand, MissionDrafts, MissionPage, MissionsClient } from './client';
 import { Coordination } from './Coordination';
@@ -233,7 +233,7 @@ export function NewMission({ client, projects, initialGoal, initialMode, origin,
 
 export function MissionThread({ client, id, voice, open, back, inline = false, drafts }: { client: MissionsClient; id: string; voice: Voice; open(id: string): void; back?: (target: Screen) => void; inline?: boolean; drafts?: MissionDrafts }) {
   const { value: page, error } = usePoll<MissionPage>((after, signal) => client.mission(id, after, signal), [client, id]);
-  const followup = useMissionFollowup(drafts, id);
+  const followup = useMissionFollowup(drafts, id, page?.mission);
   const { note, setNote, goalDraft, setGoalDraft, clearSentNote, clearSentGoal, busy, message } = followup;
   const [details, setDetails] = useState(false);
   const [sent, setSent] = useState(false);
@@ -293,7 +293,7 @@ export function MissionThread({ client, id, voice, open, back, inline = false, d
         </View>
       )}
 
-      <Actions m={m} busy={busy} note={note} setNote={setNote} goalDraft={goalDraft} setGoalDraft={setGoalDraft} clearSentNote={clearSentNote} clearSentGoal={clearSentGoal} act={act} />
+      <Actions m={m} draft={followup.draft} busy={busy} note={note} setNote={setNote} goalDraft={goalDraft} setGoalDraft={setGoalDraft} clearSentNote={clearSentNote} clearSentGoal={clearSentGoal} act={act} />
       {message || error ? <Text accessibilityRole="alert" style={st.warning}>{message || error}</Text> : null}
 
       {!inline && <>
@@ -324,8 +324,8 @@ export function MissionThread({ client, id, voice, open, back, inline = false, d
   );
 }
 
-function Actions({ m, busy, note, setNote, goalDraft, setGoalDraft, clearSentNote, clearSentGoal, act }: {
-  m: MissionDetail; busy: boolean; note: string; setNote(v: string): void;
+function Actions({ m, draft, busy, note, setNote, goalDraft, setGoalDraft, clearSentNote, clearSentGoal, act }: {
+  m: MissionDetail; draft: ReturnType<typeof continueCommand> | null | undefined; busy: boolean; note: string; setNote(v: string): void;
   goalDraft: string | null; setGoalDraft(v: string | null): void;
   clearSentNote(sent: string): void; clearSentGoal(sent: string | null): void;
   act(command: MissionCommand, after?: () => void): Promise<void>;
@@ -333,16 +333,28 @@ function Actions({ m, busy, note, setNote, goalDraft, setGoalDraft, clearSentNot
   const id = m.id;
   const work = latestWork(m);
   const acceptId = m.can.accept;
+  const inspection = inspectionToRead(m);
+  const { inspect: unknownId, authorize: inspectionId } = m.can;
   const budgetOut = m.attemptsUsed >= m.maxAttempts && !m.can.stop;
   return (
     <View style={{ marginTop: 14, gap: 4 }}>
       {acceptId && <Button title="Valider ce résultat" solid disabled={busy} onPress={() => void act({ type: 'mission.accept', missionId: id, attemptId: acceptId })} />}
       {m.can.stop && <Button title="Arrêter" disabled={busy} onPress={() => void act({ type: 'mission.stop', missionId: id })} />}
-      {m.can.resume && <Button title="Reprendre après vérification" solid={!acceptId} disabled={busy} onPress={() => void act({ type: 'mission.resume', missionId: id })} />}
+      {inspection && (
+        <View style={st.goalBox}>
+          <Text style={s.label}>Constat en lecture seule · essai {inspection.n}</Text>
+          <Text style={s.text} selectable>{plain(inspectionReport(inspection) ?? 'Aucun rapport fourni.')}</Text>
+          <Text style={s.muted}>{inspectionLimits(inspection)}</Text>
+        </View>
+      )}
+      {inspectionNotes(m).map(note => <Text key={note} style={st.warning}>{note}</Text>)}
+      {unknownId && <Button title={`${inspection ? 'Refaire' : 'Faire'} un constat en lecture seule`} solid={!inspectionId} disabled={busy} onPress={() => void act({ type: 'mission.inspect', missionId: id, unknownId })} />}
+      {m.can.resume && !unknownId && <Button title="Reprendre après vérification" solid={!acceptId} disabled={busy} onPress={() => void act(resumeCommand(m))} />}
+      {inspectionId && <Button title="Autoriser la reprise en écriture" solid disabled={busy} onPress={() => void act({ type: 'mission.authorize', missionId: id, inspectionId })} />}
       {m.can.continue && (
         <View style={st.composer}>
           <TextInput accessibilityLabel="Précision pour la suite" value={note} onChangeText={setNote} placeholder={work?.goalRev !== m.goalRev ? 'Suite avec le nouvel objectif…' : 'Une précision pour la suite…'} placeholderTextColor="#00000066" multiline style={st.noteInput} />
-          <Button title="Continuer" disabled={busy} onPress={() => void act({ type: 'mission.continue', missionId: id, note: note.trim() }, () => clearSentNote(note))} />
+          <Button title="Continuer" disabled={busy} onPress={() => void act({ ...(draft ?? continueCommand(m, '')), note: note.trim() }, () => clearSentNote(note))} />
         </View>
       )}
       {m.can.review && <Button title="Demander une relecture" disabled={busy} onPress={() => void act({ type: 'mission.review', missionId: id })} />}

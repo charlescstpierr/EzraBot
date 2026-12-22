@@ -361,7 +361,7 @@ test('protocol-lite parseCommandResult matches CommandResultSchema across all 17
   }
 });
 
-test('protocol-lite parseAgentCommand matches AgentCommandSchema across all 11 variants', async () => {
+test('protocol-lite parseAgentCommand matches AgentCommandSchema across every variant', async () => {
   const lite = await loadLite();
   const req = 'agent-req-123456';
   const cases: unknown[] = [
@@ -385,11 +385,15 @@ test('protocol-lite parseAgentCommand matches AgentCommandSchema across all 11 v
     { type: 'mission.create', requestId: req, projectId: 'p1', goal: 'Ok', model: null, effort: null, mode: undefined, leadBotId: undefined, origin: undefined },
     { type: 'mission.stop', requestId: req, missionId: 'm1' },
     { type: 'mission.resume', requestId: req, missionId: 'm1' },
+    { type: 'mission.resume', requestId: req, missionId: 'm1', attemptId: 'a1' },
+    { type: 'mission.resume', requestId: req, missionId: 'm1', attemptId: undefined },
     { type: 'mission.continue', requestId: req, missionId: 'm1', note: '  Continuer  ' },
     { type: 'mission.revise', requestId: req, missionId: 'm1', goal: '  Nouvel objectif  ', start: true },
     { type: 'mission.review', requestId: req, missionId: 'm1' },
     { type: 'mission.accept', requestId: req, missionId: 'm1', attemptId: 'a1' },
     { type: 'mission.budget', requestId: req, missionId: 'm1' },
+    { type: 'mission.authorize', requestId: req, missionId: 'm1', inspectionId: 'a2' },
+    { type: 'mission.inspect', requestId: req, missionId: 'm1', unknownId: 'a1' },
     // Invalid cases
     { type: 'project.add', requestId: 'short', path: '/repo' },
     { type: 'project.add', requestId: req, path: '   ' },
@@ -399,6 +403,14 @@ test('protocol-lite parseAgentCommand matches AgentCommandSchema across all 11 v
     { type: 'mission.create', requestId: req, projectId: 'p1', goal: 'Ok', model: null, effort: null, origin: { messageId: 'm1', extra: 1 } },
     { type: 'mission.revise', requestId: req, missionId: 'm1', goal: 'Ok', start: 'yes' },
     { type: 'mission.accept', requestId: req, missionId: 'm1' },
+    { type: 'mission.authorize', requestId: req, missionId: 'm1' },
+    { type: 'mission.resume', requestId: req, missionId: 'm1', attemptId: 'a 1' },
+    { type: 'mission.resume', requestId: req, missionId: 'm1', attemptId: null },
+    { type: 'mission.stop', requestId: req, missionId: 'm1', attemptId: 'a1' },
+    { type: 'mission.inspect', requestId: req, missionId: 'm1' },
+    { type: 'mission.inspect', requestId: req, missionId: 'm1', unknownId: 'a1', attemptId: 'a1' },
+    { type: 'mission.authorize', requestId: req, missionId: 'm1', inspectionId: 'a2', attemptId: 'a2' },
+    { type: 'mission.authorize', requestId: req, missionId: 'm1', inspectionId: 'a 2' },
     { type: 'unknown', requestId: req },
     null,
   ];

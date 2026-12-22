@@ -137,16 +137,18 @@ export const decisionTitle = (d: DecisionView) => `Décision ${d.n} · ${d.kind 
 export const decisionWhy = (d: DecisionView) => typeof d.decision?.why === 'string' ? d.decision.why : null;
 export const decisionOutcome = (d: DecisionView) => d.outcome === 'applied' ? 'Appliquée par Mino' : `Refusée par Mino : ${d.refusal ?? ''}`;
 
-export type CoordinationAction = 'accept' | 'stop' | 'continue' | 'resume' | 'revise' | 'budget';
+export type CoordinationAction = 'accept' | 'stop' | 'continue' | 'inspect' | 'resume' | 'authorize' | 'revise' | 'budget';
 /** The buttons of a coordinated mission, exactly those the PC would admit now. */
 export function coordinationActions(m: MissionDetail): { id: CoordinationAction; label: string }[] {
   const out: { id: CoordinationAction; label: string }[] = [];
   if (m.can.accept) out.push({ id: 'accept', label: 'Valider la synthèse' });
   if (m.can.stop) out.push({ id: 'stop', label: 'Arrêter tout' });
   if (m.can.continue) out.push({ id: 'continue', label: 'Préciser au responsable' });
-  if (m.can.resume) out.push({ id: 'resume', label: 'Réveiller le responsable' });
+  if (m.can.inspect) out.push({ id: 'inspect', label: 'Demander un constat au responsable' });
+  else if (m.can.resume) out.push({ id: 'resume', label: 'Réveiller le responsable' });
+  if (m.can.authorize) out.push({ id: 'authorize', label: 'Autoriser le responsable à reprendre' });
   if (m.can.revise && m.status !== 'accepted') out.push({ id: 'revise', label: 'Modifier l’objectif' });
-  if (m.can.budget && m.status !== 'accepted' && m.tree && m.tree.used >= m.tree.max) out.push({ id: 'budget', label: `Accorder ${AGENT_LIMITS.coordinatedStep} essais` });
+  if (m.can.budget && m.status !== 'accepted' && m.tree && (m.tree.used >= m.tree.max || m.authorizeBlocked)) out.push({ id: 'budget', label: `Accorder ${AGENT_LIMITS.coordinatedStep} essais` });
   return out;
 }
 
