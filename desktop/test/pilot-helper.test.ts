@@ -23,7 +23,8 @@ test('the reader joins a frame header to the image that follows it, across any c
   const stream = Buffer.concat([
     event({ event: 'consenting' }),
     event({ event: 'started', width: 800, height: 450, logicalWidth: 400, logicalHeight: 225, shortcut: true }),
-    event({ event: 'frame', id: 1, width: 800, height: 450, pointer: [3, 4], ageMs: 12 }), frame('F', JPEG),
+    event({ event: 'frame', id: 1, image: 'image-fictive-01', width: 800, height: 450, pointer: [3, 4], ageMs: 12 }), frame('F', JPEG),
+    event({ event: 'ready', id: 2 }),
     event({ event: 'done', id: 2, outcome: 'cut', reason: 'human' }),
     event({ event: 'ended', reason: 'human' }),
   ]);
@@ -32,7 +33,8 @@ test('the reader joins a frame header to the image that follows it, across any c
   assert.deepEqual(whole.messages, [
     { event: 'consenting' },
     { event: 'started', width: 800, height: 450, logicalWidth: 400, logicalHeight: 225, shortcut: true },
-    { event: 'frame', id: 1, width: 800, height: 450, pointer: { x: 3, y: 4 }, ageMs: 12, jpeg: JPEG },
+    { event: 'frame', id: 1, image: 'image-fictive-01', width: 800, height: 450, pointer: { x: 3, y: 4 }, ageMs: 12, jpeg: JPEG },
+    { event: 'ready', id: 2 },
     { event: 'done', id: 2, outcome: 'cut', reason: 'human' },
     { event: 'ended', reason: 'human' },
   ]);
@@ -49,7 +51,7 @@ test('the reader hears the pause for a question: held, the confirm shortcut with
 });
 
 test('the reader stops for good on anything the helper does not say', () => {
-  const header = event({ event: 'frame', id: 1, width: 800, height: 450, pointer: null, ageMs: 0 });
+  const header = event({ event: 'frame', id: 1, image: 'image-fictive-01', width: 800, height: 450, pointer: null, ageMs: 0 });
   for (const [label, stream] of [
     ['an image with no header', frame('F', JPEG)],
     ['a header followed by an event', Buffer.concat([header, event({ event: 'consenting' })])],

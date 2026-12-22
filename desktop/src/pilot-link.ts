@@ -7,8 +7,9 @@
  * The one decision taken during a session is the person's answer to `confirm` (pilot-confirm.ts): it goes back on this channel only.
  * docs/desktop.md#agir-sur-mon-bureau
  */
-import { parseGesture, type DesktopPilot, type PilotKind, type PilotSession } from './desktop-pilot';
+import type { DesktopPilot, PilotKind, PilotSession } from './desktop-pilot';
 import { EFFECTS, type ConfirmRequest, type Effect } from './pilot-confirm';
+import { parseGesture } from './pilot-helper';
 
 /** Repeated in server/src/desktop-pilot.ts: the two packages share no module. */
 export const PILOT_MESSAGES = {
@@ -57,9 +58,9 @@ async function serveFrame(pilot: DesktopPilot, link: PilotLink, id: string, inst
     link.send({ type: PILOT_MESSAGES.image, id, ok: false, reason: frame.ok ? 'no_session' : frame.reason });
     return;
   }
-  const { jpeg, width, height, pointer, ageMs } = frame;
+  const { image, jpeg, width, height, pointer, ageMs } = frame;
   link.send({
-    type: PILOT_MESSAGES.image, id, ok: true, jpeg: jpeg.toString('base64'), width, height,
+    type: PILOT_MESSAGES.image, id, ok: true, image, jpeg: jpeg.toString('base64'), width, height,
     logicalWidth: session.logicalWidth, logicalHeight: session.logicalHeight, pointer, ageMs,
   });
 }

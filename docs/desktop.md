@@ -109,7 +109,7 @@ Sous GNOME Wayland, après l'accord de la personne dans la fenêtre de GNOME, le
 5. La réponse doit donner clavier et pointeur, et un seul flux de type écran. Une fenêtre, deux écrans ou un refus : aucun geste, un message.
 6. La session ne compte comme ouverte qu'après la première image, dans les 5 s. Elle reçoit alors un identifiant aléatoire nouveau (`instance`).
 
-**Image et gestes.** Le pilote garde en mémoire la dernière image complète de l'écran et la position du pointeur. Une demande d'image renvoie ce JPEG (qualité 70), sa taille en pixels, la position du pointeur, l'âge de l'image et l'échelle (taille logique donnée par GNOME). Les coordonnées d'un geste sont des pixels de cette image : c'est l'espace que Mutter utilise pour un flux d'écran, quelle que soit l'échelle. Gestes possibles :
+**Image et gestes.** Le pilote garde en mémoire la dernière image complète de l'écran et la position du pointeur. Une demande d'image renvoie ce JPEG (qualité 70), son nom (`image`), sa taille en pixels, la position du pointeur, l'âge de l'image et l'échelle (taille logique donnée par GNOME). Les coordonnées d'un geste sont des pixels de cette image : c'est l'espace que Mutter utilise pour un flux d'écran, quelle que soit l'échelle. Gestes possibles :
 
 - déplacer le pointeur à une position absolue ;
 - cliquer à gauche, à droite, ou double-cliquer à gauche ;
@@ -118,6 +118,55 @@ Sous GNOME Wayland, après l'accord de la personne dans la fenêtre de GNOME, le
 - taper jusqu'à 200 caractères imprimables, accents compris (keysym Unicode), sans tabulation ni caractère de contrôle.
 
 Un seul geste à la fois : un second geste pendant le premier est refusé, pas mis en file. Le serveur et l'application refusent un geste hors de l'image ou de forme inconnue avant tout envoi, et la session continue. Si un tel geste atteint quand même l'auxiliaire, l'auxiliaire arrête la session sans rien envoyer. Chaque appui est suivi de son relâchement. Le pilote ne connaît ni presse-papiers, ni commande, ni fichier, ni appel D-Bus d'une application.
+
+**Refuser un geste si l'écran a changé (#469).** Entre l'image et le geste, une fenêtre peut bouger, se fermer ou en recouvrir une autre. Un geste peut donc nommer l'image qui a servi à le choisir, avec `seen`. Il part seulement si l'endroit visé ressemble encore à cette image. Sinon : aucune entrée, même pas un mouvement du pointeur, et la réponse est `refused` avec la raison `changed`. La session continue : le Bot lit une nouvelle image et choisit de nouveau.
+
+```
+image  { ok: true, image: "<16 caractères au hasard>", jpeg, width, height, … }
+geste  { kind, …, seen?: { image, zone?: { x, y, width, height } } }
+```
+
+- **Le nom de l'image** est tiré au hasard à chaque image. Il ne vaut rien dans une autre session. L'auxiliaire garde les pixels des deux dernières images envoyées, car le serveur peut lire une nouvelle image entre l'accord de la personne et le geste. Une image inconnue, ou envoyée plus de 180 s avant la première entrée, donne `changed`. Les 180 s couvrent le choix du geste, la plus longue question (90 s) et l'accord (15 s).
+- **L'endroit comparé.** Pour un geste de souris (déplacement, clic, défilement) : 160 pixels de chaque côté du point, et 80 au-dessus et au-dessous. Si cet endroit est presque vide, il s'agrandit jusqu'à montrer assez de détails pour voir une fenêtre bouger de 3 pixels, au plus jusqu'à l'écran entier. Pour un geste de clavier : la `zone` donnée, sinon l'écran entier, compté en carrés de 8 pixels. Un geste de souris peut aussi donner une `zone` : elle s'ajoute à la cible. Une zone hors de l'écran est refusée (`outside`).
+- **Ce qui ne compte pas.** Le pointeur n'est pas dans l'image. Dans la cible (la `zone`, et 24 pixels au-dessus et au-dessous du point), presque rien ne peut changer : une différence de couleur de plus de 8 sur 255, sur un seul pixel, refuse le geste. Cela vaut aussi pour un curseur de texte et pour la teinte d'un bouton survolé. Autour de la cible, ou sur l'écran entier pour un geste de clavier sans `zone`, une différence de 24 ou moins ne compte pas, et une petite animation peut changer au plus 16 carrés de 8 pixels, soit 24 pixels sur 24. Dans le doute, le geste est refusé. Un texte écrit presque dans la couleur du fond (8 sur 255 ou moins) peut donc changer sans être vu.
+- **Un endroit différent est comparé de nouveau** à chaque nouvelle image, pendant 1,3 s au plus. C'est un peu plus qu'une période du curseur de texte de GNOME (1,2 s) : le geste part quand le curseur est de nouveau comme dans l'image. Un vrai changement est donc refusé après 1,3 s, même si une vidéo envoie sans arrêt de nouvelles images.
+- **Pourquoi l'image comparée est actuelle.** Mutter n'envoie une image que si l'écran change. Son silence ne prouve rien, et une réponse de Mutter sur D-Bus ne dit rien de la vidéo. L'auxiliaire met donc son flux en pause, puis le relance : à la reprise, Mutter redessine tout l'écran et envoie une image complète, même si rien n'a changé. Mutter écrit dans chaque image l'heure à laquelle il la commence. L'auxiliaire compare seulement une image commencée après la demande du geste. Sans cette image en 250 ms, il répond `changed`. Une image marquée corrompue ou incomplète ne compte pas.
+- **La main pendant cette pause.** Mutter n'envoie pas la position du pointeur tant que le flux est en pause. La nouvelle image donne cette position : une main qui a bougé est vue avant tout envoi. Si cette image est faite plus de 100 ms après la demande, une main a pu bouger puis revenir sans être vue : le geste est refusé (`changed`), sans nouvel essai.
+- **La dernière vérification.** La comparaison se fait à côté : pendant ce temps, l'auxiliaire entend tous les arrêts. Quand l'endroit est le même, il le dit à l'application (`ready`) et n'envoie rien. L'application vérifie alors de nouveau l'arrêt, le droit d'agir, l'accord de la personne et le clavier, puis répond `go` ou `drop`. L'auxiliaire envoie la première entrée dès qu'il lit `go`. Sans `go` dans les 500 ms après le début de l'image comparée, le geste est refusé (`changed`).
+- **Ce qui reste possible.** Un changement qui arrive après l'image comparée n'est pas vu : pendant la comparaison, la dernière vérification et l'envoi du geste. La première entrée part au plus 500 ms après cette image, en général bien avant. Une saisie est comparée une seule fois, avant la première touche.
+- **Pendant l'attente**, la veille de la main et tous les arrêts marchent. Le geste finit alors `refused`, sans rien envoyer.
+
+Un geste sans `seen` part comme avant, sans comparaison. C'est permis, car un geste peut ne pas venir d'une image. L'outil « bureau » (#393) doit nommer l'image à chaque geste choisi sur une image. Il doit aussi donner la fenêtre comme `zone` pour un geste sensible : sans elle, un chiffre qui change hors de la cible ne refuse pas le geste.
+
+Seuils mesurés sur 359 cas fictifs (`desktop/test/pilot-place.py`), aux échelles 1, 1,5 et 2, avec zéro erreur :
+
+| Ce qui arrive | Plus grande différence dans la cible (sur 255) | Carrés changés | Geste |
+| --- | --- | --- | --- |
+| rien | 0 | 0 | part |
+| curseur de texte ou bouton survolé, hors de la cible | 0, ou sans cible | 3 au plus | part |
+| animation de 16 ou 24 pixels hors de la cible, minute de l'horloge avec le curseur | 0, ou sans cible | 10 au plus | part |
+| **un chiffre change, geste de clavier sans `zone`** | sans cible | 1 ou 2 | **part** |
+| teinte d'un bouton survolé, dans la cible | 10 | 0 | refusé |
+| petit texte très pâle dans la cible : un chiffre ou un point | 29 au moins | 1 à 5 | refusé |
+| petit texte gris ou noir dans la cible : un chiffre ou un point | 91 au moins | 1 à 5 | refusé |
+| curseur de texte dans la cible | 227 | 4 | attend, puis part ou refusé |
+| une autre fenêtre devient active, geste de clavier sans `zone` | sans cible | 42 au moins | refusé |
+| fenêtre déplacée de 1 pixel ou plus, recouverte ou fermée | 0 à 227 | 60 au moins | refusé |
+
+Temps mesurés avec le faux portail et l'écran fictif, PC chargé :
+
+| Mesure | p50 | p95 | Nombre |
+| --- | --- | --- | --- |
+| clic sans `seen` | 4 ms | 8 ms | 150 |
+| clic avec `seen` (800×450) | 26 ms | 43 ms | 150 |
+| touche avec `zone` (800×450) | 19 ms | 44 ms | 150 |
+| de `ready` à la première entrée | 0,7 ms | 2,9 ms | 450 |
+| comparaison seule, clic en 1920×1080 | 1,2 ms | 4,0 ms | 25 |
+| comparaison seule, écran entier en 3840×2160 | 71 ms | 81 ms | 25 |
+| attente d'un arrêt pendant la comparaison d'un écran 3840×2160 | 2,1 ms | 7,5 ms | 40 |
+| clic dans un champ où le curseur clignote (600 ms visible, 600 ms caché) | 40 ms | 616 ms | 129 |
+
+Dans cette dernière mesure, 53 clics sur 129 ont attendu plus de 100 ms, au plus 636 ms. Aucun n'a été refusé.
 
 **Arrêter.** Chacun de ces événements arrête la session tout de suite, sans nouveau geste :
 
@@ -137,9 +186,10 @@ Un seul geste à la fois : un second geste pendant le premier est refusé, pas m
 | Réponse du pilote | Reçu | Raison |
 | --- | --- | --- |
 | geste envoyé | `unverified` | `sent` : l'image suivante montre l'effet |
-| refusé (occupé, hors de l'écran, pas de session, la personne a la main, droit expiré, touches réservées, clavier dans une fenêtre d'EzraBot) | `refused` | la raison (`held`, `expired`, `reserved`, `focus`…) |
+| refusé (occupé, hors de l'écran, pas de session, la personne a la main, droit expiré, touches réservées, clavier dans une fenêtre d'EzraBot, écran changé depuis l'image) | `refused` | la raison (`held`, `expired`, `reserved`, `focus`, `changed`…) |
 | coupé par un arrêt | `unknown` | `cut` |
-| auxiliaire mort, canal perdu, aucune réponse en 20 s | `unknown` | `helper_exit`, `link`, `timeout` |
+| auxiliaire mort avant le `go` d'un geste avec `seen` : rien n'est parti | `refused` | `helper_exit` |
+| auxiliaire mort dans les autres cas, canal perdu, aucune réponse en 20 s | `unknown` | `helper_exit`, `link`, `timeout` |
 
 Un reçu `unknown` bloque les gestes de ce travail sur le bureau jusqu'à ce que la personne vérifie l'écran et débloque sur le PC. Le reçu garde seulement le type du geste (`move`, `click`, `double_click`, `right_click`, `scroll`, `keys`, `type`), jamais le texte, les touches, la position ni l'image. Un geste nomme la session GNOME pour laquelle il a été décidé : après un nouvel accord, l'ancien est refusé. Lire l'image ne bouge rien et ne laisse pas de reçu. Elle reste en mémoire, jamais dans un fichier, le journal ou le fil.
 
@@ -188,6 +238,10 @@ Seul le PC débloque. Les deux routes demandent la session du PC et son en-tête
 - Le clavier va toujours à la fenêtre active. Juste après l'accord, ce peut être la fenêtre **Le Bot agit** : le Bot doit cliquer dans la fenêtre visée avant de taper. Tant qu'une fenêtre d'EzraBot a le clavier, le pilote refuse toute touche et toute saisie (`focus`).
 - La fenêtre **Le Bot agit** est sur l'écran partagé : elle apparaît dans l'image.
 - Une extension ou un mode de GNOME Shell qui masque l'indicateur de partage passe le contrôle d'arrêt indépendant.
+- La comparaison avec l'image ne reconnaît pas le contenu. Hors de la cible, un petit changement de texte passe comme une petite animation : par exemple un nom d'une lettre différente au-dessus du bouton **Supprimer**. Une `zone` qui contient ce texte le voit.
+- Un bouton qui change de teinte sous le pointeur, une infobulle, une vidéo ou une animation dans la cible donnent `changed` même si la fenêtre est la même. Le Bot doit alors lire une nouvelle image.
+- Un curseur de texte qui apparaît peu à peu, ou qui arrête de clignoter, peut ne jamais redevenir comme dans l'image. Le geste est alors refusé, et une nouvelle image est nécessaire.
+- La preuve que l'image est actuelle vient de la lecture des sources de Mutter 50.1 et d'essais sur un vrai PipeWire avec un écran fictif. Elle n'a pas été essayée avec un vrai Mutter ni dans une vraie session GNOME.
 - La détection d'une main suppose que Mutter envoie la position du pointeur à chaque mouvement. Un mouvement de 2 pixels ou moins n'est pas vu.
 - Avec plusieurs écrans, GNOME en partage un seul. Le pilote voit le pointeur quitter l'écran partagé, mais pas ses mouvements sur un autre écran. Si le pointeur est déjà sur un autre écran à la première demande du Bot, une main sur cet écran n'est pas vue tant que le Bot n'a pas ramené le pointeur sur l'écran partagé. Le clavier va alors à la fenêtre active, qui peut être sur l'autre écran.
 
@@ -226,7 +280,9 @@ Chaque délai compte sur l'horloge, pas sur la seule minuterie : une réponse tr
 - Ctrl+Alt+O compte seulement si GNOME date l'appui après l'ouverture de la question et pas dans le futur. Un appui sans date, ou daté par une autre horloge, ne compte pas. Un signal en retard ne confirme donc ni cette question ni la suivante. La date est celle de `CLOCK_MONOTONIC`, coupée à 32 bits : le calcul tient compte du retour à zéro après 49,7 jours. GNOME répète le signal, avec une date neuve, tant que les touches restent pressées : l'auxiliaire ne transmet que le premier, et seulement pendant une question. Un nouvel appui compte seulement après le signal de relâchement de GNOME, jamais après un simple silence : un menu de GNOME peut suspendre les répétitions. GNOME ne donne pas ce signal si Ctrl ou Alt est relâché avant O. Le widget demande alors de presser le raccourci une fois en relâchant O en premier, puis encore une fois ;
 - un clic, un toucher, Entrée ou Espace compte seulement si ce même appui a commencé sur ce même bouton, pendant que cette question était ouverte. Une autre touche ou un autre doigt n'y change rien. Un appui que le système annule, ou pendant lequel le widget perd le clavier, ne compte plus. Un clic sans appui connu est ignoré.
 
-**L'accord.** Il vaut pour ce geste exact, dans cette session GNOME, une seule fois, pendant 15 s. L'application n'envoie pas le geste elle-même. Le serveur peut ainsi lire une nouvelle image entre l'accord et le geste, et renoncer si la fenêtre a bougé. Un autre geste, un second essai, une nouvelle session ou un accord périmé : rien ne part. Le premier essai avec le bon identifiant, le bon tour et la bonne session use l'accord, même si le geste est ensuite refusé. Si personne ne peut plus s'en servir, le serveur le retire de l'application avec `withdraw`. Un geste ordinaire envoyé entre-temps termine aussi l'accord, car l'écran n'est plus celui que la personne a vu.
+**L'accord.** Il vaut pour ce geste exact, dans cette session GNOME, une seule fois, pendant 15 s. L'application n'envoie pas le geste elle-même. Le serveur peut ainsi lire une nouvelle image entre l'accord et le geste, une seule fois : l'auxiliaire garde deux images. Un autre geste, un second essai, une nouvelle session ou un accord périmé : rien ne part. Le premier essai avec le bon identifiant, le bon tour et la bonne session use l'accord, même si le geste est ensuite refusé. Si personne ne peut plus s'en servir, le serveur le retire de l'application avec `withdraw`. Un geste ordinaire envoyé entre-temps termine aussi l'accord, car l'écran n'est plus celui que la personne a vu.
+
+**Si l'écran a changé pendant la question.** L'accord vaut aussi pour l'image nommée par le geste (`seen`, voir [Agir sur mon bureau](#agir-sur-mon-bureau)). Le geste part seulement si l'endroit visé ressemble encore à cette image. Sinon : aucun geste, raison `changed`, et l'accord est usé. Le widget était devant pendant la question : il peut encore couvrir l'endroit visé juste après la réponse. Pour le premier geste après une question, l'auxiliaire compare donc pendant 1,5 s au plus (1,3 s pour les autres), et le geste part dès que l'endroit est de nouveau le même. Si le widget reste dessus, le geste est refusé.
 
 **Gestes au clavier.** Un clic sur le widget lui donne le clavier. Les touches iraient alors dans le widget. Pour une combinaison de touches ou une saisie, **Confirmer** n'apparaît donc pas : la personne confirme avec Ctrl+Alt+O, depuis la fenêtre visée. Si GNOME a refusé ce raccourci, la demande est refusée tout de suite (`no_shortcut`). Si une fenêtre d'EzraBot a le clavier au moment de l'envoi, le geste est refusé (`focus`), comme tout geste au clavier.
 
@@ -264,6 +320,7 @@ La confirmation passe seulement par ce canal privé. Aucune route HTTP ne confir
 - Si Ctrl ou Alt est relâché avant O, ou si un menu de GNOME est ouvert à ce moment, le raccourci attend. Il faut un appui de plus avant de confirmer la question suivante.
 - Après Ctrl+Alt+O, l'auxiliaire attend un pointeur immobile. Il ne sait pas si Ctrl et Alt sont relâchés.
 - Sous Wayland, le widget ne sait pas sur quel écran il est : le plus petit écran fixe sa taille. Sur un petit écran très agrandi (800×480 à 150 %), la question ne tient pas : elle est refusée avec `not_shown`. Ctrl+- dans le widget réduit sa taille.
+- Un clic sur **Confirmer** donne le focus au widget. Certaines applications grisent alors leurs boutons : l'endroit visé ne ressemble plus à l'image, et le geste est refusé (`changed`). **Ctrl+Alt+O** laisse le focus à la fenêtre visée. Ce cas n'a pas été mesuré dans une vraie session GNOME.
 - Un lecteur d'écran qui demande le clic lui-même, sans touche ni souris, ne répond pas à la question. Entrée, Espace et Échap marchent.
 - Le contrôle `focus` ne voit que les fenêtres d'EzraBot. Si une autre application a pris le clavier, les touches y vont : le Bot doit vérifier la nouvelle image avant l'envoi.
 

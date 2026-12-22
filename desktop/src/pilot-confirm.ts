@@ -79,6 +79,8 @@ export type PilotQuestion = {
   ask(request: ConfirmRequest): Promise<ConfirmAnswer>;
   /** Null when a gesture may leave now, or its refusal. An approval is spent here, by the first gesture that comes, whatever it is. */
   take(gesture: DesktopGesture, approval: string | null): string | null;
+  /** Whether the time of the last approval taken is over: its gesture may have waited since. */
+  late(): boolean;
   /** Nothing but the end of the question may reach the helper. */
   pending(): boolean;
   view(): QuestionView | null;
@@ -128,6 +130,8 @@ type Box = {
   deps: QuestionDeps; state: State; limit: Limit | null; timer?: NodeJS.Timeout;
   /** Whether the shortcut can speak. Each pause starts at true, and the helper corrects it at once. */
   keysUp: boolean;
+  /** The end of the last approval taken. */
+  spentUntil: number;
   /** Resolves with the reason once the session stops. */
   stopped: Promise<string>;
 };
@@ -197,7 +201,10 @@ function take(box: Box, gesture: DesktopGesture, approval: string | null): strin
   const { state } = box;
   if (state.phase === 'ended') return 'no_session';
   if (isPending(box)) return 'confirming';
-  if (state.phase === 'approved') go(box, { phase: 'none' });
+  if (state.phase === 'approved') {
+    box.spentUntil = state.until;
+    go(box, { phase: 'none' });
+  }
   if (approval === null) return null;
   const valid = state.phase === 'approved' && state.request.id === approval && box.deps.clock.now() < state.until;
   return valid && isDeepStrictEqual(gesture, state.request.gesture) ? null : 'approval';
@@ -257,10 +264,11 @@ function withdraw(box: Box, id: string): void {
 
 export function createPilotQuestion(deps: QuestionDeps): PilotQuestion {
   let stop: (reason: string) => void = () => {};
-  const box: Box = { deps, state: { phase: 'none' }, limit: null, keysUp: true, stopped: new Promise(resolve => { stop = resolve; }) };
+  const box: Box = { deps, state: { phase: 'none' }, limit: null, keysUp: true, spentUntil: 0, stopped: new Promise(resolve => { stop = resolve; }) };
   return {
     ask: request => ask(box, request),
     take: (gesture, approval) => take(box, gesture, approval),
+    late: () => box.deps.clock.now() >= box.spentUntil,
     pending: () => isPending(box),
     view: () => viewOf(box),
     shown: id => shown(box, id),

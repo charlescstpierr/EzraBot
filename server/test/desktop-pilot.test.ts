@@ -13,6 +13,7 @@ import { mkdtempSync } from './fixtures/temp.js';
 import { mascots } from './fixtures/tools-app.js';
 
 const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 0xff, 0xd9]);
+const IMAGE = 'image-fictive-01';
 const TYPED = 'Montréal-secret-42';
 
 /** A real store with one claimed PC request, and a gateway on a channel double that records what goes to the desktop app. */
@@ -174,6 +175,60 @@ test('a refused gesture leaves the work free to go on', async t => {
   assert.deepEqual(receiptsOf(s).map(r => r.state), ['refused', 'unverified']);
 });
 
+test('a gesture names the image it was decided from; a screen that changed since sends nothing, tells the Bot to look again and leaves the work free', async t => {
+  const s = setup(t);
+  s.open();
+  const claim = s.claimFor('Clique');
+  const gesture = { kind: 'click', x: 1, y: 2, button: 'left', count: 1, seen: { image: IMAGE, zone: { x: 0, y: 0, width: 300, height: 200 } } };
+  const first = s.gateway.gesture(claim, gesture);
+  assert.deepEqual(s.sent.at(-1)!.gesture, gesture);
+  s.answer('refused', 'changed');
+  assert.deepEqual({ ...await first, receiptId: '' }, { ok: false, receiptId: '', state: 'refused',
+    text: 'Geste refusé : l’écran n’est plus celui de l’image qui a servi à choisir ce geste. Regarde une nouvelle image, puis choisis de nouveau. Rien n’a été fait.' });
+  const keys = { kind: 'keys', keys: ['enter'], seen: { image: IMAGE } };
+  const second = s.gateway.gesture(claim, keys);
+  assert.deepEqual(s.sent.at(-1)!.gesture, keys);
+  s.answer('done', 'sent');
+  assert.equal((await second).state, 'unverified');
+  for (const seen of [{}, { image: 'court' }, { image: IMAGE, zone: { x: 0, y: 0, width: 0, height: 1 } }, { image: IMAGE, extra: 1 }]) {
+    assert.equal((await s.gateway.gesture(claim, { ...gesture, seen })).state, 'not_sent', JSON.stringify(seen));
+  }
+  assert.deepEqual(receiptsOf(s).map(r => [r.state, r.reason]), [['refused', 'changed'], ['unverified', 'sent']]);
+});
+
+test('an approved gesture keeps the image the person’s question was about; a screen that changed since spends the approval', async t => {
+  const s = setup(t);
+  s.open();
+  const claim = s.claimFor('Envoie');
+  const gesture = { ...SEND, seen: { image: IMAGE } };
+  const asking = s.gateway.confirm(claim, { ...ASK, gesture });
+  assert.deepEqual(s.sent.at(-1)!.gesture, gesture);
+  s.say(YES);
+  const answer = await asking;
+  assert.ok(answer.ok);
+  const leaving = s.gateway.approved(claim, answer.approval);
+  assert.deepEqual(gestures(s).at(-1)!.gesture, gesture);
+  s.answer('refused', 'changed');
+  assert.equal((await leaving).state, 'refused');
+  assert.match((await s.gateway.approved(claim, answer.approval)).text, /ne vaut pas, ou ne vaut plus/);
+  assert.equal(gestures(s).length, 1);
+});
+
+test('an approval ends with its GNOME session: the server forgets the gesture at once, even if the same session name came back', async t => {
+  const s = setup(t);
+  s.open();
+  const claim = s.claimFor('Envoie');
+  const asking = s.gateway.confirm(claim, { ...ASK, gesture: { ...SEND, seen: { image: IMAGE } } });
+  s.say(YES);
+  const answer = await asking;
+  assert.ok(answer.ok);
+  s.hear({ type: PILOT_MESSAGES.state, kind: 'idle', instance: null });
+  s.open();
+  const reply = await Promise.race([s.gateway.approved(claim, answer.approval), s.flush().then(() => null)]);
+  assert.equal(reply?.state, 'not_sent');
+  assert.equal(gestures(s).length, 0);
+});
+
 test('a gesture the pilot refuses under the stop contract tells the Bot why, in French', async t => {
   const s = setup(t);
   s.open();
@@ -224,11 +279,11 @@ test('the image of the screen comes back in memory with its scale, and only for 
   const pending = s.gateway.frame();
   const ask = s.sent.at(-1)!;
   assert.deepEqual({ ...ask, id: '' }, { type: PILOT_MESSAGES.frame, id: '', instance: 'consentement-1' });
-  s.hear({ type: PILOT_MESSAGES.image, id: ask.id, ok: true, jpeg: JPEG.toString('base64'), width: 1920, height: 1080, logicalWidth: 1280, logicalHeight: 720, pointer: { x: 4, y: 5 }, ageMs: 30 });
-  assert.deepEqual(await pending, { ok: true, jpeg: JPEG, width: 1920, height: 1080, logicalWidth: 1280, logicalHeight: 720, pointer: { x: 4, y: 5 }, ageMs: 30 });
+  s.hear({ type: PILOT_MESSAGES.image, id: ask.id, ok: true, image: IMAGE, jpeg: JPEG.toString('base64'), width: 1920, height: 1080, logicalWidth: 1280, logicalHeight: 720, pointer: { x: 4, y: 5 }, ageMs: 30 });
+  assert.deepEqual(await pending, { ok: true, image: IMAGE, jpeg: JPEG, width: 1920, height: 1080, logicalWidth: 1280, logicalHeight: 720, pointer: { x: 4, y: 5 }, ageMs: 30 });
 
   const notJpeg = s.gateway.frame();
-  s.hear({ type: PILOT_MESSAGES.image, id: s.sent.at(-1)!.id, ok: true, jpeg: Buffer.from('PNG?').toString('base64'), width: 1, height: 1, logicalWidth: 1, logicalHeight: 1, pointer: null, ageMs: 0 });
+  s.hear({ type: PILOT_MESSAGES.image, id: s.sent.at(-1)!.id, ok: true, image: IMAGE, jpeg: Buffer.from('PNG?').toString('base64'), width: 1, height: 1, logicalWidth: 1, logicalHeight: 1, pointer: null, ageMs: 0 });
   assert.equal((await notJpeg).ok, false);
   const refused = s.gateway.frame();
   s.hear({ type: PILOT_MESSAGES.image, id: s.sent.at(-1)!.id, ok: false, reason: 'no_frame' });
@@ -251,7 +306,7 @@ test('no typed text, key, place or image reaches the database files or the logs'
     await pending;
   }
   const frame = s.gateway.frame();
-  s.hear({ type: PILOT_MESSAGES.image, id: s.sent.at(-1)!.id, ok: true, jpeg: JPEG.toString('base64'), width: 1920, height: 1080, logicalWidth: 1920, logicalHeight: 1080, pointer: null, ageMs: 1 });
+  s.hear({ type: PILOT_MESSAGES.image, id: s.sent.at(-1)!.id, ok: true, image: IMAGE, jpeg: JPEG.toString('base64'), width: 1920, height: 1080, logicalWidth: 1920, logicalHeight: 1080, pointer: null, ageMs: 1 });
   await frame;
   s.store.close();
   const files = readdirSync(s.dir).map(name => readFileSync(join(s.dir, name)));
@@ -291,7 +346,7 @@ test('the person’s yes sends nothing by itself; then the approved gesture leav
   assert.deepEqual(gestures(s), []);
   const frame = s.gateway.frame();
   assert.equal(s.sent.at(-1)!.type, PILOT_MESSAGES.frame, 'a fresh image comes between the approval and the gesture');
-  s.hear({ type: PILOT_MESSAGES.image, id: s.sent.at(-1)!.id, ok: true, jpeg: JPEG.toString('base64'), width: 1920, height: 1080, logicalWidth: 1920, logicalHeight: 1080, pointer: null, ageMs: 1 });
+  s.hear({ type: PILOT_MESSAGES.image, id: s.sent.at(-1)!.id, ok: true, image: IMAGE, jpeg: JPEG.toString('base64'), width: 1920, height: 1080, logicalWidth: 1920, logicalHeight: 1080, pointer: null, ageMs: 1 });
   assert.equal((await frame).ok, true);
   const approval = String(asked.id);
   const leaving = s.gateway.approved(claim, approval);
