@@ -45,6 +45,8 @@ type Options = {
   /** Calls per day of the `honcho` budget. Null: the server declares no such budget. */
   budget?: number | null;
   scenario?: string;
+  /** `<method>:<ms>`: the fake App Server answers its first call of that method this much later. */
+  lateCall?: string;
   path?: string;
   timeoutMs?: number;
   /** Connected services with this fake provider: the chat engine offers the granted actions and the action desk sends them. */
@@ -69,6 +71,8 @@ export async function startMemory(options: Options) {
   process.env.MINO_TEST_GATE = gate;
   const childEnvNames = join(dir, 'env.json');
   process.env.MINO_TEST_ENV_PROBE = childEnvNames;
+  if (options.lateCall) process.env.MINO_TEST_LATE_CALL = options.lateCall;
+  else delete process.env.MINO_TEST_LATE_CALL;
   const budget = options.budget === undefined ? 500 : options.budget;
   const declared = { ...DEFAULT_POLICY, budgets: { ...DEFAULT_POLICY.budgets, ...(budget === null ? {} : { honcho: { callsPerDay: budget } }) } };
   const store = openStore({

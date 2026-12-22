@@ -43,6 +43,10 @@ if (slowExit) {
 const envProbe = process.env.MINO_TEST_ENV_PROBE;
 if (envProbe) writeFileSync(envProbe, JSON.stringify(Object.keys(process.env).filter(name => /composio|honcho|web_search|brave|tavily|^(?:OPENAI|ANTHROPIC|GEMINI)_API_KEY$|^MINO_(?:OPENAI|ANTHROPIC|GEMINI)_BASE_URL$/i.test(name))));
 
+// `<method>:<ms>`: this process stops that long before it handles its first call of the method, like a busy machine.
+const [lateMethod, lateMs] = (process.env.MINO_TEST_LATE_CALL ?? '').split(':');
+let late = Boolean(lateMethod);
+
 let turnLines: string[] | null = null;
 const send = (value: unknown) => {
   const line = JSON.stringify(value) + '\n';
@@ -644,6 +648,10 @@ createInterface({ input: process.stdin }).on('line', line => {
   if (message.id === undefined) return;
   if (message.method === 'turn/start') lastTurnStartId = message.id;
   if (process.env.MINO_TEST_RPC_PROBE) appendFileSync(process.env.MINO_TEST_RPC_PROBE, message.method + '\n');
+  if (late && message.method === lateMethod) {
+    late = false;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(lateMs));
+  }
   try {
     const result = handle(message.method, isRecord(message.params) ? message.params : {});
     if (result !== NO_ANSWER) send({ id: message.id, result });
