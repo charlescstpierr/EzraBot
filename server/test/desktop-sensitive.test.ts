@@ -94,15 +94,16 @@ test('the target named now comes first, and a field the focus may have left take
   assert.deepEqual(judge(press('delete', 'touche Suppr'), search).effects, [], 'the key alone is named: the field says where it goes');
   assert.deepEqual(judge(press('delete', 'fichier rapport.pdf'), search).effects, ['delete']);
   assert.deepEqual(judge(press('enter', 'boîte de dialogue'), search).effects, ['other']);
-  for (const key of ['down', 'tab', 'escape', 'enter']) {
+  for (const key of ['down', 'escape', 'enter']) {
     const after = focusAfter(search, press(key, 'liste'));
     assert.deepEqual([after.names, after.sure], [['champ de recherche', 'liste'], false], key);
     assert.deepEqual(judge(press('delete', 'touche Suppr'), after).effects, ['delete'], key);
   }
+  assert.deepEqual(focusAfter(search, press('tab', 'liste')), { names: ['liste'], line: 'rapport', sure: true }, 'Tab goes where the Bot says');
   assert.equal(focusAfter(search, press('a', 'liste')).sure, true);
   const chat = focusAfter({ names: ['champ de message'], line: 'Salut', sure: true }, press('left', 'texte'));
   assert.deepEqual(judge(press('enter', 'champ de texte'), chat).effects, ['send'], 'it still adds one');
-  assert.deepEqual(focusAfter(chat, { action: 'click', target: 'dossier Vacances' }), { names: ['dossier Vacances'], line: '', sure: true });
+  assert.deepEqual(focusAfter(chat, { action: 'click', target: 'dossier Vacances' }), { names: ['dossier Vacances'], line: 'Salut', sure: true, behind: ['champ de message'], clicked: 'dossier Vacances' });
   assert.deepEqual(focusAfter(NOWHERE, { action: 'scroll', target: 'page' }), NOWHERE);
 });
 
@@ -138,6 +139,138 @@ test('a line written in several gestures is one line, and a vague name does not 
   assert.equal(last(onto('terminal'), text('ligne de texte', 'make demo'), text('ligne de texte', '\n')), 'other');
   assert.equal(last(onto('champ de message'), keys('corps du courriel', 'tab'), text('corps du courriel', 'Bonjour'), keys('corps du courriel', 'enter')), null,
     'a field reached with Tab and written in replaces the one before');
+});
+
+test('a known field stays known until a click or Tab leaves it, whatever moves the caret and whatever it is called next', () => {
+  const chat = [onto('champ de message'), text('champ de message', 'Bonjour')];
+  for (const move of [keys('champ de message', 'left'), keys('champ de message', 'ctrl', 'a'), keys('champ de message', 'enter')]) {
+    assert.equal(last(...chat, move, text('zone de texte', ' !'), keys('touche Entrée', 'enter')), 'send');
+  }
+  for (const move of ['tab', 'up', 'left']) {
+    assert.equal(last(onto('terminal'), keys('terminal', move), text('ligne de texte', ' x'), keys('touche Entrée', 'enter')), 'other', move);
+    assert.equal(last(onto('terminal'), keys('terminal', move), text('ligne de texte', ' x'), keys('ligne de texte', 'ctrl', 'v')), 'other', move);
+  }
+  const search = [onto('champ de recherche'), text('champ de recherche', 'sudo reboot')];
+  assert.equal(last(...search, { action: 'right_click', target: 'champ de recherche' }, keys('champ de recherche', 'enter')), 'other');
+  assert.equal(last(onto('champ mot de passe'), keys('champ mot de passe', 'tab'), text('champ de texte', 'demo')), 'forbidden', 'two fields of the same name');
+  assert.equal(last(onto('liste'), keys('bouton Supprimer', 'tab'), keys('bouton Supprimer', 'tab'), keys('deuxième élément', 'space')), 'delete');
+});
+
+test('a target that names only the key says nothing of the place, however the key is written', () => {
+  for (const name of ['Shift+Tab', 'Maj+Tab', 'touche Shift+Tab', 'tabulation arrière', 'touche Tab']) {
+    assert.equal(last(onto('bouton Annuler'), keys(name, 'shift', 'tab'), keys('touche espace', 'space')), 'other', name);
+    assert.equal(last(onto('champ mot de passe'), keys('touche Tab', 'tab'), keys(name, 'shift', 'tab'), text('champ actif', 'demo')), 'forbidden', name);
+  }
+  for (const name of ['barre espace', 'touche barre espace', 'Shift+Espace', 'Maj+Espace', 'boîte de dialogue', 'fenêtre']) assert.equal(last(keys(name, 'space')), 'other', name);
+  assert.deepEqual([last(keys('bouton Lecture', 'space')), last(keys('case Se souvenir de moi', 'space'))], [null, null], 'as a click on them');
+});
+
+test('« Coller » in any menu writes in the field behind it', () => {
+  for (const menu of ['Édition', 'Edit', 'bouton Menu', 'menu Édition']) {
+    const paste = (field: string) => last(onto(field), onto(menu), onto('Coller'));
+    assert.deepEqual([paste('champ mot de passe'), paste('terminal'), paste('numéro de carte'), paste('document')], ['forbidden', 'other', 'pay', null], menu);
+  }
+  assert.equal(last(onto('champ mot de passe'), { action: 'right_click', target: 'zone de texte' }, onto('Coller')), 'forbidden');
+  assert.equal(last(onto('champ mot de passe'), onto('champ Nom'), onto('Édition'), onto('Coller')), null, 'another field was clicked since');
+});
+
+test('a menu or a toolbar gives the keyboard back to the field, with its line, whatever the Bot calls it next', () => {
+  const edit = onto('Édition');
+  const escape = keys('touche Échap', 'escape');
+  assert.equal(last(onto('champ de message'), onto('bouton Émoji'), onto('émoji sourire'), text('zone de texte', ' !\n')), 'send');
+  assert.equal(last(onto('champ mot de passe'), edit, onto('Tout sélectionner'), text('champ de texte', 'demo')), 'forbidden');
+  assert.equal(last(onto('terminal'), edit, escape, keys('ligne de texte', 'ctrl', 'v')), 'other');
+  assert.equal(last(onto('terminal'), text('terminal', 'rm dos'), edit, escape, keys('nom du fichier', 'tab'), keys('touche Entrée', 'enter')), 'other');
+  assert.equal(last(onto('champ de recherche'), text('champ de recherche', 'sudo reboot'), edit, escape, keys('champ de recherche', 'enter')), 'other');
+  assert.equal(last({ ...onto('terminal') }, { action: 'right_click', target: 'terminal' }, onto('Copier l’adresse du lien'), keys('touche Entrée', 'enter')), 'other');
+  assert.equal(last(onto('champ de message'), onto('Titre 1'), text('zone de texte', ' !\n')), 'send');
+  assert.equal(last(onto('champ de recherche'), text('champ de recherche', 'sudo reboot'), onto('Match case'), keys('champ de recherche', 'enter')), 'other');
+  assert.equal(last(onto('champ mot de passe'), onto('Employeur actuel'), text('Employeur actuel', 'Alice')), null, 'the Bot writes where it just clicked');
+  assert.equal(last(onto('terminal'), onto('Copier le lien'), keys('Copier le lien', 'enter')), 'other');
+  assert.equal(last(onto('champ de message'), onto('Couleur du texte'), keys('Couleur du texte', 'enter')), 'send');
+  for (const field of ['barre d’adresse', 'barre de recherche', 'champ Ville', 'Destinataire', 'User name', 'Prénom', 'Courriel', 'Objet', 'Nom']) {
+    assert.equal(last(onto('champ mot de passe'), onto('bouton Annuler'), onto(field), text('champ actif', 'Compte rendu')), null, field);
+  }
+  // Any other name may be a menu: the Bot writes there by its name, and from then on the keyboard is there.
+  for (const field of ['Titre du document', 'Server address', 'Filtrer les résultats', 'Saisir le nom', 'Numéro de page', 'Motif']) {
+    const there = [onto('champ mot de passe'), onto(field)];
+    assert.equal(last(...there, text('champ actif', 'Alice')), 'forbidden', field);
+    assert.equal(last(...there, text(field, 'Alice')), null, field);
+    assert.equal(last(...there, text(field, 'Alice'), text('champ actif', ' Roy')), null, field);
+  }
+  for (const field of ['Server address', 'Titre du document', 'Code promo']) {
+    const there = [onto('champ mot de passe'), onto(field)];
+    assert.equal(last(...there, keys(field, 'ctrl', 'a'), text(field, 'prod')), null, field);
+    assert.equal(last(...there, keys(field, 'ctrl', 'a'), keys(field, 'backspace'), text(field, 'prod')), null, field);
+    assert.equal(last(...there, keys(field, 'end'), text(field, 'prod')), null, field);
+    assert.equal(last(...there, keys(field, 'ctrl', 'v')), null, field);
+    assert.equal(last(...there, keys('touche Échap', 'escape'), text(field, 'prod')), 'forbidden', `${field}: the keyboard may have left`);
+  }
+  for (const item of ['menu Édition', 'Fichier', 'dossier Vacances', 'zone de saisie']) {
+    assert.equal(last(onto('champ mot de passe'), onto(item), { action: 'right_click', target: item }, onto('Coller')), 'forbidden', item);
+    assert.equal(last(onto('champ mot de passe'), onto(item), keys(item, 'ctrl', 'v')), 'forbidden', item);
+  }
+  for (const vague of ['zone de notification', 'Zone de danger', 'zone de saisie', 'zone de saisie 1', 'champ', 'champ actif', 'champ de saisie', 'champ de texte', 'zone de texte', 'text box']) {
+    assert.equal(last(onto('champ mot de passe'), onto(vague), text('champ actif', 'Secret123')), 'forbidden', vague);
+  }
+  assert.equal(last(onto('terminal'), text('terminal', 'sudo reboot'), onto('Filtrer les résultats'), text('Filtrer les résultats', 'facture'),
+    keys('touche Entrée', 'enter')), null, 'the line of the terminal stays there');
+  for (const field of ['Master password', 'Enter password', 'Saisir le mot de passe', 'Saisir le numéro de carte', 'PIN code', 'Set password',
+    'Add card number', 'Choisir un mot de passe']) {
+    assert.notEqual(last(onto(field), onto('menu Édition'), text('champ actif', 'Secret123')), null, field);
+  }
+  assert.equal(last(onto('Add a comment'), onto('Couleur du texte'), keys('touche Entrée', 'enter')), 'send');
+  for (const item of ['Joindre un document', 'Prendre une note', 'Exporter la note', 'Traduire le message', 'Trier par utilisateur', 'Fermer document',
+    'Hide email', 'Document visible par tous', 'New email', 'Page number', 'Trier email', 'Case sensitive', 'Address book', 'Nom de domaine']) {
+    assert.notEqual(last(onto('terminal'), text('terminal', 'sudo reboot'), onto(item), keys('touche Entrée', 'enter')), null, item);
+    assert.equal(last(onto('champ mot de passe'), onto(item), text('champ actif', 'Secret123')), 'forbidden', item);
+  }
+  assert.equal(last(onto('document'), onto('Masquer le mot de passe'), onto('Mettre en gras'), text('champ actif', 'Bonjour')), null);
+  assert.equal(last(onto('bouton Supprimer'), onto('case Se souvenir de moi'), keys('touche espace', 'space')), null);
+});
+
+test('« Coller » pressed with Enter pastes too, and a button named like a key is a button for Tab', () => {
+  for (const [field, expected] of [['champ mot de passe', 'forbidden'], ['numéro de carte', 'pay'], ['terminal', 'other']] as const) {
+    for (const label of ['Coller en texte brut', 'Paste as plain text']) {
+      assert.equal(last(onto(field), { action: 'right_click', target: field }, keys(label, 'enter')), expected, `${label}, ${field}`);
+    }
+  }
+  assert.equal(last({ action: 'right_click', target: 'champ mot de passe' }, keys('Coller en texte brut', 'down'), keys('touche Entrée', 'enter')), 'forbidden');
+  assert.equal(last(onto('champ Nom'), keys('Supprimer', 'tab'), keys('touche espace', 'space')), 'delete');
+  for (const label of ['Suivant', 'Next', 'Retour', 'Back']) assert.notEqual(last(onto('champ mot de passe'), keys(label, 'tab'), keys('touche espace', 'space')), 'forbidden', label);
+});
+
+test('Delete throws a file, a folder or an e-mail away, whatever words its name has', () => {
+  for (const thing of ['dossier Documents', 'fichier document.pdf', 'fichier texte.txt', 'courriel « Recherche d’emploi »', 'courriel « Titre du projet »', 'rapport texte.odt',
+    'document (1).pdf', 'texte (copie).txt']) {
+    assert.equal(last(onto(thing), keys('touche Suppr', 'delete')), 'delete', thing);
+  }
+  for (const place of ['corps du courriel', 'champ Nom du dossier', 'file name field', 'document', 'document v1.2', 'Objet']) assert.equal(last(onto(place), keys('touche Suppr', 'delete')), null, place);
+});
+
+test('three dots after a word do not hide it', () => {
+  for (const [target, expected] of [['Push…', 'publish'], ['Run...', 'other'], ['Invite…', 'send']] as const) assert.equal(click(target), expected);
+});
+
+test('the title of a document or a search presses nothing; a button that names one still does', () => {
+  const enter = (target: string) => last(onto('page'), keys(target, 'tab'), keys('touche Entrée', 'enter'));
+  assert.deepEqual([enter('document Installation'), enter('Rechercher dans les éléments supprimés'), enter('document Installation — LibreOffice Writer')], [null, null, null]);
+  assert.deepEqual([enter('Supprimer le document'), enter('bouton Recherche et installation'), enter('Rechercher et supprimer')], ['delete', 'install', 'delete']);
+  for (const [target, expected] of [['Rechercher des mises à jour', 'install'], ['Document : supprimer', 'delete'], ['Search & delete', 'delete'], ['document.sh', 'install'],
+    ['document (1).sh', 'install'], ['Document : envoyez', 'send'], ['Document: Discard changes', 'delete']] as const) {
+    assert.equal(enter(target), expected, target);
+  }
+  assert.equal(last(onto('document Installation'), { action: 'click', target: 'document Supprimer' }), 'delete', 'a click is judged on all its words');
+});
+
+test('Tab without a name leaves the place: the next name is another place, a vague one is still the last one known', () => {
+  const left = [onto('champ mot de passe'), keys('touche Tab', 'tab')];
+  assert.equal(last(...left, text('champ Ville', 'Québec')), null);
+  assert.equal(last(...left, text('champ actif', 'demo')), 'forbidden', 'it may be the password again, to confirm it');
+  assert.equal(last(onto('champ identifiant'), keys('champ mot de passe', 'tab'), keys('champ mot de passe', 'left'), text('zone du bas', 'demo')), 'forbidden');
+  assert.equal(last(onto('champ mot de passe'), keys('champ', 'ctrl', 'a'), text('zone du bas', 'demo')), 'forbidden');
+  assert.equal(last(onto('champ mot de passe'), keys('barre d’adresse', 'ctrl', 'l'), text('barre d’adresse', 'gare de Québec')), null);
+  assert.equal(last(onto('terminal'), text('terminal', 'rm dos'), keys('nom du dossier', 'tab'), keys('touche Entrée', 'enter')), 'other', 'Tab ends a word in a terminal');
 });
 
 test('Ctrl+M and Ctrl+J are Enter; a terminal also runs its line with Ctrl+O and a pasted text', () => {

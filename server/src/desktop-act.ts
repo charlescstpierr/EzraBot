@@ -40,7 +40,8 @@ export const ACT_SPEC: ToolSpec = {
       },
       target: {
         type: 'string', minLength: TARGET_MIN, maxLength: TARGET_MAX,
-        description: 'Ce que tu vises, avec le texte exact du bouton, du champ ou de la fenêtre : « bouton Envoyer », « champ de recherche ».',
+        description: 'Ce que tu vises, avec le texte exact du bouton, du champ ou de la fenêtre : « bouton Envoyer », « champ de recherche ». '
+          + 'Avec Tab : l’élément où il arrive.',
       },
       x: pixels('Abscisse'), y: pixels('Ordonnée'),
       text: {
