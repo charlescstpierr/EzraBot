@@ -292,17 +292,18 @@ async function cutTyping(stop: (pilot: Pilot) => void) {
  * After the stop is seen: only releases, then nothing at all once the helper says it ended. When GNOME or the portal
  * ended the session, the helper's releases find no session: Mutter drops the virtual devices, and their keys, itself.
  */
-function assertCut(calls: Call[], stoppedAt: number, endedAt: number, seenWithinS: number, helperReleases = true) {
+function assertCut(calls: Call[], stoppedAt: number, endedAt: number, seenWithinS: number, helperReleases = true, closingCall?: Call) {
   const pressesBefore = notifies(calls).filter(c => c.call === 'RemoteDesktop.NotifyKeyboardKeysym' && c.args?.[1] === 1 && c.t < stoppedAt).length;
   assert.ok(pressesBefore > 0 && pressesBefore < [...LONG_TEXT].length, `cut in the middle (${pressesBefore} keys)`);
-  const late = notifies(calls).filter(c => c.t > stoppedAt + seenWithinS && isInput(c));
+  const late = notifies(calls).filter(c => c !== closingCall && c.t > stoppedAt + seenWithinS && isInput(c));
   assert.deepEqual(late, [], 'no press or move once the stop is seen');
   assert.deepEqual(notifies(calls).filter(c => c.t > endedAt), [], 'nothing at all once ended');
   if (helperReleases) assert.deepEqual(lastHeld(calls), [], 'no key or button left pressed');
   else {
     // A call already on its way when GNOME closes still lands; once GNOME refuses one, the helper tries nothing more.
-    const refused = notifies(calls).find(c => c.t > stoppedAt && !c.live);
-    assert.deepEqual(refused ? notifies(calls).filter(c => c.t > refused.t && isInput(c)) : [], [], 'nothing more once GNOME refused a call');
+    const notifications = notifies(calls);
+    const refused = notifications.findIndex(c => c.t > stoppedAt && c.live === false);
+    if (refused >= 0) assert.deepEqual(notifications.slice(refused + 1).filter(isInput), [], 'nothing more once GNOME refused a call');
   }
 }
 
@@ -388,8 +389,9 @@ test('GNOME’s own stop that lands during an input call still ends as portal-cl
   assert.deepEqual([done.outcome, done.reason], ['cut', 'stopped']);
   assert.equal(await ended(pilot), 'portal-closed');
   const calls = desktop!.calls();
-  assert.ok(notifies(calls).some(c => c.t > stoppedAt && !c.live), 'GNOME closed the session during an input call');
-  assertCut(calls, stoppedAt, pilot.endedAt()!, 0.05, false);
+  const closingCall = notifies(calls).find(c => c.t > stoppedAt && c.live === false);
+  assert.ok(closingCall, 'GNOME closed the session during an input call');
+  assertCut(calls, stoppedAt, pilot.endedAt()!, 0.05, false, closingCall);
 });
 
 test('EzraBot dies in the middle of a typing: the helper releases, closes both sessions itself and exits', async t => {
