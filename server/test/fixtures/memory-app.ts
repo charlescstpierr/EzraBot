@@ -45,8 +45,6 @@ type Options = {
   /** Calls per day of the `honcho` budget. Null: the server declares no such budget. */
   budget?: number | null;
   scenario?: string;
-  /** `<method>:<ms>`: the fake App Server answers its first call of that method this much later. */
-  lateCall?: string;
   path?: string;
   timeoutMs?: number;
   /** Connected services with this fake provider: the chat engine offers the granted actions and the action desk sends them. */
@@ -71,8 +69,6 @@ export async function startMemory(options: Options) {
   process.env.MINO_TEST_GATE = gate;
   const childEnvNames = join(dir, 'env.json');
   process.env.MINO_TEST_ENV_PROBE = childEnvNames;
-  if (options.lateCall) process.env.MINO_TEST_LATE_CALL = options.lateCall;
-  else delete process.env.MINO_TEST_LATE_CALL;
   const budget = options.budget === undefined ? 500 : options.budget;
   const declared = { ...DEFAULT_POLICY, budgets: { ...DEFAULT_POLICY.budgets, ...(budget === null ? {} : { honcho: { callsPerDay: budget } }) } };
   const store = openStore({
@@ -81,7 +77,6 @@ export async function startMemory(options: Options) {
     ...(options.events ? { events: options.events } : {}),
     ...(options.chatCapacity ? { chatCapacity: options.chatCapacity } : {}),
   });
-  // The product's own request timeout: no memory test is about a slow engine, and a shorter one ended their turns on a busy machine.
   const engineOptions = { command: process.execPath, workDir: dir, clientVersion: 'test', turnTimeoutMs: 5000, interruptGraceMs: 300 };
   const chat = createCodexEngine({ ...engineOptions, args: [fixture, options.scenario ?? 'reply'], ...(options.provider ? { dynamicTools: true as const } : {}) });
   const doc = createCodexEngine({ ...engineOptions, args: [fixture, 'deliverable'] });
@@ -156,7 +151,9 @@ export async function startMemory(options: Options) {
     const work = done.works.find(w => w.id === workId);
     assert(work);
     assert.equal(work.state, 'done', `« ${text} » got no answer: ${work.attempt?.error ?? 'no error recorded'}`);
-    return { work, reply: done.messages.find(m => m.workId === workId && m.role === 'assistant') ?? null };
+    const reply = done.messages.find(m => m.workId === workId && m.role === 'assistant');
+    assert(reply, 'the completed request has no reply');
+    return { work, reply };
   };
   /** Waits until every source of a character has its remote copy read again. */
   const synced = (botId = BOT) => until(v => {
@@ -184,13 +181,19 @@ export async function startMemory(options: Options) {
      * The exact text the fake App Server received for the last attempt of this work. The probe keeps one turn only:
      * a missing one, or one left by another attempt, fails the test instead of passing for this turn.
      */
-    turn(workId: string): { base: string; input: string } {
+    turn(workId: string): { input: string; prompt: string } {
       const attempt = store.diagnostics().attempts.filter(a => a.workId === workId).at(-1);
       assert(attempt?.threadId, `the work ${workId} opened no engine thread: ${attempt?.errorCode ?? 'no error recorded'}`);
       assert(existsSync(probe), 'the fake App Server received no turn');
-      const recorded = JSON.parse(readFileSync(probe, 'utf8')) as { thread: { baseInstructions: string }; turn: { threadId: string; input: { text: string }[] } };
+      const recorded = JSON.parse(readFileSync(probe, 'utf8')) as { thread: { baseInstructions: string }; turn: { threadId: string; input: { type: string; text: string }[] } };
       assert.equal(recorded.turn.threadId, attempt.threadId, 'the recorded turn belongs to another attempt');
-      return { base: recorded.thread.baseInstructions, input: recorded.turn.input[0]?.text ?? '' };
+      assert(attempt.turnId, 'the attempt has no confirmed turn');
+      const base = recorded.thread.baseInstructions;
+      assert(base.trim(), 'empty base instructions');
+      const parts = recorded.turn.input;
+      assert(parts.length && parts.every(part => part.type === 'text' && part.text.trim()), 'empty input or unexpected part');
+      const input = parts.map(part => part.text).join('\n');
+      return { input, prompt: [base, input].join('\n') };
     },
     /** How many turns the fake App Server was asked to start. */
     turnsStarted: () => existsSync(rpc) ? readFileSync(rpc, 'utf8').split('\n').filter(line => line === 'turn/start').length : 0,

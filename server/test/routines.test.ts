@@ -699,7 +699,7 @@ test('a routine request is never searched in Honcho nor exported; the shared his
     const later = await app.until(v => v.works.filter(w => w.state === 'done').length === 3, 'the second routine request is answered');
     const second = later.works.find(w => !first.works.some(earlier => earlier.id === w.id));
     assert(second);
-    assert.doesNotMatch(app.turn(second.id).input, /thé vert/, 'the forgotten exchange is no longer in the history');
+    assert.doesNotMatch(app.turn(second.id).prompt, /thé vert/, 'the forgotten exchange is no longer in the history');
     assert.equal(searches(), searched);
   } finally {
     await app.stop();

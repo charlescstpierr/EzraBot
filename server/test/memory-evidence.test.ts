@@ -9,11 +9,11 @@ const LATE_MS = 2200;
 
 for (const method of ['initialize', 'thread/start', 'turn/start']) {
   test(`a fake engine that answers ${method} late delays a memory test and changes none of its proofs`, async () => {
-    const app = await startMemory({ honcho: null, lateCall: `${method}:${LATE_MS}` });
+    const app = await startMemory({ honcho: null, scenario: `late-reply:${method}:${LATE_MS}` });
     try {
-      const sentAt = Date.now();
+      const sentAt = performance.now();
       const { work } = await app.ask('Demande envoyée à un moteur lent.');
-      assert(Date.now() - sentAt >= LATE_MS, 'the call was really late');
+      assert(performance.now() - sentAt >= LATE_MS, 'the call was really late');
       assert.equal(work.state, 'done', work.attempt?.error ?? '');
       assert.match(app.turn(work.id).input, /Demande envoyée à un moteur lent\./);
     } finally {

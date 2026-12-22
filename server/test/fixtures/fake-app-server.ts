@@ -7,7 +7,8 @@ import { createInterface } from 'node:readline';
 // Mino spawns it as `node fake-app-server.js <scenario> app-server --listen stdio:// --disable …`.
 const named = process.argv[2] ?? 'reply';
 const oneRead = named.startsWith('one-read:');
-const scenario = oneRead ? named.slice('one-read:'.length) : named;
+let late = /^late-reply:(initialize|thread\/start|turn\/start):(\d{1,4})$/.exec(named);
+const scenario = late ? 'reply' : oneRead ? named.slice('one-read:'.length) : named;
 const args = process.argv.slice(3);
 const disabled = new Set<string>();
 args.forEach((arg, i) => {
@@ -42,10 +43,6 @@ if (slowExit) {
 
 const envProbe = process.env.MINO_TEST_ENV_PROBE;
 if (envProbe) writeFileSync(envProbe, JSON.stringify(Object.keys(process.env).filter(name => /composio|honcho|web_search|brave|tavily|^(?:OPENAI|ANTHROPIC|GEMINI)_API_KEY$|^MINO_(?:OPENAI|ANTHROPIC|GEMINI)_BASE_URL$/i.test(name))));
-
-// `<method>:<ms>`: this process stops that long before it handles its first call of the method, like a busy machine.
-const [lateMethod, lateMs] = (process.env.MINO_TEST_LATE_CALL ?? '').split(':');
-let late = Boolean(lateMethod);
 
 let turnLines: string[] | null = null;
 const send = (value: unknown) => {
@@ -648,9 +645,9 @@ createInterface({ input: process.stdin }).on('line', line => {
   if (message.id === undefined) return;
   if (message.method === 'turn/start') lastTurnStartId = message.id;
   if (process.env.MINO_TEST_RPC_PROBE) appendFileSync(process.env.MINO_TEST_RPC_PROBE, message.method + '\n');
-  if (late && message.method === lateMethod) {
-    late = false;
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(lateMs));
+  if (late && message.method === late[1]) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(late[2]));
+    late = null;
   }
   try {
     const result = handle(message.method, isRecord(message.params) ? message.params : {});
