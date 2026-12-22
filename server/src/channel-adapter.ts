@@ -16,6 +16,11 @@ export const CHANNEL_LIMITS = {
   maxRetryAfterMs: 3_600_000,
   socketCloseTimeoutMs: 1_000,
   receiptMemory: 10_000,
+  /**
+   * Telegram keeps an update 24 h, and after a week without updates numbers the next one at random. A cursor unchanged
+   * that long confirms nothing still pending and could confirm a renumbered update, so it is no longer sent.
+   */
+  cursorMaxAgeMs: 24 * 3_600_000,
 } as const;
 
 export const TRUNCATION_MARKER = '\n[… message tronqué]';
@@ -252,6 +257,33 @@ function transportReason(error: unknown, request: { signal: AbortSignal; secrets
 
 export function nextBackoff(currentMs: number, maxMs: number): number {
   return Math.min(currentMs * 2, maxMs);
+}
+
+/**
+ * Asks who a token opens until an answer comes. A transient failure is retried with backoff; a refusal or an identity it
+ * cannot read rejects. Resolves null when `signal` aborts first.
+ */
+export async function identifyWithRetry<T>(identify: (signal: AbortSignal) => Promise<T>, signal: AbortSignal, options: {
+  secrets: readonly string[];
+  backoffMs?: { initial: number; max: number } | undefined;
+  onError?: ((error: ChannelRequestError, retryInMs: number) => void) | undefined;
+}): Promise<T | null> {
+  const { initial, max } = options.backoffMs ?? CHANNEL_LIMITS.backoffMs;
+  let delay = initial;
+  while (!signal.aborted) {
+    try {
+      return await identify(signal);
+    } catch (raw) {
+      if (signal.aborted) break;
+      const error = redactError(raw, options.secrets);
+      if (!(error instanceof ChannelRequestError) || !error.retryable) throw error;
+      const wait = error.retryAfterMs ?? delay;
+      options.onError?.(error, wait);
+      await waitOrAbort(wait, signal);
+      delay = nextBackoff(delay, max);
+    }
+  }
+  return null;
 }
 
 export function waitOrAbort(ms: number, signal: AbortSignal): Promise<void> {

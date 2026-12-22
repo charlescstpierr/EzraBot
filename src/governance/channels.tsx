@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { Play, Square } from "lucide-react";
 import type { ChannelStatus } from "../../server/src/channel-protocol";
 import type {
@@ -7,6 +7,7 @@ import type {
   IntegrationsConfigView,
 } from "../../server/src/integrations-config-protocol";
 import {
+  ChannelRequestRefused,
   configureChannel,
   fetchChannels,
   releaseUnknownSends,
@@ -30,6 +31,7 @@ const TRANSPORT: Record<ChannelStatus["kind"], string> = {
   telegram: "Connexion sortante seulement, aucune adresse publique.",
   slack: "Connexion sortante seulement, aucune adresse publique.",
 };
+const IDENTIFYING_READ_MS = 1_000;
 const STATES: Record<ChannelStatus["state"], string> = {
   unconfigured: "Non configuré",
   disabled: "Désactivé",
@@ -38,53 +40,136 @@ const STATES: Record<ChannelStatus["state"], string> = {
   error: "En erreur",
 };
 
+type ChannelAction = "configuration" | "account";
+
+type ActionError = {
+  target: ChannelStatus["kind"] | "configuration" | "session";
+  message: string;
+};
+
+function channelActionError(kind: ChannelStatus["kind"], action: ChannelAction, failure: unknown): ActionError {
+  if (failure instanceof ChannelRequestRefused && (failure.status === 401 || failure.status === 403)) {
+    return { target: "session", message: failure.message };
+  }
+  if (action === "configuration" && failure instanceof TypeError) {
+    return { target: "configuration", message: "Le PC n’a pas confirmé l’enregistrement." };
+  }
+  return {
+    target: action === "configuration" ? "configuration" : kind,
+    message: failure instanceof Error ? failure.message : "Échec.",
+  };
+}
+
 /**
  * Telegram and Slack, read from `/api/channels`. The page never receives a token or a full identifier: it can save or
  * remove the tokens, replace the whole allowlist, aim the channel at a character, and release the sends whose outcome
- * is uncertain. A token field is emptied as soon as it is sent.
+ * is uncertain. A token field is emptied as soon as it is sent. While a running channel identifies its account, the
+ * channels are read again until it is known.
  */
 export function Channels({
   bots,
 }: {
   bots: readonly { id: string; name: string }[];
 }) {
-  const [channels, setChannels] = useState<ChannelStatus[] | null>(null);
+  const [read, setRead] = useState<{
+    mode: "now" | "follow" | "refused";
+    channels?: ChannelStatus[];
+  }>({ mode: "now" });
   const [integrations, setIntegrations] =
     useState<IntegrationsConfigView | null>(null);
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState<ChannelStatus["kind"] | null>(null);
+  const [configError, setConfigError] = useState("");
+  const [actionError, setActionError] = useState<ActionError | null>(null);
+  const [readError, setReadError] = useState("");
+  const credentialsRevision = useRef({ telegram: 0, slack: 0 });
+  const [busy, setBusy] = useState<"sending" | "credentialsChanged" | null>(null);
+  const pauseReading = busy === "sending";
   useEffect(() => {
     const controller = new AbortController();
     const failed = (failure: unknown) => {
       if (!controller.signal.aborted)
-        setError(failure instanceof Error ? failure.message : "Échec.");
+        setConfigError(failure instanceof Error ? failure.message : "Échec.");
     };
-    fetchChannels(controller.signal).then(setChannels, failed);
     fetchIntegrationsConfig(controller.signal).then(setIntegrations, failed);
     return () => controller.abort();
   }, []);
-  /** New tokens start or stop a channel: its status is read again at once. */
-  function credentialsSaved(view: IntegrationsConfigView) {
-    setIntegrations(view);
-    fetchChannels().then(setChannels, (failure: unknown) =>
-      setError(failure instanceof Error ? failure.message : "Échec."),
+  const showChannels = useCallback((status: ChannelStatus[]) => {
+    setRead({ mode: "follow", channels: status });
+    setReadError("");
+  }, []);
+  useEffect(() => {
+    const identifying = read.channels?.some(
+      (channel) => channel.running && channel.accountRef === null,
     );
+    if (pauseReading || read.mode === "refused" || (read.mode === "follow" && !identifying)) return;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    async function readAccount() {
+      try {
+        const status = await fetchChannels(controller.signal);
+        if (!controller.signal.aborted) showChannels(status);
+      } catch (failure) {
+        if (controller.signal.aborted) return;
+        if (failure instanceof ChannelRequestRefused) {
+          setRead((current) => ({ ...current, mode: "refused" }));
+          setReadError(failure.message);
+          return;
+        }
+        setReadError("Lecture des canaux interrompue. Nouvelle tentative en cours.");
+        timer = setTimeout(readAccount, IDENTIFYING_READ_MS);
+      }
+    }
+    if (read.mode === "now") void readAccount();
+    else timer = setTimeout(readAccount, IDENTIFYING_READ_MS);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [pauseReading, read, showChannels]);
+  const notice = [...new Set([configError, actionError?.message, readError])].filter(Boolean).join(" ");
+  /** New tokens start or stop a channel: its status is read again at once. */
+  function credentialsSaved(kind: ChannelStatus["kind"], view: IntegrationsConfigView) {
+    const previous = credentialsRevision.current;
+    credentialsRevision.current = { ...previous, [kind]: previous[kind] + 1 };
+    setBusy((current) => current === null ? null : "credentialsChanged");
+    setIntegrations(view);
+    setActionError((error) => error?.target === kind || error?.target === "session" ? null : error);
+    setReadError("");
+    setRead((current) => ({ ...current, mode: "now" }));
   }
   async function act(
     kind: ChannelStatus["kind"],
+    action: ChannelAction,
     request: () => Promise<ChannelStatus[]>,
-  ): Promise<boolean> {
-    setBusy(kind);
-    setError("");
+  ): Promise<void> {
+    const revision = credentialsRevision.current;
+    const refresh = () => setRead((current) =>
+      current.mode === "refused" && revision !== credentialsRevision.current
+        ? current
+        : { ...current, mode: "now" },
+    );
+    setBusy("sending");
+    if (read.mode !== "refused") setReadError("");
+    setActionError(null);
     try {
-      setChannels(await request());
-      return true;
+      const channels = await request();
+      if (revision === credentialsRevision.current) showChannels(channels);
+      else refresh();
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : "Échec.");
-      return false;
+      const error = channelActionError(kind, action, failure);
+      if (error.target === "session") {
+        if (revision !== credentialsRevision.current) return refresh();
+        setRead((current) => ({ ...current, mode: "refused" }));
+      }
+      if (error.target !== kind || revision[kind] === credentialsRevision.current[kind]) {
+        setActionError(error);
+      }
+      if (!(failure instanceof ChannelRequestRefused) || failure.status === 409) refresh();
     } finally {
       setBusy(null);
     }
+  }
+  async function release({ kind, accountRef }: ChannelStatus) {
+    if (accountRef) await act(kind, "account", () => releaseUnknownSends(kind, accountRef));
   }
   async function replaceAllowlist(
     event: FormEvent<HTMLFormElement>,
@@ -96,7 +181,7 @@ export function Channels({
     const allowlist = field.value.split(/[\s,]+/).filter(Boolean);
     // Cleared even on a refusal: a token pasted by mistake must not stay in the page.
     form.reset();
-    await act(kind, () => configureChannel(kind, { allowlist }));
+    await act(kind, "configuration", () => configureChannel(kind, { allowlist }));
   }
   return (
     <>
@@ -105,19 +190,19 @@ export function Channels({
         canal ne peut jamais approuver une action. Les jetons ne sont jamais
         réaffichés. Une valeur fixée sur le serveur reste prioritaire.
       </p>
-      {error && (
+      {notice && (
         <p className="notice" role="alert">
-          {error}
+          {notice}
         </p>
       )}
       {integrations && (
         <VaultNotice persistent={integrations.vaultPersistent} />
       )}
-      {!channels ? (
-        !error && <p className="ez-gov-empty">Lecture des canaux…</p>
+      {!read.channels ? (
+        !notice && <p className="ez-gov-empty">Lecture des canaux…</p>
       ) : (
         <div className="ez-gov-grid">
-          {channels.map((channel) => (
+          {read.channels.map((channel) => (
             <article
               key={channel.kind}
               className="ez-gov-card"
@@ -137,7 +222,7 @@ export function Channels({
                 <Credentials
                   kind={channel.kind}
                   view={integrations.channels}
-                  onView={credentialsSaved}
+                  onView={(view) => credentialsSaved(channel.kind, view)}
                 />
               )}
               <p className="ez-gov-figure">
@@ -174,11 +259,7 @@ export function Channels({
                   <button
                     className="outline"
                     disabled={busy !== null}
-                    onClick={() =>
-                      void act(channel.kind, () =>
-                        releaseUnknownSends(channel.kind),
-                      )
-                    }
+                    onClick={() => void release(channel)}
                   >
                     Autoriser une nouvelle tentative
                   </button>
@@ -190,7 +271,7 @@ export function Channels({
                   value={channel.botId ?? ""}
                   disabled={busy !== null}
                   onChange={(event) =>
-                    void act(channel.kind, () =>
+                    void act(channel.kind, "configuration", () =>
                       configureChannel(channel.kind, {
                         botId: event.target.value || null,
                       }),
@@ -227,7 +308,7 @@ export function Channels({
                   className="outline"
                   disabled={busy !== null}
                   onClick={() =>
-                    void act(channel.kind, () =>
+                    void act(channel.kind, "account", () =>
                       setChannelRunning(channel.kind, !channel.running),
                     )
                   }

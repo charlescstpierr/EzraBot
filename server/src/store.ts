@@ -150,7 +150,11 @@ export type DispatchContext = {
    * and the stored one moved since, it is refused with `stale_base`, so no model is ever written next to another engine.
    */
   checkedEngine?: EngineKind | null;
-  /** For `subscription.create`: the received transport a new subscription listens on, a pull connector's for example. The first one without it. */
+  /**
+   * Signed into the command's fingerprint: a replay with another value is refused. For `subscription.create`: the received
+   * transport a new subscription listens on, a pull connector's for example; the first one without it. For a channel's
+   * `message.send`: the account, room, thread, author and message the request came from.
+   */
   transport?: string;
   /** For `message.send`: the external channel the request arrived through. Recorded on its origin; its reply never renders visuals. */
   channelKind?: ChannelKind;

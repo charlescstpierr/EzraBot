@@ -193,7 +193,7 @@ async function pcReplies(
   await write('POST /api/skills/revoke', { body: json(skill) });
   await write('POST /api/channels/telegram/config', { body: json({ allowlist: [] }) });
   await write('POST /api/channels/telegram/stop');
-  await write('POST /api/channels/telegram/release-unknown');
+  await write('POST /api/channels/telegram/release-unknown', { body: json({ accountRef: 'carte-sans-compte' }) });
   await write('POST /api/browser-sessions', { body: json({ url: 'https://example.com/', sessionId: 'reponse-session' }) });
   const takeover = { body: json({ controllerId: 'reponse' }), unread: ['.lease.acquiredAt'] };
   const lease = (await write(`POST ${SESSION_PATH}/takeover`, takeover)).lease as { leaseId?: string; generation?: number } | undefined;

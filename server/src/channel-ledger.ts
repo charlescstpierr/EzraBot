@@ -56,19 +56,25 @@ export type ChannelLedger = {
   settings(kind: ChannelKind): ChannelSettings | null;
   /** False when `botId` names no live character. */
   saveSettings(kind: ChannelKind, settings: ChannelSettings): boolean;
+  /** Null once the cursor is `CHANNEL_LIMITS.cursorMaxAgeMs` old: polling resumes without an offset. */
   cursor(kind: ChannelKind, accountId: string): string | null;
   saveCursor(kind: ChannelKind, accountId: string, cursor: string): void;
   seen(message: Pick<ChannelInboundMessage, 'adapter' | 'accountId' | 'updateId'>): boolean;
+  /**
+   * True when the message's receipt is `CHANNEL_LIMITS.cursorMaxAgeMs` old. No platform redelivers that late: the same
+   * number now names another message.
+   */
+  staleReceipt(message: Pick<ChannelInboundMessage, 'adapter' | 'accountId' | 'updateId'>): boolean;
   /** Keeps the newest `CHANNEL_LIMITS.receiptMemory` receipts of each account. */
   remember(message: Pick<ChannelInboundMessage, 'adapter' | 'accountId' | 'updateId'>): void;
   /** Every stored reason is redacted against `secrets` first. */
   outbox(kind: ChannelKind, secrets?: readonly string[]): ChannelOutboxStore;
-  unknownCount(kind: ChannelKind): number;
+  unknownCount(kind: ChannelKind, accountId: string): number;
   /**
-   * The operator action: every `unknown` key of this channel may be sent once more. The receipt of its message is
+   * The operator action: every `unknown` key of this account may be sent once more. The receipt of its message is
    * forgotten too, so a redelivery of that message reaches the reply handler again. Returns how many.
    */
-  releaseUnknown(kind: ChannelKind): number;
+  releaseUnknown(kind: ChannelKind, accountId: string): number;
   /** Called inside a bot deletion: a channel aimed at it falls back to the active character. */
   forgetBot(botId: string): void;
 };
@@ -105,8 +111,9 @@ export function createChannelLedger(kit: Pick<LedgerKit, 'get' | 'all' | 'run' |
       return true;
     },
     cursor(kind, accountId) {
-      const row = get('SELECT cursor FROM channel_cursors WHERE adapter = ? AND account_id = ?', kind, accountId);
-      return row ? str(row, 'cursor') : null;
+      const row = get('SELECT cursor, updated_at FROM channel_cursors WHERE adapter = ? AND account_id = ?', kind, accountId);
+      if (!row) return null;
+      return Date.parse(now()) - Date.parse(str(row, 'updated_at')) < CHANNEL_LIMITS.cursorMaxAgeMs ? str(row, 'cursor') : null;
     },
     saveCursor(kind, accountId, cursor) {
       run(`INSERT INTO channel_cursors(adapter, account_id, cursor, updated_at) VALUES (?, ?, ?, ?)
@@ -114,6 +121,11 @@ export function createChannelLedger(kit: Pick<LedgerKit, 'get' | 'all' | 'run' |
     },
     seen(message) {
       return get('SELECT 1 AS x FROM channel_receipts WHERE adapter = ? AND account_id = ? AND update_id = ?', message.adapter, message.accountId, message.updateId) !== undefined;
+    },
+    staleReceipt(message) {
+      const row = get('SELECT received_at FROM channel_receipts WHERE adapter = ? AND account_id = ? AND update_id = ?',
+        message.adapter, message.accountId, message.updateId);
+      return row !== undefined && Date.parse(now()) - Date.parse(str(row, 'received_at')) >= CHANNEL_LIMITS.cursorMaxAgeMs;
     },
     remember(message) {
       run('INSERT OR IGNORE INTO channel_receipts(adapter, account_id, update_id, received_at) VALUES (?, ?, ?, ?)', message.adapter, message.accountId, message.updateId, now());
@@ -148,20 +160,18 @@ export function createChannelLedger(kit: Pick<LedgerKit, 'get' | 'all' | 'run' |
         },
       };
     },
-    unknownCount(kind) {
-      return int(get(`SELECT COUNT(*) AS n FROM channel_outbox WHERE adapter = ? AND state = 'unknown'`, kind) ?? {}, 'n');
+    unknownCount(kind, accountId) {
+      return int(get(`SELECT COUNT(*) AS n FROM channel_outbox WHERE adapter = ? AND account_id = ? AND state = 'unknown'`, kind, accountId) ?? {}, 'n');
     },
-    releaseUnknown(kind) {
-      const released = new Set(all(`SELECT account_id, idempotency_key FROM channel_outbox WHERE adapter = ? AND state = 'unknown'`, kind)
-        .map((row) => JSON.stringify([str(row, 'account_id'), str(row, 'idempotency_key')])));
-      for (const row of all('SELECT account_id, update_id FROM channel_receipts WHERE adapter = ?', kind)) {
-        const accountId = str(row, 'account_id');
+    releaseUnknown(kind, accountId) {
+      const released = new Set(all(`SELECT idempotency_key FROM channel_outbox WHERE adapter = ? AND account_id = ? AND state = 'unknown'`, kind, accountId)
+        .map((row) => str(row, 'idempotency_key')));
+      for (const row of all('SELECT update_id FROM channel_receipts WHERE adapter = ? AND account_id = ?', kind, accountId)) {
         const updateId = str(row, 'update_id');
-        if (released.has(JSON.stringify([accountId, channelReplyKey(updateId)]))) {
-          run('DELETE FROM channel_receipts WHERE adapter = ? AND account_id = ? AND update_id = ?', kind, accountId, updateId);
-        }
+        if (!released.has(channelReplyKey(updateId))) continue;
+        run('DELETE FROM channel_receipts WHERE adapter = ? AND account_id = ? AND update_id = ?', kind, accountId, updateId);
       }
-      return run(`DELETE FROM channel_outbox WHERE adapter = ? AND state = 'unknown'`, kind);
+      return run(`DELETE FROM channel_outbox WHERE adapter = ? AND account_id = ? AND state = 'unknown'`, kind, accountId);
     },
     forgetBot(botId) {
       run('UPDATE channel_settings SET bot_id = NULL WHERE bot_id = ?', botId);

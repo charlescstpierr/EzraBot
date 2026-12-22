@@ -326,7 +326,7 @@ test('the polling loop backs off on 503, saves the cursor after each batch, and 
   try {
     const loop = runTelegramPollingLoop({
       adapter: adapter(mock.url),
-      initialCursor: null,
+      cursor: () => saved.at(-1) ?? null,
       signal: controller.signal,
       backoffMs: { initial: 10, max: 15 },
       onMessage: (item) => { received.push(item.updateId); },
@@ -357,7 +357,7 @@ test('the polling loop stops with a redacted error when the token is refused', a
   const mock = await mockTelegram({ getUpdates: (_call, res) => reply(res, 401, { ok: false, description: `Unauthorized ${TOKEN}` }) });
   try {
     await assert.rejects(
-      runTelegramPollingLoop({ adapter: adapter(mock.url), initialCursor: null, signal: signal(), onMessage: () => {}, saveCursor: () => {} }),
+      runTelegramPollingLoop({ adapter: adapter(mock.url), cursor: () => null, signal: signal(), onMessage: () => {}, saveCursor: () => {} }),
       (error: unknown) => error instanceof ChannelRequestError && !error.message.includes(TOKEN),
     );
   } finally {
