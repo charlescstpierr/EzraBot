@@ -2741,6 +2741,9 @@ export function openStore(options: StoreOptions): Store {
       const unsent = phase === 'start' ? 'Cet appel n’est pas parti.' : 'La demande suivante n’est pas partie.';
       return { ok: false, reason: `La désignation pour le contexte personnel a été retirée. ${unsent}` };
     }
+    if (claim.purpose.kind === 'receipt' && !tools.isReceiptGrantActive(claim.purpose.executionId)) {
+      return { ok: false, reason: 'Le droit de cette action a été retiré. Son compte rendu n’est pas parti.' };
+    }
     const moved = holdOf(claim.attemptId);
     return moved ? { ok: false, reason: ENGINE_ERRORS[moved] } : null;
   }

@@ -20033,6 +20033,10 @@
             "null"
           ]
         },
+        "grantWithdrawn": {
+          "const": true,
+          "type": "boolean"
+        },
         "id": {
           "type": "string"
         },

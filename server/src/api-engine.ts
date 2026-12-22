@@ -165,7 +165,7 @@ type Round = {
   text: string; calls: Call[]; usage: Usage; replay: unknown; failure: EngineOutcome | null;
   ended: boolean; stop: string | null; served: string | null;
 };
-type Answered = { call: Call; reply: ToolReply };
+type Answered = { call: Call; reply: ToolReply; replyUnderCurrentRights?: ToolReply['replyUnderCurrentRights'] };
 type RoundInput = {
   model: ResolvedChoice;
   instructions: string;
@@ -176,14 +176,13 @@ type RoundInput = {
   tools: readonly ToolSpec[];
   /** True once the turn used its tool rounds: the tools stay declared but none may be called. */
   noMoreTools: boolean;
-  history: unknown[];
   onText: (text: string) => void;
   onThinking: () => void;
 };
 type Request = { url: string; headers: Record<string, string>; body: unknown };
 type Provider = {
   /** `apiKey` is the key of this request: empty sends no authorization. */
-  request(input: RoundInput, maxTokens: number, apiKey: string): Request;
+  request(input: RoundInput, history: readonly unknown[], maxTokens: number, apiKey: string): Request;
   /** Reads one event into the round. `apiKey` is the active secret of this request (static key or OAuth token). */
   accept(event: SseEvent, round: Round, input: RoundInput, apiKey: string): void;
   /** Builds the calls and the replay of a complete round, or sets its failure when the stream did not end cleanly. */
@@ -324,7 +323,7 @@ function openai(options: ApiEngineOptions & { provider: OpenAiKind }): Provider 
   const dialect = OPENAI_DIALECTS[options.provider];
   const fail = failures(options.provider);
   return {
-    request(input, maxTokens, apiKey) {
+    request(input, history, maxTokens, apiKey) {
       return {
         url: `${options.baseUrl}/chat/completions`,
         headers: apiKey ? { authorization: `Bearer ${apiKey}` } : {},
@@ -340,7 +339,7 @@ function openai(options: ApiEngineOptions & { provider: OpenAiKind }): Provider 
             role: 'user',
             content: input.images.length ? [{ type: 'text', text: input.input },
               ...input.images.map(openaiImage)] : input.input,
-          }, ...input.history],
+          }, ...history],
           ...(input.tools.length ? {
             tools: input.tools.map(spec => ({ type: 'function', function: { name: spec.name, description: spec.description, parameters: spec.inputSchema } })),
             tool_choice: input.noMoreTools ? 'none' : 'auto',
@@ -415,7 +414,7 @@ function anthropic(options: ApiEngineOptions): Provider {
   const blocks = new WeakMap<Round, Block[]>();
   const fail = failures('anthropic');
   return {
-    request(input, maxTokens, apiKey) {
+    request(input, history, maxTokens, apiKey) {
       return {
         url: `${options.baseUrl}/messages`,
         headers: { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' },
@@ -429,7 +428,7 @@ function anthropic(options: ApiEngineOptions): Provider {
             role: 'user',
             content: input.images.length ? [...input.images.map(anthropicImage),
               { type: 'text', text: input.input }] : input.input,
-          }, ...input.history],
+          }, ...history],
           ...(input.tools.length ? {
             tools: input.tools.map(spec => ({ name: spec.name, description: spec.description, input_schema: spec.inputSchema })),
             tool_choice: { type: input.noMoreTools ? 'none' : 'auto' },
@@ -534,7 +533,7 @@ function gemini(options: ApiEngineOptions): Provider {
   const parts = new WeakMap<Round, Record<string, unknown>[]>();
   const fail = failures('gemini');
   return {
-    request(input, maxTokens, apiKey) {
+    request(input, history, maxTokens, apiKey) {
       // A JSON response type with function calls is not accepted by every Gemini model: with tools, the schema goes in the instructions.
       const instructions = input.tools.length ? `${input.instructions}\n\n${SCHEMA_RULE}\n${JSON.stringify(input.schema)}` : input.instructions;
       return {
@@ -542,7 +541,7 @@ function gemini(options: ApiEngineOptions): Provider {
         headers: { 'x-goog-api-key': apiKey },
         body: {
           systemInstruction: { parts: [{ text: instructions }] },
-          contents: [{ role: 'user', parts: [{ text: input.input }, ...input.images.map(geminiImage)] }, ...input.history],
+          contents: [{ role: 'user', parts: [{ text: input.input }, ...input.images.map(geminiImage)] }, ...history],
           generationConfig: input.tools.length
             ? { maxOutputTokens: maxTokens }
             : { maxOutputTokens: maxTokens, responseMimeType: 'application/json', responseJsonSchema: input.schema },
@@ -881,6 +880,13 @@ export function createApiEngine(options: ApiEngineOptions, now: () => number = D
 
     let seesImages = true;
     const exchanges: { replay: unknown; replies: Answered[] }[] = [];
+    const historyUnderCurrentRights = () => exchanges.flatMap(({ replay, replies }) => {
+      const current = replies.map(({ call, reply, replyUnderCurrentRights }) => {
+        const checked = replyUnderCurrentRights?.();
+        return { call, reply: checked && !checked.image ? checked : reply };
+      });
+      return [replay, ...provider.results(current)];
+    });
     const total: TokenCounts = { input: 0, cachedInput: 0, cacheWriteInput: 0, output: 0, reasoningOutput: 0, total: 0 };
     let usageKnown = true;
     let writing = false;
@@ -891,7 +897,6 @@ export function createApiEngine(options: ApiEngineOptions, now: () => number = D
       const roundInput: RoundInput = {
         model: used, instructions: turn.baseInstructions, input: turn.input, images: turn.images ?? [], schema: turn.outputSchema,
         tools: tools?.specs ?? [], noMoreTools: roundNo >= MAX_TOOL_ROUNDS,
-        history: exchanges.flatMap(({ replay, replies }) => [replay, ...provider.results(replies)]),
         onText: text => {
           if (!writing) {
             writing = true;
@@ -910,7 +915,7 @@ export function createApiEngine(options: ApiEngineOptions, now: () => number = D
         return engineFailure('unauthorized', `${label.name} n’a pas pu renouveler sa connexion. Reconnectez-vous dans Fournisseurs IA. ${unsent}`);
       }
       if (signal.aborted) return { kind: 'cancelled' };
-      const request = provider.request(roundInput, maxTokens, apiKey);
+      const request = provider.request(roundInput, historyUnderCurrentRights(), maxTokens, apiKey);
       const body = JSON.stringify(request.body);
       const permit = takePermit(roundNo);
       if (!permit.ok) return engineFailure('admission_refused', permit.reason);
@@ -967,7 +972,7 @@ export function createApiEngine(options: ApiEngineOptions, now: () => number = D
           const asked: ToolCall = { callId: call.id, tool: call.name, arguments: call.arguments, ...(seesImages ? { seesImages } : {}) };
           const reply = await tools.call(asked, signal).catch((): ToolReply => ({ success: false, text: 'Action refusée : le service est indisponible. Rien n’a été enregistré.' }));
           if (signal.aborted) return { kind: 'cancelled' };
-          replies.push({ call, reply: shownReply(reply, seesImages) });
+          replies.push({ call, reply: shownReply(reply, seesImages), replyUnderCurrentRights: reply.replyUnderCurrentRights });
         }
         exchanges.push({ replay: round.replay, replies });
         dropOldImages(exchanges, seesImages);

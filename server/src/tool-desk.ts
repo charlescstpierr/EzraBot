@@ -175,10 +175,13 @@ export function createActionDesk(options: {
 
   const isStaleProvider = (epoch: number, signal: AbortSignal): boolean => closed || epoch !== providerEpoch || signal.aborted;
 
-  async function dispatch(executionId: string, pin: { accountId: string; toolkit: string }, port: Provider, epoch: number, signal: AbortSignal): Promise<void> {
+  const proposalAllowed = (proposalId: string) => () => !closed && ledger.isProposalGrantActive(proposalId);
+
+  async function dispatch(executionId: string, pin: Pin, port: Provider, epoch: number, signal: AbortSignal): Promise<void> {
+    const allowed = proposalAllowed(pin.proposalId);
     let reading: AccountReading;
     try {
-      const account = await port.account(pin.accountId, pin.toolkit, signal);
+      const account = await port.account(pin.accountId, pin.toolkit, signal, allowed);
       reading = account ? { kind: 'found', account } : { kind: 'absent' };
     } catch {
       reading = { kind: 'unreachable' };
@@ -199,7 +202,8 @@ export function createActionDesk(options: {
       log({ event: 'tools', action: 'dispatch', ok: false, code: 'not_sent' });
       return;
     }
-    const result = await port.send(permit.pin, permit.arguments, { requireReadOnly: permit.readOnly, signal }).catch((): SendResult => ({ kind: 'unknown', category: 'transport' }));
+    const result = await port.send(permit.pin, permit.arguments, { requireReadOnly: permit.readOnly, signal, canSend: allowed })
+      .catch((): SendResult => ({ kind: 'unknown', category: 'transport' }));
     if (closed) return;
     ledger.settle(permit, result);
     log({ event: 'tools', action: 'dispatch', ok: result.kind === 'completed', code: result.kind });
@@ -253,7 +257,7 @@ export function createActionDesk(options: {
     let approved = false;
     for (const pin of ledger.ruleCandidates()) {
       if (stopping || isStaleProvider(epoch, signal)) break;
-      const live = await readLive(port, pin.accountId, pin.toolkit, [pin.toolSlug], signal);
+      const live = await readLive(port, pin.accountId, pin.toolkit, [pin.toolSlug], signal, proposalAllowed(pin.proposalId));
       if (stopping || isStaleProvider(epoch, signal)) break;
       const entry = ledger.approveByRule(pin.proposalId, live);
       if (!entry) continue;
@@ -287,9 +291,10 @@ export function createActionDesk(options: {
     port: Provider, accountId: string, toolkit: string, only: readonly string[], signal?: AbortSignal, allowed?: () => boolean,
   ): Promise<LiveFacts | null> {
     try {
-      const account = await port.account(accountId, toolkit, signal);
+      if (allowed?.() === false) return null;
+      const account = await port.account(accountId, toolkit, signal, allowed);
       if (signal?.aborted || allowed?.() === false) return null;
-      return { account, tools: account ? await port.toolsFor(toolkit, accountId, only, signal) : [] };
+      return { account, tools: account ? await port.toolsFor(toolkit, accountId, only, signal, allowed) : [] };
     } catch {
       return null;
     }
@@ -301,7 +306,7 @@ export function createActionDesk(options: {
     if (!target) return null;
     const accountId = 'accountId' in target ? target.accountId : target.id;
     const only = command.type === 'tools.grant' ? command.toolSlugs : 'toolSlug' in target ? [target.toolSlug] : [];
-    return readLive(port, accountId, target.toolkit, only, signal);
+    return readLive(port, accountId, target.toolkit, only, signal, 'proposalId' in target ? proposalAllowed(target.proposalId) : undefined);
   }
 
   /** Rules, their what-if and the audit log: PC routes that never call the provider. */
@@ -535,12 +540,21 @@ export function createActionDesk(options: {
   /** A rule-covered read, run once inside its turn. Anything a rule does not approve drafts a proposal for the PC instead. */
   const channelAllowed = (claim: Claim) => !claim.channelDesignationId || (!closed && store.channels.hasDesignation(claim.channelDesignationId));
   const withdrawn = { success: false, text: 'Accès au contexte personnel retiré. Aucune donnée de la lecture n’est disponible.' };
+  const rightWithdrawn = {
+    success: false, text: 'Lecture indisponible : ce droit a été retiré. Aucune donnée de cette lecture n’est disponible, et elle n’est pas à refaire.',
+  };
 
   async function readByRule(claim: Claim, call: ToolCall, port: Provider, epoch: number, signal: AbortSignal): Promise<ToolReply> {
     const grant = claim.toolGrants.find(candidate => candidate.toolSlug === call.tool);
-    const live = grant ? await readLive(port, grant.accountId, grant.toolkit, [grant.toolSlug], signal, () => channelAllowed(claim)) : null;
-    if (!channelAllowed(claim)) return withdrawn;
+    const refusal = () => {
+      if (!channelAllowed(claim)) return withdrawn;
+      return grant && !closed && ledger.isGrantActive(grant.grantId) ? null : rightWithdrawn;
+    };
+    const allowed = () => refusal() === null;
+    const live = grant ? await readLive(port, grant.accountId, grant.toolkit, [grant.toolSlug], signal, allowed) : null;
     if (stopping) return { success: false, text: 'Action refusée : Mino s’arrête. Rien n’a été envoyé.' };
+    const refused = refusal();
+    if (refused) return refused;
     if (isStaleProvider(epoch, signal)) return { success: false, text: 'Lecture refusée : la clé du fournisseur a été retirée. Rien n’a été envoyé.' };
     const step = ledger.proposeByRule(claim, call, live);
     log({ event: 'tools', action: 'policy.inline', ok: step.kind === 'dispatch', ...(step.kind === 'dispatch' ? {} : { code: 'not_run' }) });
@@ -553,12 +567,14 @@ export function createActionDesk(options: {
         return { success: false, text: 'Lecture refusée : la clé du fournisseur a été retirée. Rien n’a été envoyé.' };
       }
       const result = await port.send(permit.pin, permit.arguments, {
-        requireReadOnly: true, signal, canSend: () => channelAllowed(claim),
+        requireReadOnly: true, signal, canSend: allowed,
       }).catch((): SendResult => ({ kind: 'unknown', category: 'transport' }));
       if (closed) return { success: false, text: 'Lecture sans réponse fiable : Mino s’arrête. Ne la relance pas toi-même.' };
       ledger.settle(permit, result, true);
       log({ event: 'tools', action: 'dispatch.inline', ok: result.kind === 'completed', code: result.kind });
-      return inlineReply(permit.pin, result);
+      const reply = inlineReply(permit.pin, result);
+      const replyUnderCurrentRights = () => refusal() ?? reply;
+      return { ...replyUnderCurrentRights(), replyUnderCurrentRights };
     });
   }
 

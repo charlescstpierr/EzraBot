@@ -60,7 +60,8 @@ export type ToolCall = { callId: string; tool: string; arguments: unknown; seesI
  * What a tool answers to the model. An image goes with a success only: Claude Code documents that it keeps just the text of an error.
  * The image goes to the model of the turn and nowhere else.
  */
-export type ToolReply = { success: true; text: string; image?: ToolImage } | { success: false; text: string; image?: never };
+export type ToolReply = ({ success: true; text: string; image?: ToolImage } | { success: false; text: string; image?: never })
+  & { replyUnderCurrentRights?: () => ToolReply };
 
 const BLIND = 'dans ce tour, le Bot ne voit pas les images rendues par un outil';
 /** The refusal of a tool that shows an image, before it does anything. */

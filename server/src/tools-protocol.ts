@@ -134,6 +134,7 @@ export const ExecutionViewSchema = z.strictObject({
   /** Bounded and redacted provider result. External data, shown as such. */
   summary: z.string().nullable(),
   report: z.enum(REPORT_STATES),
+  grantWithdrawn: z.literal(true).optional(),
   updatedAt: z.string(),
 });
 export type ExecutionView = z.infer<typeof ExecutionViewSchema>;
