@@ -142,7 +142,6 @@ async function run(scenario: string): Promise<Pilot> {
 const notifies = (calls: Call[]) => calls.filter(c => c.call?.startsWith('RemoteDesktop.Notify'));
 /** A press, a move or a scroll: anything but the release of a key or a button. */
 const isInput = (c: Call) => !((c.call === 'RemoteDesktop.NotifyPointerButton' || c.call === 'RemoteDesktop.NotifyKeyboardKeysym') && c.args?.[1] === 0);
-/** Waits until `find` finds what the fake portal logged: what GNOME did, however late a busy machine lets it. */
 async function logged(what: string, find: (calls: Call[]) => Call | undefined): Promise<Call> {
   for (const limit = now() + 10; ; await sleep(10)) {
     const found = find(desktop!.calls());
@@ -150,13 +149,12 @@ async function logged(what: string, find: (calls: Call[]) => Call | undefined): 
     assert.ok(now() < limit, `the fake portal logged no ${what} in 10 s`);
   }
 }
-/** Waits until the fake portal plays this line of `act`. */
 const played = (line: number) => logged(`line ${line}`, calls => calls.filter(c => c.action)[line - 1]);
-/** Reads until `test` passes: what GNOME shows or says reaches the helper later on a busy machine. After 10 s, returns the last value read. */
 async function readUntil<T>(read: () => T | Promise<T>, test: (value: T) => boolean): Promise<T> {
   for (const limit = now() + 10; ; await sleep(20)) {
     const value = await read();
-    if (test(value) || now() > limit) return value;
+    if (test(value)) return value;
+    assert.ok(now() < limit, 'the expected change was not observed within 10 s');
   }
 }
 const lastHeld = (calls: Call[]) => calls.filter(c => c.call === 'pressed').at(-1)?.held ?? [];
@@ -292,14 +290,15 @@ test('one gesture at a time: a second one while the first runs is refused, not q
   await ended(pilot);
 });
 
-/** Starts a long typing on the slow portal and stops it as `stop` says once keys reach GNOME. A stop that GNOME plays counts from when it played it. */
-async function cutTyping(stop: (pilot: Pilot) => unknown) {
+async function cutTyping(stop: (pilot: Pilot) => number | void) {
   const pilot = await run('slow');
   await pilot.next('started');
   const typing = pilot.launch({ kind: 'type', text: LONG_TEXT });
-  await logged('fourth letter', calls => calls.find(c => c.call === 'RemoteDesktop.NotifyKeyboardKeysym' && c.args?.[0] === LONG_TEXT.codePointAt(3)));
+  await logged('fourth letter', calls => calls.find(c =>
+    c.call === 'RemoteDesktop.NotifyKeyboardKeysym' && c.args?.[0] === LONG_TEXT.codePointAt(3) && c.args?.[1] === 1));
+  const requestedAt = now();
   const line = stop(pilot);
-  const stoppedAt = typeof line === 'number' ? (await played(line)).t : now();
+  const stoppedAt = typeof line === 'number' ? (await played(line)).t : requestedAt;
   return { pilot, typing, stoppedAt };
 }
 
@@ -336,7 +335,7 @@ test('the watch starts at the Bot’s first command: the hand that answered GNOM
   const pilot = await run('accept');
   await pilot.next('started');
   await played(desktop!.act('human 100 100'));
-  await sleep(500);
+  await sleep(150);
   assert.deepEqual((await pilot.frame()).pointer, { x: 100, y: 100 }, 'still acting');
   desktop!.act('human 120 100');
   assert.equal(await ended(pilot), 'human');
@@ -356,7 +355,7 @@ test('a pointer already on another monitor at the Bot’s first command is not a
   const pilot = await run('accept');
   await pilot.next('started');
   await played(desktop!.act('leave'));
-  await sleep(500);
+  await sleep(150);
   assert.equal((await pilot.frame()).pointer, null, 'still acting, with no pointer on the shared screen');
   await played(desktop!.act('leave'));
   await sleep(150);
@@ -595,7 +594,9 @@ test('the confirm shortcut gives the time of the press; GNOME repeats it with fr
   desktop!.act('confirm-release');
   await pilot.next('keys', m => m.up);
   await confirm(start + 61_000);
-  assert.equal(await readUntil(() => heard().length, count => count === 2), 2, 'a press after the release');
+  await readUntil(heard, events => events.length >= 2);
+  await sleep(150);
+  assert.deepEqual(heard(), [start, start + 61_000].map(at => at % 2 ** 32), 'a press after the release');
   pilot.closeInput();
   await ended(pilot);
 });
@@ -618,7 +619,9 @@ test('one press never answers two questions, however long GNOME stays silent; a 
   desktop!.act('confirm-release');
   await pilot.next('keys', m => m.up);
   desktop!.act('confirm');
-  assert.equal(await readUntil(heard, count => count === 2), 2);
+  await readUntil(heard, count => count >= 2);
+  await sleep(150);
+  assert.equal(heard(), 2);
   pilot.closeInput();
   await ended(pilot);
 });
@@ -628,7 +631,7 @@ test('keys held since before the pause say nothing during it, even repeated', as
   const pilot = await run('accept');
   await pilot.next('started');
   await played(desktop!.act('confirm'));
-  await sleep(500);
+  await sleep(100);
   await pilot.hold();
   for (let i = 0; i < 5; i++) { desktop!.act('confirm'); await sleep(40); }
   assert.equal(pilot.messages.some(m => m.event === 'confirm'), false);
@@ -699,6 +702,7 @@ async function looking() {
   return { pilot, image };
 }
 const REFUSED = { outcome: 'refused', reason: 'changed' };
+const delayVideo = (ms: number) => played(desktop!.act(`lag ${ms}`));
 const verdict = ({ outcome, reason }: { outcome: string; reason: string }) => ({ outcome, reason });
 
 for (const [label, screen] of [
@@ -707,8 +711,7 @@ for (const [label, screen] of [
   test(`a window ${label} since the image the gesture names: no input at all leaves, the pointer included, and a new image lets the next one go`, async t => {
     if (skip) return t.skip(skip);
     const { pilot, image } = await looking();
-    // The screen changed and its image is still on its way: an image kept from before the change would let the gesture go.
-    await played(desktop!.act('lag 60'));
+    await delayVideo(60);
     await played(show(screen));
     assert.deepEqual(verdict(await pilot.gesture({ ...SEND, seen: { image } })), REFUSED);
     for (const gesture of [{ kind: 'move', x: 530, y: 317 }, { kind: 'scroll', x: 530, y: 317, dx: 0, dy: 3 }, { kind: 'keys', keys: ['enter'] }, { kind: 'type', text: 'Bonjour' }] as DesktopGesture[]) {
@@ -782,10 +785,20 @@ for (const [label, late] of [
   });
 }
 
+test('a new image made 140 ms after restart is too late even within the 250 ms wait: the gesture is refused', async t => {
+  if (skip) return t.skip(skip);
+  const { pilot, image } = await looking();
+  await played(desktop!.act('restart-lag 140'));
+  assert.deepEqual(verdict(await pilot.gesture({ ...SEND, seen: { image } })), REFUSED);
+  assert.deepEqual(notifies(desktop!.calls()), []);
+  pilot.closeInput();
+  assert.equal(await ended(pilot), 'stopped');
+});
+
 test('a hand that moves while the stream restarts for a new image is seen in this image: the session ends, and nothing leaves', async t => {
   if (skip) return t.skip(skip);
   const { pilot, image } = await looking();
-  await played(desktop!.act('lag 5000'));
+  await delayVideo(5000);
   const id = pilot.launch({ ...SEND, seen: { image } });
   desktop!.act('human 10 10');
   desktop!.act('lag 0');
@@ -797,7 +810,7 @@ test('a hand that moves while the stream restarts for a new image is seen in thi
 test('a hand that comes and goes back while no image arrives: no later image shows it, so the gesture is refused', async t => {
   if (skip) return t.skip(skip);
   const { pilot, image } = await looking();
-  await played(desktop!.act('lag 5000'));
+  await delayVideo(5000);
   const id = pilot.launch({ ...SEND, seen: { image } });
   await sleep(50);
   await played(desktop!.act('human 10 10'));
@@ -899,8 +912,7 @@ for (const [label, stop, reason, end] of [
   test(`${label} while the pilot still looks at the screen: the gesture is refused as ${reason}, and nothing leaves`, async t => {
     if (skip) return t.skip(skip);
     const { pilot, image } = await looking();
-    // No image comes: the pilot looks until the stop.
-    await played(desktop!.act('lag 5000'));
+    await delayVideo(5000);
     const id = pilot.launch({ ...SEND, seen: { image } });
     stop(pilot);
     assert.deepEqual(verdict(await pilot.next('done', m => m.id === id)), { outcome: 'refused', reason });
@@ -930,7 +942,6 @@ async function wholePilot(keyboardHere = () => false) {
   const { instance } = pilot.session()!;
   await pilot.gesture(instance, { kind: 'move', x: 600, y: 300 });
   await sleep(150);
-  /** Plays a line that changes the screen, then reads the image that shows it. */
   const seeing = async (change: () => number) => {
     const read = async () => {
       const image = await pilot.frame(instance);
