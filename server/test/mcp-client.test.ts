@@ -218,11 +218,14 @@ function holdDeadlines(t: TestContext, limit: number) {
     });
     return timer;
   });
-  return (inFlight: number) => {
-    assert.equal(pending.size, inFlight, 'each call still has its own deadline');
-    const [first] = pending.values();
-    assert(first);
-    first();
+  return {
+    count: () => pending.size,
+    expireFirst(inFlight: number) {
+      assert.equal(pending.size, inFlight, 'each call still has its own deadline');
+      const [first] = pending.values();
+      assert(first);
+      first();
+    },
   };
 }
 
@@ -235,7 +238,7 @@ for (const way of ['abort', 'timeout'] as const) {
       clientVersion: 'test', callTimeoutMs, killGraceMs: 200,
     });
     const controller = new AbortController();
-    const expireFirst = way === 'timeout' ? holdDeadlines(t, callTimeoutMs) : undefined;
+    const deadlines = way === 'timeout' ? holdDeadlines(t, callTimeoutMs) : undefined;
     try {
       await client.start();
       const stopped = client.call('read_note', { id: 'n1' }, controller.signal);
@@ -247,15 +250,17 @@ for (const way of ['abort', 'timeout'] as const) {
       assert(lines(probe.log).includes('tools/call list_notes'), 'call B is in flight while A is stopped');
       if (way === 'abort') controller.abort();
       else {
-        assert(expireFirst);
-        expireFirst(2);
+        assert(deadlines);
+        deadlines.expireFirst(2);
       }
       const first = await stopped;
       assert.deepEqual([first.kind, first.reply.success], ['unknown', false]);
       assert.match(first.reply.text, way === 'abort' ? /annulée avec le tour/ : /pas répondu à temps/);
       assert(await gone(helper), 'the process group of call A is gone');
+      if (deadlines) assert.equal(deadlines.count(), 1, 'stopping A leaves B with its deadline');
       writeFileSync(release, '');
       const second = await other;
+      if (deadlines) assert.equal(deadlines.count(), 0, 'the answer of B clears the last deadline');
       assert.deepEqual([second.kind, second.reply.success], ['answered', true], 'call B ran on its own session and still answered');
       assert.equal(lines(probe.log).filter(line => line === 'initialize').length, 2, 'each concurrent call had its own server process');
     } finally {
