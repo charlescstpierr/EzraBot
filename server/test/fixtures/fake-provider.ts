@@ -42,6 +42,7 @@ export async function startFakeProvider(scripts: Scripted[]) {
   return {
     baseUrl: `http://127.0.0.1:${port}`,
     requests,
+    closeIdleConnections() { server.closeIdleConnections(); },
     async close() {
       server.closeAllConnections();
       await new Promise<void>(resolve => server.close(() => resolve()));
