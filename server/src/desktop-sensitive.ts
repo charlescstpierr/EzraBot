@@ -170,7 +170,7 @@ const KEY_OR_BUTTON = words(`supprimer, delete, retour, return, arriere, inverse
 const KEY = words('touche*, key, keys, clavier, keyboard, presser, press, appuyer, tab, tabulation, backtab');
 const HAS_SUCH_NAME = ['delete', 'enter', 'backspace', 'up', 'down', 'left', 'right'];
 /** Whether this names a place. « Supprimer » with the Delete key names the key; with Tab, it names a button. */
-function namesPlace({ target: named, keys = [] }: Pick<JudgedAct, 'target' | 'keys'>): boolean {
+export function namesPlace({ target: named, keys = [] }: Pick<JudgedAct, 'target' | 'keys'>): boolean {
   const target = plain(named);
   const theKey = has(target, KEY) || (!has(target, BUTTON) && keys.some(key => HAS_SUCH_NAME.includes(key)));
   return (theKey ? target.replace(KEY_OR_BUTTON, ' ') : target).replace(NO_PLACE, ' ').trim() !== '';
@@ -194,7 +194,8 @@ function placeOf(act: JudgedAct, focus: Focus): Place {
   const target = plain(act.target);
   const elsewhere = namesPlace(act);
   // The keyboard may still be in the field behind a menu or a toolbar, unless the Bot writes where it just clicked.
-  const behind = elsewhere && focus.sure && focus.names.some(name => sameName(name, act.target)) ? [] : focus.behind ?? [];
+  const drafts = act.text !== undefined && !act.text.includes('\n');
+  const behind = drafts && elsewhere && focus.sure && focus.names.some(name => sameName(name, act.target)) ? [] : focus.behind ?? [];
   const names = focus.away && elsewhere ? [] : [...focus.names, ...behind].map(plain);
   const known = focus.sure ? focus.names.map(plain).join(' ') : '';
   return { target, names, there: elsewhere ? target : known, line: focus.line + (act.text ?? '') };
@@ -277,16 +278,23 @@ const PASTE = words('coller, paste');
 const FIELD = words(`champ, champs, field, zone de texte, text box, barre d adresse, address bar, search box, nom, prenom, name, identifiant, username,
   utilisateur, cellule, cell, case, checkbox, note, notes, adresse, address, courriel, email, ville, city, code postal, telephone, phone, description`);
 /** What a menu does to the field, and not a field: « Copier l’adresse du lien », « Match case ». */
-const DOES = words('copy, cut, match, select, find, open, save, show, insert, undo, redo, view, new, go, reply, send, delete, clear');
+const DOES = words(`copy, cut, match, select, find, open, save, show, insert, undo, redo, view, new, go, reply, send, delete, clear, repondre, traduire,
+  reduire, mettre, reprendre, inscrire`);
+/** Names that end as a verb does in French. */
+const NOUNS = words('user, folder, header, number, order, letter, papier, courrier, dossier, premier, dernier, fichier, clavier, member, customer, rechercher');
 const does = (place: string): boolean => {
   const [first = ''] = place.split(' ');
-  return has(first, DOES) || (/(?:er|ir|re)$/.test(first) && first !== 'rechercher');
+  return has(first, DOES) || (/(?:er|ir)$/.test(first) && !has(first, NOUNS));
 };
 export function takesFocus(target: string): boolean {
   const place = plain(target);
   if (has(place, BUTTON) || has(place, PASTE) || does(place)) return false;
   return [FIELD, SEARCH, TERMINAL, PASSWORD, CARD, EDITOR, LETTER_BODY].some(list => has(place, list)) || sends(place);
 }
+
+const TICKED = words('case, checkbox');
+/** A field to write in: Enter there acts on its text, and a click only puts the keyboard there. */
+export const isWritten = (target: string): boolean => takesFocus(target) && !has(plain(target), EDITOR) && !has(plain(target), TICKED);
 
 /** The line the Bot wrote, once these keys went down. */
 function lineAfter(line: string, presses: readonly Press[]): string {

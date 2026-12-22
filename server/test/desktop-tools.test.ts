@@ -309,6 +309,33 @@ test('a refused button stays refused, whatever presses it: a click, Enter or Esp
   }
 });
 
+test('a refused checkbox stays refused; the name of a key says nothing of the next place it goes to', async t => {
+  const space = { action: 'keys', keys: ['space'], target: 'touche espace' };
+  for (const target of ['case Renouvellement automatique', 'checkbox Auto-renew', 'Document public']) {
+    for (const [first, next] of [[{ ...CLICK, target }, space], [space, { ...CLICK, target }]]) {
+      const { app, bot } = await turn(t);
+      app.person = 'refused';
+      await bot.act({ action: 'keys', keys: ['tab'], target });
+      refusedWith(await bot.act({ ...first, effect: 'pay', zone: ZONE }), /Geste non confirmé/);
+      refusedWith(await bot.act({ ...next }), /n’a pas accepté/);
+    }
+  }
+  for (const target of ['lien', 'case']) {
+    const { app, bot } = await turn(t);
+    app.person = 'refused';
+    await bot.act({ action: 'keys', keys: ['tab'], target });
+    refusedWith(await bot.act({ ...space, effect: 'pay', zone: ZONE }), /Geste non confirmé/);
+    refusedWith(await bot.act(space), /n’a pas accepté/);
+  }
+  const { app, bot } = await turn(t);
+  const enter = { action: 'keys', keys: ['enter'], target: 'touche Entrée' };
+  app.person = 'refused';
+  await bot.act({ ...CLICK, target: 'champ de message' });
+  refusedWith(await bot.act({ ...enter, effect: 'send', zone: ZONE }), /Geste non confirmé/);
+  await bot.act({ ...CLICK, x: 900, target: 'champ de recherche' });
+  assert.equal((await bot.act(enter)).success, true);
+});
+
 test('a message refused in a field does not make a click in that field sensitive', async t => {
   const { app, bot } = await turn(t);
   app.person = 'refused';

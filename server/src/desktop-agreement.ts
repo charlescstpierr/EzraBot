@@ -1,7 +1,10 @@
 // docs/desktop.md#quels-gestes-demandent-laccord
 import type { ActArgs, Shown } from './desktop-act.js';
 import type { DesktopEffect, DesktopGesture } from './desktop-pilot.js';
-import { focusAfter, judge, NOWHERE, pressesOf, sameName, takesFocus, writesText, type Focus, type JudgedAct, type Judgement } from './desktop-sensitive.js';
+import {
+  focusAfter, judge, NOWHERE, pressesOf, sameName,
+  isWritten, namesPlace, writesText, type Focus, type JudgedAct, type Judgement,
+} from './desktop-sensitive.js';
 
 /**
  * What one turn remembers of its sensitive gestures, and what the person must agree to before the next one. The Bot's own word, the
@@ -36,18 +39,21 @@ function again(before: readonly string[], next: readonly string[]): boolean {
   if (before.includes('enter')) return next.includes('enter');
   return next.some((_, start) => before.every((press, n) => next[start + n] === press));
 }
+/** « lien » alone names no place to compare, but said twice it is the same one. */
 const samePlace = (mark: Mark, { focus, at }: Agreement, last: Shown): boolean => near(mark.at, at, last)
-  || mark.names.some(name => focus.names.some(now => sameName(name, now)));
+  || mark.names.some(name => focus.names.some(now => name === now || sameName(name, now)));
 /** Nobody knows where the keys go, then or now: a sign such as « # » is not the same press inside a longer text, for a field. */
 const samePressesNowhere = (before: readonly string[], next: readonly string[]): boolean => again(before, next)
   && (before.length === next.length || before.includes('enter') || before.includes('space'));
 /** The click, Enter or Espace that presses a button. */
 const pressesButton = (gesture: DesktopGesture): boolean => (gesture.kind === 'click'
-  ? gesture.button === 'left' : ['enter', 'space'].includes(pressed(gesture).join(' ')));
+  ? gesture.button === 'left' : pressed(gesture).some(press => press === 'enter' || press === 'space'));
 /** The same button by its name, the one said now or the one the keyboard is on, whatever presses it. A field is not a button. */
 function sameButton(mark: Mark, args: ActArgs, gesture: DesktopGesture, { focus }: Agreement): boolean {
   if (!pressesButton(mark.gesture) || !pressesButton(gesture)) return false;
-  const first = [mark.target, ...(mark.gesture.kind === 'click' ? [] : mark.names)].filter(name => !takesFocus(name));
+  const byKey = mark.gesture.kind !== 'click';
+  const said = mark.gesture.kind === 'keys' ? { target: mark.target, keys: mark.gesture.keys } : { target: mark.target };
+  const first = byKey ? [...(namesPlace(said) ? [mark.target] : []), ...mark.names].filter(name => !isWritten(name)) : [mark.target];
   const next = [args.target, ...(gesture.kind === 'click' ? [] : focus.names)];
   return first.some(a => next.some(b => sameName(a, b)));
 }

@@ -186,7 +186,9 @@ test('a menu or a toolbar gives the keyboard back to the field, with its line, w
   assert.equal(last(onto('champ de message'), onto('Titre 1'), text('zone de texte', ' !\n')), 'send');
   assert.equal(last(onto('champ de recherche'), text('champ de recherche', 'sudo reboot'), onto('Match case'), keys('champ de recherche', 'enter')), 'other');
   assert.equal(last(onto('champ mot de passe'), onto('Employeur actuel'), text('Employeur actuel', 'Alice')), null, 'the Bot writes where it just clicked');
-  for (const field of ['Prénom', 'Courriel', 'Objet', 'Identifiant', 'cellule B4', 'nom du fichier', 'Nom']) {
+  assert.equal(last(onto('terminal'), onto('Copier le lien'), keys('Copier le lien', 'enter')), 'other');
+  assert.equal(last(onto('champ de message'), onto('Couleur du texte'), keys('Couleur du texte', 'enter')), 'send');
+  for (const field of ['barre d’adresse', 'barre de recherche', 'Titre du document', 'Destinataire', 'User name', 'Écrire une note', 'Prénom', 'Courriel', 'Objet', 'Identifiant', 'cellule B4', 'nom du fichier', 'Nom']) {
     assert.equal(last(onto('champ mot de passe'), onto('bouton Annuler'), onto(field), text('champ actif', 'Compte rendu')), null, field);
   }
   assert.equal(last(onto('bouton Supprimer'), onto('case Se souvenir de moi'), keys('touche espace', 'space')), null);
