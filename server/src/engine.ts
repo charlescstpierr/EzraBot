@@ -61,7 +61,7 @@ export type ToolCall = { callId: string; tool: string; arguments: unknown; seesI
  * The image goes to the model of the turn and nowhere else.
  */
 export type ToolReply = ({ success: true; text: string; image?: ToolImage } | { success: false; text: string; image?: never })
-  & { replyUnderCurrentRights?: () => ToolReply };
+  & { laterRoundsWithheld?: true; replyUnderCurrentRights?: () => ToolReply };
 
 const BLIND = 'dans ce tour, le Bot ne voit pas les images rendues par un outil';
 /** The refusal of a tool that shows an image, before it does anything. */

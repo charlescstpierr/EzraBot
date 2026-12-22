@@ -21,7 +21,7 @@ export const DECISION_COMMANDS: ReadonlySet<string> = new Set([
   'tools.approve', 'tools.refuse', 'tools.report.retry', 'publication.propose', 'publication.approve', 'publication.reject', 'doc.adopt', 'doc.dismiss',
   'work.accept',
   // A right of a Bot, in either direction: a service, an event subscription, a folder it works in.
-  'tools.grant', 'tools.revoke', 'subscription.revoke', 'project.archive',
+  'tools.grant', 'tools.revoke', 'tools.replies.decide', 'subscription.revoke', 'project.archive',
   // A Bot's configuration: what it is told and remembers, and the engine and model that spend the budget.
   'bot.create', 'bot.update', 'bot.configure', 'memory.create', 'memory.update', 'memory.import', 'memory.declare', 'memory.correct',
   // What starts or widens a Bot's work without a message: routines, check-ins, event subscriptions, missions, their projects

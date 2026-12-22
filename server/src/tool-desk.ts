@@ -573,7 +573,11 @@ export function createActionDesk(options: {
       ledger.settle(permit, result, true);
       log({ event: 'tools', action: 'dispatch.inline', ok: result.kind === 'completed', code: result.kind });
       const reply = inlineReply(permit.pin, result);
-      const replyUnderCurrentRights = () => refusal() ?? reply;
+      const replyUnderCurrentRights = (): ToolReply => {
+        const refused = refusal();
+        if (!refused) return reply;
+        return ledger.repliesWithheld(claim.attemptId) ? { ...refused, laterRoundsWithheld: true } : refused;
+      };
       return { ...replyUnderCurrentRights(), replyUnderCurrentRights };
     });
   }

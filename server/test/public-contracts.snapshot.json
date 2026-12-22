@@ -1181,6 +1181,7 @@
         "GrantView": "export type GrantView = z.infer<typeof GrantViewSchema>;",
         "LinkView": "export type LinkView = z.infer<typeof LinkViewSchema>;",
         "PcView": "export type PcView = AppView & { tools: ToolsView; memory: MemoryView; };",
+        "PriorReplies": "export type PriorReplies = z.infer<typeof PriorRepliesSchema>;",
         "ProviderKeySource": "export type ProviderKeySource = (typeof PROVIDER_KEY_SOURCES)[number];",
         "ServiceOption": "export type ServiceOption = z.infer<typeof ServiceOptionSchema>;",
         "SourceView": "export type SourceView = z.infer<typeof SourceViewSchema>;",
@@ -1194,7 +1195,8 @@
         "ToolsReply": "export type ToolsReply = z.infer<typeof ToolsReplySchema>;",
         "ToolsReplyOf": "export type ToolsReplyOf<K extends ToolsReply[\"kind\"]> = Extract<ToolsReply, { kind: K; }>;",
         "ToolsStatus": "export type ToolsStatus = z.infer<typeof ToolsStatusSchema>;",
-        "ToolsView": "export type ToolsView = z.infer<typeof ToolsViewSchema>;"
+        "ToolsView": "export type ToolsView = z.infer<typeof ToolsViewSchema>;",
+        "WithdrawalView": "export type WithdrawalView = z.infer<typeof WithdrawalViewSchema>;"
       },
       "values": {
         "ACCOUNT_STATUSES": [
@@ -1263,7 +1265,8 @@
           "descriptionChars": 1024,
           "grantsPerBot": 20,
           "schemaBytes": 65536,
-          "summaryBytes": 16384
+          "summaryBytes": 16384,
+          "withdrawalsPerChoice": 100
         },
         "TOOL_REFUSALS": [
           "invalid_command",
@@ -1284,6 +1287,7 @@
         "ToolsReplySchema": "[zod ToolsReplySchema]",
         "ToolsStatusSchema": "[zod ToolsStatusSchema]",
         "ToolsViewSchema": "[zod ToolsViewSchema]",
+        "WithdrawalViewSchema": "[zod WithdrawalViewSchema]",
         "isMetaTool": "[function isMetaTool/1]"
       }
     }
@@ -24732,6 +24736,32 @@
               ],
               "type": "string"
             },
+            "priorReplies": {
+              "additionalProperties": false,
+              "properties": {
+                "grantIds": {
+                  "items": {
+                    "pattern": "^[A-Za-z0-9_-]{1,80}$",
+                    "type": "string"
+                  },
+                  "maxItems": 100,
+                  "minItems": 1,
+                  "type": "array"
+                },
+                "reuse": {
+                  "enum": [
+                    "keep",
+                    "exclude"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "grantIds",
+                "reuse"
+              ],
+              "type": "object"
+            },
             "requestId": {
               "pattern": "^[A-Za-z0-9_-]{8,80}$",
               "type": "string"
@@ -24770,6 +24800,32 @@
               "pattern": "^[A-Za-z0-9_-]{1,80}$",
               "type": "string"
             },
+            "priorReplies": {
+              "additionalProperties": false,
+              "properties": {
+                "grantIds": {
+                  "items": {
+                    "pattern": "^[A-Za-z0-9_-]{1,80}$",
+                    "type": "string"
+                  },
+                  "maxItems": 100,
+                  "minItems": 1,
+                  "type": "array"
+                },
+                "reuse": {
+                  "enum": [
+                    "keep",
+                    "exclude"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "grantIds",
+                "reuse"
+              ],
+              "type": "object"
+            },
             "requestId": {
               "pattern": "^[A-Za-z0-9_-]{8,80}$",
               "type": "string"
@@ -24783,6 +24839,47 @@
             "botId",
             "grantId",
             "requestId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "botId": {
+              "pattern": "^[A-Za-z0-9_-]{1,80}$",
+              "type": "string"
+            },
+            "grantIds": {
+              "items": {
+                "pattern": "^[A-Za-z0-9_-]{1,80}$",
+                "type": "string"
+              },
+              "maxItems": 100,
+              "minItems": 1,
+              "type": "array"
+            },
+            "requestId": {
+              "pattern": "^[A-Za-z0-9_-]{8,80}$",
+              "type": "string"
+            },
+            "reuse": {
+              "enum": [
+                "keep",
+                "exclude"
+              ],
+              "type": "string"
+            },
+            "type": {
+              "const": "tools.replies.decide",
+              "type": "string"
+            }
+          },
+          "required": [
+            "botId",
+            "grantIds",
+            "requestId",
+            "reuse",
             "type"
           ],
           "type": "object"
@@ -25046,6 +25143,38 @@
             "botId",
             "grantId",
             "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "botId": {
+              "type": "string"
+            },
+            "grantIds": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "replies",
+              "type": "string"
+            },
+            "reuse": {
+              "enum": [
+                "keep",
+                "exclude"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "botId",
+            "grantIds",
+            "kind",
+            "reuse"
           ],
           "type": "object"
         },
@@ -25331,6 +25460,12 @@
         },
         "status": {
           "$ref": "ToolsStatusSchema"
+        },
+        "withdrawals": {
+          "items": {
+            "$ref": "WithdrawalViewSchema"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -25455,6 +25590,44 @@
         "fingerprint",
         "mode",
         "proposalId"
+      ],
+      "type": "object"
+    },
+    "WithdrawalViewSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "accountAlias": {
+          "type": "string"
+        },
+        "botId": {
+          "type": "string"
+        },
+        "grantId": {
+          "type": "string"
+        },
+        "replies": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "type": "integer"
+        },
+        "toolSlug": {
+          "type": "string"
+        },
+        "toolkit": {
+          "type": "string"
+        },
+        "withdrawnAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "accountAlias",
+        "botId",
+        "grantId",
+        "replies",
+        "toolSlug",
+        "toolkit",
+        "withdrawnAt"
       ],
       "type": "object"
     },

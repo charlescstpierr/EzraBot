@@ -166,6 +166,20 @@ type Round = {
   ended: boolean; stop: string | null; served: string | null;
 };
 type Answered = { call: Call; reply: ToolReply; replyUnderCurrentRights?: ToolReply['replyUnderCurrentRights'] };
+type AnsweredRound = { replay: unknown; replies: Answered[] };
+
+function withoutWithheldRounds(rounds: AnsweredRound[]): AnsweredRound[] {
+  const read = rounds.findIndex(({ replies }) => replies.some(({ reply }) => reply.laterRoundsWithheld));
+  const blocked = rounds[read];
+  if (!blocked || read === rounds.length - 1) return rounds;
+  const image = rounds.slice(read + 1).some(round => round.replies.some(answer => answer.reply.image));
+  const notice = image ? 'Image non transmise. Les résultats suivants dépendent de la lecture retirée.'
+    : 'Les résultats suivants dépendent de la lecture retirée et ont été écartés.';
+  const replies = blocked.replies.map(answer => answer.reply.laterRoundsWithheld
+    ? { ...answer, reply: { ...answer.reply, text: answer.reply.text + ' ' + notice } } : answer);
+  return [...rounds.slice(0, read), { ...blocked, replies }];
+}
+
 type RoundInput = {
   model: ResolvedChoice;
   instructions: string;
@@ -879,14 +893,14 @@ export function createApiEngine(options: ApiEngineOptions, now: () => number = D
     const turnId = randomUUID();
 
     let seesImages = true;
-    const exchanges: { replay: unknown; replies: Answered[] }[] = [];
-    const historyUnderCurrentRights = () => exchanges.flatMap(({ replay, replies }) => {
+    const exchanges: AnsweredRound[] = [];
+    const historyUnderCurrentRights = () => withoutWithheldRounds(exchanges.map(({ replay, replies }) => {
       const current = replies.map(({ call, reply, replyUnderCurrentRights }) => {
         const checked = replyUnderCurrentRights?.();
         return { call, reply: checked && !checked.image ? checked : reply };
       });
-      return [replay, ...provider.results(current)];
-    });
+      return { replay, replies: current };
+    })).flatMap(({ replay, replies }) => [replay, ...provider.results(replies)]);
     const total: TokenCounts = { input: 0, cachedInput: 0, cacheWriteInput: 0, output: 0, reasoningOutput: 0, total: 0 };
     let usageKnown = true;
     let writing = false;
