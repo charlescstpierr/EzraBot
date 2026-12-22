@@ -135,7 +135,8 @@ export async function startPrivateDesktop({ pipewire, windows = true }) {
     let ready = '';
     portal.stdout.on('data', chunk => { ready += chunk; });
     const current = portal;
-    await waitFor(() => ready.includes('ready') || current.exitCode !== null, 5000, 'faux portail');
+    const readyMs = script === 'fake-pilot-portal.py' ? 10_000 : 5000;
+    await waitFor(() => ready.includes('ready') || current.exitCode !== null, readyMs, 'faux portail');
     if (current.exitCode !== null) throw new Error(`faux portail sorti (${current.exitCode})`);
   }
 }
