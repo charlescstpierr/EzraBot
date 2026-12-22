@@ -1012,6 +1012,7 @@ async function holdNext(
   origin: string,
   held: "command" | "receipt",
 ) {
+  const title = `Reçu traité · ${randomUUID()}`;
   let release!: () => void;
   const gate = new Promise<void>((resolve) => {
     release = resolve;
@@ -1033,7 +1034,7 @@ async function holdNext(
             rev: view.rev + 1,
             works: view.works.map((work) => ({
               ...work,
-              title: "Reçu traité",
+              title,
             })),
           },
         },
@@ -1043,7 +1044,7 @@ async function holdNext(
   );
   return async () => {
     release();
-    await expect(page.locator(".ez-doc-head h1")).toHaveText("Reçu traité");
+    await expect(page.locator(".ez-doc-head h1")).toHaveText(title);
   };
 }
 
@@ -1080,6 +1081,26 @@ const publicationReader = (page: Page) => {
   };
 };
 
+test("deux clics dans le même événement gardent le reçu de la seule préparation envoyée", async ({
+  page,
+  lab,
+}) => {
+  const { workId } = lab.requestDocument("Prépare un guide d’accueil");
+  await lab.write("Guide", "Bienvenue.");
+  await lab.open(`?workId=${workId}`);
+  const reader = publicationReader(page);
+  await expect(reader.prepare).toBeEnabled();
+  await reader.prepare.evaluate((button: HTMLButtonElement) => {
+    button.click();
+    button.click();
+  });
+  await expect(reader.approve).toBeEnabled();
+  const proposals = lab.work(workId).proposals;
+  expect(proposals).toHaveLength(1);
+  await reader.readsOpen(proposals[0]);
+  expect(lab.posted.map(({ type }) => type)).toEqual(["publication.propose"]);
+});
+
 for (const n of [1, 2])
   test(`le reçu tardif d’une préparation garde à l’écran la proposition choisie depuis · version ${n}`, async ({
     page,
@@ -1104,6 +1125,9 @@ for (const n of [1, 2])
         body: "Bienvenue à tous.",
       });
     proposeElsewhere(lab, workId, n);
+    await expect(
+      page.locator('.ez-doc-resolved [data-state="stale"]'),
+    ).toHaveCount(1);
     await expect(reader.card).not.toHaveAttribute("data-proposal-id");
     await expect(reader.waiting(n)).toBeVisible();
     await reader.waiting(n).click();
@@ -1200,7 +1224,7 @@ async function refusedBeforeReceipt(page: Page, lab: Lab) {
   return { workId, reader, deliverFirst };
 }
 
-for (const decision of ["lue", "approuvée"])
+for (const decision of ["lue", "approuvée", "refusée"])
   test(`le reçu d’une première préparation ne remplace pas la seconde, déjà ${decision}`, async ({
     page,
     lab,
@@ -1218,13 +1242,20 @@ for (const decision of ["lue", "approuvée"])
       await reader.readsOpen(second);
       return;
     }
-    await reader.approve.click();
-    await reader.readsClosed(second?.id, "Publication approuvée");
+    const approved = decision === "approuvée";
+    const button = approved
+      ? reader.approve
+      : reader.card.getByRole("button", { name: "Refuser la publication" });
+    const status = approved
+      ? "Publication approuvée"
+      : "Publication refusée. Rien n’a été publié";
+    await button.click();
+    await reader.readsClosed(second?.id, status);
     await deliverFirst();
-    await reader.readsClosed(second?.id, "Publication approuvée");
+    await reader.readsClosed(second?.id, status);
     expect(lab.work(workId).proposals.map(({ state }) => state)).toEqual([
       "rejected",
-      "approved",
+      approved ? "approved" : "rejected",
     ]);
   });
 
