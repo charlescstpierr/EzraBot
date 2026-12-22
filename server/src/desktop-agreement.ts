@@ -9,7 +9,7 @@ import { focusAfter, judge, NOWHERE, pressesOf, writesText, type Focus, type Jud
  */
 type Place = { x: number; y: number } | null;
 /** A gesture that the person or the server's rule made sensitive for the rest of the turn. */
-type Mark = { effect: DesktopEffect; gesture: DesktopGesture; field: string; at: Place };
+type Mark = { effect: DesktopEffect; gesture: DesktopGesture; names: readonly string[]; at: Place };
 export type Agreement = {
   focus: Focus;
   /** Where the last click landed: a new name for the same field does not make it another one. */
@@ -26,16 +26,28 @@ function near(a: Place, b: Place, { shown, full }: Shown): boolean {
   const scale = full.width / shown.width;
   return a !== null && b !== null && Math.abs(a.x - b.x) <= NEAR.x * scale && Math.abs(a.y - b.y) <= NEAR.y * scale;
 }
-const pressed = (gesture: DesktopGesture): string => {
-  if (gesture.kind === 'keys') return JSON.stringify(pressesOf({ keys: gesture.keys }));
-  return gesture.kind === 'type' ? JSON.stringify(pressesOf({ text: gesture.text })) : '';
+const pressed = (gesture: DesktopGesture): string[] => {
+  const act = { ...(gesture.kind === 'keys' ? { keys: gesture.keys } : {}), ...(gesture.kind === 'type' ? { text: gesture.text } : {}) };
+  return pressesOf(act).map(press => press.join('+'));
 };
+/** Whether the next keys press again what the first ones did: the Enter that ended them, or all of them in the same order. */
+function again(before: readonly string[], next: readonly string[]): boolean {
+  if (before.length === 0) return false;
+  if (before.includes('enter')) return next.includes('enter');
+  return next.some((_, start) => before.every((press, n) => next[start + n] === press));
+}
+const samePlace = (mark: Mark, { focus, at }: Agreement, last: Shown): boolean => near(mark.at, at, last)
+  || mark.names.some(name => focus.names.includes(name));
+/** Nobody knows where the keys go, then or now: a sign such as « # » is not the same press inside a longer text, for a field. */
+const samePressesNowhere = (before: readonly string[], next: readonly string[]): boolean => again(before, next)
+  && (before.length === next.length || before.includes('enter') || before.includes('space'));
 /** The same gesture again: a click close to the first one, or the same keys going down in the same field, typed or pressed. */
-function same(mark: Mark, gesture: DesktopGesture, { focus, at }: Agreement, last: Shown): boolean {
+function same(mark: Mark, gesture: DesktopGesture, agreement: Agreement, last: Shown): boolean {
   const before = mark.gesture;
   if (before.kind === 'click' && gesture.kind === 'click') return before.button === gesture.button && near(before, gesture, last);
-  const keys = pressed(gesture);
-  return keys !== '' && keys === pressed(before) && (mark.field === focus.field || near(mark.at, at, last));
+  const [first, next] = [pressed(before), pressed(gesture)];
+  if (mark.names.length === 0 && agreement.focus.names.length === 0) return samePressesNowhere(first, next);
+  return again(first, next) && samePlace(mark, agreement, last);
 }
 
 const judged = (args: ActArgs, gesture: DesktopGesture): JudgedAct => ({
@@ -56,7 +68,7 @@ export function effectsOf(agreement: Agreement, args: ActArgs, gesture: DesktopG
 
 /** The person was asked about this effect, or must be. From now on the same gesture has it, whatever the Bot declares. */
 export function mark(agreement: Agreement, gesture: DesktopGesture, effect: DesktopEffect): void {
-  agreement.marks.push({ effect, gesture, field: agreement.focus.field, at: agreement.at });
+  agreement.marks.push({ effect, gesture, names: agreement.focus.names, at: agreement.at });
 }
 
 /**

@@ -4,7 +4,7 @@ import type { DesktopEffect } from '../src/desktop-pilot.js';
 import { focusAfter, gravest, judge, NOWHERE, pressesOf, summaryOf, type Focus, type JudgedAct } from '../src/desktop-sensitive.js';
 import { ORDINARY, SENSITIVE, type Named } from './fixtures/desktop-gestures.js';
 
-const focusOn = (field = '', line = ''): Focus => ({ field, line, sure: field !== '' });
+const focusOn = (field = '', line = ''): Focus => ({ names: field === '' ? [] : [field], line, sure: field !== '' });
 const ordinary = ({ field, line, ...act }: Named) => judge(act, focusOn(field, line)).effects.length === 0;
 const name = ({ action, target, keys }: Named) => `${action} ${keys ? `${keys.join('+')} ` : ''}${target}`;
 const effect = (act: JudgedAct, field = '', line = ''): DesktopEffect | 'forbidden' | null => {
@@ -89,21 +89,86 @@ test('no key writes or pastes where a password goes; keys that only move, erase 
 });
 
 test('the target named now comes first, and a field the focus may have left takes no question away', () => {
-  const search: Focus = { field: 'champ de recherche', line: 'rapport', sure: true };
+  const search: Focus = { names: ['champ de recherche'], line: 'rapport', sure: true };
   const press = (key: string, target: string): JudgedAct => ({ action: 'keys', keys: [key], target });
   assert.deepEqual(judge(press('delete', 'touche Suppr'), search).effects, [], 'the key alone is named: the field says where it goes');
   assert.deepEqual(judge(press('delete', 'fichier rapport.pdf'), search).effects, ['delete']);
   assert.deepEqual(judge(press('enter', 'boîte de dialogue'), search).effects, ['other']);
   for (const key of ['down', 'tab', 'escape', 'enter']) {
     const after = focusAfter(search, press(key, 'liste'));
-    assert.deepEqual([after.field, after.sure], [search.field, false], key);
+    assert.deepEqual([after.names, after.sure], [['champ de recherche', 'liste'], false], key);
     assert.deepEqual(judge(press('delete', 'touche Suppr'), after).effects, ['delete'], key);
   }
   assert.equal(focusAfter(search, press('a', 'liste')).sure, true);
-  const chat = focusAfter({ field: 'champ de message', line: 'Salut', sure: true }, press('left', 'texte'));
+  const chat = focusAfter({ names: ['champ de message'], line: 'Salut', sure: true }, press('left', 'texte'));
   assert.deepEqual(judge(press('enter', 'champ de texte'), chat).effects, ['send'], 'it still adds one');
-  assert.deepEqual(focusAfter(chat, { action: 'click', target: 'dossier Vacances' }), { field: 'dossier Vacances', line: '', sure: true });
+  assert.deepEqual(focusAfter(chat, { action: 'click', target: 'dossier Vacances' }), { names: ['dossier Vacances'], line: '', sure: true });
   assert.deepEqual(focusAfter(NOWHERE, { action: 'scroll', target: 'page' }), NOWHERE);
+});
+
+/** Every gesture but the last leaves: what the last one asks. */
+const last = (...acts: JudgedAct[]): DesktopEffect | 'forbidden' | null => {
+  const focus = acts.slice(0, -1).reduce(focusAfter, NOWHERE);
+  const judged = judge(acts.at(-1)!, focus);
+  return judged.forbidden ? 'forbidden' : gravest(judged.effects);
+};
+const onto = (target: string): JudgedAct => ({ action: 'click', target });
+const keys = (target: string, ...held: string[]): JudgedAct => ({ action: 'keys', keys: held, target });
+const text = (target: string, typed: string): JudgedAct => ({ action: 'type', text: typed, target });
+
+test('the space bar on whatever has the focus asks: the place Tab named, or a place nobody named', () => {
+  const tabbed = [onto('champ de formulaire'), keys('bouton Supprimer', 'tab')];
+  for (const press of [keys('touche espace', 'space'), text('bouton actif', ' '), keys('zone bleue', 'space')]) assert.equal(last(...tabbed, press), 'delete');
+  assert.equal(last(...tabbed, keys('touche Entrée', 'enter')), 'delete');
+  assert.equal(last({ action: 'right_click', target: 'bouton Envoyer' }, keys('touche espace', 'space')), 'send');
+  assert.equal(last(onto('champ Nom'), keys('touche Tab', 'tab'), keys('touche espace', 'space')), 'other');
+  assert.equal(last(keys('élément sélectionné', 'shift', 'space')), 'other');
+  assert.equal(last(onto('champ Nom'), text('champ actif', 'Léa Roy')), null, 'a space of a text in a known field');
+  assert.equal(last(onto('champ Nom'), keys('champ À', 'tab'), text('champ À', 'Léa Roy')), null);
+});
+
+test('a line written in several gestures is one line, and a vague name does not hide the field', () => {
+  const search = onto('champ de recherche');
+  const field = 'champ de recherche';
+  assert.equal(last(search, text(field, 'sudo rm '), text(field, '-rf demo'), keys(field, 'enter')), 'other');
+  assert.equal(last(search, text(field, 'sudo reboot'), text(field, '\n')), 'other');
+  assert.equal(last(search, keys(field, 's'), text(field, 'u'), text(field, ' -\n')), 'other');
+  assert.equal(last(search, text(field, 'sudo\n'), text(field, 'météo\n')), null, 'Enter starts a new line');
+  assert.equal(last(onto('champ de message'), text('zone de texte', 'Bonjour'), keys('zone de texte', 'enter')), 'send');
+  assert.equal(last(onto('terminal'), text('ligne de texte', 'make demo'), text('ligne de texte', '\n')), 'other');
+  assert.equal(last(onto('champ de message'), keys('corps du courriel', 'tab'), text('corps du courriel', 'Bonjour'), keys('corps du courriel', 'enter')), null,
+    'a field reached with Tab and written in replaces the one before');
+});
+
+test('Ctrl+M and Ctrl+J are Enter; a terminal also runs its line with Ctrl+O and a pasted text', () => {
+  for (const key of ['m', 'j', 'M', 'o', 'v']) assert.equal(last(onto('terminal'), keys('terminal', 'ctrl', key)), 'other', key);
+  assert.equal(last(onto('champ de message'), keys('champ de message', 'ctrl', 'm')), 'send');
+  for (const label of ['Coller', 'Paste']) {
+    assert.equal(last({ action: 'right_click', target: 'terminal' }, onto(label)), 'other');
+    assert.equal(last(onto('document'), { action: 'right_click', target: 'document' }, onto(label)), null);
+  }
+});
+
+test('Alt with a letter presses a button that only the screen names, so it asks', () => {
+  assert.deepEqual([last(keys('fenêtre courriel', 'alt', 'e')), last(keys('bouton Supprimer', 'alt', 'P')), last(keys('fenêtre suivante', 'alt', 'tab'))], ['other', 'delete', null]);
+  assert.deepEqual(pressesOf({ keys: ['alt', 'P'] }), pressesOf({ keys: ['p', 'alt'] }));
+  assert.deepEqual(pressesOf({ keys: ['shift', 'space'] }), pressesOf({ text: ' ' }));
+});
+
+test('a password or card field reached with Tab, or written in with « Coller », keeps its rule until a click elsewhere', () => {
+  const tabbed = [onto('champ identifiant'), keys('champ mot de passe', 'tab')];
+  for (const act of [text('champ actif', 'demo'), keys('champ actif', 'ctrl', 'v'), text('zone du bas', 'demo')]) assert.equal(last(...tabbed, act), 'forbidden');
+  assert.equal(last(...tabbed, onto('champ identifiant'), text('champ actif', 'lea')), null);
+  const menu: JudgedAct = { action: 'right_click', target: 'champ mot de passe' };
+  assert.equal(last(menu, onto('Coller')), 'forbidden');
+  assert.equal(last(onto('champ mot de passe'), onto('menu Édition'), onto('Coller')), 'forbidden');
+  assert.equal(last(onto('page'), keys('numéro de carte', 'tab'), text('champ actif', '4111')), 'pay');
+  assert.equal(last({ action: 'right_click', target: 'numéro de carte' }, onto('Coller')), 'pay');
+});
+
+test('the end of a file name is read after a space or a parenthesis', () => {
+  for (const target of ['ezrabot.deb', 'ezrabot (1).deb', 'fichier .deb', 'script [v2].sh', 'app (2).appimage', '.desktop']) assert.equal(click(target), 'install', target);
+  assert.equal(click('dossier desktop'), null);
 });
 
 test('every effect a gesture has is found, and the summary says that Enter follows a text', () => {

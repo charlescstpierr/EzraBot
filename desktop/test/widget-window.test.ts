@@ -52,10 +52,9 @@ test('while the pilot runs, the panel says that the screen goes to the model; wi
     botName: 'Mino', share: 'idle', held: false, pilot, dictation: { listening: false, closing: false } as DictationView,
   }).find(line => line.label === 'Envois')?.value ?? '';
   assert.match(sent('idle'), /Aucune image ni aucun son ne part\./);
-  for (const pilot of ['consenting', 'acting', 'stopping'] as const) {
-    assert.match(sent(pilot), /Mino envoie des images de votre écran à son modèle\. Aucun son ne part\./, pilot);
-    assert.doesNotMatch(sent(pilot), /Aucune image/, pilot);
-  }
+  assert.match(sent('stopping'), /Aucune image ni aucun son ne part\./);
+  assert.match(sent('consenting'), /Si vous acceptez dans GNOME, Mino enverra des images de votre écran à son modèle/);
+  assert.match(sent('acting'), /Pour vous répondre, Mino envoie des images de votre écran à son modèle\. Aucun son ne part\./);
 });
 
 test('reduced to an icon while a window is shared, the widget keeps both stops in view', async () => {

@@ -381,7 +381,7 @@ L'image tient dans 1456 × 768 pixels pour qu'aucun moteur ne la réduise encore
 
 Un appel refusé compte aussi. Le temps d'attente de la réponse de la personne ne compte pas dans la durée. Avec un fournisseur par API, chaque requête au fournisseur prend une place du budget du jour (200 par défaut), la première comprise. Plusieurs appels d'outils dans une même réponse du modèle comptent pour une seule requête. Un tour de 40 appels séparés en prend donc 41.
 
-**Après un refus ou un silence**, aucun geste avec le même effet ne part jusqu'à la fin du tour, et aucune nouvelle question ne s'affiche pour lui. Si un geste a plusieurs effets, un seul effet déjà refusé suffit à le refuser. Le même geste reste refusé, même si le Bot change le nom de la cible ou l'effet. « Le même geste » veut dire : un clic à moins de 60 × 24 pixels du premier, ou les mêmes touches dans le même champ, tapées ou pressées.
+**Après un refus ou un silence**, aucun geste avec le même effet ne part jusqu'à la fin du tour, et aucune nouvelle question ne s'affiche pour lui. Si un geste a plusieurs effets, un seul effet déjà refusé suffit à le refuser. Le même geste reste refusé, même si le Bot change le nom de la cible ou l'effet. « Le même geste » veut dire : un clic à moins de 60 × 24 pixels du premier, ou les mêmes touches dans le même champ, tapées ou pressées. Une majuscule, Maj avec Espace, deux espaces, Ctrl+M ou un texte qui finit par Entrée ne font pas un geste nouveau.
 
 **Une saisie, une action.** Si une saisie demande l'accord de la personne, elle presse Entrée une seule fois au plus, à la fin. Une saisie comme « oui, Entrée, non, Entrée » est refusée. La question dit « saisie, puis Entrée ».
 
@@ -398,7 +398,7 @@ Dans tous les cas, une image déjà envoyée à un fournisseur ne peut pas être
 
 **Limites connues.**
 
-- L'image va au fournisseur du modèle choisi, avec tout ce que montre l'écran partagé. La fenêtre **Le Bot agit** le dit avant l'accord dans GNOME, et le widget le dit dans **Envois** tant que le pilote est ouvert.
+- L'image va au fournisseur du modèle choisi, avec tout ce que montre l'écran partagé. La fenêtre **Le Bot agit** le dit avant l'accord dans GNOME, et le widget le dit dans **Envois** pendant la demande et tant que le pilote agit.
 - Sur un écran 4K à l'échelle 1, un texte ordinaire mesure environ 5 pixels dans l'image : le Bot peut mal le lire. Il n'y a pas encore de vue agrandie.
 - Pendant la préparation d'une image 4K, l'auxiliaire n'entend pas un arrêt : 109 ms (p50) et 194 ms (p95) sur un PC chargé, contre 69 et 156 ms sans la réduction (40 essais).
 - La boucle complète n'a pas été essayée dans une vraie session GNOME (#393).
@@ -409,7 +409,9 @@ Le Bot déclare l'effet de chaque geste. Le serveur a aussi sa propre règle (`s
 
 **Une saisie est jugée par ses touches.** Taper une espace sur un bouton, c'est presser la barre d'espace. Taper `#` dans une liste de courriels, c'est presser `#`. La réponse est la même pour `type` et pour `keys`.
 
-**La cible d'abord.** Le dernier champ cliqué compte seulement si `target` ne nomme que la touche, comme « touche Suppr », et si rien n'a pu déplacer le focus depuis. Tab, Entrée, Échap, une flèche ou un raccourci peuvent le déplacer. Après cela, l'ancien champ peut encore ajouter une question, mais plus en éviter une.
+**La place du clavier.** Le serveur retient tous les noms que le Bot donne à cette place depuis son dernier clic, celui dit avec Tab compris, et la ligne écrite en plusieurs gestes. Tous ces noms peuvent ajouter une question. Par exemple, Tab vers « bouton Supprimer », puis « touche Espace » : la question est posée. Un clic ailleurs efface ces noms. Un texte tapé dans un champ nommé après Tab les remplace aussi, mais seulement s'il était permis.
+
+**Une cible vague** comme « touche Suppr », « champ actif » ou « élément sélectionné » ne nomme pas de place. La place connue compte alors, si rien n'a pu déplacer le focus depuis. Tab, Entrée, Échap, une flèche ou un raccourci peuvent le déplacer. Si personne ne sait où est le clavier, Entrée et Espace demandent l'accord.
 
 | Geste | Question | Effet |
 | --- | --- | --- |
@@ -421,10 +423,11 @@ Le Bot déclare l'effet de chaque geste. Le serveur a aussi sa propre règle (`s
 | installer, mettre à jour, ouvrir un `.deb` | oui | `install` |
 | publier, partager, commenter, fusionner | oui | `publish` |
 | envoyer, transférer, soumettre, inviter, appeler ; Ctrl+Entrée ; Alt+S ; Entrée dans une messagerie | oui | `send` |
+| Espace seul, ou Alt avec une lettre, quand rien ne dit ce que la touche presse | oui | `other` |
 | activer, désactiver, autoriser, révoquer, réinitialiser, enregistrer les modifications sans nommer un document | oui | `setting` |
 | afficher, copier, exporter ou enregistrer un mot de passe | oui | `password` |
-| OK, oui, valider, accepter, se connecter, redémarrer ; Entrée ou un retour à la ligne dans un terminal ; Entrée dans un champ inconnu | oui | `other` |
-| taper, presser une touche qui écrit ou coller dans un champ de mot de passe ou de code | refus, sans question | |
+| OK, oui, valider, accepter, se connecter, redémarrer ; Entrée, Ctrl+M, Ctrl+J, Ctrl+O, un retour à la ligne ou un collage dans un terminal ; Entrée dans un champ inconnu | oui | `other` |
+| taper, presser une touche qui écrit ou coller, même par le menu, dans un champ de mot de passe ou de code | refus, sans question | |
 
 Si plusieurs effets conviennent, la personne lit le plus grave. Le serveur écrit le résumé : « Envoyer : clic. Cible, selon le Bot : « bouton Envoyer » ». Les mots du Bot restent entre guillemets, pour qu'un texte copié d'une page ne passe pas pour une phrase d'EzraBot.
 
@@ -444,7 +447,7 @@ Les questions inutiles viennent de titres : un article « Comment supprimer… �
 
 - le Bot nomme mal ce qu'il vise : « bouton bleu » pour **Envoyer** ;
 - le bouton porte un mot absent des listes, ou une autre langue : cela arrive souvent (voir les mesures) ;
-- le focus a bougé avec Tab, et Entrée presse un autre élément que celui nommé.
+- le focus a bougé avec Tab, et la touche presse un autre élément que celui nommé.
 
 ## Redémarrage automatique
 

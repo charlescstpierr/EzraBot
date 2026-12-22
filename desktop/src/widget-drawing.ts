@@ -81,10 +81,14 @@ export function widgetDetails(state: Pick<WidgetState, 'botName' | 'share' | 'he
   ];
 }
 
-/** While the pilot runs, a request may send the screen to the Bot's model (desktop_look, desktop_act). */
-const screenSent = ({ botName, pilot }: Pick<WidgetState, 'botName' | 'pilot'>): string => (pilot === 'idle'
-  ? 'Aucune image ni aucun son ne part.'
-  : `Pour vous répondre, ${botName} envoie des images de votre écran à son modèle. Aucun son ne part.`);
+/** The screen may go to the Bot's model (desktop_look, desktop_act) only once the person said yes in GNOME, and until the pilot stops. */
+function screenSent({ botName, pilot }: Pick<WidgetState, 'botName' | 'pilot'>): string {
+  switch (pilot) {
+    case 'consenting': return `Si vous acceptez dans GNOME, ${botName} enverra des images de votre écran à son modèle pour vous répondre. Aucun son ne part.`;
+    case 'acting': return `Pour vous répondre, ${botName} envoie des images de votre écran à son modèle. Aucun son ne part.`;
+    default: return 'Aucune image ni aucun son ne part.';
+  }
+}
 
 const SHARE_LABELS: Record<ShareKind, string> = {
   idle: 'Aucune fenêtre partagée',

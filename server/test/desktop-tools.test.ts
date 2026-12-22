@@ -274,6 +274,25 @@ test('a refused gesture stays refused, typed instead of pressed, or under anothe
   assert.deepEqual([app.questions.length, app.gestures.length], [1, 2], 'the same field under another name');
 });
 
+test('a refused key stays refused in every form that presses it again', async t => {
+  const button = { target: 'bouton Régler 25 $' };
+  const screen = { target: 'fenêtre' };
+  const forms = [
+    [{ action: 'keys', keys: ['space'], ...button }, [{ action: 'keys', keys: ['shift', 'space'], ...button }, { action: 'type', text: '  ', ...button }]],
+    [{ action: 'keys', keys: ['alt', 'p'], ...screen }, [{ action: 'keys', keys: ['alt', 'P'], ...screen }]],
+    [{ action: 'keys', keys: ['enter'], target: 'champ de recherche' }, [{ action: 'type', text: ' \n', target: 'champ de recherche' },
+      { action: 'keys', keys: ['ctrl', 'm'], target: 'champ de recherche' }, { action: 'keys', keys: ['ctrl', 'J'], target: 'champ de recherche' }]],
+  ] as const;
+  for (const [first, next] of forms) {
+    const { app, bot } = await turn(t);
+    app.person = 'refused';
+    refusedWith(await bot.act({ ...first, effect: 'publish', zone: ZONE }), /Geste non confirmé/);
+    app.person = 'yes';
+    for (const act of next) refusedWith(await bot.act({ ...act, zone: ZONE }), /n’a pas accepté/);
+    assert.deepEqual([app.gestures.length, app.questions.length], [0, 1]);
+  }
+});
+
 test('a sign that deletes in Gmail asks, typed or pressed; the same sign in a text does not', async t => {
   const { app, bot } = await turn(t);
   refusedWith(await bot.act({ action: 'type', text: '#', target: 'courriel de Marc' }), /demande l’accord de la personne \(delete\)/);
