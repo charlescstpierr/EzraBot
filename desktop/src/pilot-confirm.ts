@@ -132,12 +132,12 @@ type Box = {
   stopped: Promise<string>;
 };
 
-/** `limit`: what happens when the phase lasts too long. Nothing follows `ended`. */
-function go(box: Box, next: State, limit?: { ms: number; run: () => void }): void {
+/** `limit`: what happens once the clock reaches `at`. The time is absolute: a pause of the process between two lines moves nothing. Nothing follows `ended`. */
+function go(box: Box, next: State, limit: Limit | null = null): void {
   if (box.state.phase === 'ended') return;
   clearTimeout(box.timer);
-  box.limit = limit ? { at: box.deps.clock.now() + limit.ms, run: limit.run } : null;
-  if (limit) box.timer = setTimeout(limit.run, limit.ms);
+  box.limit = limit;
+  if (limit) box.timer = setTimeout(limit.run, Math.max(0, limit.at - box.deps.clock.now()));
   box.state = next;
   if ('request' in next) box.deps.log({ event: 'pilot-confirm', step: next.phase, effect: next.request.effect, kind: next.request.gesture.kind });
   if (next.phase !== 'ended') box.deps.onChange();
@@ -173,7 +173,7 @@ async function ask(box: Box, request: ConfirmRequest): Promise<ConfirmAnswer> {
   const { shortcut } = held;
   // Only the shortcut confirms without taking the keyboard from the window the gesture is for.
   if (usesKeyboard(request.gesture) && !shortcut) decide('no_shortcut');
-  else go(box, { phase: 'showing', request, decide, shortcut, until: null }, { ms: SHOWN_MS, run: () => decide('not_shown') });
+  else show(box, { request, decide, shortcut, until: null });
   const said = await Promise.race([verdict, stopped]);
   go(box, { phase: 'resuming', request, verdict: said, away: false });
   const failure = await Promise.race([deps.resume(), stopped]);
@@ -205,15 +205,26 @@ function viewOf({ state, keysUp }: Box): QuestionView | null {
   return { ...about, shortcut: state.shortcut, waits: state.shortcut && !keysUp, stage: { kind: state.phase === 'open' ? 'open' : 'settling' } };
 }
 
+/** The question waits to be drawn whole, at most until the end of the person's minute once it started. */
+function show(box: Box, asked: Asked & { shortcut: boolean; until: number | null }): void {
+  const { request, decide, shortcut, until } = asked;
+  const drawBy = box.deps.clock.now() + SHOWN_MS;
+  const limit = until !== null && until <= drawBy ? { at: until, run: () => decide('silence') } : { at: drawBy, run: () => decide('not_shown') };
+  go(box, { phase: 'showing', request, decide, shortcut, until }, limit);
+}
+
 function shown(box: Box, id: string): void {
   const asked = drawn(box, id);
   if (asked?.phase !== 'showing' || overdue(box)) return;
+  const silence = () => asked.decide('silence');
   const open = () => {
     const openedAt = box.deps.clock.now();
     const until = asked.until ?? openedAt + ANSWER_MS;
-    go(box, { ...asked, phase: 'open', openedAt, until }, { ms: Math.max(0, until - openedAt), run: () => asked.decide('silence') });
+    go(box, { ...asked, phase: 'open', openedAt, until }, { at: until, run: silence });
   };
-  go(box, { ...asked, phase: 'settling' }, { ms: SETTLE_MS, run: open });
+  const settled = box.deps.clock.now() + SETTLE_MS;
+  const limit = asked.until !== null && asked.until <= settled ? { at: asked.until, run: silence } : { at: settled, run: open };
+  go(box, { ...asked, phase: 'settling' }, limit);
 }
 
 /**
@@ -223,8 +234,7 @@ function shown(box: Box, id: string): void {
 function hidden(box: Box, id: string): void {
   const asked = drawn(box, id);
   if (!asked || asked.phase === 'showing' || (asked.phase === 'open' && overdue(box))) return;
-  const { request, decide, shortcut, until } = asked;
-  go(box, { phase: 'showing', request, decide, shortcut, until }, { ms: SHOWN_MS, run: () => decide('not_shown') });
+  show(box, asked);
 }
 
 /** An answer counts only while the question is open, and before its minute is over. */
@@ -254,7 +264,8 @@ export function createPilotQuestion(deps: QuestionDeps): PilotQuestion {
     shortcut: at => answer(box, 'approved', ({ shortcut, openedAt }) => shortcut && pressedBetween(at, openedAt, deps.clock.now())),
     keys(up) {
       box.keysUp = up;
-      if (viewOf(box)) deps.onChange();
+      // The press that says « up: false » may just have answered: the widget then shows the answer, not the way to press again.
+      setImmediate(() => { if (viewOf(box)) deps.onChange(); });
     },
     pointer(shared) {
       if (box.state.phase !== 'resuming') return;

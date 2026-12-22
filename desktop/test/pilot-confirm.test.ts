@@ -26,23 +26,27 @@ function setup(t: TestContext, start = START) {
   let helper: PilotHelperCallbacks | null = null;
   let indicator: IndicatorEvents | null = null;
   let hear: (raw: unknown) => void = () => {};
+  const drawn: (boolean | null)[] = [];
+  let jump = 0;
   const screen = { shortcut: true, keyboardHere: false };
   const authority = createStopAuthority();
   const pilot = createDesktopPilot({
-    authority, unsupported: () => null, clock: { now: () => now, wall: () => now },
+    authority, unsupported: () => null, clock: { now: () => { const read = now; now += jump; jump = 0; return read; }, wall: () => now },
     openIndicator: events => { indicator = events; return { acting: () => {}, asking: () => {}, close: () => {} }; },
     spawnHelper: callbacks => {
       helper = callbacks;
       return { send: command => { sent.push(command); return true; }, stop: () => {}, kill: () => {} };
     },
-    onChange: () => {}, onQuestion: () => {}, onEnded: reason => ended.push(reason), keyboardHere: () => screen.keyboardHere, log: event => logs.push(event),
+    onChange: () => {}, onQuestion: () => drawn.push(pilot.question.view()?.waits ?? null), onEnded: reason => ended.push(reason), keyboardHere: () => screen.keyboardHere, log: event => logs.push(event),
   });
   servePilotLink(pilot, { send: message => told.push(message), on: listener => { hear = listener; }, off: () => {} }, event => logs.push(event));
   const flush = () => new Promise<void>(resolve => setImmediate(resolve));
   const say = (message: PilotHelperMessage) => helper!.onMessage(message);
   const last = () => sent.at(-1)!;
   const h = {
-    pilot, authority, sent, told, logs, ended, screen, flush, say,
+    pilot, authority, sent, told, logs, ended, screen, drawn, flush, say,
+    /** The process stops for `ms` right after it next reads the clock. */
+    pauseAfterRead(ms: number) { jump = ms; },
     gestures: () => sent.flatMap(command => (command.op === 'gesture' ? [command.gesture] : [])),
     helperDies: () => helper!.onExit({ code: null, protocol: false }),
     closeIndicator: () => indicator!.stop('indicator-closed'),
@@ -271,6 +275,50 @@ test('a question that opens again gets no new minute', async t => {
   await h.flush();
   await h.armed();
   assert.equal(h.answer()?.reason, 'silence');
+  h.finish();
+});
+
+test('the minute has one end: neither a pause of the process at the opening nor a question that keeps hiding moves it', async t => {
+  const h = setup(t);
+  await h.waiting(h.open());
+  await h.tick(ANSWER_MS - 1_010);
+  h.pilot.question.hidden('q1');
+  h.pilot.question.shown('q1');
+  await h.tick(SETTLE_MS - 1);
+  h.pauseAfterRead(30);
+  await h.tick(1);
+  await h.chord();
+  h.pilot.question.decide('q1', true);
+  await h.flush();
+  await h.armed();
+  assert.equal(h.answer()?.reason, 'silence');
+  h.finish();
+});
+
+test('a question that hides again and again ends in silence at the minute, whatever its state', async t => {
+  const h = setup(t);
+  await h.waiting(h.open());
+  const opened = h.now();
+  while (h.sent.at(-1)!.op === 'hold' && h.now() - opened < 2 * ANSWER_MS) {
+    h.pilot.question.hidden('q1');
+    h.pilot.question.shown('q1');
+    await h.tick(700);
+  }
+  assert.ok(h.now() - opened < ANSWER_MS + 700, `${h.now() - opened} ms`);
+  await h.armed();
+  assert.equal(h.answer()?.reason, 'silence');
+  h.finish();
+});
+
+test('a press that answers never shows how to press again', async t => {
+  const h = setup(t);
+  await h.waiting(h.open());
+  h.drawn.length = 0;
+  h.say({ event: 'confirm', at: h.now() });
+  h.say({ event: 'keys', up: false });
+  await h.flush();
+  assert.equal(h.sent.at(-1)!.op, 'resume');
+  assert.ok(!h.drawn.includes(true), JSON.stringify(h.drawn));
   h.finish();
 });
 

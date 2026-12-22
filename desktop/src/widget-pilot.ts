@@ -68,7 +68,10 @@ function hintOf(view: QuestionView): string {
     if (away) return `${said} Ramenez la souris sur l’écran partagé et lâchez-la, sinon le Bot s’arrête.`;
     return `${said} Lâchez la souris : le Bot continue quand elle est immobile.`;
   }
-  if (view.waits) return `Pour confirmer avec ${CONFIRM_KEYS}, pressez-le une fois en relâchant O en premier, puis pressez-le encore.`;
+  if (view.waits) {
+    const again = `Pour confirmer avec ${CONFIRM_KEYS}, pressez-le une fois en relâchant O en premier, puis pressez-le encore.`;
+    return usesKeyboard(view.gesture) ? `${again} Restez dans la fenêtre visée.` : again;
+  }
   if (usesKeyboard(view.gesture)) return `Confirmez avec ${CONFIRM_KEYS}, depuis la fenêtre visée. Un clic ici lui prendrait le clavier.`;
   return view.shortcut ? `${CONFIRM_KEYS} confirme aussi. Sans réponse, le geste est refusé.` : 'Sans réponse, le geste est refusé.';
 }
