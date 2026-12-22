@@ -89,9 +89,9 @@ async function view(request: APIRequestContext): Promise<PcView> {
   expect(response.status()).toBe(200);
   return response.json();
 }
-const created: string[] = [];
+type CreatedBot = { id: string; name: string };
+const created: CreatedBot[] = [];
 async function character(request: APIRequestContext, name: string) {
-  created.push(name);
   const model = (await view(request)).bots[0];
   const response = await request.post(`${TOOLS}/api/commands`, {
     headers: HEADERS,
@@ -105,10 +105,12 @@ async function character(request: APIRequestContext, name: string) {
     },
   });
   expect(response.status(), await response.text()).toBe(200);
+  const { result } = await response.json();
+  expect(result.kind).toBe("bot");
+  expect(result.botId).toBeTruthy();
+  created.push({ id: result.botId, name });
 }
-async function deleteBot(request: APIRequestContext, name: string) {
-  const id = (await view(request)).bots.find((b) => b.name === name)?.id;
-  if (!id) return;
+async function deleteBot(request: APIRequestContext, { id, name }: CreatedBot) {
   // The server refuses to delete a Bot while it replies, and a test that failed early leaves a reply running.
   const running = async () =>
     (await view(request)).works.filter(
@@ -116,6 +118,7 @@ async function deleteBot(request: APIRequestContext, name: string) {
     ).length;
   await expect.poll(running, { timeout: 15_000 }).toBe(0);
   const bot = (await view(request)).bots.find((b) => b.id === id);
+  expect(bot?.name).toBe(name);
   const response = await request.post(`${TOOLS}/api/commands`, {
     headers: HEADERS,
     data: {
@@ -127,6 +130,10 @@ async function deleteBot(request: APIRequestContext, name: string) {
     },
   });
   expect(response.status(), await response.text()).toBe(200);
+  expect((await response.json()).result).toMatchObject({
+    kind: "botDeleted",
+    botId: id,
+  });
 }
 async function openThread(page: Page, name: string) {
   await page
@@ -149,7 +156,6 @@ async function say(page: Page, text: string) {
     page.getByRole("button", { name: "Envoyer le message" }).click(),
   ]);
   expect(sent.postDataJSON().text).toBe(text);
-  // The page keeps the text until the receipt arrives, however late: `response` is null when the request fails.
   const response = await sent.response();
   expect(response?.status()).toBe(200);
   const { result } = await response?.json();
@@ -185,12 +191,13 @@ async function botWithReplies(
 test.beforeAll(() => mkdirSync(EVIDENCE, { recursive: true }));
 test.afterEach(async ({ held, playwright }) => {
   held.release();
-  // A new context opens its own connection: the server may have closed the one of the test, idle since the creation.
+  const bots = created.splice(0);
+  if (bots.length === 0) return;
   const request = await playwright.request.newContext({
     storageState: QA_STORAGE,
   });
   try {
-    for (const name of created.splice(0)) await deleteBot(request, name);
+    for (const bot of bots) await deleteBot(request, bot);
   } finally {
     await request.dispose();
   }
