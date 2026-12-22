@@ -41,8 +41,8 @@ test('a proposed declaration is written once, replays its first receipt, and the
   const changed = await app.memory({ ...command, text: 'Un autre texte.' });
   assert.deepEqual([changed.status, changed.body.code], [409, 'request_conflict'], 'the same identity never writes another text');
 
-  await app.ask('Compare deux trains de nuit synthétiques.');
-  assert.match(app.turn().input, /Pour les comparaisons, présente un tableau\./, 'the confirmed preference is recalled by the next turn');
+  const next = await app.ask('Compare deux trains de nuit synthétiques.');
+  assert.match(app.turn(next.work.id).input, /Pour les comparaisons, présente un tableau\./, 'the confirmed preference is recalled by the next turn');
 }));
 
 test('a replacement shows its base: a concurrent correction makes the stale one write nothing', () => withApp(async app => {

@@ -8,7 +8,8 @@ import { createInterface } from 'node:readline';
 // Mino spawns it as `node fake-app-server.js <scenario> app-server --listen stdio:// --disable …`.
 const named = process.argv[2] ?? 'reply';
 const oneRead = named.startsWith('one-read:');
-const scenario = oneRead ? named.slice('one-read:'.length) : named;
+let late = /^late-reply:(initialize|thread\/start|turn\/start):(\d{1,4})$/.exec(named);
+const scenario = late ? 'reply' : oneRead ? named.slice('one-read:'.length) : named;
 const args = process.argv.slice(3);
 const disabled = new Set<string>();
 args.forEach((arg, i) => {
@@ -366,9 +367,8 @@ function plainTurn(threadId: string, turnId: string, input: string, offered: boo
   complete(threadId, turnId, 'completed');
 }
 
-function startTurn(params: Record<string, unknown>) {
+function startTurn(params: Record<string, unknown>, turnId: string) {
   const threadId = String(params.threadId);
-  const turnId = `turn-${Date.now()}-${serverRequestId++}`;
   activeTurn = { threadId, turnId };
   if (oneRead) turnLines = [];
   const first = Array.isArray(params.input) && isRecord(params.input[0]) ? String(params.input[0].text) : '';
@@ -583,7 +583,8 @@ function handle(method: string, params: Record<string, unknown>): unknown {
       return answer === 'silent' ? NO_ANSWER : { status };
     }
     case 'turn/start': {
-      if (process.env.MINO_TEST_BOUNDARY_PROBE) writeFileSync(process.env.MINO_TEST_BOUNDARY_PROBE, JSON.stringify({ argv: args, thread: threadParams, turn: params }));
+      const assignedId = `turn-${Date.now()}-${serverRequestId++}`;
+      if (process.env.MINO_TEST_BOUNDARY_PROBE) writeFileSync(process.env.MINO_TEST_BOUNDARY_PROBE, JSON.stringify({ argv: args, thread: threadParams, turn: params, turnId: assignedId }));
       if (scenario === 'usage-then-refuse' || scenario === 'usage-then-exit') usage(String(params.threadId), 'turn-unanswered', 400);
       if (scenario === 'usage-then-exit') process.exit(3);
       if (scenario === 'reject-turn' || scenario === 'usage-then-refuse') throw new Error('turn refused');
@@ -622,7 +623,7 @@ function handle(method: string, params: Record<string, unknown>): unknown {
       }
       const sandbox = isRecord(params.sandboxPolicy) ? params.sandboxPolicy : {};
       if (sandbox.type !== 'readOnly' || sandbox.networkAccess !== false || !isRecord(params.outputSchema)) throw new Error('unsafe turn');
-      return startTurn(params);
+      return startTurn(params, assignedId);
     }
     case 'turn/interrupt': {
       if (process.env.MINO_TEST_INTERRUPT_PROBE) appendFileSync(process.env.MINO_TEST_INTERRUPT_PROBE, `${String(params.turnId)}\n`);
@@ -667,6 +668,10 @@ createInterface({ input: process.stdin }).on('line', line => {
   if (message.id === undefined) return;
   if (message.method === 'turn/start') lastTurnStartId = message.id;
   if (process.env.MINO_TEST_RPC_PROBE) appendFileSync(process.env.MINO_TEST_RPC_PROBE, message.method + '\n');
+  if (late && message.method === late[1]) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(late[2]));
+    late = null;
+  }
   try {
     const result = handle(message.method, isRecord(message.params) ? message.params : {});
     if (result !== NO_ANSWER) send({ id: message.id, result });

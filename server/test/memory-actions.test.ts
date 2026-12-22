@@ -189,7 +189,7 @@ test('a withdrawal closes the action built on a reply that used the source, and 
     assert.equal((await approve(app, sent.proposal)).status, 200);
     await app.until(v => v.tools.proposals.find(p => p.id === sent.proposal.id)?.execution?.report === 'done', 'the first send is reported');
     const built = await proposed(app, 'Suite du même bilan');
-    assert.match(app.turn().input, /Bilan déjà envoyé/, 'the second turn received the first exchange');
+    assert.match(app.turn(built.proposal.workId).input, /Bilan déjà envoyé/, 'the second turn received the first exchange');
     const neighbour = await proposed(app, 'Note du projet voisin', NEIGHBOUR);
 
     await app.accepted({ type: 'memory.exclude', target: { kind: 'message', messageId: sent.messageId } });
