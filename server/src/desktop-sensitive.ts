@@ -276,25 +276,35 @@ const EDITOR = words('document*, editeur*, editor*, paragraph*, corps, body, bro
 const PASTE = words('coller, paste');
 /** A click there gives the keyboard to that place, and not back to the one before. */
 const FIELD = words(`champ, champs, field, zone de texte, text box, barre d adresse, address bar, search box, nom, prenom, name, identifiant, username,
-  utilisateur, cellule, cell, case, checkbox, note, notes, adresse, address, courriel, email, ville, city, code postal, telephone, phone, description`);
-/** What a menu does to the field, and not a field: « Copier l’adresse du lien », « Match case ». */
-const DOES = words(`copy, cut, match, select, find, open, save, show, insert, undo, redo, view, new, go, reply, send, delete, clear, repondre, traduire,
-  reduire, mettre, reprendre, inscrire`);
-/** Names that end as a verb does in French. */
-const NOUNS = words('user, folder, header, number, order, letter, papier, courrier, dossier, premier, dernier, fichier, clavier, member, customer, rechercher');
+  utilisateur, cellule, cell, case, checkbox, note, notes, adresse, address, courriel, email, ville, city, code postal, telephone, phone, description,
+  number, motif`);
+/** What a menu or a toolbar does, and not a field: « Copier l’adresse du lien », « Match case ». */
+const DOES = words(`copy, cut, match, select, find, open, save, show, insert, undo, redo, view, new, go, reply, send, delete, clear,
+  copier, couper, ajouter, inserer, modifier, supprimer, effacer, afficher, masquer, ouvrir, partager, envoyer, transferer, enregistrer, renommer, changer,
+  deplacer, selectionner, traduire, repondre, reduire, mettre, rendre, joindre, prendre, reprendre, atteindre, citer, inscrire`);
+/** Any other French verb, seen by what follows it: « Exporter la note », and not « Server address ». */
+const VERB = /(?:er|ir|re)$/;
+const ARTICLE = words(`l, la, le, les, un, une, des, ce, cet, cette, ces, mon, ma, mes, ton, ta, tes, son, sa, ses, notre, nos, votre, vos, tout, tous, toute,
+  toutes`);
+/** What invites to write in a field, and nouns that end as a verb does. */
+const NO_VERB = words(`saisir, entrer, ecrire, rediger, taper, remplir, filtrer, chercher, rechercher, barre, titre, fenetre, membre, nombre, dossier,
+  fichier, courrier`);
 const does = (place: string): boolean => {
-  const [first = ''] = place.split(' ');
-  return has(first, DOES) || (/(?:er|ir)$/.test(first) && !has(first, NOUNS));
+  const [first = '', second = ''] = place.split(' ');
+  return has(first, DOES) || (VERB.test(first) && has(second, ARTICLE) && !has(first, NO_VERB));
 };
-export function takesFocus(target: string): boolean {
+/** A place that may have the keyboard. */
+const isField = (target: string): boolean => {
   const place = plain(target);
-  if (has(place, BUTTON) || has(place, PASTE) || does(place)) return false;
+  if (has(place, BUTTON) || has(place, PASTE)) return false;
   return [FIELD, SEARCH, TERMINAL, PASSWORD, CARD, EDITOR, LETTER_BODY].some(list => has(place, list)) || sends(place);
-}
+};
+const takesFocus = (target: string): boolean => isField(target) && !does(plain(target));
 
-const TICKED = words('case, checkbox');
+/** What is on or off, and not written: « Document public ». */
+const TICKED = words('case, checkbox, public, publics, publique, publiques, prive*, private, partage, partages, partagee, partagees, shared');
 /** A field to write in: Enter there acts on its text, and a click only puts the keyboard there. */
-export const isWritten = (target: string): boolean => takesFocus(target) && !has(plain(target), EDITOR) && !has(plain(target), TICKED);
+export const isWritten = (target: string): boolean => takesFocus(target) && !has(plain(target), TICKED);
 
 /** The line the Bot wrote, once these keys went down. */
 function lineAfter(line: string, presses: readonly Press[]): string {
@@ -334,7 +344,7 @@ function afterClick(focus: Focus, target: string): Focus {
   // « Coller » writes in the field and gives it back.
   if (has(plain(target), PASTE)) return { ...focus, sure: false };
   if (takesFocus(target)) return { names: [target], line: '', sure: true };
-  const behind = [...focus.names, ...(focus.behind ?? [])].filter(takesFocus);
+  const behind = [...focus.names, ...(focus.behind ?? [])].filter(isField);
   return { names: [target], line: focus.line, sure: true, ...(behind.length ? { behind } : {}) };
 }
 /** What the server knows of the focus once this gesture left. */

@@ -46,8 +46,12 @@ const samePlace = (mark: Mark, { focus, at }: Agreement, last: Shown): boolean =
 const samePressesNowhere = (before: readonly string[], next: readonly string[]): boolean => again(before, next)
   && (before.length === next.length || before.includes('enter') || before.includes('space'));
 /** The click, Enter or Espace that presses a button. */
-const pressesButton = (gesture: DesktopGesture): boolean => (gesture.kind === 'click'
-  ? gesture.button === 'left' : pressed(gesture).some(press => press === 'enter' || press === 'space'));
+function pressesButton(gesture: DesktopGesture): boolean {
+  if (gesture.kind === 'click') return gesture.button === 'left';
+  const presses = pressed(gesture);
+  // The spaces of a sentence press nothing.
+  return presses.includes('enter') || (presses.length > 0 && presses.every(press => press === 'space'));
+}
 /** The same button by its name, the one said now or the one the keyboard is on, whatever presses it. A field is not a button. */
 function sameButton(mark: Mark, args: ActArgs, gesture: DesktopGesture, { focus }: Agreement): boolean {
   if (!pressesButton(mark.gesture) || !pressesButton(gesture)) return false;
@@ -55,7 +59,9 @@ function sameButton(mark: Mark, args: ActArgs, gesture: DesktopGesture, { focus 
   const said = mark.gesture.kind === 'keys' ? { target: mark.target, keys: mark.gesture.keys } : { target: mark.target };
   const first = byKey ? [...(namesPlace(said) ? [mark.target] : []), ...mark.names].filter(name => !isWritten(name)) : [mark.target];
   const next = [args.target, ...(gesture.kind === 'click' ? [] : focus.names)];
-  return first.some(a => next.some(b => sameName(a, b)));
+  // Two clicks on « lien » may be two links. A click and a key on it are not told apart.
+  const bare = byKey || gesture.kind !== 'click';
+  return first.some(a => next.some(b => (bare && a === b) || sameName(a, b)));
 }
 /** The same gesture again: a click close to the first one, or the same keys going down in the same field, typed or pressed. */
 function same(mark: Mark, gesture: DesktopGesture, agreement: Agreement, last: Shown): boolean {

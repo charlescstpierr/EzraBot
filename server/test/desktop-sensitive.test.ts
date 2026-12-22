@@ -191,6 +191,15 @@ test('a menu or a toolbar gives the keyboard back to the field, with its line, w
   for (const field of ['barre d’adresse', 'barre de recherche', 'Titre du document', 'Destinataire', 'User name', 'Écrire une note', 'Prénom', 'Courriel', 'Objet', 'Identifiant', 'cellule B4', 'nom du fichier', 'Nom']) {
     assert.equal(last(onto('champ mot de passe'), onto('bouton Annuler'), onto(field), text('champ actif', 'Compte rendu')), null, field);
   }
+  for (const field of ['Master password', 'Server password', 'Enter password', 'Saisir le mot de passe', 'Saisir le numéro de carte']) {
+    assert.notEqual(last(onto(field), onto('menu Édition'), text('champ actif', 'Secret123')), null, field);
+  }
+  for (const item of ['Joindre un document', 'Prendre une note', 'Atteindre la cellule', 'Exporter la note', 'Traduire le message', 'Copier l’adresse du lien']) {
+    assert.notEqual(last(onto('terminal'), text('terminal', 'sudo reboot'), onto(item), keys('touche Entrée', 'enter')), null, item);
+  }
+  for (const field of ['Filter', 'Filtrer les résultats', 'Server address', 'Employer name', 'Saisir le nom', 'Enter email', 'Order number', 'Motif']) {
+    assert.equal(last(onto('champ mot de passe'), onto(field), text('champ actif', 'Alice')), null, field);
+  }
   assert.equal(last(onto('bouton Supprimer'), onto('case Se souvenir de moi'), keys('touche espace', 'space')), null);
 });
 
