@@ -94,11 +94,12 @@ test('the target named now comes first, and a field the focus may have left take
   assert.deepEqual(judge(press('delete', 'touche Suppr'), search).effects, [], 'the key alone is named: the field says where it goes');
   assert.deepEqual(judge(press('delete', 'fichier rapport.pdf'), search).effects, ['delete']);
   assert.deepEqual(judge(press('enter', 'boîte de dialogue'), search).effects, ['other']);
-  for (const key of ['down', 'tab', 'escape', 'enter']) {
+  for (const key of ['down', 'escape', 'enter']) {
     const after = focusAfter(search, press(key, 'liste'));
     assert.deepEqual([after.names, after.sure], [['champ de recherche', 'liste'], false], key);
     assert.deepEqual(judge(press('delete', 'touche Suppr'), after).effects, ['delete'], key);
   }
+  assert.deepEqual(focusAfter(search, press('tab', 'liste')), { names: ['liste'], line: 'rapport', sure: true }, 'Tab goes where the Bot says');
   assert.equal(focusAfter(search, press('a', 'liste')).sure, true);
   const chat = focusAfter({ names: ['champ de message'], line: 'Salut', sure: true }, press('left', 'texte'));
   assert.deepEqual(judge(press('enter', 'champ de texte'), chat).effects, ['send'], 'it still adds one');
@@ -138,6 +139,16 @@ test('a line written in several gestures is one line, and a vague name does not 
   assert.equal(last(onto('terminal'), text('ligne de texte', 'make demo'), text('ligne de texte', '\n')), 'other');
   assert.equal(last(onto('champ de message'), keys('corps du courriel', 'tab'), text('corps du courriel', 'Bonjour'), keys('corps du courriel', 'enter')), null,
     'a field reached with Tab and written in replaces the one before');
+});
+
+test('Tab without a name leaves the place: the next name is another place, a vague one is still the last one known', () => {
+  const left = [onto('champ mot de passe'), keys('touche Tab', 'tab')];
+  assert.equal(last(...left, text('champ Ville', 'Québec')), null);
+  assert.equal(last(...left, text('champ actif', 'demo')), 'forbidden', 'it may be the password again, to confirm it');
+  assert.equal(last(onto('champ identifiant'), keys('champ mot de passe', 'tab'), keys('champ mot de passe', 'left'), text('zone du bas', 'demo')), 'forbidden');
+  assert.equal(last(onto('champ mot de passe'), keys('champ', 'ctrl', 'a'), text('zone du bas', 'demo')), 'forbidden');
+  assert.equal(last(onto('champ mot de passe'), keys('barre d’adresse', 'ctrl', 'l'), text('barre d’adresse', 'gare de Québec')), null);
+  assert.equal(last(onto('terminal'), text('terminal', 'rm dos'), keys('nom du dossier', 'tab'), keys('touche Entrée', 'enter')), 'other', 'Tab ends a word in a terminal');
 });
 
 test('Ctrl+M and Ctrl+J are Enter; a terminal also runs its line with Ctrl+O and a pasted text', () => {

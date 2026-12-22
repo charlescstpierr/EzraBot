@@ -409,7 +409,7 @@ Le Bot déclare l'effet de chaque geste. Le serveur a aussi sa propre règle (`s
 
 **Une saisie est jugée par ses touches.** Taper une espace sur un bouton, c'est presser la barre d'espace. Taper `#` dans une liste de courriels, c'est presser `#`. La réponse est la même pour `type` et pour `keys`.
 
-**La place du clavier.** Le serveur retient tous les noms que le Bot donne à cette place depuis son dernier clic, celui dit avec Tab compris, et la ligne écrite en plusieurs gestes. Tous ces noms peuvent ajouter une question. Par exemple, Tab vers « bouton Supprimer », puis « touche Espace » : la question est posée. Un clic ailleurs efface ces noms. Un texte tapé dans un champ nommé après Tab les remplace aussi, mais seulement s'il était permis.
+**La place du clavier.** Le serveur retient les noms que le Bot donne à la place du clavier et la ligne écrite en plusieurs gestes. Tous ces noms peuvent ajouter une question. Un clic ailleurs les efface. Avec Tab, le Bot nomme l'élément où il arrive : ce nom remplace les anciens. Par exemple, Tab vers « bouton Supprimer », puis « touche Espace » : la question est posée. Dans un terminal, Tab ne quitte pas la place.
 
 **Une cible vague** comme « touche Suppr », « champ actif » ou « élément sélectionné » ne nomme pas de place. La place connue compte alors, si rien n'a pu déplacer le focus depuis. Tab, Entrée, Échap, une flèche ou un raccourci peuvent le déplacer. Si personne ne sait où est le clavier, Entrée et Espace demandent l'accord.
 

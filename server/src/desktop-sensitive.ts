@@ -18,8 +18,9 @@ export type JudgedAct = {
 /**
  * Where the keys of the Bot go, as far as the server knows: every name the Bot gave that place since its last click, and the line it
  * wrote there. `sure`: nothing since could move the focus. A name no longer sure can still add a question. It takes none away.
+ * `away`: Tab left that place and nobody said for where. The next place the Bot names is then another one.
  */
-export type Focus = { names: readonly string[]; line: string; sure: boolean };
+export type Focus = { names: readonly string[]; line: string; sure: boolean; away?: boolean };
 export const NOWHERE: Focus = { names: [], line: '', sure: false };
 /** `effects`: all those the words find, none for an ordinary gesture. `forbidden`: writing a password, whoever agrees. */
 export type Judgement = { forbidden: boolean; effects: readonly DesktopEffect[] };
@@ -171,9 +172,10 @@ function matching(target: string): DesktopEffect[] {
 type Place = { target: string; names: readonly string[]; there: string; line: string };
 function placeOf(named: string, focus: Focus): Place {
   const target = plain(named);
-  const names = focus.names.map(plain);
+  const elsewhere = namesPlace(named);
+  const names = focus.away && elsewhere ? [] : focus.names.map(plain);
   const known = focus.sure ? names.join(' ') : '';
-  return { target, names, there: namesPlace(named) ? target : known, line: focus.line };
+  return { target, names, there: elsewhere ? target : known, line: focus.line };
 }
 const either = ({ target, names }: Place, list: RegExp): boolean => [target, ...names].some(name => has(name, list));
 const sends = (place: string): boolean => has(place, SENDS_ON_ENTER) && !has(place, LETTER_BODY) && !has(place, SEARCH);
@@ -233,6 +235,13 @@ export const writesText = (act: JudgedAct): boolean => pressesOf(act).some(write
 
 /** Whether this press may give the keyboard to another place than the one the Bot last clicked. */
 const movesFocus = (press: Press): boolean => isModified(press) || press.some(key => MOVES.has(key) || key === 'enter');
+/** Shortcuts that give the keyboard to the address bar, a new tab, a new window or the search in the page. */
+const OPENS = new Set(['l', 't', 'n', 'f']);
+/** Whether this press leaves the place for another one: what the Bot names with it is where it goes. */
+const leaves = (press: Press): boolean => press.includes('tab') || (press.length === 2 && press.includes('ctrl') && press.some(key => OPENS.has(key)));
+/** Where Enter starts a new line and the keyboard stays. */
+const EDITOR = words('document*, editeur*, editor*, paragraph*, corps, body, brouillon*, draft*');
+
 /** Clicks that act on what had the focus before them, and give it back. */
 const PASTE = words('coller, paste');
 const KEEPS_FOCUS = words('coller, paste, menu edition, edit menu, menu contextuel, context menu');
@@ -247,14 +256,23 @@ function lineAfter(line: string, presses: readonly Press[]): string {
     return key === 'space' ? `${written} ` : written + key;
   }, line);
 }
+/** Tab goes where the Bot says. Without a new name, it still left the place. A terminal keeps the keyboard: Tab ends a word there. */
+function afterLeaving(focus: Focus, target: string): Focus {
+  if (focus.names.some(name => has(plain(name), TERMINAL))) return { ...focus, sure: false };
+  const arrived = namesPlace(target) && !focus.names.includes(target);
+  return arrived ? { names: [target], line: focus.line, sure: true } : { ...focus, sure: false, away: true };
+}
 /** The keyboard does not say where it writes: a new name joins the ones known, unless the focus moved and the Bot now writes elsewhere. */
 function afterKeys(focus: Focus, act: JudgedAct): Focus {
   const presses = pressesOf(act);
+  if (presses.some(leaves)) return afterLeaving(focus, act.target);
   const named = namesPlace(act.target);
   const arrives = named && !focus.sure && presses.some(writes);
   const known = arrives ? [] : focus.names;
   const names = named && !known.includes(act.target) ? [...known, act.target] : known;
-  return { names, line: lineAfter(focus.line, presses), sure: (focus.sure || arrives) && !presses.some(movesFocus) };
+  const edits = names.some(name => has(plain(name), EDITOR)) && !names.some(name => sends(plain(name)));
+  const moved = presses.some(press => movesFocus(press) && !(edits && press[0] === 'enter'));
+  return { names, line: lineAfter(focus.line, presses), sure: (focus.sure || arrives) && !moved, ...(focus.away && !arrives ? { away: true } : {}) };
 }
 /** What the server knows of the focus once this gesture left. */
 export function focusAfter(focus: Focus, act: JudgedAct): Focus {

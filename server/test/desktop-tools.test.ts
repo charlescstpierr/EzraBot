@@ -293,6 +293,31 @@ test('a refused key stays refused in every form that presses it again', async t 
   }
 });
 
+test('ordinary work of several gestures leaves whole, without one question', async t => {
+  const click = (target: string) => ({ ...CLICK, target });
+  const type = (target: string, text: string) => ({ action: 'type', target, text });
+  const key = (target: string, ...keys: string[]) => ({ action: 'keys', target, keys });
+  const tab = (target: string) => key(target, 'tab');
+  const back = (target: string) => key(target, 'shift', 'tab');
+  const [body, active, draft] = ['corps du courriel', 'champ actif', 'Bonjour,\nVoici le compte rendu.\nMerci.'];
+  const to = [click('champ destinataire'), type('champ destinataire', 'lea@example.test'), tab('Objet')];
+  const flows = [
+    [...to, type('Objet', 'Compte rendu'), tab(body), type(body, draft)],
+    [...to, type(active, 'Compte rendu'), tab(body), type(active, 'Bonjour Léa'), type(active, 'Voici le document'), type(active, 'Merci encore')],
+    [click(body), tab('bouton Envoyer'), back(body), type(body, draft)],
+    [click('champ identifiant'), tab('champ mot de passe'), back('champ identifiant'), type('champ identifiant', 'lea'), type('champ identifiant', '@example.test')],
+    [click('champ Nom'), type('champ Nom', 'Roy'), tab('champ mot de passe facultatif'), tab('champ Ville'), type('champ Ville', 'Québec')],
+    [click('fichier rapport.pdf'), key('fichier rapport.pdf', 'f2'), type('nom du fichier', 'Compte rendu'), key('nom du fichier', 'enter')],
+    [click('document'), type('document', draft), key('document', 'left'), key('document', 'delete'), type('document', ' suite du texte'), key('document', 'ctrl', 's')],
+    [click('document'), type('document', 'Première ligne'), key('touche Entrée', 'enter'), type(active, 'Deuxième ligne'), type(active, ' et la suite')],
+  ];
+  for (const flow of flows) {
+    const { app, bot } = await turn(t);
+    for (const act of flow) assert.equal((await bot.act(act)).success, true, JSON.stringify(act));
+    assert.deepEqual([app.questions.length, app.gestures.length], [0, flow.length]);
+  }
+});
+
 test('a sign that deletes in Gmail asks, typed or pressed; the same sign in a text does not', async t => {
   const { app, bot } = await turn(t);
   refusedWith(await bot.act({ action: 'type', text: '#', target: 'courriel de Marc' }), /demande l’accord de la personne \(delete\)/);
