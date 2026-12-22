@@ -73,6 +73,13 @@ async function grant(
   botId: string,
   toolSlug: string,
 ) {
+  const current = (await view(request)).tools.grants[botId]?.find(
+    (right) => right.toolSlug === toolSlug,
+  );
+  if (current) {
+    expect(current.accountAlias).toBe(`Compte de ${botId}`);
+    return;
+  }
   const link = await (
     await request.post(`${QA}/api/tools/link`, {
       headers: HEADERS,
