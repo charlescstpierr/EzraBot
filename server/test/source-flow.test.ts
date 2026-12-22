@@ -18,6 +18,7 @@ const code = async (response: Response): Promise<string> => z.object({ code: z.s
 const versionsOf = (view: PcView, workId: string) => view.works.find(work => work.id === workId)?.versions ?? [];
 
 async function document(app: App) {
+  await app.launched();
   const tasks = (await app.view()).tasks.length;
   const sent = await app.post('/api/commands', { type: 'message.send', requestId: rid(), botId: 'nova', text: 'Rédige une invitation', attachments: [], document: { reviewerBotId: null } });
   assert.equal(sent.status, 200);
@@ -254,6 +255,7 @@ test('a crash while sending an action prepared from a version is unknown after r
   provider.outcome = null;
   const second = await start({ provider, path: first.path });
   try {
+    await second.launched();
     second.desk.kick();
     second.worker.kick();
     const recovered = await second.until(v => find(v, sending.id).execution?.report === 'done', 'the unknown receipt is reported after restart');
