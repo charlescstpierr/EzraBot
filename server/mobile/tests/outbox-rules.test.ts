@@ -269,6 +269,47 @@ test("a view of an older PC without conversations, routines or events drops no c
   }
 });
 
+for (const command of [
+  { type: "publication.reject", requestId, proposalId: "proposition" },
+  { type: "thread.rename", requestId, threadId: "fil", title: "Autre" },
+] as const) {
+  test(`an older cache cannot discard ${command.type} before the PC supplies its target`, async () => {
+    const cached = { ...full, rev: 2, works: [], tasks: [], bots: [bot("mino", ["mino"])] };
+    const bytes = JSON.stringify(command, null, 2);
+    const p = phone([entry(command, "unknown", bytes), following], cached, full);
+    await (await p.start()).refresh();
+    await (await p.start()).refresh();
+    assert.deepEqual(p.posts, [bytes, nextBytes]);
+  });
+}
+
+test("a retained subscription of a purged Bot cannot hold up the next command", async () => {
+  const subscription = { ...full.events!.subscriptions[0], botId: "nova", state: "revoked" };
+  const served = MobileSnapshotSchema.parse({
+    ...withoutNova(full), rev: 4, events: { ...full.events, subscriptions: [subscription] },
+  });
+  const command = { type: "subscription.pause", requestId, subscriptionId: "abonnement" } as const;
+  await assertOnlyNextLeaves([entry(command), following], "revoked subscription", full, served);
+  const p = phone([], served, served);
+  const controller = await p.start();
+  await controller.refresh();
+  await assert.rejects(controller.enqueue(command));
+  assert.deepEqual(p.posts, []);
+});
+
+test("lists supplied for the first time at the same revision filter the restored queue before sending", async () => {
+  const { routines: _routines, events: _events, ...rest } = full;
+  const cached = { ...rest, bots: full.bots.map(({ threads: _threads, ...b }) => b) };
+  const served = MobileSnapshotSchema.parse({
+    ...full, bots: [bot("mino", ["mino"])], routines: [], events: { ...full.events, subscriptions: [] },
+  });
+  for (const command of [
+    { type: "thread.rename", requestId, threadId: "fil", title: "Autre" },
+    { type: "routine.pause", requestId, routineId: "routine" },
+    { type: "subscription.pause", requestId, subscriptionId: "abonnement" },
+  ]) await assertOnlyNextLeaves([entry(command), following], label(command), cached, served);
+});
+
 test("identical copies of a command leave once, in the place of the first copy", async () => {
   const p = phone([entry(say, "unknown"), following, entry(say)]);
   await (await p.start()).refresh();
