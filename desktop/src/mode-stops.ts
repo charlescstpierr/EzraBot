@@ -20,11 +20,12 @@ export type ModeStops = {
  * asked for the mode, by the widget, covers its end: never a second stop.
  *
  * The dictation follows the same session: its engine warms when the mode opens, and its draft goes back to the thread when
- * the mode ends. A `mute` or a `quit` closes its microphone first, before any driver hears of the stop.
+ * the mode ends. A `mute` or a `quit` closes its microphone first, before any driver hears of the stop. An order to stop
+ * that it hears while the pilot acts is an `interrupt`.
  */
 export function createModeStops(options: {
   widget: Omit<ModeWidgetDeps, 'stop' | 'restore' | 'leave' | 'log' | 'dictation'>;
-  dictation: Omit<DictationDeps, 'onChange' | 'log'>;
+  dictation: Omit<DictationDeps, 'onChange' | 'log' | 'stopOrder'>;
   onEntered(session: ModeSession): void;
   onEnded(generation: number, reason: ModeEnd): void;
   log: (event: Record<string, unknown>) => void;
@@ -33,7 +34,9 @@ export function createModeStops(options: {
   const stops = createDesktopStops({ log });
   /** The open mode, whose turn a stop ends: the server checks its ref again before cancelling anything. */
   let open: { generation: number; ref: string; quit: boolean } | null = null;
-  const dictation = createDictation({ ...options.dictation, log, onChange: () => widget.dictationChanged() });
+  const dictation = createDictation({
+    ...options.dictation, log, onChange: () => widget.dictationChanged(), stopOrder: at => widget.interrupt(performance.timeOrigin + at),
+  });
   const stop = (kind: StopKind, requestedAt?: number) => {
     // `requestedAt` is wall-clock time; the dictation counts from this process's time origin.
     if (kind === 'mute' || kind === 'quit') dictation.cut(kind, requestedAt === undefined ? undefined : requestedAt - performance.timeOrigin);
@@ -67,5 +70,9 @@ export function createModeStops(options: {
     dictation,
     log,
   });
-  return { stops, widget, dictation, mode: { ...mode, attach: link => { stops.attach(link); mode.attach(link); } } };
+  const toolsChanged = () => {
+    dictation.pilotIs(options.widget.pilot.kind());
+    widget.toolsChanged();
+  };
+  return { stops, widget: { ...widget, toolsChanged }, dictation, mode: { ...mode, attach: link => { stops.attach(link); mode.attach(link); } } };
 }

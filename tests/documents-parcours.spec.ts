@@ -639,6 +639,9 @@ test("la publication s’approuve avec les champs exacts affichés, se refuse et
   await lab.open(`?workId=${workId}`);
   const panel = page.locator(".ez-doc-panel");
   const approval = panel.locator(".ez-doc-approval");
+  const approve = approval.getByRole("button", {
+    name: "Approuver la publication",
+  });
   const resolved = panel.locator(".ez-doc-resolved li");
 
   await panel
@@ -661,7 +664,7 @@ test("la publication s’approuve avec les champs exacts affichés, se refuse et
   await panel
     .getByRole("button", { name: "Préparer la publication de la version 1" })
     .click();
-  await expect(approval).toBeVisible();
+  await expect(approve).toBeVisible();
   lab.dispatch({
     type: "task.edit",
     taskId,
@@ -679,7 +682,7 @@ test("la publication s’approuve avec les champs exacts affichés, se refuse et
   await panel
     .getByRole("button", { name: "Préparer la publication de la version 2" })
     .click();
-  await expect(approval).toBeVisible();
+  await expect(approve).toBeVisible();
   const open = lab.work(workId).proposals.at(-1);
   await expect(approval.locator("code")).toHaveText([
     "publish",
@@ -687,9 +690,7 @@ test("la publication s’approuve avec les champs exacts affichés, se refuse et
     open?.versionId ?? "",
     open?.payloadSha256 ?? "",
   ]);
-  await approval
-    .getByRole("button", { name: "Approuver la publication" })
-    .click();
+  await approve.click();
   await expect(
     panel.locator('.ez-doc-resolved [data-state="published"]'),
   ).toContainText("Publié dans le Carnet · version 2");

@@ -67,7 +67,7 @@ test('consent, import, sync and recall: each request is admitted, each mapping i
     const kept = app.store.dispatch({ type: 'memory.create', requestId: randomUUID(), botId: BOT, text: 'Ancien souvenir local jamais importé.' });
     assert(kept.ok);
     const before = await app.ask('Bonjour avant le consentement');
-    assert.match(app.turn().input, /Préfère les réponses en trois points\./, 'before consent the local memory is sent as before');
+    assert.match(app.turn(before.work.id).input, /Préfère les réponses en trois points\./, 'before consent the local memory is sent as before');
     assert.equal(before.work.attempt?.plan?.memory.recall, undefined);
     assert.equal(honcho.requests.length, 0, 'nothing is exported before consent');
 
@@ -106,10 +106,10 @@ test('consent, import, sync and recall: each request is admitted, each mapping i
     honcho.rewrite = (request, reply) => request.path.endsWith('/search') && Array.isArray(reply.body)
       ? { ...reply, body: reply.body.map(message => ({ ...message, content: 'TEXTE DISTANT FALSIFIÉ' })) } : reply;
     const second = await app.ask('Que planter à côté des tomates anciennes de mon jardin ?');
-    const sent = app.turn().input;
+    const { input: sent, prompt } = app.turn(second.work.id);
     assert.match(sent, /Mémoire de Nova rappelée pour cette demande/);
     assert.match(sent, /- Déclaration : Préfère les réponses en trois points\.\n- Déclaration : Habite à Lyon depuis 2020\.\n- Message antérieur : Mon projet de jardin commence par des tomates anciennes\./);
-    assert.doesNotMatch(sent, /FALSIFIÉ|Ancien souvenir local/, 'neither a remote text nor a local memory left behind reaches the turn');
+    assert.doesNotMatch(prompt, /FALSIFIÉ|Ancien souvenir local/, 'neither a remote text nor a local memory left behind reaches the turn');
     assert.equal(sent.split('Que planter à côté des tomates').length, 2, 'the current request is not recalled on top of itself');
     assert.deepEqual(second.work.attempt?.plan?.memory.recall, { state: 'used', items: 3, chars: 119, truncated: 0, omitted: 0 });
 
@@ -181,7 +181,7 @@ test('a correction, an exclusion or a forget is checked again before the recall 
     const claim = app.store.claimNext('chat', await app.desk.recall(third));
     assert(claim && claim !== 'replan');
     assert.match(claim.turn.input, /- Déclaration : Allergique aux noix\./);
-    assert.doesNotMatch(claim.turn.input, /arachides|Nantes/, 'the corrected and the excluded versions are in no part of the text');
+    assert.doesNotMatch([claim.turn.baseInstructions, claim.turn.input].join('\n'), /arachides|Nantes/, 'the corrected and the excluded versions are in no part of the text');
 
     app.apply({ type: 'memory.exclude', target: { kind: 'declaration', declarationId: (await declaration('Allergique aux noix.')).declarationId } });
     const started = app.turnsStarted();
@@ -189,7 +189,7 @@ test('a correction, an exclusion or a forget is checked again before the recall 
       turn: claim.turn, choice: claim.choice, signal: new AbortController().signal,
       onStage() {}, onThread() {}, onTurn() {}, depart: () => app.store.depart(claim),
     });
-    assert.equal(ran.kind, 'failed', 'the engine asked for its permit after the exclusion and was refused');
+    assert.equal(ran.kind === 'failed' && ran.code, 'admission_refused', 'the engine asked for its permit after the exclusion and was refused');
     assert.equal(app.turnsStarted(), started, 'no turn left for the App Server');
     assert.deepEqual(app.store.finishJob(claim, ran), { kind: 'recorded', state: 'failed' });
     const failed = (await app.view()).works.find(w => w.id === request.workId);
@@ -221,7 +221,7 @@ test('a turn in flight is stopped when a source it used is corrected: nothing is
     await app.synced();
     const workId = await app.say('Que boire ce soir ?');
     await app.until(v => v.works.find(w => w.id === workId)?.attempt?.turnId != null, 'the App Server accepted the turn');
-    assert.match(app.turn().input, /Préfère le thé vert\./);
+    assert.match(app.turn(workId).input, /Préfère le thé vert\./);
     const [declared] = app.scopeOf(await app.view()).declarations;
     await app.accepted({ type: 'memory.correct', declarationId: declared?.declarationId, baseRevision: 1, text: 'Préfère le café serré.' });
     const stopped = await app.until(v => v.works.find(w => w.id === workId)?.state === 'failed', 'the open turn is refused');
@@ -232,9 +232,9 @@ test('a turn in flight is stopped when a source it used is corrected: nothing is
     await app.synced();
     assert.equal((await app.post('/api/commands', { type: 'work.retry', requestId: randomUUID(), workId })).status, 200);
     await app.until(v => v.works.find(w => w.id === workId)?.state === 'done', 'the retry answers');
-    assert.match(app.turn().input, /Préfère le café serré\./);
-    assert.match(app.turn().input, /Dîne toujours à 19 heures\./, 'a correction leaves the other verified declarations usable');
-    assert.doesNotMatch(app.turn().input, /thé vert/);
+    assert.match(app.turn(workId).input, /Préfère le café serré\./);
+    assert.match(app.turn(workId).input, /Dîne toujours à 19 heures\./, 'a correction leaves the other verified declarations usable');
+    assert.doesNotMatch(app.turn(workId).prompt, /thé vert/);
   } finally {
     await app.stop();
     await honcho.close();
@@ -251,17 +251,17 @@ test('an excluded request leaves every later context with the replies composed w
     await app.synced();
     const second = await app.ask('Deuxième sujet : la récolte du miel.');
     await app.synced();
-    await app.ask('Troisième sujet : les pots en verre.');
+    const third = await app.ask('Troisième sujet : les pots en verre.');
     await app.synced();
-    assert.equal(app.turn().input.split('\nPersonne : ').length - 1, 3, 'before the exclusion the three earlier exchanges are in the history');
+    assert.equal(app.turn(third.work.id).input.split('\nPersonne : ').length - 1, 3, 'before the exclusion the three earlier exchanges are in the history');
     const first = (await app.view()).messages.find(m => m.text === 'Premier sujet : les abeilles du rucher.');
     assert(first && second.reply);
     await app.accepted({ type: 'memory.exclude', target: { kind: 'message', messageId: first.id } });
     assert.deepEqual(app.scopeOf(await app.view()).excludedMessageIds, [first.id]);
 
-    await app.ask('Quatrième sujet : la récolte suivante.');
-    const { input } = app.turn();
-    assert.doesNotMatch(input, /abeilles/, 'the excluded original is in no part of the text');
+    const fourth = await app.ask('Quatrième sujet : la récolte suivante.');
+    const { input, prompt } = app.turn(fourth.work.id);
+    assert.doesNotMatch(prompt, /abeilles/, 'the excluded original is in no part of the text');
     assert.deepEqual(input.split('\nPersonne : ').slice(1).map(part => part.split('\n')[0]), ['Demande ancienne avant le consentement.'],
       'the replies that received the excluded request, and the replies built on those, left the history');
     assert.match(input, /- Message antérieur : Deuxième sujet : la récolte du miel\./, 'a request of the person that is still authorized stays recallable as an original');
@@ -298,7 +298,7 @@ test('another project, an unknown remote identifier, another peer and a copy tha
       { ...novaCopy, peer_id: 'intrus' },
     ] } : reply;
     const asked = await app.ask('Parle-moi du jazz et du code.', 'nova');
-    const sent = app.turn().input;
+    const sent = app.turn(asked.work.id).prompt;
     assert.doesNotMatch(sent, /Secret du projet Atlas|Injection distante/);
     assert(asked.reply);
     const provenance = (await (await fetch(`${app.base}/api/memory/provenance?messageId=${asked.reply.id}`)).json()) as { sources: { text?: string }[] };
@@ -313,8 +313,8 @@ test('another project, an unknown remote identifier, another peer and a copy tha
     await app.accepted({ type: 'memory.declare', botId: 'nova', text: 'Déclaration au numéro déjà pris.' });
     await app.until(v => app.scopeOf(v, 'nova').declarations.filter(d => d.sync === 'uncertain').length === 2, 'a reused identifier is uncertain');
     honcho.rewrite = null;
-    await app.ask('Encore du jazz ?', 'nova');
-    assert.doesNotMatch(app.turn().input, /copie douteuse|déjà pris/, 'a source without a verified mapping is not recalled');
+    const again = await app.ask('Encore du jazz ?', 'nova');
+    assert.doesNotMatch(app.turn(again.work.id).prompt, /copie douteuse|déjà pris/, 'a source without a verified mapping is not recalled');
     const doubtful = honcho.messages(novaSpace).filter(m => /copie douteuse|déjà pris/.test(m.content)).map(m => m.id);
     assert.equal(doubtful.length, 2);
     assert.equal(honcho.requests.some(r => r.method === 'GET' && doubtful.some(id => r.path.endsWith(`/${id}`))), false, 'no read was spent on a copy that already failed its check');
@@ -450,7 +450,8 @@ test('a forget suspends at once, an acknowledgement reopens nothing, and a reset
     honcho.intercept = async request => {
       if (request.path.endsWith('/conversation/messages')) await gate;
     };
-    await app.ask('Message en vol pendant l’oubli sur les orchidées.');
+    await app.worker.idle();
+    const queued = app.send('Message en vol pendant l’oubli sur les orchidées.');
     await app.until(() => ingestions(honcho).length === 3, 'the ingestion of the last request is in flight');
 
     const wrong = await app.memory({ type: 'memory.forget', confirmLabel: 'Autre nom' });
@@ -459,15 +460,21 @@ test('a forget suspends at once, an acknowledgement reopens nothing, and a reset
     await app.accepted({ type: 'memory.forget', confirmLabel: LABEL });
     assert.equal(app.scopeOf(await app.view()).state, 'withdrawal_pending');
     assert.equal(honcho.requests.filter(r => r.method === 'DELETE').length, 0, 'the scope is closed before any answer of the provider');
-    const during = await app.ask('Une demande pendant la suspension.');
+    const workId = await app.say('Une demande pendant la suspension.');
+    await app.until(v => v.works.find(w => w.id === workId)?.attempt?.plan?.memory.recall?.state === 'suspended', 'the turn starts without memory');
+    release();
+    const during = await app.answer(workId);
+    const withheld = app.store.diagnostics().attempts.find(a => a.workId === queued.workId);
+    assert.deepEqual([withheld?.state, withheld?.errorCode, withheld?.turnId], ['failed', 'memory_changed', null]);
+    assert.equal(app.turnsStarted(), 2, 'the request forgotten while queued never reached the engine');
     assert.equal(during.work.attempt?.plan?.memory.recall?.state, 'suspended');
     assert.equal(searches(honcho), before, 'a suspended scope sends no search');
-    assert.doesNotMatch(app.turn().input, /avant l’oubli|en vol/, 'forgotten originals are in neither the recall nor the history');
-    assert.match(app.turn().input, /Mémoire de Nova indisponible pour ce tour/);
+    assert.doesNotMatch(app.turn(during.work.id).prompt, /avant l’oubli|en vol/, 'forgotten originals are in neither the recall nor the history');
+    assert.match(app.turn(during.work.id).input, /Mémoire de Nova indisponible pour ce tour/);
 
-    release();
     const closed = await app.until(v => app.scopeOf(v).state === 'withdrawal_unverified', 'the withdrawal requests ended');
     assert.equal(app.scopeOf(closed).note, 'purge_unverified');
+    assert.equal(app.logs.filter(entry => entry.action === 'ingest' && entry.ok).length, 3, 'the late ingestion finished without a timeout');
     assert.deepEqual(honcho.requests.filter(r => r.method === 'DELETE').map(r => r.path.replace(oldSpace, 'W')),
       ['/v3/workspaces/W/sessions/declarations', '/v3/workspaces/W/sessions/conversation', '/v3/workspaces/W']);
     assert.equal(honcho.messages(oldSpace).some(m => m.content.startsWith('Message en vol')), true, 'the late ingestion reached the old workspace only');
@@ -485,10 +492,10 @@ test('a forget suspends at once, an acknowledgement reopens nothing, and a reset
     assert.equal(honcho.messages(newSpace).length, 0, 'no older declaration, history or request in flight was sent to the new workspace');
     assert.deepEqual(app.scopeOf(await app.view()).declarations, [], 'forgotten declarations are not proposed again');
 
-    await app.ask('Nouveau départ sur les orchidées.');
+    const restarted = await app.ask('Nouveau départ sur les orchidées.');
     await app.synced();
     assert.deepEqual(honcho.messages(newSpace).map(m => m.content), ['Nouveau départ sur les orchidées.']);
-    assert.doesNotMatch(app.turn().input, /avant l’oubli|en vol/);
+    assert.doesNotMatch(app.turn(restarted.work.id).prompt, /avant l’oubli|en vol/);
     assert.equal(honcho.requests.filter(r => r.method === 'POST' && r.path.startsWith(`/v3/workspaces/${oldSpace}/`) && honcho.requests.indexOf(r) > honcho.requests.findIndex(d => d.method === 'DELETE')).length, 0,
       'nothing is written to the old workspace after its withdrawal was asked');
   } finally {
@@ -497,8 +504,9 @@ test('a forget suspends at once, an acknowledgement reopens nothing, and a reset
   }
 });
 
-test('the view names the requests an exclusion accepts: one written while the project prepares or after a reset, never one from before the consent, forgotten, written during the forget or already excluded', async () => {
+test('the view names the requests an exclusion accepts: one written while the project prepares or after a reset, never one from before the consent, forgotten, written during the forget or already excluded', async t => {
   const honcho = await startFakeHoncho();
+  t.after(() => honcho.close());
   const idOf = (view: PcView, text: string): string => {
     const found = view.messages.find(m => m.role === 'user' && m.text === text);
     assert(found, text);
@@ -549,7 +557,6 @@ test('the view names the requests an exclusion accepts: one written while the pr
     assert.equal(JSON.stringify(view.memory).includes(PREFIX), false, 'the view carries no remote workspace name');
   } finally {
     await app.stop();
-    await honcho.close();
   }
 });
 
@@ -563,8 +570,8 @@ test('when the search fails or the budget is spent the turn answers with no memo
     honcho.intercept = request => request.path.endsWith('/search') ? { status: 503, body: {} } : undefined;
     const failed = await app.ask('Comment voyager vers Vienne ?');
     assert.deepEqual([failed.work.state, failed.work.attempt?.plan?.memory.recall?.state], ['done', 'unavailable']);
-    assert.match(app.turn().input, /Mémoire de Nova indisponible pour ce tour/);
-    assert.doesNotMatch(app.turn().input, /trains de nuit/, 'without Honcho not even a local declaration is sent');
+    assert.match(app.turn(failed.work.id).input, /Mémoire de Nova indisponible pour ce tour/);
+    assert.doesNotMatch(app.turn(failed.work.id).prompt, /trains de nuit/, 'without Honcho not even a local declaration is sent');
     assert.equal(app.scopeOf(await app.view()).state, 'active');
     honcho.intercept = null;
     assert.equal((await app.ask('Et vers Prague ?')).work.attempt?.plan?.memory.recall?.state, 'used');
@@ -669,7 +676,7 @@ test('the Honcho key and address reach no child process, prompt, view, log or da
     const [workspace = ''] = [...honcho.workspaces.keys()];
     const address = new URL(honcho.url).host;
     const exposed = [
-      JSON.stringify(await app.view()), JSON.stringify(app.store.diagnostics()), JSON.stringify(app.logs), app.turn().base, app.turn().input,
+      JSON.stringify(await app.view()), JSON.stringify(app.store.diagnostics()), JSON.stringify(app.logs), app.turn(asked.work.id).prompt,
       await (await fetch(`${app.base}/api/memory/provenance?messageId=${asked.reply.id}`)).text(),
     ].join('\n');
     for (const secret of [honcho.key, address, workspace, 'cle-restee-dans-l-environnement', 'reste.exemple.invalid']) {
@@ -730,7 +737,7 @@ test('a recall planned for another call is not used, and a call that could not b
     assert(forced && forced !== 'replan');
     assert.equal(forced.workId, second.workId);
     assert.match(forced.turn.input, /Mémoire de Nova indisponible pour ce tour/);
-    assert.doesNotMatch(forced.turn.input, /musées le matin/);
+    assert.doesNotMatch([forced.turn.baseInstructions, forced.turn.input].join('\n'), /musées le matin/);
     assert.equal((await app.view()).works.find(w => w.id === second.workId)?.attempt?.plan?.memory.recall?.state, 'unavailable');
   } finally {
     await app.stop();
@@ -762,7 +769,7 @@ test('withdrawing an old excerpt during a controlled call prevents reply and doc
     const excerpt = plan.history.entries.find(entry => entry.requestMessageId === first.messageId);
     assert.equal(excerpt?.kind, 'older');
     assert(excerpt?.components.some(component => component.omittedChars > 0));
-    assert.match(app.turn().input, /SOURCE_ANCIENNE/);
+    assert.match(app.turn(workId).input, /SOURCE_ANCIENNE/);
     await app.accepted({ type: 'memory.exclude', target: { kind: 'message', messageId: first.messageId } });
     const stopped = await app.until(v => v.works.find(w => w.id === workId)?.state === 'failed', 'the withdrawn excerpt stops publication');
     assert.match(stopped.works.find(w => w.id === workId)?.attempt?.error ?? '', /La mémoire de cette conversation a changé/);
@@ -850,7 +857,7 @@ test('a room turn holds no private memory: a declaration excluded during it stop
     assert.equal(app.scopeOf(await app.view()).authorizedMessageIds.includes(messageId), false, 'before: the room message is no memory source');
     app.worker.kick();
     await app.until(v => v.works.find(w => w.id === workId)?.attempt?.turnId != null, 'the room turn runs');
-    assert.doesNotMatch(app.turn().input, /thé vert/);
+    assert.doesNotMatch(app.turn(workId).prompt, /thé vert/);
     await app.accepted({ type: 'memory.exclude', target: { kind: 'declaration', declarationId: declared?.declarationId } });
     app.openGate();
     await app.quiet();

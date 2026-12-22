@@ -682,9 +682,10 @@ test('a routine request is never searched in Honcho nor exported; the shared his
     app.worker.kick();
     const first = await app.until(v => v.works.some(w => w.state === 'done' && v.messages.some(m => m.id === w.requestMessageId && m.trigger?.kind === 'routine')), 'the routine request is answered');
     const answered = first.works.find(w => first.messages.some(m => m.id === w.requestMessageId && m.trigger?.kind === 'routine'));
-    assert.equal(answered?.attempt?.plan?.memory.recall?.state, 'unavailable', 'no recall for a request the person did not type');
-    assert.match(app.turn().input, /Je préfère le thé vert le matin\./, 'the earlier shared exchange stays in the history');
-    assert.match(app.turn().input, /routine programmée/);
+    assert(answered);
+    assert.equal(answered.attempt?.plan?.memory.recall?.state, 'unavailable', 'no recall for a request the person did not type');
+    assert.match(app.turn(answered.id).input, /Je préfère le thé vert le matin\./, 'the earlier shared exchange stays in the history');
+    assert.match(app.turn(answered.id).input, /routine programmée/);
     await app.quiet();
     await app.synced();
     assert.equal(searches(), searched, 'no search for the routine request');
@@ -695,8 +696,10 @@ test('a routine request is never searched in Honcho nor exported; the shared his
     shift.ms = 3 * 60_000 + 86_400_000;
     assert.equal(app.store.tickRoutines(since), 1);
     app.worker.kick();
-    await app.until(v => v.works.filter(w => w.state === 'done').length === 3, 'the second routine request is answered');
-    assert.doesNotMatch(app.turn().input, /thé vert/, 'the forgotten exchange is no longer in the history');
+    const later = await app.until(v => v.works.filter(w => w.state === 'done').length === 3, 'the second routine request is answered');
+    const second = later.works.find(w => !first.works.some(earlier => earlier.id === w.id));
+    assert(second);
+    assert.doesNotMatch(app.turn(second.id).prompt, /thé vert/, 'the forgotten exchange is no longer in the history');
     assert.equal(searches(), searched);
   } finally {
     await app.stop();

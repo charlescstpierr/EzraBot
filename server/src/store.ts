@@ -93,7 +93,8 @@ import { APPROVAL_POLICY_MIGRATION, BUILTIN_AUDIT_MIGRATION, MCP_AUDIT_MIGRATION
 import { SOURCE_MIGRATION, createSources } from './source.js';
 import { CONNECTION_MIGRATION, createConnections } from './connection.js';
 import { REPLY_REUSE_MIGRATION, REPLY_REUSE_PURGE_ORDER, createReplyReuse } from './reply-reuse.js';
-import { ADMISSION_MIGRATION, DEFAULT_POLICY, MISSION_DEPARTURE_MIGRATION, chatCapability, createAdmission, docCapability, type Admission, type Departure, type Target } from './admission.js';
+import { ADMISSION_MIGRATION, MISSION_DEPARTURE_MIGRATION, MISSION_FOLDER_MIGRATION } from './admission-schema.js';
+import { DEFAULT_POLICY, chatCapability, createAdmission, docCapability, type Admission, type Departure, type Target } from './admission.js';
 import { LOCAL_ENGINE_MIGRATION, OPENBOT_PROVIDERS_MIGRATION, RATES, USAGE_LEDGER_MIGRATION, USAGE_PURGE_ORDER, createUsageLedger, type BilledRequest, type PricedEngineKind, type UsageLedger } from './usage-ledger.js';
 import {
   AdmitSchema, ORIGIN_KINDS, REQUEST_ENTRIES, occurrenceOf, type AdmissionPolicy, type AutomaticOrigin, type Origin, type RequestEntry,
@@ -1007,6 +1008,7 @@ CREATE TRIGGER works_admitted BEFORE INSERT ON works
   { sql: MISSION_DEPARTURE_MIGRATION },
   { sql: CHANNEL_DELIVERIES_MIGRATION },
   { sql: DESKTOP_SESSION_MIGRATION },
+  { sql: MISSION_FOLDER_MIGRATION },
   { sql: DESKTOP_TRACE_MIGRATION },
 ];
 export const SQLITE_COMPANIONS = ['', '-wal', '-shm', '-journal'] as const;
