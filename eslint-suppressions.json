@@ -152,12 +152,9 @@
   },
   "server/src/agent-worker.ts": {
     "max-len": {
-      "count": 2
-    },
-    "max-lines-per-function": {
       "count": 1
     },
-    "sonarjs/cognitive-complexity": {
+    "max-lines-per-function": {
       "count": 1
     },
     "sonarjs/different-types-comparison": {
@@ -165,9 +162,6 @@
     },
     "sonarjs/no-nested-assignment": {
       "count": 2
-    },
-    "sonarjs/no-nested-conditional": {
-      "count": 1
     },
     "sonarjs/no-nested-template-literals": {
       "count": 1
@@ -891,7 +885,7 @@
       "count": 1
     },
     "max-len": {
-      "count": 69
+      "count": 59
     },
     "max-lines": {
       "count": 1
@@ -906,7 +900,7 @@
       "count": 2
     },
     "sonarjs/no-nested-conditional": {
-      "count": 7
+      "count": 6
     },
     "sonarjs/no-unenclosed-multiline-block": {
       "count": 3

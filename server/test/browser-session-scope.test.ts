@@ -433,7 +433,7 @@ test('a v28 database gains an unknown route on every request and work: those req
   }
   const raw = new DatabaseSync(path);
   try {
-    assert.equal(raw.prepare('PRAGMA user_version').get()?.user_version, 36);
+    assert.equal(raw.prepare('PRAGMA user_version').get()?.user_version, 37);
     assert.deepEqual(raw.prepare('SELECT entry FROM origins').all().map(row => row.entry), [null]);
     assert.deepEqual(raw.prepare('SELECT entry FROM works').all().map(row => row.entry), [null]);
     assert.throws(() => raw.exec(`UPDATE origins SET entry = 'pc'`), /origins are immutable/);

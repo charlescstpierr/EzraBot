@@ -61,6 +61,16 @@ CREATE TRIGGER reservations_forward BEFORE UPDATE ON reservations
 CREATE TRIGGER reservations_kept BEFORE DELETE ON reservations BEGIN SELECT RAISE(ABORT, 'reservations are kept'); END;
 `;
 
+/**
+ * What the missions registry alone cannot prove once an older copy of it is restored: the coordinated mission a step belongs to,
+ * NULL for a reservation made before this column, and each final check that left. A check is no model turn, so it reserves nothing.
+ */
+export const MISSION_DEPARTURE_MIGRATION = `
+ALTER TABLE reservations ADD COLUMN source_root_id TEXT;
+CREATE TABLE mission_checks(attempt_id TEXT PRIMARY KEY, mission_id TEXT NOT NULL, departed_at TEXT NOT NULL) STRICT;
+CREATE TRIGGER mission_checks_kept BEFORE DELETE ON mission_checks BEGIN SELECT RAISE(ABORT, 'mission checks are kept'); END;
+`;
+
 /** One read on a declared MCP server. It shares the ceiling of the service actions. */
 export const MCP_READ = 'mcp.read';
 
@@ -211,7 +221,7 @@ export type Target = { kind: 'chat'; id: string } | { kind: Exclude<TargetKind, 
 export type ReservationRequest = {
   capability: string;
   /** Who asked: the origin of a work, or a lead's decision. Context only, never a right. */
-  source: { kind: SourceKind; id: string };
+  source: { kind: SourceKind; id: string; rootId?: string };
   target: Target;
 };
 
@@ -222,6 +232,9 @@ export type Departure = { ok: true } | { ok: false; reason: string };
 
 /** What the registry that owns a target can testify about a call after a restart. */
 export type Evidence = 'not_departed' | 'ended' | 'unknown';
+
+/** A mission turn or final check that left. `rootId` is the coordinated mission, or the mission itself; null when it was never recorded. */
+export type MissionDeparture = { attemptId: string; missionId: string; rootId: string | null; kind: 'turn' | 'check'; at: string };
 
 export type BudgetUsage = {
   budget: string;
@@ -241,6 +254,7 @@ export type Admission = {
   depart(capability: string, target: Target): Departure;
   /** Records how the call ended. An unused permit frees its slot; a used one never does. Null when nothing was reserved. */
   settle(capability: string, target: Pick<Target, 'kind' | 'id'>, end: 'ended' | 'unknown'): ReservationState | null;
+  reservationState(capability: string, target: Pick<Target, 'kind' | 'id'>): ReservationState | null;
   /** After a restart, for targets recorded in this database: an unused permit is released, a used one stays unknown. */
   recover(): { released: number; unknown: number };
   /**
@@ -249,6 +263,10 @@ export type Admission = {
    * Every other case stays unknown and keeps its slot. Null leaves a turn that runs now untouched.
    */
   reconcileMissions(evidence: (attemptId: string) => Evidence | null): { released: number; settled: number; unknown: number };
+  /** Recorded before the final check of a mission starts. The same check never leaves twice. */
+  departCheck(attemptId: string, missionId: string): void;
+  checkDeparted(attemptId: string): boolean;
+  missionDepartures(): MissionDeparture[];
   usage(): BudgetUsage[];
   /**
    * Calls asked by this source kind whose permit was used after `since`, ended, failed or unknown alike: the departures
@@ -346,9 +364,10 @@ export function createAdmission(
         return denied('spend_exhausted', `Plafond de dépense du jour atteint pour « ${declared.budget} » : ${dollars(daySpend)} dépensés sur ${dollars(BigInt(ceiling.micros))}. Aucun appel n’est parti. Le compteur repart à minuit UTC ; le plafond se règle avec MINO_BUDGETS.`);
       }
       const reservationId = newId('res');
-      run(`INSERT INTO reservations(id, capability, budget, day, source_kind, source_id, target_kind, target_id, target_revision, state,
-          cost_kind, cost_micros, cost_currency, cost_note, reserved_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'reserved', ?, ?, ?, ?, ?)`,
-      reservationId, capability, declared.budget, day, source.kind, source.id, target.kind, target.id, revisionOf(target), ...costColumns(cost), now());
+      run(`INSERT INTO reservations(id, capability, budget, day, source_kind, source_id, source_root_id, target_kind, target_id, target_revision, state,
+          cost_kind, cost_micros, cost_currency, cost_note, reserved_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'reserved', ?, ?, ?, ?, ?)`,
+      reservationId, capability, declared.budget, day, source.kind, source.id, source.rootId ?? null,
+      target.kind, target.id, revisionOf(target), ...costColumns(cost), now());
       return { ok: true, reservationId };
     });
   }
@@ -386,6 +405,11 @@ export function createAdmission(
     reserve,
     depart,
     settle,
+    reservationState(capability, target) {
+      const row = get(`SELECT state FROM reservations WHERE capability = ? AND target_kind = ? AND target_id = ?
+        ORDER BY state = 'released' LIMIT 1`, capability, target.kind, target.id);
+      return row ? stateOf(row) : null;
+    },
     recover() {
       return kit.transaction(() => ({
         released: run(`UPDATE reservations SET state = 'released', closed_at = ? WHERE state = 'reserved' AND target_kind <> 'mission'`, now()),
@@ -404,6 +428,18 @@ export function createAdmission(
         }
         return counts;
       });
+    },
+    departCheck(attemptId, missionId) {
+      run('INSERT INTO mission_checks(attempt_id, mission_id, departed_at) VALUES (?, ?, ?)', attemptId, missionId, now());
+    },
+    checkDeparted: attemptId => get('SELECT 1 AS x FROM mission_checks WHERE attempt_id = ?', attemptId) !== undefined,
+    missionDepartures() {
+      return all(`SELECT target_id AS attempt_id, source_id AS mission_id, source_root_id AS root_id, 'turn' AS kind, started_at AS at
+          FROM reservations WHERE target_kind = 'mission' AND started_at IS NOT NULL
+        UNION ALL SELECT attempt_id, mission_id, mission_id, 'check', departed_at FROM mission_checks ORDER BY at`).map(row => ({
+        attemptId: str(row, 'attempt_id'), missionId: str(row, 'mission_id'), rootId: strOrNull(row, 'root_id'),
+        kind: oneOf(row, 'kind', ['turn', 'check'] as const), at: str(row, 'at'),
+      }));
     },
     departedSince(source, since) {
       const row = get(`SELECT COUNT(*) AS n, MIN(started_at) AS first FROM reservations

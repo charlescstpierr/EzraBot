@@ -58,7 +58,6 @@ CREATE TABLE channel_designations(
 ) STRICT;
 `;
 
-/** v36: one row per admitted request whose reply is still owed, erased once the reply left, is uncertain or is withheld. */
 export const CHANNEL_DELIVERIES_MIGRATION = `
 CREATE TABLE channel_deliveries(
   request_message_id TEXT PRIMARY KEY REFERENCES origins(message_id),

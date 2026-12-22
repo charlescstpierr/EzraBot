@@ -10,6 +10,8 @@ const COMMANDS = {
   "mission.create": "Confier une mission",
   "mission.stop": "Arrêter une mission",
   "mission.resume": "Reprendre une mission",
+  "mission.inspect": "Faire un constat en lecture seule",
+  "mission.authorize": "Autoriser la reprise en écriture",
   "mission.continue": "Préciser à Mino",
   "mission.revise": "Modifier l’objectif",
   "mission.review": "Demander une relecture",
@@ -30,6 +32,9 @@ const FIELDS = {
   note: "Précision",
   start: "Relance après enregistrement",
   attemptId: "Essai",
+  treeUsed: "Essais du groupe",
+  inspectionId: "Constat",
+  unknownId: "Résultat inconnu",
   model: "Modèle",
   effort: "Effort",
 } satisfies Record<Field, string>;
