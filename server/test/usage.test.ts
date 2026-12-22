@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { writeFileSync } from 'node:fs';
 import { OUTPUT_SCHEMA } from '../src/context.js';
 import { loadMascots, type EngineOutcome, type UsageObservation } from '../src/domain.js';
 import { createCodexEngine, type Engine } from '../src/engine.js';
@@ -15,25 +16,28 @@ import { createWorker } from '../src/worker.js';
 const fixture = fileURLToPath(new URL('./fixtures/fake-app-server.js', import.meta.url));
 const mascots = loadMascots(new URL('../../assets/mascots.json', import.meta.url));
 
-function engineFor(scenario: string): Engine {
+function engineFor(scenario: string, ...args: string[]): Engine {
   return createCodexEngine({
-    command: process.execPath, args: [fixture, scenario], workDir: mkdtempSync(join(tmpdir(), 'mino-usage-')),
+    command: process.execPath, args: [fixture, scenario, ...args], workDir: mkdtempSync(join(tmpdir(), 'mino-usage-')),
     clientVersion: 'test', turnTimeoutMs: 5000, requestTimeoutMs: 2000, interruptGraceMs: 500,
   });
 }
+
+/** Real time for the polling, even while a test holds the server's clock still. */
+const realTimeout = setTimeout;
 
 async function eventually<T>(read: () => T | null | undefined, label: string): Promise<T> {
   for (let i = 0; i < 300; i += 1) {
     const value = read();
     if (value !== null && value !== undefined) return value;
-    await new Promise(resolve => setTimeout(resolve, 10));
+    await new Promise(resolve => realTimeout(resolve, 10));
   }
   throw new Error(`never happened: ${label}`);
 }
 
-function app(scenario: string): { store: Store; stop: () => Promise<void>; send: (text: string, document?: boolean) => string; cancel: (workId: string) => void } {
+function app(scenario: string, ...args: string[]): { store: Store; stop: () => Promise<void>; send: (text: string, document?: boolean) => string; cancel: (workId: string) => void } {
   const store = openStore({ path: join(mkdtempSync(join(tmpdir(), 'mino-usage-')), 'mino.sqlite'), mascots });
-  const engine = engineFor(scenario);
+  const engine = engineFor(scenario, ...args);
   const worker = createWorker({ store, engines: { chat: engine, doc: engine } });
   return {
     store,
@@ -106,15 +110,22 @@ test('the engine reports parsed usage for its thread before it starts the turn, 
   }
 });
 
-test('usage sent after turn/completed still reaches the finished attempt, with no wait inside the call', async () => {
+test('usage sent after turn/completed still reaches the finished attempt, with no wait inside the call', async t => {
   for (const scenario of ['usage-after', 'one-read:usage-after']) {
-    const mino = app(scenario);
+    const usageGate = join(mkdtempSync(join(tmpdir(), 'mino-gate-')), 'open');
+    // The usage leaves only once the reply is recorded, and the server's clock stays still. An engine that waits for the usage, or for a delay, never answers.
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const mino = app(scenario, usageGate);
+    let recorded: StoreView | null = null;
+    const unsubscribe = mino.store.onChange(() => {
+      const view = mino.store.view();
+      if (recorded || !view.works.some(w => w.state === 'done')) return;
+      recorded = view;
+      writeFileSync(usageGate, '');
+    });
     try {
       const workId = mino.send('Bonjour');
-      const done = await eventually(() => {
-        const view = mino.store.view();
-        return view.works.find(w => w.id === workId && w.state === 'done') ? view : null;
-      }, `${scenario} reply recorded`);
+      const done = await eventually(() => recorded, `${scenario} reply recorded`);
       assert.equal(attempt(done, workId)?.usage, null, `${scenario}: the reply is recorded before the late usage arrives`);
       const usage = await eventually(() => attempt(mino.store.view(), workId)?.usage, `${scenario} late usage`);
       assert.deepEqual([usage.total.input, usage.total.cachedInput, usage.total.output, usage.total.reasoningOutput, usage.total.total], [2000, 1000, 200, 100, 2200], scenario);
@@ -122,7 +133,13 @@ test('usage sent after turn/completed still reaches the finished attempt, with n
       const stamp = view.messages.find(m => m.role === 'assistant')?.stamp;
       assert.deepEqual([attempt(view, workId)?.state, attempt(view, workId)?.threadId], ['succeeded', stamp?.threadId], scenario);
     } finally {
-      await mino.stop();
+      unsubscribe();
+      const stopped = mino.stop();
+      // Releases whatever a failing engine still waits for, so the close always ends.
+      writeFileSync(usageGate, '');
+      t.mock.timers.runAll();
+      t.mock.timers.reset();
+      await stopped;
     }
   }
 });

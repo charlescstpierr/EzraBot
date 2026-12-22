@@ -455,11 +455,19 @@ function startTurn(params: Record<string, unknown>) {
         agentMessage(threadId, turnId, REPLY);
         usage(threadId, turnId, 1200, 200);
         return complete(threadId, turnId, 'completed');
-      case 'usage-after':
+      case 'usage-after': {
+        const [usageGate] = args;
+        if (!usageGate || !isAbsolute(usageGate)) throw new Error('usage-after needs an absolute signal path');
         agentMessage(threadId, turnId, REPLY);
         complete(threadId, turnId, 'completed');
-        setTimeout(() => usage(threadId, turnId, 2000), 40);
+        const timer = setInterval(() => {
+          if (!existsSync(usageGate)) return;
+          clearInterval(timer);
+          usage(threadId, turnId, 2000);
+        }, 10);
+        timer.unref();
         return;
+      }
       case 'usage-noise': {
         const { cacheWriteInputTokens: _omitted, ...withoutCacheWrite } = counts(3000);
         notify('thread/tokenUsage/updated', { threadId, turnId, tokenUsage: { last: withoutCacheWrite, total: withoutCacheWrite } });
