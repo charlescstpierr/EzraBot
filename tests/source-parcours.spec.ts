@@ -6,14 +6,15 @@ import {
 } from "@playwright/test";
 import type { Command } from "../server/src/protocol";
 import type { PcView, ToolsReplyOf } from "../server/src/tools-protocol";
+import { expectFirstVersion } from "./fixtures/first-version";
 
 const TOOLS = "http://127.0.0.1:4398";
 const HEADERS = { origin: TOOLS, "x-mino-csrf": "test-only-token" };
 const V1 = "Première version de la note synthétique.";
 const V2 = "Deuxième version de la note, modifiée par la personne.";
 
-const pcView = async (request: APIRequestContext): Promise<PcView> =>
-  (await request.get(`${TOOLS}/api/view`)).json();
+const pcView = async (request: APIRequestContext, timeout?: number): Promise<PcView> =>
+  (await request.get(`${TOOLS}/api/view`, { timeout })).json();
 
 async function command(request: APIRequestContext, data: object) {
   const response = await request.post(`${TOOLS}/api/commands`, {
@@ -34,35 +35,33 @@ async function botWithNote(request: APIRequestContext, name: string) {
     color: shape?.color,
   });
   const botId: string = created.result.botId;
-  await command(request, {
+  const sent = await command(request, {
     type: "message.send",
     botId,
     text: "Rédige la note synthétique",
     attachments: [],
   });
-  await expect
-    .poll(async () => noteOf(await pcView(request), botId)?.versions.length)
-    .toBe(1);
-  const note = noteOf(await pcView(request), botId);
+  const readNote = async (timeout?: number) =>
+    (await pcView(request, timeout)).works.find(
+      (work) => work.botId === botId && work.id === sent.result.workId,
+    );
+  const note = await expectFirstVersion(readNote);
   await command(request, {
     type: "version.edit",
-    workId: note?.id,
-    baseVersionId: note?.versions[0]?.id,
+    workId: note.id,
+    baseVersionId: note.versions[0].id,
     title: "Note synthétique",
     body: V2,
   });
-  const versions = noteOf(await pcView(request), botId)?.versions ?? [];
+  const versions = (await readNote())?.versions ?? [];
   expect(versions.map((version) => version.body)).toEqual([V1, V2]);
-  return { botId, workId: note?.id ?? "", versions };
+  return { botId, workId: note.id, versions };
 }
 
 const proposalsOf = async (request: APIRequestContext, botId: string) =>
   (await pcView(request)).tools.proposals.filter(
     (proposal) => proposal.botId === botId,
   );
-
-const noteOf = (view: PcView, botId: string) =>
-  view.works.find((work) => work.botId === botId && work.versions.length > 0);
 
 async function grant(request: APIRequestContext, botId: string, name: string) {
   const alias = `Courriel de ${name}`;

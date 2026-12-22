@@ -3,7 +3,7 @@
 // every process gets a new XDG_RUNTIME_DIR and DBUS_SESSION_BUS_ADDRESS, WirePlumber runs its `policy`
 // profile, which opens no audio, video or Bluetooth device.
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -62,13 +62,24 @@ function nodes(env) {
   }
 }
 
+function runtimeDirectory(windows) {
+  if (!windows) {
+    try {
+      return mkdtempSync('/dev/shm/ezshare-');
+    } catch (error) {
+      if (!['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'EROFS', 'ENOSPC', 'EDQUOT'].includes(error.code)) throw error;
+    }
+  }
+  return mkdtempSync(join(tmpdir(), 'ezshare-'));
+}
+
 /**
  * Starts the private desktop. `env` is the environment the share helper (or Electron) gets: private bus,
  * GNOME Wayland identity, private runtime folder. `portal(scenario)` (re)starts the fake portal.
  */
 export async function startPrivateDesktop({ pipewire, windows = true }) {
-  // A socket path must stay under 108 bytes: the runtime folder is short, in the system temporary folder.
-  const runtime = mkdtempSync(join(tmpdir(), 'ezshare-'));
+  // A socket path must stay under 108 bytes: keep the runtime folder short.
+  const runtime = runtimeDirectory(windows);
   const env = {
     PATH: '/usr/bin:/bin', HOME: join(runtime, 'home'), LANG: 'C.UTF-8', GIO_USE_VFS: 'local',
     XDG_RUNTIME_DIR: runtime, XDG_CONFIG_HOME: join(runtime, 'config'), XDG_STATE_HOME: join(runtime, 'state'),
@@ -91,6 +102,11 @@ export async function startPrivateDesktop({ pipewire, windows = true }) {
     if (pipewire) {
       start('pipewire', []);
       await waitFor(() => existsSync(join(runtime, 'pipewire-0')), 5000, 'PipeWire privé');
+      if (!windows) {
+        const profile = join(env.XDG_CONFIG_HOME, 'wireplumber', 'wireplumber.conf.d');
+        mkdirSync(profile, { recursive: true });
+        writeFileSync(join(profile, 'no-stream-state.conf'), 'wireplumber.profiles = { policy = { hooks.stream.state = disabled } }\n');
+      }
       start('wireplumber', ['-p', 'policy']);
       if (windows) {
         for (const args of SOURCES) start('gst-launch-1.0', args);
@@ -102,6 +118,7 @@ export async function startPrivateDesktop({ pipewire, windows = true }) {
     throw error;
   }
   let portal = null;
+  let lines = 0;
   const log = join(runtime, 'portal.jsonl');
   return {
     env, runtime, nodes: ids, log,
@@ -110,12 +127,14 @@ export async function startPrivateDesktop({ pipewire, windows = true }) {
     async portal(scenario) {
       await replace(['fake-portal.py', scenario, log, String((scenario === 'static' ? ids?.static : ids?.demo) ?? 42)]);
     },
-    /** (Re)starts the fake RemoteDesktop portal. `act(line)` plays a person or GNOME: `human X Y`, `shortcut`, `gnome-stop`… */
+    /** (Re)starts the fake RemoteDesktop portal. `act(line)` plays a person or GNOME: `human X Y`, `shortcut`, `gnome-stop`…, and returns the number of this line: the portal logs each action as it takes effect. */
     async pilotPortal(scenario) {
+      lines = 0;
       await replace(['fake-pilot-portal.py', scenario, log], 'pipe');
     },
     act(line) {
       portal?.stdin?.write(`${line}\n`);
+      return ++lines;
     },
     /** Processes still using this runtime folder: none must outlive stop(). */
     census: () => census(runtime),
@@ -132,7 +151,8 @@ export async function startPrivateDesktop({ pipewire, windows = true }) {
     let ready = '';
     portal.stdout.on('data', chunk => { ready += chunk; });
     const current = portal;
-    await waitFor(() => ready.includes('ready') || current.exitCode !== null, 5000, 'faux portail');
+    const readyMs = script === 'fake-pilot-portal.py' ? 10_000 : 5000;
+    await waitFor(() => ready.includes('ready') || current.exitCode !== null, readyMs, 'faux portail');
     if (current.exitCode !== null) throw new Error(`faux portail sorti (${current.exitCode})`);
   }
 }

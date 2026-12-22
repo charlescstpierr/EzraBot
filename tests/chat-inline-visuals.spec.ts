@@ -660,28 +660,29 @@ test("la hauteur suit le postMessage du cadre lui-même, bornée à [80, 1200], 
   await expect(cards(page)).toHaveCount(2);
   expect(await firstHeights(page)).toEqual({ "0": "432px", "1": "1199px" });
 
+  const reloadWithStoredHeights = async (stored: string) => {
+    const seed = await page.addInitScript(
+      ([storageKey, value]) => {
+        if (window === window.top) sessionStorage.setItem(storageKey, value);
+      },
+      [HEIGHTS_KEY, stored] as const,
+    );
+    await page.reload();
+    await seed.dispose();
+  };
+
   // A value tampered with in storage is still held to [80, 1200].
-  await page.evaluate(
-    ([storageKey, id]) =>
-      sessionStorage.setItem(
-        storageKey,
-        JSON.stringify([
-          [`${id}:0:light`, 99_999],
-          [`${id}:1:light`, -5],
-        ]),
-      ),
-    [HEIGHTS_KEY, message.id] as const,
+  await reloadWithStoredHeights(
+    JSON.stringify([
+      [`${message.id}:0:light`, 99_999],
+      [`${message.id}:1:light`, -5],
+    ]),
   );
-  await page.reload();
   await expect(cards(page)).toHaveCount(2);
   expect(await firstHeights(page)).toEqual({ "0": "1200px", "1": "80px" });
 
   // Unreadable storage falls back to each kind's first estimate.
-  await page.evaluate(
-    (storageKey) => sessionStorage.setItem(storageKey, "{pas du JSON"),
-    HEIGHTS_KEY,
-  );
-  await page.reload();
+  await reloadWithStoredHeights("{pas du JSON");
   await expect(cards(page)).toHaveCount(2);
   expect(await firstHeights(page)).toEqual({ "0": "280px", "1": "320px" });
   await expect.poll(() => styleHeight(inlineFrame(page, 1))).toBe("316px");

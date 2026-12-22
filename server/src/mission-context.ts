@@ -1,4 +1,4 @@
-import type { Missions } from './missions.js';
+import { standingAttempt, type Missions } from './missions.js';
 
 const excerpt = (text: string | null | undefined, limit: number) => text && text.length > limit ? text.slice(0, limit) + '… [extrait]' : text ?? null;
 
@@ -10,7 +10,7 @@ export function buildMissionChatContext(missions: Pick<Missions, 'view' | 'detai
     const recent = roots.slice(0, 3).map(m => {
       const detail = missions.detail(m.id);
       if (!detail) throw new Error('Mission absente');
-      const last = detail.attempts.at(-1);
+      const last = standingAttempt(detail.attempts);
       return {
         id: m.id, originMessageId: m.originMessageId, project: excerpt(view.projects.find(p => p.id === m.projectId)?.name, 100),
         title: excerpt(m.title, 160), status: detail.status, goalRevision: detail.goalRev,

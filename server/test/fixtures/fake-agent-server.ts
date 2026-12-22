@@ -282,7 +282,9 @@ input.on('line', line => {
   if (closingCwd) writeFileSync(join(closingCwd, 'request-during-close.txt'), String(message.method));
   const reply = (result: unknown) => send({ id: message.id, result });
   switch (message.method) {
-    case 'initialize': return reply({ userAgent: 'fake' });
+    case 'initialize':
+      if (scenario === 'initialize-refused') return send({ id: message.id, error: { code: -32000, message: 'Initialisation refusée.' } });
+      return reply({ userAgent: 'fake' });
     case 'initialized': return;
     case 'config/read': return reply({ config: { features: Object.fromEntries([...disabled].map(f => [f, false])), mcp_servers: scenario === 'mcp-config' || scenario === 'mcp-immortal' ? { paper: { enabled: !masking } } : {}, web_search: 'disabled' } });
     case 'account/read': return reply({ account: { type: 'chatgpt' } });
@@ -299,6 +301,7 @@ input.on('line', line => {
       return reply(opened(id, params));
     }
     case 'turn/start': {
+      if (scenario === 'turn-refused') return send({ id: message.id, error: { code: -32000, message: 'Tour refusé.' } });
       const threadId = String(params.threadId);
       const turnId = `turn-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`;
       const cwd = String(params.cwd ?? threads.get(threadId));
@@ -416,6 +419,7 @@ input.on('line', line => {
         if (message.id !== undefined) slowChecks.set(String(params.processId), message.id);
         // Like Codex 0.167, the terminate below answers without ending the command's own processes.
         tool(cwd, 'late-check.txt');
+        writeFileSync('checking.txt', 'started\n');
         return;
       }
       if (argv[0] === 'hold') { tool(cwd, 'late-hold.txt'); return; }

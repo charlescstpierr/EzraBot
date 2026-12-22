@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { RemoteError, scope, type Transport } from '../src/controller';
 import { createMissionsClient, missionDrafts } from '../src/missions/client';
-import { backTarget, budgetLine, coordinationActions, decisionOutcome, draftKey, group, leadSays, lines, minoSays, plain } from '../src/missions/present';
+import { backTarget, budgetLine, coordinationActions, decisionOutcome, draftKey, group, latestReview, latestWork, leadSays, lines, minoCoordinationSays, minoSays, missingObservation, plain, unknownLeadTurn } from '../src/missions/present';
 import type { AgentEventView, AttemptView, DecisionView, MissionDetail } from '../src/generated/agent-protocol';
 
 const session = { kind: 'cookie' as const, url: 'https://pc.example:4319', spaceId: 'space', deviceId: '9d6ec9ba-f35f-4b3b-b9f1-a0ae9e517004' };
@@ -150,4 +150,100 @@ test('a handoff retains its request identity after a lost answer and another tap
   assert.notEqual(requests[1], requests[2], 'a deliberately changed request has its own identity');
   await client.send(command);
   assert.equal(requests[0], requests[3], 'the original request still replays its receipt');
+});
+
+test('the phone shows the work whose result stands: a resume that never left does not hide the unknown attempt before it', () => {
+  const stoppedInQueue = attempt({ id: 'att_2', n: 2, kind: 'resume', state: 'stopped', threadId: null, turnId: null, finalText: null, errorMessage: 'Arrêtée avant son démarrage : aucune action n’a eu lieu.' });
+  for (const observed of [{ git: true, head: null, status: ['?? CONSTAT'], diffStat: '', at: '', error: null, changedDuringAttempt: [] }, null]) {
+    const unknown = attempt({ state: 'interrupted', finalText: null, errorMessage: 'Réponse perdue.', observed });
+    assert.equal(latestWork(mission({ status: 'interrupted', attempts: [unknown, stoppedInQueue] }))?.id, 'att_1');
+  }
+  const left = attempt({ id: 'att_2', n: 2, kind: 'resume', state: 'stopped', turnId: 'turn-2', errorMessage: 'Arrêt confirmé par Codex.' });
+  assert.equal(latestWork(mission({ status: 'stopped', attempts: [attempt({ state: 'interrupted' }), left] }))?.id, 'att_2', 'a resume that left replaces it');
+});
+
+test('a stopped coordinated mission names what has the unknown result: a step, the lead’s turn or Mino’s final check', () => {
+  const step = (status: MissionDetail['status']) => mission({ id: 'msn_step', parentId: 'msn_1', status });
+  const stoppedInQueue = attempt({ id: 'att_9', n: 9, kind: 'lead', state: 'stopped', threadId: null, turnId: null, finalText: null, errorMessage: 'Arrêtée avant son démarrage : aucune action n’a eu lieu.' });
+  const unknownStep = coordinated({ status: 'interrupted', children: [step('interrupted')], attempts: [attempt({ kind: 'lead' })] });
+  assert.match(leadSays(unknownStep), /étape/);
+  assert.match(minoCoordinationSays(unknownStep), /étape/);
+  for (const [kind, named] of [['lead', /responsable/], ['final', /contrôle final/]] as const) {
+    const unknown = attempt({ id: 'att_2', n: 2, kind, state: 'interrupted', finalText: null, errorMessage: 'Résultat inconnu.' });
+    const m = coordinated({ status: 'interrupted', children: [step('review')], attempts: [attempt({ kind: 'lead' }), unknown, stoppedInQueue] });
+    for (const said of [leadSays(m), minoCoordinationSays(m)]) {
+      assert.doesNotMatch(said, /étape/, `${kind}: no step is unknown`);
+      assert.match(said, named);
+    }
+  }
+});
+
+test('the phone keeps an unknown review apart from the work: a review resume stopped in the queue or refused before leaving shows the review’s own result and observation', () => {
+  const seen = (line: string) => ({ git: true, head: null, status: [line], diffStat: '', at: '', error: null, changedDuringAttempt: [] });
+  const work = attempt({ observed: seen('?? CONSTAT_TRAVAIL') });
+  const review = attempt({ id: 'att_2', n: 2, kind: 'review', state: 'interrupted', finalText: 'AVIS_PARTIEL', errorMessage: 'Mino s’est arrêté pendant la relecture.', observed: seen('?? CONSTAT_RELECTURE') });
+  const notLeft = [
+    attempt({ id: 'att_3', n: 3, kind: 'review', state: 'stopped', threadId: null, turnId: null, finalText: null, errorMessage: 'Arrêtée avant son démarrage : aucune action n’a eu lieu.' }),
+    attempt({ id: 'att_3', n: 3, kind: 'review', state: 'failed', threadId: null, turnId: null, finalText: null, errorMessage: 'Tentative non démarrée : plafond atteint.' }),
+  ];
+  for (const after of [[], ...notLeft.map(a => [a])]) {
+    const m = mission({ status: 'interrupted', attempts: [work, review, ...after] });
+    assert.equal(latestWork(m)?.id, 'att_1', 'the work keeps its own evidence');
+    assert.deepEqual(latestWork(m)?.observed?.status, ['?? CONSTAT_TRAVAIL']);
+    const shown = latestReview(m);
+    assert.deepEqual([shown?.id, shown?.state, shown?.errorMessage, shown?.finalText], ['att_2', 'interrupted', 'Mino s’est arrêté pendant la relecture.', 'AVIS_PARTIEL']);
+    assert.deepEqual(shown?.observed?.status, ['?? CONSTAT_RELECTURE']);
+  }
+  const left = attempt({ id: 'att_3', n: 3, kind: 'review', state: 'completed', finalText: 'AVIS', observed: seen('?? CONSTAT_RELECTURE_2') });
+  assert.equal(latestReview(mission({ attempts: [work, review, left] }))?.id, 'att_3', 'a review that left replaces it');
+});
+
+test('a coordinated mission shows what Mino observed after the lead’s turn or Mino’s final check whose result is unknown', () => {
+  const seen = { git: true, head: null, status: ['?? CONSTAT_RESPONSABLE'], diffStat: '', at: '', error: null, changedDuringAttempt: [] };
+  const stoppedInQueue = attempt({ id: 'att_9', n: 9, kind: 'lead', state: 'stopped', threadId: null, turnId: null, finalText: null, errorMessage: 'Réveil non démarré.' });
+  for (const kind of ['lead', 'final'] as const) {
+    const unknown = attempt({ id: 'att_2', n: 2, kind, state: 'interrupted', finalText: null, errorMessage: 'Résultat inconnu.', observed: seen });
+    for (const status of ['interrupted', 'waiting'] as const) {
+      const shown = unknownLeadTurn(coordinated({ status, attempts: [attempt({ kind: 'lead' }), unknown, stoppedInQueue] }));
+      assert.deepEqual([shown?.id, shown?.kind, shown?.observed?.status], ['att_2', kind, ['?? CONSTAT_RESPONSABLE']]);
+    }
+  }
+  const woken = attempt({ id: 'att_3', n: 3, kind: 'lead', state: 'completed' });
+  assert.equal(unknownLeadTurn(coordinated({ attempts: [attempt({ kind: 'lead', state: 'interrupted' }), woken] })), undefined, 'a lead turn that left replaces it');
+  assert.equal(unknownLeadTurn(coordinated({ attempts: [attempt({ kind: 'lead' })] })), undefined);
+});
+
+test('the inline message reports a refused proposal only for the current turn and keeps a later unknown result visible', () => {
+  const refused: DecisionView = { id: 'd', n: 1, attemptId: 'a', attemptN: 1, goalRev: 1, kind: 'finish', decision: null, raw: '{}', outcome: 'refused', refusal: 'preuve absente', childId: null, createdAt: '' };
+  const lead = attempt({ id: 'a', kind: 'lead' });
+  const before = coordinated({ attempts: [lead], decisions: [refused], waiting: 'Décision du responsable refusée : preuve absente' });
+  assert.match(minoCoordinationSays(before), /résultat proposé/);
+  const after = coordinated({
+    attempts: [lead, attempt({ id: 'b', n: 2, kind: 'lead', state: 'interrupted' })],
+    decisions: [refused], waiting: 'Le dernier tour du responsable a un résultat inconnu.',
+  });
+  assert.equal(minoCoordinationSays(after), after.waiting);
+});
+
+test('a refused proposal stops being the inline message once a step moved after it', () => {
+  const refused: DecisionView = { id: 'd', n: 2, attemptId: 'a', attemptN: 2, goalRev: 1, kind: 'finish', decision: null, raw: '{}', outcome: 'refused', refusal: 'preuve absente', childId: null, createdAt: '2026-12-21T10:00:00.000Z' };
+  const lead = attempt({ id: 'a', n: 2, kind: 'lead' });
+  const step = (status: MissionDetail['status'], updatedAt: string) => ({ ...mission({ id: 'msn_step', status, parentId: 'msn_1' }), updatedAt });
+  for (const when of ['2026-12-21T09:00:00.000Z', refused.createdAt, '2026-12-21T10:05:00.000Z']) {
+    const current = coordinated({ attempts: [lead], decisions: [refused], children: [step('review', when)], waiting: 'Décision du responsable refusée : preuve absente' });
+    assert.match(minoCoordinationSays(current), /résultat proposé/, 'the refusal is current');
+    for (const status of ['interrupted', 'failed', 'stopped', 'review'] as const) {
+      const waiting = status === 'interrupted' ? '« Étape » s’est arrêtée sans résultat confirmé. Vérifiez ce que Mino a constaté dans le dossier, puis reprenez-la.' : 'Une étape a changé après la décision.';
+      const later = coordinated({ attempts: [lead], decisions: [refused], children: [step(status, when)], waiting });
+      assert.equal(minoCoordinationSays(later), waiting, `a ${status} step with date ${when} keeps the PC’s reason`);
+    }
+  }
+});
+
+test('an ended attempt without observation says it is unavailable, never that the check is still running', () => {
+  assert.equal(missingObservation(attempt({ state: 'running' })), 'Vérification en cours…');
+  assert.equal(missingObservation(attempt({ state: 'verifying' })), 'Vérification en cours…');
+  for (const state of ['interrupted', 'stopped', 'failed', 'completed'] as const) {
+    assert.equal(missingObservation(attempt({ state })), 'Constat du dossier indisponible.');
+  }
 });

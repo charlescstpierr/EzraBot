@@ -68,6 +68,8 @@ const GIT_ENV: Record<string, string | null> = {
   GIT_EXTERNAL_DIFF: null, GIT_DIR: null, GIT_WORK_TREE: null, GIT_INDEX_FILE: null, GIT_PAGER: 'cat', PAGER: 'cat',
 };
 
+export const OBSERVATION_CUT = 'Constat arrêté avant sa fin.';
+
 /** What Mino itself sees in the folder, independently of what the executor reports. */
 export async function observeProject(path: string, baseline: string[] | null, now: () => string, exec: GitExec): Promise<ObservedView> {
   const at = now();
@@ -83,7 +85,7 @@ export async function observeProject(path: string, baseline: string[] | null, no
     git(['rev-parse', '--verify', '--quiet', 'HEAD']),
     git(['diff', '--stat', '--no-ext-diff', '--no-textconv', '--ignore-submodules=all', 'HEAD']),
   ]);
-  if (status.cut) return { git: true, head: null, status: [], diffStat: '', at, error: 'Constat arrêté avant sa fin.', changedDuringAttempt: [] };
+  if (status.cut) return { git: true, head: null, status: [], diffStat: '', at, error: OBSERVATION_CUT, changedDuringAttempt: [] };
   if (!status.ok) return { git: true, head: null, status: [], diffStat: '', at, error: 'git status a échoué dans ce dossier, lancé par Mino dans le bac à sable en lecture seule.', changedDuringAttempt: [] };
   const lines = status.out.split('\n').filter(Boolean).slice(0, 500);
   const before = new Set(baseline ?? []);
