@@ -123,9 +123,7 @@ class Screen(pilot.VideoStream):
         self.next_frame = 0.0
         super().__init__('ezrabot-faux-ecran', None, pilot.ANY_NODE, pilot.FLAG_DRIVER | pilot.FLAG_MAP_BUFFERS, pilot.DIRECTION_OUTPUT,
                          pilot.video_format((WIDTH, HEIGHT)))
-        self.closing = threading.Event()
-        self.ticker = threading.Thread(target=self.clock, daemon=True)
-        self.ticker.start()
+        self.clock()
 
     def properties(self):
         return {'media.class': 'Video/Source', 'node.name': 'ezrabot-faux-ecran', 'media.type': 'Video', 'media.category': 'Source',
@@ -189,18 +187,13 @@ class Screen(pilot.VideoStream):
             self.scene = scene.tobytes('raw', 'BGRX')
             self.content_dirty = True
 
-    def close(self):
-        self.closing.set()
-        self.ticker.join()
-        super().close()
-
     def clock(self):
-        delay = 1 / pilot.MAX_FPS
-        while not self.closing.wait(delay):
-            if self.enabled and not self.frame_pending:
-                self.locked(self.request_frame)
-            remaining = self.next_frame - time.monotonic()
-            delay = remaining if remaining > 0 else 1 / pilot.MAX_FPS
+        if self.enabled and not self.frame_pending:
+            self.locked(self.request_frame)
+        remaining = self.next_frame - time.monotonic()
+        delay = remaining if remaining > 0 else 1 / pilot.MAX_FPS
+        GLib.timeout_add(int(1000 * delay) + 1, self.clock)
+        return False
 
     def request_frame(self):
         with self.lock:
@@ -213,6 +206,8 @@ class Screen(pilot.VideoStream):
             self.frame_pending = False
 
     def process(self):
+        if not self.frame_pending:
+            return
         buffer = pilot.PW.pw_stream_dequeue_buffer(self.stream)
         if not buffer:
             self.frame_pending = False
