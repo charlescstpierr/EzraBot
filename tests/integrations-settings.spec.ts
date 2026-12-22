@@ -1,5 +1,13 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { expect, type Locator, type Page, type Request } from "@playwright/test";
+import {
+  expect,
+  type APIResponse,
+  type Locator,
+  type Page,
+  type Request,
+  type Response,
+  type Route,
+} from "@playwright/test";
 import { ChannelsReplySchema } from "../server/src/channel-protocol";
 import { IntegrationSaveInputSchema, IntegrationsConfigReplySchema } from "../server/src/integrations-config-protocol";
 import { qaCookie, qaReady, qaServerTest, qaStorageWith } from "./fixtures/pc-login";
@@ -66,10 +74,13 @@ async function submitTelegram(
 ): Promise<Request> {
   const telegram = page.getByRole("article", { name: "Canal Telegram" });
   const token = options.update ? TOKEN + "-bis" : TOKEN;
-  const name = options.update ? "Mettre à jour le jeton" : "Enregistrer le jeton";
+  const name = options.update
+    ? "Mettre à jour le jeton"
+    : "Enregistrer le jeton";
   await telegram.getByLabel("Jeton du bot").fill(token);
   const isSave = (request: Request) =>
-    request.url() === QA + "/api/integrations/config" && request.method() === "POST";
+    request.url() === QA + "/api/integrations/config" &&
+    request.method() === "POST";
   const isRead = (request: Request) =>
     request.url() === QA + "/api/channels" && request.method() === "GET";
   // Both requests may have left before click() returns. A read started before the receipt cannot confirm the save.
@@ -91,46 +102,71 @@ async function submitTelegram(
     }
     const input = IntegrationSaveInputSchema.safeParse(body);
     expect(
-      input.success && input.data.section === "telegram" && input.data.token === token,
+      input.success &&
+        input.data.section === "telegram" &&
+        input.data.token === token,
       "the form sent the token entered for Telegram",
     ).toBe(true);
     await options.whilePending?.();
-    const receipt = IntegrationsConfigReplySchema.safeParse(await telegramReply(sent, "Telegram token save"));
+    const receipt = IntegrationsConfigReplySchema.safeParse(
+      await telegramReply(await sent.response(), "Telegram token save"),
+    );
     if (!receipt.success) throw Error("Invalid Telegram token receipt");
     const { configured, source } = receipt.data.channels.telegram;
-    expect({ configured, source }).toEqual({ configured: true, source: "session" });
+    expect({ configured, source }).toEqual({
+      configured: true,
+      source: "session",
+    });
     return firstRead ?? (await page.waitForRequest(isRead));
   } finally {
     page.off("request", record);
   }
 }
 
-async function telegramReply(request: Request, step: string): Promise<unknown> {
-  const response = await request.response();
+async function telegramReply(
+  response: Response | APIResponse | null,
+  step: string,
+): Promise<unknown> {
   if (!response) throw Error(step + " failed before an HTTP response");
   expect(response.status(), step).toBe(200);
   return response.json().catch(() => null);
 }
 
-async function telegramStatus(read: Request) {
-  const status = ChannelsReplySchema.safeParse(await telegramReply(read, "first channel read after save"));
-  if (!status.success) throw Error("Invalid channel status after Telegram token save");
-  const channels = status.data.channels.filter(({ kind }) => kind === "telegram");
+async function checkTelegramStatus(
+  response: Response | APIResponse | null,
+  allowlistCount: 0 | 1 = 0,
+) {
+  const status = ChannelsReplySchema.safeParse(
+    await telegramReply(response, "first channel read after save"),
+  );
+  if (!status.success)
+    throw Error("Invalid channel status after Telegram token save");
+  const channels = status.data.channels.filter(
+    ({ kind }) => kind === "telegram",
+  );
   expect(channels.length).toBe(1);
   const channel = channels[0]!;
   expect(channel.configured).toBe(true);
-  return channel;
+  expect(channel.allowlistCount).toBe(allowlistCount);
+  expect(channel.maskedAllowlist.length).toBe(allowlistCount);
+  expect(channel.lastError === null, "no channel error").toBe(true);
+  if (allowlistCount === 0) {
+    expect(channel.state).toBe("disabled");
+    expect(channel.running).toBe(false);
+    expect(Boolean(channel.reason), "empty allowlist prevents startup").toBe(
+      true,
+    );
+    expect(channel.accountRef === null, "no account identified").toBe(true);
+  } else {
+    expect(channel.state).toBe(channel.running ? "running" : "stopped");
+    expect(channel.reason === null, "startup is allowed").toBe(true);
+  }
 }
 
-/** With an empty allowlist, saving a new token cannot start or identify the account. */
 async function saveTelegramToken(page: Page): Promise<Locator> {
   const telegram = page.getByRole("article", { name: "Canal Telegram" });
-  const channel = await telegramStatus(await submitTelegram(page));
-  expect(channel.state).toBe("disabled");
-  expect(channel.running).toBe(false);
-  expect(channel.allowlistCount).toBe(0);
-  expect(channel.maskedAllowlist.length).toBe(0);
-  expect(channel.accountRef === null, "no account identified").toBe(true);
+  const read = await submitTelegram(page);
+  await checkTelegramStatus(await read.response());
   await expect(telegram.getByText("Désactivé")).toBeVisible();
   return telegram;
 }
@@ -243,12 +279,16 @@ test("un jeton Telegram saisi dans les Canaux s’efface aussitôt, n’est jama
   try {
     const read = await submitTelegram(page, {
       async whilePending() {
-        await expect(telegram.getByRole("button", { name: "Enregistrement…" })).toBeVisible();
-        await expect.poll(async () => (await field.inputValue()) === "").toBe(true);
+        await expect(
+          telegram.getByRole("button", { name: "Enregistrement…" }),
+        ).toBeVisible();
+        await expect
+          .poll(async () => (await field.inputValue()) === "")
+          .toBe(true);
         release();
       },
     });
-    await telegramStatus(read);
+    await checkTelegramStatus(await read.response());
   } finally {
     release();
   }
@@ -262,7 +302,9 @@ test("un jeton Telegram saisi dans les Canaux s’efface aussitôt, n’est jama
   await expect(telegram.getByText("Non configuré")).toHaveCount(0);
 
   expect((await page.content()).includes(TOKEN)).toBe(false);
-  expect((await page.evaluate(() => document.body.innerText)).includes(TOKEN)).toBe(false);
+  expect(
+    (await page.evaluate(() => document.body.innerText)).includes(TOKEN),
+  ).toBe(false);
   const inputs = await page
     .locator("input")
     .evaluateAll((all) =>
@@ -272,7 +314,9 @@ test("un jeton Telegram saisi dans les Canaux s’efface aussitôt, n’est jama
   const config = await fetch(`${QA}/api/integrations/config`, {
     headers: { ...HEADERS, cookie: await qaCookie(4385) },
   }).then((r) => r.text());
-  expect(config.includes('"telegram":{"configured":true,"source":"session"')).toBe(true);
+  expect(
+    config.includes('"telegram":{"configured":true,"source":"session"'),
+  ).toBe(true);
   expect(config.includes(TOKEN)).toBe(false);
 
   await telegram.getByRole("button", { name: "Retirer le jeton" }).click();
@@ -364,30 +408,28 @@ test("le retrait du jeton remplace la lecture en cours sans attendre son retour"
   await governance(page, "Canaux");
   const telegram = await saveTelegramToken(page);
 
-  let release!: () => void;
-  const held = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  let oldResponseReady = false;
-  let oldResponseSent = false;
-  await page.route("**/api/channels", async (route) => {
-    const response = await route.fetch();
-    oldResponseReady = true;
-    await held;
-    await route.fulfill({ response });
-    oldResponseSent = true;
-  }, { times: 1 });
+  let intercept!: (route: Route) => void;
+  const pending = new Promise<Route>((resolve) => (intercept = resolve));
+  await page.route(QA + "/api/channels", intercept, { times: 1 });
+  const read = await submitTelegram(page, { update: true });
+  const route = await pending;
+  expect(route.request() === read, "hold the first read after the update").toBe(
+    true,
+  );
+  const response = await route.fetch().catch(() => null);
+  if (!response) {
+    await route.abort();
+    throw Error("Could not read the updated Telegram status");
+  }
   try {
-    await submitTelegram(page, { update: true });
-    await expect.poll(() => oldResponseReady).toBe(true);
+    await checkTelegramStatus(response);
     await telegram.getByRole("button", { name: "Retirer le jeton" }).click();
     await telegram.getByRole("button", { name: "Confirmer" }).click();
     await expect(telegram.getByRole("status")).toHaveText("Jeton Telegram retiré.");
     await expect(telegram.getByText("Non configuré")).toBeVisible();
   } finally {
-    release();
+    await route.fulfill({ response });
   }
-  await expect.poll(() => oldResponseSent).toBe(true);
   await expect(telegram.getByText("Non configuré")).toBeVisible();
 });
 
@@ -410,7 +452,8 @@ test("un nouvel enregistrement du jeton relit le canal après un refus de lectur
   expect((await refused.response())?.status()).toBe(403);
   await expect(page.getByRole("alert")).toHaveText("Session PC expirée.");
   if (errors.length) expect(errors.shift()).toMatch(/^console: .*403 .*\/api\/channels$/);
-  await telegramStatus(await submitTelegram(page, { update: true }));
+  const retried = await submitTelegram(page, { update: true });
+  await checkTelegramStatus(await retried.response());
   await expect(telegram.getByText("Non configuré")).toHaveCount(0);
   await expect(page.getByRole("alert")).toHaveCount(0);
   expect(reads).toBe(2);
@@ -469,9 +512,8 @@ for (const refused of [false, true]) {
     await telegram.getByLabel("Nouvelle liste autorisée (remplace toute la liste)").fill("user:123456789");
     await telegram.getByRole("button", { name: "Remplacer la liste" }).click();
     await expect(telegram.getByText("1 identifiant autorisé")).toBeVisible();
-    const channel = await telegramStatus(await submitTelegram(page));
-    expect(channel.allowlistCount).toBe(1);
-    expect(channel.maskedAllowlist.length).toBe(1);
+    const read = await submitTelegram(page);
+    await checkTelegramStatus(await read.response(), 1);
     await expect(telegram.getByRole("button", { name: /^(Arrêter|Démarrer)$/ })).toBeEnabled();
     const start = telegram.getByRole("button", { name: "Démarrer" });
     if (await start.isVisible()) await start.click();
