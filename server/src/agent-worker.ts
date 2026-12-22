@@ -122,6 +122,8 @@ export function createAgentWorker(options: {
     if (signal.aborted) return notStarted;
     const executor = chosen === 'podman' && sandbox ? sandbox : engine;
     missions.setLive(claim.attemptId, `Contrôle de Mino : ${clip(command.join(' '), 160)}`, '');
+    guarded(() => missions.departCheck(claim));
+    if (registryWriteFailed) return notStarted;
     const result = await executor.exec({ cwd: claim.cwd, argv: command, sandbox: 'workspace-write', signal, timeoutMs: AGENT_LIMITS.checkTimeoutMs });
     const at = now();
     if (result.kind === 'exited') {

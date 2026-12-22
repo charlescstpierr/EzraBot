@@ -12,7 +12,7 @@ import {
 import { clip, type AgentEventInput, type AgentRunOutcome, type AgentSandbox } from './agent-engine.js';
 import { judge, LEAD_OUTPUT_SCHEMA, leadPrompt, leadRules, parseDecision, type DossierChild, type LeadDecision, type Tree } from './coordination.js';
 import { checkProjectPath, incompleteObservation, OBSERVATION_CUT, parseCheckCommand, sameFolder } from './project-guard.js';
-import type { Admission, Departure, Evidence } from './admission.js';
+import type { Admission, Departure, Evidence, MissionDeparture } from './admission.js';
 
 /** Allowed attempt transitions. Everything else is refused, which keeps late or duplicate writes harmless. */
 const TRANSITIONS: Record<AttemptState, readonly AttemptState[]> = {
@@ -152,6 +152,7 @@ const ADDED_COLUMNS = [
   ['missions', 'lead', 'TEXT'],
   ['missions', 'origin_message_id', 'TEXT'],
   ['missions', 'origin_text', 'TEXT'],
+  ['missions', 'lost', 'INTEGER NOT NULL DEFAULT 0'],
   ['goals', 'origin', "TEXT NOT NULL DEFAULT 'person'"],
   ['goals', 'decision_id', 'TEXT'],
 ] as const;
@@ -160,6 +161,12 @@ const TREE_BUDGET_ATTEMPT_SQL = "a.kind<>'final' AND (a.started_at IS NOT NULL O
 const REVISION_AFTER_INTERRUPTION = 'rev-apres-interruption:';
 const ALREADY_DEPARTED = 'Cette tentative est peut-être déjà partie : son permis de départ a déjà servi. '
   + 'Le résultat est inconnu : vérifiez les changements observés, puis reprenez explicitement.';
+const CHECK_ALREADY_DEPARTED = 'Ce contrôle final est peut-être déjà parti : Mino a gardé la trace de son départ. '
+  + 'Le résultat est inconnu : vérifiez les changements observés, puis réveillez le responsable.';
+const lostDeparture = (what: string, next: string) => `La copie restaurée du registre des missions ne contient plus ${what}. `
+  + `Le résultat est inconnu : vérifiez les changements observés, puis ${next}.`;
+const LOST_STEP_NEXT = 'créez une nouvelle mission';
+const LOST_STEP = `La consigne de cette étape a disparu avec la restauration du registre des missions. Vérifiez le dossier, puis ${LOST_STEP_NEXT}.`;
 const THREAD_MISMATCH = 'Mino a refusé la reprise car les fils enregistrés pour cette mission ne concordent pas.';
 const THREAD_LOST = 'Mino a refusé la reprise car il ne peut pas retrouver le fil du tour précédent.';
 const THREAD_REFUSAL = ' Pour cette tentative, aucun tour n’est parti. Vérifiez le dossier avant de créer une nouvelle mission.';
@@ -348,8 +355,10 @@ export function openMissions(options: {
     const standing = standingAttempt(finished);
     return standing?.state === 'interrupted' ? standing : undefined;
   };
-  const unknownChildOf = (rootId: string): Row | undefined =>
-    childrenOf(rootId).find(child => unresolvedTurn(s(child, 'id')) !== undefined);
+  function unknownChildOf(rootId: string): Row | undefined {
+    const steps = childrenOf(rootId);
+    return steps.find(step => n(step, 'lost') === 1) ?? steps.find(step => unresolvedTurn(s(step, 'id')) !== undefined);
+  }
   const currentChild = (child: Row, root: Row) => child.parent_rev !== null && n(child, 'parent_rev') === n(root, 'goal_rev');
   const accordOf = (attempt: Row) => accordedInspection(sn(attempt, 'trigger'));
 
@@ -583,6 +592,7 @@ export function openMissions(options: {
     const budget = extra ? `${limit}${extra} pour réveiller le responsable.` : limit;
     const revised = used >= max ? `Objectif modifié (version ${goalRev}). ${budget}`
       : `Objectif modifié : réveillez le responsable pour la version ${goalRev}.`;
+    if (unknown && n(unknown, 'lost') === 1) return unknownStepRefusal(unknown);
     if (unknown) {
       const issue = `« ${s(unknown, 'title')} » s’est arrêtée sans résultat confirmé.`;
       if (used >= max && !extra) return `${issue} ${limit}`;
@@ -645,6 +655,11 @@ export function openMissions(options: {
     return row;
   };
 
+  function unknownStepRefusal(step: Row): string {
+    const unknown = `« ${s(step, 'title')} » a un résultat inconnu`;
+    return n(step, 'lost') === 1 ? `${unknown}. ${LOST_STEP}` : `${unknown} : reprenez-la d’abord après vérification.`;
+  }
+
   type Action = 'stop' | 'resume' | 'continue' | 'revise' | 'review' | 'budget';
   type TreeMoment = 'now' | 'after-lead-turn';
   /** The single admission rule set. The page buttons and the commands both read it. */
@@ -661,6 +676,7 @@ export function openMissions(options: {
       if (parentId) return 'Le budget est commun : accordez-le sur la mission coordonnée.';
       return n(mission, 'max_attempts') + AGENT_LIMITS.budgetStep <= AGENT_LIMITS.maxAttempts ? null : `Le plafond de ${AGENT_LIMITS.maxAttempts} tentatives par mission est atteint.`;
     }
+    if (n(mission, 'lost') === 1) return LOST_STEP;
     if (parentId && !currentChild(mission, requireMission(parentId)) && (action === 'continue' || action === 'revise')) return OLD_GOAL_STEP;
     if (action === 'revise') return null;
     if (active) return parentId ? 'Un essai de cette mission coordonnée est déjà en cours ou en attente.' : 'Une tentative est déjà en cours ou en attente pour cette mission.';
@@ -670,7 +686,7 @@ export function openMissions(options: {
       const budget = moment === 'now' ? budgetRefusal(mission) : null;
       if (budget) return budget;
       const unknown = unknownChildOf(parentId);
-      if (unknown && s(unknown, 'id') !== s(mission, 'id')) return `« ${s(unknown, 'title')} » a un résultat inconnu : reprenez-la d’abord après vérification.`;
+      if (unknown && s(unknown, 'id') !== s(mission, 'id')) return unknownStepRefusal(unknown);
       const lead = moment === 'now' ? unresolvedTurn(parentId) : undefined;
       if (lead && !(unknown && action === 'resume')) {
         return `${lead.kind === 'final' ? 'Le contrôle final de Mino' : 'Le dernier tour du responsable'} a un résultat inconnu : `
@@ -694,7 +710,7 @@ export function openMissions(options: {
     if (sn(root, 'accepted_attempt_id')) return 'Ce résultat est validé. Créez une nouvelle mission pour aller plus loin.';
     if (n(requireProject(s(root, 'project_id')), 'archived') === 1) return 'Ce projet est retiré de Mino.';
     const unknown = unknownChildOf(id);
-    if (unknown) return `« ${s(unknown, 'title')} » a un résultat inconnu : reprenez-la d’abord après vérification.`;
+    if (unknown) return unknownStepRefusal(unknown);
     return budgetRefusal(root);
   }
 
@@ -869,12 +885,16 @@ export function openMissions(options: {
     run('UPDATE projects SET check_command=?, check_rev=check_rev+1 WHERE id=? AND check_command IS NOT ?', argv ? JSON.stringify(argv) : null, projectId, argv ? JSON.stringify(argv) : null);
   }
 
+  function insertStep(root: Row, id: string, title: string, goal: string, decisionId: string | null): void {
+    run(`INSERT INTO missions(id, project_id, title, goal_rev, max_attempts, model, effort, created_at, updated_at, mode, parent_id, parent_rev, lost)
+         VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, 'direct', ?, ?, ?)`,
+    id, s(root, 'project_id'), title, AGENT_LIMITS.coordinatedMax, sn(root, 'model'), sn(root, 'effort'), now(), now(), s(root, 'id'), n(root, 'goal_rev'), decisionId === null ? 1 : 0);
+    run("INSERT INTO goals(mission_id, rev, text, created_at, origin, decision_id) VALUES (?, 1, ?, ?, 'lead', ?)", id, goal, now(), decisionId);
+  }
+
   function createChild(root: Row, decisionId: string, title: string, goal: string): string {
     const id = `msn_${randomUUID()}`;
-    run(`INSERT INTO missions(id, project_id, title, goal_rev, max_attempts, model, effort, created_at, updated_at, mode, parent_id, parent_rev)
-         VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, 'direct', ?, ?)`,
-    id, s(root, 'project_id'), title.trim().slice(0, 70) || titleOf(goal), AGENT_LIMITS.coordinatedMax, sn(root, 'model'), sn(root, 'effort'), now(), now(), s(root, 'id'), n(root, 'goal_rev'));
-    run("INSERT INTO goals(mission_id, rev, text, created_at, origin, decision_id) VALUES (?, 1, ?, ?, 'lead', ?)", id, goal, now(), decisionId);
+    insertStep(root, id, title.trim().slice(0, 70) || titleOf(goal), goal, decisionId);
     enqueue(requireMission(id), 'start', null, { trigger: `decision:${decisionId}` });
     return id;
   }
@@ -1440,18 +1460,60 @@ export function openMissions(options: {
   }
 
   function interruptAlreadyDepartedAttempts(): number {
-    const departed = all("SELECT id, state, turn_id, thread_id, departure_authorized FROM attempts WHERE state='queued' AND kind<>'final'")
+    const departed = all("SELECT id, kind, state, turn_id, thread_id, departure_authorized FROM attempts WHERE state='queued'")
       .filter(attempt => !unexpectedBeforeStart(attempt))
-      .map(row => s(row, 'id'))
-      .filter(permitUsed);
+      .filter(attempt => s(attempt, 'kind') === 'final' ? gate.checkDeparted(s(attempt, 'id')) : permitUsed(s(attempt, 'id')))
+      .map(row => s(row, 'id'));
     if (!departed.length) return 0;
-    run(`UPDATE attempts SET state='interrupted', departure_authorized=1, ended_at=?, error_code='unknown_result', error_message=?
-      WHERE id IN (SELECT value FROM json_each(?))`, now(), ALREADY_DEPARTED, JSON.stringify(departed));
+    run(`UPDATE attempts SET state='interrupted', departure_authorized=1, ended_at=?, error_code='unknown_result',
+        error_message=CASE kind WHEN 'final' THEN ? ELSE ? END
+      WHERE id IN (SELECT value FROM json_each(?))`, now(), CHECK_ALREADY_DEPARTED, ALREADY_DEPARTED, JSON.stringify(departed));
     for (const id of departed) {
       recordPossibleWrite(id);
       stopQueuedLeadWakes(id);
     }
     return departed.length;
+  }
+
+  /** The step's own instructions are gone with the restored copy: only its link to the coordinated mission was kept. */
+  function restoreLostStep(missionId: string, rootId: string | null): Row | undefined {
+    const root = get("SELECT * FROM missions WHERE id=? AND mode='coordinated'", rootId);
+    if (!root) return undefined;
+    insertStep(root, missionId, 'Étape absente de la copie restaurée', LOST_STEP, null);
+    return requireMission(missionId);
+  }
+
+  function lostAttemptOf(mission: Row, departure: MissionDeparture): { kind: AttemptKind; sandbox: AgentSandbox; message: string } {
+    if (departure.kind === 'check') {
+      return { kind: 'final', sandbox: 'workspace-write', message: lostDeparture('ce contrôle final, pourtant parti', 'réveillez le responsable') };
+    }
+    const message = (next: string) => lostDeparture('cette tentative, pourtant partie', next);
+    if (isRoot(mission)) return { kind: 'lead', sandbox: 'read-only', message: message('réveillez le responsable') };
+    return { kind: 'continue', sandbox: 'workspace-write', message: message(n(mission, 'lost') === 1 ? LOST_STEP_NEXT : 'reprenez explicitement') };
+  }
+
+  /**
+   * A departure the chat database kept and this registry does not know proves that an older copy of the registry was restored.
+   * The attempt comes back with an unknown result, so what follows an unknown result applies to it.
+   */
+  function restoreLostDepartures(): number {
+    let restored = 0;
+    for (const departure of gate.missionDepartures()) {
+      const { attemptId, missionId, rootId, at } = departure;
+      if (get('SELECT 1 AS x FROM attempts WHERE id=?', attemptId)) continue;
+      const mission = get('SELECT * FROM missions WHERE id=?', missionId) ?? restoreLostStep(missionId, rootId);
+      if (!mission) continue;
+      run('UPDATE missions SET accepted_attempt_id=NULL WHERE id=? OR id=?', missionId, rootIdOf(mission));
+      const { kind, sandbox, message } = lostAttemptOf(mission, departure);
+      run(`INSERT INTO attempts(id, mission_id, n, kind, goal_rev, state, sandbox, created_at, started_at, ended_at,
+          error_code, error_message, departure_authorized)
+        VALUES (?, ?, (SELECT COALESCE(MAX(n), 0) + 1 FROM attempts WHERE mission_id=?), ?, ?, 'interrupted', ?, ?, ?, ?, 'unknown_result', ?, 1)`,
+      attemptId, missionId, missionId, kind, n(mission, 'goal_rev'), sandbox, at, at, now(), message);
+      recordPossibleWrite(attemptId);
+      stopQueuedLeadWakes(attemptId);
+      restored += 1;
+    }
+    return restored;
   }
 
   function treeTokens(rows: Row[]): { total: number; unknownAttempts: number } {
@@ -1582,7 +1644,7 @@ export function openMissions(options: {
           if (kind !== 'final') {
             const reserved = gate.reserve({
               capability: CAPABILITY,
-              source: { kind: queuedBy(attempt), id: s(mission, 'id') },
+              source: { kind: queuedBy(attempt), id: s(mission, 'id'), rootId: rootIdOf(mission) },
               target: { kind: 'mission', id: s(attempt, 'id'), revision: String(n(attempt, 'goal_rev')) },
             });
             if (!reserved.ok) {
@@ -1640,6 +1702,10 @@ export function openMissions(options: {
       const departure = gate.depart(CAPABILITY, { kind: 'mission', id: claim.attemptId, revision: String(n(mission, 'goal_rev')) });
       if (departure.ok) tx(() => recordDeparture(claim.attemptId));
       return departure;
+    },
+    /** Before Mino's final check starts: a restored registry could otherwise start it a second time. A model turn has its permit. */
+    departCheck(claim: AttemptClaim): void {
+      if (claim.kind === 'final') gate.departCheck(claim.attemptId, claim.missionId);
     },
     setBaseline(claim: AttemptClaim, observed: ObservedView): void {
       if (!this.owns(claim)) return;
@@ -1766,7 +1832,7 @@ export function openMissions(options: {
     recoverInterrupted(): number {
       let stoppedOnStartup = 0;
       const count = tx(() => {
-        const departed = interruptAlreadyDepartedAttempts();
+        const departed = interruptAlreadyDepartedAttempts() + restoreLostDepartures();
         const lost = all("SELECT id FROM attempts WHERE state IN ('running','verifying','stopping') AND (generation IS NULL OR generation<>?)", generation);
         const message = 'Mino s’est arrêté pendant cette tentative. '
           + 'Le résultat est inconnu : vérifiez les changements observés, puis reprenez explicitement.';
