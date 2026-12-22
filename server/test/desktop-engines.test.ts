@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, test, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { DEFAULT_POLICY } from '../src/admission.js';
 import { createApiEngine, MAX_TOOL_ROUNDS } from '../src/api-engine.js';
 import { createClaudeEngine } from '../src/claude-engine.js';
 import type { EngineOutcome } from '../src/domain.js';
@@ -138,27 +139,64 @@ test('a desktop turn goes past the five rounds of the other turns, which keep th
   assert.deepEqual([cut.outcome.kind, other.app.gestures.length], ['failed', 4]);
 });
 
-test('each engine follows the time of the turn: the wait for the person does not end it, and without a limit of its own it ends as before', async t => {
-  /** One slow call: 900 ms, spent waiting for the person. The engine allows 400 ms, and the turn 400 ms of its own. */
-  const slow = (own: boolean): TurnTools => {
-    let since: number | null = null;
-    let waited = 0;
-    return {
-      specs: [{ name: 'desktop_look', description: 'Écran factice.', inputSchema: { type: 'object', properties: {} } }],
-      call: async () => {
-        since = Date.now();
-        await new Promise(done => setTimeout(done, 900));
-        waited = Date.now() - since;
-        since = null;
-        return { success: true, text: 'Vu.' };
-      },
-      ...(own ? { limits: { rounds: 5, ms: 5_000, waitedMs: () => waited + (since === null ? 0 : Date.now() - since) } } : {}),
-    };
+/** One slow call, spent waiting for the person. `counted`: how much of the wait the turn announces. */
+const waiting = (limits: { ms: number; counted: boolean } | null, waitMs: number): TurnTools => {
+  let since: number | null = null;
+  let waited = 0;
+  return {
+    specs: [{ name: 'desktop_look', description: 'Écran factice.', inputSchema: { type: 'object', properties: {} } }],
+    call: async () => {
+      since = performance.now();
+      await new Promise(done => setTimeout(done, waitMs));
+      waited = performance.now() - since;
+      since = null;
+      return { success: true, text: 'Vu.' };
+    },
+    ...(limits ? { limits: { rounds: 5, ms: limits.ms, waitedMs: () => (limits.counted ? waited + (since === null ? 0 : performance.now() - since) : 0) } } : {}),
   };
+};
+test('each engine takes the wait for the person off the time of the turn: without it, the same turn ends, and without a limit of its own it ends as before', async t => {
   const { claim } = turn(t);
-  for (const family of FAMILIES) {
-    const [waited, cut] = [await family.run([LOOK], claim, slow(true), { turnTimeoutMs: 400 }), await family.run([LOOK], claim, slow(false), { turnTimeoutMs: 400 })];
-    assert.equal(waited.outcome.kind, 'succeeded', family.name);
-    assert.equal(cut.outcome.kind === 'failed' && cut.outcome.code, 'timeout', family.name);
-  }
+  // The wait alone is longer than the turn. The rest of the turn, the start of a CLI included, is far shorter.
+  const [ms, waitMs] = [2_500, 3_000];
+  const codeOf = ({ outcome }: { outcome: EngineOutcome }) => (outcome.kind === 'failed' ? outcome.code : outcome.kind);
+  const check = async (family: Family) => {
+    assert.equal(codeOf(await family.run([LOOK], claim, waiting({ ms, counted: true }, waitMs), { turnTimeoutMs: 400 })), 'succeeded', family.name);
+    assert.equal(codeOf(await family.run([LOOK], claim, waiting({ ms, counted: false }, waitMs), { turnTimeoutMs: 20_000 })), 'timeout', `${family.name}: the wait counts`);
+    assert.equal(codeOf(await family.run([LOOK], claim, waiting(null, 900), { turnTimeoutMs: 400 })), 'timeout', `${family.name}: its own limit`);
+  };
+  // The two CLIs read their script from the environment of this process: one at a time.
+  await Promise.all([Promise.all(FAMILIES.slice(2).map(check)), (async () => { for (const family of FAMILIES.slice(0, 2)) await check(family); })()]);
+});
+
+test('an engine that sends its history again sends no screen, and nothing that followed it, once the turn lost the desktop', async t => {
+  type Live = ReturnType<typeof turn>;
+  const losses: [string, (live: Live) => void][] = [
+    ['the mode closed', live => { live.mode.end('link'); }], ['another GNOME session', live => live.app.open('session-gnome-2')],
+    ['desktop.act withdrawn', live => { live.store.admission.policy = () => DEFAULT_POLICY; }], ['nothing', () => {}],
+  ];
+  const providers = [['openai', 'gpt-5.1', 'openai'], ['anthropic', 'claude-sonnet-5-5', 'anthropic'], ['gemini', 'gemini-3.8-flash', 'gemini']] as const;
+  await Promise.all(losses.flatMap(([name, lose]) => providers.map(async ([provider, model, dialect]) => {
+    const live = turn(t);
+    const calls = [LOOK, act(0, { action: 'type', text: 'Texte-fictif-53025', target: 'champ de recherche' })];
+    const server = await startFakeProvider([...calls.map(asking[dialect]), answering[dialect]]);
+    let requests = 0;
+    // The condition is lost between the last tool call and the request that would send everything again.
+    const getApiKey = async () => {
+      requests += 1;
+      if (requests === 3) lose(live);
+      return 'cle-factice';
+    };
+    try {
+      await ended(createApiEngine({ provider, apiKey: '', getApiKey, baseUrl: server.baseUrl, model }), live.claim, live.tools, model);
+      assert.equal(server.requests.length, 3, `${provider}, ${name}`);
+      const [second, third] = [1, 2].map(n => JSON.stringify(server.requests[n]?.body));
+      assert.ok(second!.includes(shot(0)), `${provider}, ${name}: the first screen left while the turn could see it`);
+      const kept = name === 'nothing';
+      assert.deepEqual([shot(0), shot(1), 'Texte-fictif-53025'].map(piece => third!.includes(piece)), [kept, kept, kept], `${provider}, ${name}`);
+      if (!kept) assert.match(third!, /Pas d’image de l’écran/, `${provider}, ${name}`);
+    } finally {
+      await server.close();
+    }
+  })));
 });
