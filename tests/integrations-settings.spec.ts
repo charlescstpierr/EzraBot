@@ -9,7 +9,10 @@ import {
   type Route,
 } from "@playwright/test";
 import { ChannelsReplySchema } from "../server/src/channel-protocol";
-import { IntegrationSaveInputSchema, IntegrationsConfigReplySchema } from "../server/src/integrations-config-protocol";
+import {
+  IntegrationSaveInputSchema,
+  IntegrationsConfigReplySchema,
+} from "../server/src/integrations-config-protocol";
 import { qaCookie, qaReady, qaServerTest, qaStorageWith } from "./fixtures/pc-login";
 
 // The real compiled store, channel runtime, integrations desk and HTTP server, started by
