@@ -1,5 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { expect, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
+import type { ChannelStatus } from "../server/src/channel-protocol";
+import type { IntegrationsConfigView } from "../server/src/integrations-config-protocol";
 import { qaCookie, qaReady, qaServerTest, qaStorageWith } from "./fixtures/pc-login";
 
 // The real compiled store, channel runtime, integrations desk and HTTP server, started by
@@ -52,6 +54,37 @@ async function governance(page: Page, tab: string) {
   await page.getByRole("button", { name: /^Préférences/ }).click();
   await page.getByRole("button", { name: /^Gouvernance/ }).click();
   await page.getByRole("tab", { name: tab }).click();
+}
+
+/**
+ * Saves the first Telegram token, with an empty allowlist. The card shows « Désactivé » only after two answers: the
+ * receipt of the save, then the channel read. A failure prints only the compared fields, never a whole answer.
+ */
+async function saveTelegramToken(page: Page): Promise<Locator> {
+  const telegram = page.getByRole("article", { name: "Canal Telegram" });
+  await telegram.getByLabel("Jeton du bot").fill(TOKEN);
+  const answer = (method: string, path: string) =>
+    page.waitForResponse((response) => response.url() === QA + path && response.request().method() === method);
+  const saved = answer("POST", "/api/integrations/config");
+  const read = answer("GET", "/api/channels");
+  await telegram.getByRole("button", { name: "Enregistrer le jeton" }).click();
+
+  const receipt = await saved;
+  expect(receipt.status()).toBe(200);
+  const { ok, channels: credentials } = (await receipt.json()) as { ok: boolean } & IntegrationsConfigView;
+  const { configured, source } = credentials.telegram;
+  expect({ ok, configured, source }).toEqual({ ok: true, configured: true, source: "session" });
+
+  const status = await read;
+  expect(status.status()).toBe(200);
+  const { channels } = (await status.json()) as { channels: ChannelStatus[] };
+  expect(
+    channels
+      .filter(({ kind }) => kind === "telegram")
+      .map(({ state, configured, running, allowlistCount }) => ({ state, configured, running, allowlistCount })),
+  ).toEqual([{ state: "disabled", configured: true, running: false, allowlistCount: 0 }]);
+  await expect(telegram.getByText("Désactivé")).toBeVisible();
+  return telegram;
 }
 
 const reads = async () => {
@@ -283,11 +316,8 @@ test("le retrait du jeton remplace la lecture en cours sans attendre son retour"
   page,
 }) => {
   await governance(page, "Canaux");
-  const telegram = page.getByRole("article", { name: "Canal Telegram" });
+  const telegram = await saveTelegramToken(page);
   const field = telegram.getByLabel("Jeton du bot");
-  await field.fill(TOKEN);
-  await telegram.getByRole("button", { name: "Enregistrer le jeton" }).click();
-  await expect(telegram.getByText("Désactivé")).toBeVisible();
 
   let release!: () => void;
   const held = new Promise<void>((resolve) => {
@@ -351,11 +381,8 @@ test("le refus d’une liste Slack reste visible quand le jeton Telegram change"
   page,
 }) => {
   await governance(page, "Canaux");
-  const telegram = page.getByRole("article", { name: "Canal Telegram" });
+  const telegram = await saveTelegramToken(page);
   const slack = page.getByRole("article", { name: "Canal Slack" });
-  await telegram.getByLabel("Jeton du bot").fill(TOKEN);
-  await telegram.getByRole("button", { name: "Enregistrer le jeton" }).click();
-  await expect(telegram.getByText("Désactivé")).toBeVisible();
   let release!: () => void;
   const held = new Promise<void>((resolve) => {
     release = resolve;
@@ -445,10 +472,7 @@ for (const refused of [false, true]) {
 for (const result of ["acceptée", "refusée", "sans réponse complète"] as const) {
   test(`le retrait précède la réponse de liste Telegram ${result}`, async ({ page }) => {
     await governance(page, "Canaux");
-    const telegram = page.getByRole("article", { name: "Canal Telegram" });
-    await telegram.getByLabel("Jeton du bot").fill(TOKEN);
-    await telegram.getByRole("button", { name: "Enregistrer le jeton" }).click();
-    await expect(telegram.getByText("Désactivé")).toBeVisible();
+    const telegram = await saveTelegramToken(page);
     let release!: () => void;
     const held = new Promise<void>((resolve) => {
       release = resolve;
@@ -500,10 +524,7 @@ for (const { channel, status, message, expired } of listResponses) {
   for (const late of [false, true]) {
     test(`liste ${channel} • ${status ?? "coupure"} ${late ? "après" : "avant"} le retrait du jeton Telegram`, async ({ page }) => {
       await governance(page, "Canaux");
-      const telegram = page.getByRole("article", { name: "Canal Telegram" });
-      await telegram.getByLabel("Jeton du bot").fill(TOKEN);
-      await telegram.getByRole("button", { name: "Enregistrer le jeton" }).click();
-      await expect(telegram.getByText("Désactivé")).toBeVisible();
+      const telegram = await saveTelegramToken(page);
       let release!: () => void;
       const held = new Promise<void>((resolve) => { release = resolve; });
       let posts = 0;
@@ -546,10 +567,7 @@ for (const { channel, status, message, expired } of listResponses) {
 
 test("un refus tardif après le retrait du jeton vérifie si la session PC est encore valide", async ({ page }) => {
   await governance(page, "Canaux");
-  const telegram = page.getByRole("article", { name: "Canal Telegram" });
-  await telegram.getByLabel("Jeton du bot").fill(TOKEN);
-  await telegram.getByRole("button", { name: "Enregistrer le jeton" }).click();
-  await expect(telegram.getByText("Désactivé")).toBeVisible();
+  const telegram = await saveTelegramToken(page);
   let release!: () => void;
   const held = new Promise<void>((resolve) => { release = resolve; });
   let posts = 0;
