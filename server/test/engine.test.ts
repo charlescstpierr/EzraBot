@@ -412,7 +412,7 @@ test('a blank turn id never proves that a model change, a forbidden item or an e
   assert.equal(failureCode(await runOnce('blank-end-then-end')), 'invalid_output');
 });
 
-const REQUEST_TIMEOUT_MS = 30_000;
+const REQUEST_TIMEOUT_MS = 10_000;
 const TURN_START_TIMEOUT_MS = 300;
 
 async function assertTurnStartFails(t: TestContext, engine: Engine, scenario: string): Promise<void> {
