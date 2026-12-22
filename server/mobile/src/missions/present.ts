@@ -1,4 +1,4 @@
-import { AGENT_LIMITS, type AgentEventView, type AttemptView, type DecisionKind, type DecisionView, type MissionDetail, type MissionStatus, type MissionSummary } from '../generated/agent-protocol';
+import { AGENT_LIMITS, currentThreadRefusal, mayHaveActed, refusedDecisionReason, type AgentEventView, type AttemptView, type DecisionKind, type DecisionView, type MissionDetail, type MissionStatus, type MissionSummary } from '../generated/agent-protocol';
 
 export const STATUS: Record<MissionStatus, { label: string; tone: 'busy' | 'attention' | 'done' | 'quiet' }> = {
   queued: { label: 'En attente', tone: 'busy' },
@@ -16,6 +16,11 @@ export const STATUS: Record<MissionStatus, { label: string; tone: 'busy' | 'atte
 const KIND: Record<AttemptView['kind'], string> = { start: 'Premier essai', continue: 'Suite', resume: 'Reprise après vérification', review: 'Relecture', lead: 'Décision du responsable', final: 'Contrôle final de Mino' };
 export const attemptTitle = (a: AttemptView) => `Essai ${a.n} · ${KIND[a.kind]}`;
 
+function withThreadRefusal(m: Pick<MissionDetail, 'status' | 'goalRev' | 'attempts' | 'children'>, message: string) {
+  const refusal = currentThreadRefusal(m);
+  return refusal ? `${message} ${refusal}` : message;
+}
+
 /** What Mino says about the mission, in the voice of the coordinator, never more than what was observed. */
 export function minoSays(m: MissionDetail, project: string): string {
   const work = [...m.attempts].reverse().find(a => a.kind !== 'review');
@@ -30,10 +35,11 @@ export function minoSays(m: MissionDetail, project: string): string {
       ? work.check.exitCode === 0 ? 'C’est terminé et le contrôle passe. Regarde les changements avant de valider.' : 'C’est terminé, mais le contrôle échoue. Tu peux demander une suite.'
       : 'C’est terminé. Regarde ce qui a changé avant de valider.';
     case 'outdated': return `Tu as changé l’objectif. Ce résultat répond à la version ${work?.goalRev ?? '?'}, pas à la version ${m.goalRev}.`;
-    case 'interrupted': return 'Le travail s’est arrêté sans confirmation. Des fichiers ont pu changer : vérifie ce que j’ai constaté avant de reprendre.';
-    case 'failed': return 'L’essai a échoué. Le détail est ci-dessous.';
+    case 'interrupted': return withThreadRefusal(m,
+      'Le travail s’est arrêté sans confirmation. Des fichiers ont pu changer : vérifie ce que j’ai constaté avant de reprendre.');
+    case 'failed': return currentThreadRefusal(m) ?? 'L’essai a échoué. Le détail est ci-dessous.';
     case 'stopped': return 'Arrêt confirmé. Ce qui était déjà fait reste dans le dossier.';
-    case 'accepted': return 'Tu as validé ce résultat.';
+    case 'accepted': return withThreadRefusal(m, 'Tu as validé ce résultat.');
     case 'waiting': return m.waiting ?? 'Le responsable attend ta décision.';
   }
 }
@@ -74,8 +80,27 @@ export function lines(events: AgentEventView[], attemptId: string, ended: boolea
   return out;
 }
 
-export const latestWork = (m: MissionDetail) => [...m.attempts].reverse().find(a => a.kind !== 'review');
-export const latestReview = (m: MissionDetail) => { const last = m.attempts.at(-1); return last?.kind === 'review' ? last : undefined; };
+const ACTIVE: ReadonlySet<AttemptView['state']> = new Set(['queued', 'running', 'verifying', 'stopping']);
+
+function standingAttempt(attempts: AttemptView[]): AttemptView | undefined {
+  const newestFirst = [...attempts].reverse();
+  const last = newestFirst[0];
+  if (!last || ACTIVE.has(last.state)) return last;
+  const lastPossibleAction = newestFirst.find(mayHaveActed);
+  return lastPossibleAction?.state === 'interrupted' ? lastPossibleAction : last;
+}
+export const latestWork = (m: MissionDetail) => standingAttempt(m.attempts.filter(a => a.kind !== 'review'));
+export const latestReview = (m: MissionDetail) => { const shown = standingAttempt(m.attempts); return shown?.kind === 'review' ? shown : undefined; };
+export const unknownLeadTurn = (m: Pick<MissionDetail, 'attempts'>) => {
+  const shown = standingAttempt(m.attempts.filter(a => !ACTIVE.has(a.state)));
+  return shown?.state === 'interrupted' ? shown : undefined;
+};
+const unknownPart = (m: Pick<MissionDetail, 'children' | 'attempts'>): 'step' | 'lead' | 'final' => {
+  if (m.children.some(c => c.status === 'interrupted')) return 'step';
+  return standingAttempt(m.attempts)?.kind === 'final' ? 'final' : 'lead';
+};
+
+export const missingObservation = (a: AttemptView) => ACTIVE.has(a.state) ? 'Vérification en cours…' : 'Constat du dossier indisponible.';
 
 export function tokens(a: AttemptView): string {
   return a.usage ? `${a.usage.total.toLocaleString('fr-FR')} jetons` : 'Consommation non fournie';
@@ -112,16 +137,18 @@ export const decisionTitle = (d: DecisionView) => `Décision ${d.n} · ${d.kind 
 export const decisionWhy = (d: DecisionView) => typeof d.decision?.why === 'string' ? d.decision.why : null;
 export const decisionOutcome = (d: DecisionView) => d.outcome === 'applied' ? 'Appliquée par Mino' : `Refusée par Mino : ${d.refusal ?? ''}`;
 
-export type CoordinationAction = 'accept' | 'stop' | 'continue' | 'resume' | 'revise' | 'budget';
+export type CoordinationAction = 'accept' | 'stop' | 'continue' | 'inspect' | 'resume' | 'authorize' | 'revise' | 'budget';
 /** The buttons of a coordinated mission, exactly those the PC would admit now. */
 export function coordinationActions(m: MissionDetail): { id: CoordinationAction; label: string }[] {
   const out: { id: CoordinationAction; label: string }[] = [];
   if (m.can.accept) out.push({ id: 'accept', label: 'Valider la synthèse' });
   if (m.can.stop) out.push({ id: 'stop', label: 'Arrêter tout' });
   if (m.can.continue) out.push({ id: 'continue', label: 'Préciser au responsable' });
-  if (m.can.resume) out.push({ id: 'resume', label: 'Réveiller le responsable' });
+  if (m.can.inspect) out.push({ id: 'inspect', label: 'Demander un constat au responsable' });
+  else if (m.can.resume) out.push({ id: 'resume', label: 'Réveiller le responsable' });
+  if (m.can.authorize) out.push({ id: 'authorize', label: 'Autoriser le responsable à reprendre' });
   if (m.can.revise && m.status !== 'accepted') out.push({ id: 'revise', label: 'Modifier l’objectif' });
-  if (m.can.budget && m.status !== 'accepted' && m.tree && m.tree.used >= m.tree.max) out.push({ id: 'budget', label: `Accorder ${AGENT_LIMITS.coordinatedStep} essais` });
+  if (m.can.budget && m.status !== 'accepted' && m.tree && (m.tree.used >= m.tree.max || m.authorizeBlocked)) out.push({ id: 'budget', label: `Accorder ${AGENT_LIMITS.coordinatedStep} essais` });
   return out;
 }
 
@@ -133,11 +160,15 @@ export function leadSays(m: MissionDetail): string {
     case 'stopping': return 'Arrêt demandé. J’attends que Codex le confirme pour chaque étape en cours.';
     case 'review': return m.acceptBlocked ?? (m.synthesis?.final?.checkCommand ? 'Synthèse prête. Mino a contrôlé le dossier intégré : regarde les preuves avant de valider.' : 'Synthèse prête. Aucun contrôle n’est configuré pour ce projet : aucun succès de test n’est affirmé.');
     case 'outdated': return `Tu as changé l’objectif. Cette synthèse répond à une version précédente, pas à la version ${m.goalRev}.`;
-    case 'waiting': return m.waiting ?? 'J’attends ta décision.';
-    case 'interrupted': return 'Arrêté, avec une étape au résultat inconnu. Vérifie ce que Mino a constaté avant de la reprendre.';
+    case 'waiting': return withThreadRefusal(m, m.waiting ?? 'J’attends ta décision.');
+    case 'interrupted': return withThreadRefusal(m, {
+      step: 'Arrêté, avec une étape au résultat inconnu. Vérifie ce que Mino a constaté avant de la reprendre.',
+      lead: 'Arrêté, avec mon dernier tour de responsable au résultat inconnu. Vérifie ce que Mino a constaté avant de me réveiller.',
+      final: 'Arrêté, avec le contrôle final de Mino au résultat inconnu. Vérifie ce que Mino a constaté avant de me réveiller.',
+    }[unknownPart(m)]);
     case 'stopped': return 'Arrêté. Ce qui a été fait reste dans le dossier ; rien ne repart sans toi.';
     case 'accepted': return 'Tu as validé la synthèse et les étapes citées.';
-    case 'failed': return 'Le travail a échoué.';
+    case 'failed': return withThreadRefusal(m, 'Le travail a échoué.');
   }
 }
 
@@ -157,18 +188,29 @@ export function linkedMission<T extends { originMessageId: string | null; parent
 }
 
 /** The main chat always speaks as Mino, including when a lead is doing the work. */
-export function minoCoordinationSays(m: Pick<MissionDetail, 'status' | 'waiting' | 'acceptBlocked' | 'goalRev'>): string {
+export function minoCoordinationSays(m: Pick<MissionDetail, 'status' | 'waiting' | 'acceptBlocked' | 'goalRev' | 'children' | 'attempts' | 'decisions'>): string {
   switch (m.status) {
     case 'queued': return 'J’ai confié la mission. Le responsable commence dès qu’il est libre.';
     case 'running': return 'Je suis le travail du responsable et des exécutants. Je te montre leur résultat après les contrôles.';
     case 'stopping': return 'J’ai demandé l’arrêt de toute la mission. J’attends sa confirmation.';
     case 'review': return m.acceptBlocked ?? 'La synthèse est prête. Regarde les preuves et le contrôle final avant de valider.';
-    case 'waiting': return m.waiting ?? 'Le responsable attend une décision. Tu peux me donner une précision ici.';
+    case 'waiting': {
+      const decision = m.decisions.at(-1);
+      if (decision?.outcome === 'refused' && decision.attemptId === m.attempts.at(-1)?.id
+        && m.waiting === refusedDecisionReason(decision.refusal)) {
+        return 'Le résultat proposé n’est pas encore complet. Regarde les actions disponibles pour choisir la suite.';
+      }
+      return withThreadRefusal(m, m.waiting ?? 'Le responsable attend une décision. Tu peux me donner une précision ici.');
+    }
     case 'outdated': return `Tu as changé l’objectif. La synthèse précédente ne prouve pas la version ${m.goalRev}.`;
-    case 'interrupted': return 'Une étape a un résultat inconnu. Vérifie les constats avant de reprendre.';
+    case 'interrupted': return withThreadRefusal(m, {
+      step: 'Une étape a un résultat inconnu. Vérifie les constats avant de reprendre.',
+      lead: 'Le dernier tour du responsable a un résultat inconnu. Vérifie les constats avant de le réveiller.',
+      final: 'Mon contrôle final a un résultat inconnu. Vérifie les constats avant de réveiller le responsable.',
+    }[unknownPart(m)]);
     case 'stopped': return 'Arrêt confirmé. Les fichiers déjà modifiés restent dans le dossier.';
     case 'accepted': return 'Tu as validé la synthèse et les étapes citées.';
-    case 'failed': return 'La mission a échoué. Tu peux consulter les détails enregistrés.';
+    case 'failed': return withThreadRefusal(m, 'La mission a échoué. Tu peux consulter les détails enregistrés.');
   }
 }
 

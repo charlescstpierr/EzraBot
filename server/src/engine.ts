@@ -7,6 +7,7 @@ import { STANDARD_SPEED } from './protocol.js';
 import type { ComposedTurn } from './context.js';
 import type { Departure } from './admission.js';
 import { childEnv } from './child-env.js';
+import { turnClock, type TurnLimits } from './turn-limits.js';
 import { McpServersEnabled, mcpMaskArgs, requireMasked } from './codex-mcp.js';
 import { census, reap, type Census, type Liveness } from './process-tree.js';
 import type { ToolImage } from './tool-image.js';
@@ -77,7 +78,16 @@ export function shownReply(reply: ToolReply, seesImages: boolean): ToolReply {
  * The only tools a turn may call. A call comes back to the server, which answers; nothing runs inside Codex.
  * `signal` aborts when the turn stops, so a read still running is cut short with it.
  */
-export type TurnTools = { specs: readonly ToolSpec[]; call(call: ToolCall, signal: AbortSignal): Promise<ToolReply> };
+export type TurnTools = {
+  specs: readonly ToolSpec[];
+  call(call: ToolCall, signal: AbortSignal): Promise<ToolReply>;
+  /** What these tools are, for an engine that groups them under a description. Absent, they are the service tools. */
+  about?: string;
+  /** The turn's own limits. Absent, the engine keeps its shared ones. */
+  limits?: TurnLimits;
+};
+
+const SERVICE_TOOLS_ABOUT = 'Outils de service d’EzraBot : les lectures autorisées répondent dans ce tour, toute autre action attend une confirmation sur le PC.';
 
 export type RunInput = {
   turn: ComposedTurn;
@@ -446,6 +456,9 @@ export function createCodexEngine(options: EngineOptions): Engine {
   const interruptGrace = options.interruptGraceMs ?? 5_000;
   let status: EngineStatus = { state: 'starting' };
   let connection: Connection | null = null;
+  let opening: Connection | null = null;
+  let lifetime = new AbortController();
+  let closing: Promise<void> | null = null;
   let starting: Promise<Ready> | null = null;
   let models: CatalogModel[] = [];
   let sighted: ReadonlySet<string> = new Set();
@@ -478,13 +491,14 @@ export function createCodexEngine(options: EngineOptions): Engine {
     else reportUsage(parsed.data);
   };
 
-  async function start(): Promise<Ready> {
+  async function start(signal: AbortSignal): Promise<Ready> {
     try {
       return await open();
     } catch (error) {
       if (!(error instanceof McpServersEnabled)) throw error;
       masked = error.names;
     }
+    if (signal.aborted) throw new StartFailure('codex_start_failed');
     try {
       return await open();
     } catch (error) {
@@ -494,6 +508,7 @@ export function createCodexEngine(options: EngineOptions): Engine {
 
   async function open(): Promise<Ready> {
     const conn = new Connection(options, observe, masked);
+    opening = conn;
     try {
       await conn.spawned;
       await conn.request('initialize', {
@@ -537,11 +552,14 @@ export function createCodexEngine(options: EngineOptions): Engine {
   }
 
   async function ensure(): Promise<{ ok: true; connection: Connection } | { ok: false; code: EngineErrorCode }> {
+    const { signal } = lifetime;
     if (connection?.closing) await connection.closing;
+    if (signal.aborted) return { ok: false, code: 'codex_start_failed' };
     if (connection?.alive) return { ok: true, connection };
-    starting ??= start();
+    starting ??= start(signal);
     try {
       const ready = await starting;
+      if (signal.aborted) throw new StartFailure('codex_start_failed');
       connection = ready.connection;
       models = ready.models;
       sighted = ready.sighted;
@@ -553,7 +571,15 @@ export function createCodexEngine(options: EngineOptions): Engine {
       return { ok: false, code };
     } finally {
       starting = null;
+      opening = null;
     }
+  }
+
+  async function shut(): Promise<void> {
+    lifetime.abort();
+    await (opening ?? connection)?.kill();
+    await starting?.catch(() => {});
+    connection = null;
   }
 
   async function run(input: RunInput): Promise<EngineOutcome> {
@@ -589,7 +615,7 @@ export function createCodexEngine(options: EngineOptions): Engine {
         ephemeral: true,
         baseInstructions: turn.baseInstructions,
         config: { mcp_servers: {}, web_search: 'disabled' },
-        ...(tools ? { dynamicTools: serviceNamespace('Outils de service d’EzraBot : les lectures autorisées répondent dans ce tour, toute autre action attend une confirmation sur le PC.', tools.specs) } : {}),
+        ...(tools ? { dynamicTools: serviceNamespace(tools.about ?? SERVICE_TOOLS_ABOUT, tools.specs) } : {}),
       }, requestTimeout));
       if (!started.success) return engineFailure('rpc_refused');
       threadId = started.data.thread.id;
@@ -676,7 +702,7 @@ export function createCodexEngine(options: EngineOptions): Engine {
       const finish = (outcome: EngineOutcome) => {
         if (settled) return;
         settled = true;
-        clearTimeout(deadline);
+        stopClock();
         if (graceTimer) clearTimeout(graceTimer);
         signal.removeEventListener('abort', onAbort);
         toolCalls.abort();
@@ -702,7 +728,7 @@ export function createCodexEngine(options: EngineOptions): Engine {
         }, interruptGrace);
       };
       const onAbort = () => stop({ kind: 'cancelled' });
-      const deadline = setTimeout(() => stop(engineFailure('timeout')), turnTimeout);
+      const stopClock = turnClock(turnTimeout, tools?.limits, () => stop(engineFailure('timeout')));
 
       const refuse = (request: ServerRequest) => {
         request.refuse();
@@ -810,18 +836,20 @@ export function createCodexEngine(options: EngineOptions): Engine {
   return {
     status: () => status,
     async catalog() {
-      await ensure();
-      return status;
+      const ready = await ensure();
+      return ready.ok ? status : { state: 'unavailable', message: ENGINE_ERRORS[ready.code] };
     },
     run,
     onUsage(listener) {
       usageListeners.add(listener);
       return () => usageListeners.delete(listener);
     },
-    async close() {
-      const conn = connection;
-      await conn?.kill();
-      if (connection === conn) connection = null;
+    close() {
+      closing ??= shut().finally(() => {
+        closing = null;
+        lifetime = new AbortController();
+      });
+      return closing;
     },
   };
 }

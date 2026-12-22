@@ -374,6 +374,29 @@ test("la commande en attente se lit avec son type et ses valeurs", () => {
   });
 });
 
+test("un constat en attente d’envoi se lit comme une lecture, pas comme une reprise", () => {
+  const read = describeCommand(
+    {
+      type: "mission.inspect",
+      requestId: "00000000-0000-4000-8000-000000000001",
+      missionId: "qa-mission",
+      unknownId: "essai-1",
+    },
+    {
+      bots: [],
+      projects: [],
+      missions: [{ id: "qa-mission", title: "Préparer la recette" }],
+    },
+  );
+  expect(read).toEqual({
+    label: "Faire un constat en lecture seule",
+    fields: [
+      ["Mission", "Préparer la recette"],
+      ["Résultat inconnu", "essai-1"],
+    ],
+  });
+});
+
 const retryPending = {
   name: "Réessayer la commande en attente",
   exact: true,

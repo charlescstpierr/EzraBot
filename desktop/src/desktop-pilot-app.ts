@@ -1,12 +1,13 @@
 import { BrowserWindow, dialog, powerMonitor, type MenuItemConstructorOptions } from 'electron';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { createDesktopPilot, pilotEndedMessage, pilotUnsupported, type DesktopPilot, type PilotKind, type PilotSession } from './desktop-pilot';
+import { createDesktopPilot, type DesktopPilot, type PilotKind, type PilotSession } from './desktop-pilot';
 import { createDesktopShare } from './desktop-share';
 import type { StopAuthority } from './driver-lease';
 import { spawnPilotHelper } from './pilot-helper';
 import { openPilotIndicator } from './pilot-indicator';
 import { holdServerLink, type PilotLink } from './pilot-link';
+import { pilotEndedMessage, pilotUnsupported } from './pilot-stop';
 import type { WindowShare } from './window-share';
 
 const PYTHON = '/usr/bin/python3';

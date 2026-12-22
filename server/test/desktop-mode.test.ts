@@ -6,7 +6,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
-import { setTimeout as sleep } from 'node:timers/promises';
 import { DEFAULT_POLICY, withReadCapabilities } from '../src/admission.js';
 import { builtinReads } from '../src/builtin-reads.js';
 import { createBrowserSessionRegistry } from '../src/browser-session.js';
@@ -27,6 +26,7 @@ import { ACCOUNT_A, SEND_EMAIL, createFakeProvider } from './fixtures/fake-compo
 import { UNDO_V30 } from './fixtures/undo-v30.js';
 import { UNDO_V32 } from './fixtures/undo-v32.js';
 import { UNDO_V33 } from './fixtures/undo-v33.js';
+import { UNDO_V38 } from './fixtures/undo-v38.js';
 
 const mascots = loadMascots(new URL('../../assets/mascots.json', import.meta.url));
 const rid = () => randomUUID();
@@ -109,7 +109,8 @@ const origin = (path: string, workId: string) => {
 };
 const inThread = (store: Store, threadId: string) => store.view().messages.filter(m => (m.threadId ?? m.threadBotId) === threadId).map(m => [m.role, m.text]);
 
-test('the registry keeps one mode, on a live conversation only, ended by leave, a new mode, idle time, a drift or a lost link', async () => {
+test('the registry keeps one mode, on a live conversation only, ended by leave, a new mode, idle time, a drift or a lost link', t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
   let live: LiveConversation | null = { ...FACE, engine: 'codex' };
   const ended: [number, DesktopModeEnd][] = [];
   const registry = createDesktopModeRegistry({ spaceId: 's', conversation: (botId, threadId) => (botId === 'pixel' && threadId === 'th_a' ? live : null), onEnd: (g, r) => ended.push([g, r]), idleMs: 40 });
@@ -127,20 +128,25 @@ test('the registry keeps one mode, on a live conversation only, ended by leave, 
   registry.leave('x'.repeat(43));
   assert.deepEqual(ended, [], 'leaving another reference ends nothing');
 
+  t.mock.timers.tick(25);
   const second = opened(registry, 'pixel', 'th_a');
   assert.notEqual(second.ref, first.ref);
   assert.deepEqual(registry.ticket(first.ref), { state: 'closed' });
+  t.mock.timers.tick(25);
+  assert.deepEqual(ended, [[1, 'replaced']], 'the idle deadline of a replaced mode does not end the new one');
   registry.leave(second.ref);
   assert.deepEqual(ended, [[1, 'replaced'], [2, 'left']]);
 
   const third = opened(registry, 'pixel', 'th_a');
-  await sleep(25);
+  t.mock.timers.tick(25);
   assert.equal(registry.ticket(third.ref).state, 'live', 'each use renews the idle time');
-  await sleep(25);
+  t.mock.timers.tick(25);
   assert.equal(registry.ticket(third.ref).state, 'live');
-  await sleep(80);
+  t.mock.timers.tick(39);
+  assert.equal(ended.length, 2, 'the mode stays open until its renewed deadline');
+  t.mock.timers.tick(1);
+  assert.deepEqual(ended.slice(2), [[3, 'expired']], 'the idle timer reports the end before any use');
   assert.deepEqual(registry.ticket(third.ref), { state: 'closed' });
-  assert.deepEqual(ended.at(-1), [3, 'expired']);
 
   const fourth = opened(registry, 'pixel', 'th_a');
   live = { ...FACE, engine: 'claude' };
@@ -397,7 +403,7 @@ test('a v29 database gains an empty desktop mode mark on every request, and the 
   store.close();
   const raw = new DatabaseSync(path);
   try {
-    assert.equal(raw.prepare('PRAGMA user_version').get()?.user_version, 35);
+    assert.equal(raw.prepare('PRAGMA user_version').get()?.user_version, 38);
     assert.deepEqual(raw.prepare('SELECT desktop_mode FROM origins').all().map(row => row.desktop_mode), [null]);
     const insert = (entry: string, mark: string) => raw.prepare(`INSERT INTO origins(message_id, bot_id, kind, occurrence, fingerprint, created_at, entry, desktop_mode)
       SELECT id, bot_id, 'human', ?, 'f', created_at, ?, ? FROM messages LIMIT 1`).run(rid(), entry, mark);
@@ -583,7 +589,7 @@ test('a v32 database keeps the dictated and typed marks of the mode and their hi
   assert.deepEqual(marks(), before, 'each mark of the mode is kept');
   const raw = new DatabaseSync(s.path, { readOnly: true });
   try {
-    assert.equal(raw.prepare('PRAGMA user_version').get()?.user_version, 35);
+    assert.equal(raw.prepare('PRAGMA user_version').get()?.user_version, 38);
     assert.deepEqual(raw.prepare('SELECT channel_conversation FROM origins').all().map(row => row.channel_conversation), [null, null]);
   } finally {
     raw.close();
@@ -647,6 +653,29 @@ test('an automatic voice turn stays out of the PC work: no browser session tool 
   }
 });
 
+test('a v37 database gains no GNOME session for its requests, and only a request of the desktop mode keeps one', () => {
+  const path = join(mkdtempSync(join(tmpdir(), 'mino-desktop-v38-')), 'mino.sqlite');
+  let store = openStore({ path, mascots });
+  ok(store.dispatch({ type: 'message.say', requestId: rid(), botId: 'pixel', text: 'Avant', attachments: [] }, { activeWorkIds: [], entry: 'pc' }));
+  store.close();
+  const old = new DatabaseSync(path);
+  old.exec(`${UNDO_V38} PRAGMA user_version = 37;`);
+  old.close();
+  store = openStore({ path, mascots });
+  store.close();
+  const raw = new DatabaseSync(path);
+  try {
+    assert.equal(raw.prepare('PRAGMA user_version').get()?.user_version, 38);
+    assert.deepEqual(raw.prepare('SELECT desktop_session FROM origins').all().map(row => row.desktop_session), [null]);
+    const insert = (mode: string | null, session: string) => raw.prepare(`INSERT INTO origins(message_id, bot_id, kind, occurrence, fingerprint, created_at, entry, desktop_mode, desktop_session)
+      SELECT id, bot_id, 'human', ?, 'f', created_at, 'pc', ?, ? FROM messages LIMIT 1`).run(rid(), mode, session);
+    assert.throws(() => insert(null, 'session-1'), /CHECK/, 'a plain request never carries a session');
+    assert.throws(() => insert('dm_x', ''), /CHECK/);
+  } finally {
+    raw.close();
+  }
+});
+
 test('a v31 database gains an empty input mark, and the mark accepts only a human request of the PC', () => {
   const path = join(mkdtempSync(join(tmpdir(), 'mino-desktop-v32-')), 'mino.sqlite');
   let store = openStore({ path, mascots });
@@ -659,7 +688,7 @@ test('a v31 database gains an empty input mark, and the mark accepts only a huma
   store.close();
   const raw = new DatabaseSync(path);
   try {
-    assert.equal(raw.prepare('PRAGMA user_version').get()?.user_version, 35);
+    assert.equal(raw.prepare('PRAGMA user_version').get()?.user_version, 38);
     assert.deepEqual(raw.prepare('SELECT input FROM origins').all().map(row => row.input), [null]);
     const insert = (kind: string, entry: string, input: string) => raw.prepare(`INSERT INTO origins(message_id, bot_id, kind, occurrence, fingerprint, created_at, entry, input)
       SELECT id, bot_id, ?, ?, 'f', created_at, ?, ? FROM messages LIMIT 1`).run(kind, rid(), entry, input);

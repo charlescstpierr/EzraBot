@@ -205,10 +205,15 @@ test('a server stop mid-attempt survives restart as an unknown result, never res
     await second.worker.idle();
     assert.equal(second.missions.detail(created.id)?.attempts.length, 1, 'nothing restarted by itself');
     assert.ok(second.say({ type: 'mission.resume', missionId: created.id }).ok);
+    const inspected = await second.attemptIn(created.id, 'completed');
+    await second.worker.idle();
+    const inspection = inspected?.attempts[1];
+    assert.deepEqual([inspection?.sandbox, inspection?.threadId, inspected?.status], ['read-only', 'thread-1', 'interrupted'], 'the first resume only inspects, in the same session (#426)');
+    assert.ok(second.say({ type: 'mission.authorize', missionId: created.id, inspectionId: inspection?.id ?? '' }).ok);
     const resumed = await second.settle(created.id, s => s === 'review');
-    assert.equal(resumed?.attempts[1]?.kind, 'resume');
-    assert.equal(resumed?.attempts[1]?.threadId, 'thread-1');
-    assert.match(resumed?.attempts[1]?.finalText ?? '', /INSPECTION_DEMANDEE/, 'the resume prompt asks to inspect the folder first');
+    assert.equal(resumed?.attempts[2]?.kind, 'resume');
+    assert.equal(resumed?.attempts[2]?.threadId, 'thread-1');
+    assert.match(resumed?.attempts[2]?.finalText ?? '', /INSPECTION_DEMANDEE/, 'the resume prompt asks to inspect the folder first');
   } finally { await second.close(); box.cleanup(); }
 });
 
@@ -233,7 +238,8 @@ test('a resume that Codex answers on another thread is refused before the turn, 
   try {
     assert.ok(swapped.say({ type: 'mission.resume', missionId }).ok);
     const refused = await swapped.settle(missionId, ended);
-    assert.equal(refused?.status, 'failed');
+    assert.equal(refused?.status, 'interrupted', 'a resume refused before its turn leaves the earlier unknown result standing');
+    assert.equal(refused?.attempts[1]?.state, 'failed');
     assert.equal(refused?.attempts[1]?.errorCode, 'thread_refused');
     assert.match(refused?.attempts[1]?.errorMessage ?? '', /Aucune action/);
     assert.equal(refused?.attempts[1]?.threadId, null);
@@ -247,13 +253,19 @@ test('a resume that Codex answers on another thread is refused before the turn, 
   try {
     assert.equal(later.missions.detail(missionId)?.threadId, 'thread-1', 'the first thread survives a restart');
     assert.ok(later.say({ type: 'mission.resume', missionId }).ok);
+    const inspected = await later.attemptIn(missionId, 'completed');
+    await later.worker.idle();
+    assert.equal(inspected?.status, 'interrupted', 'the first resume only inspects (#426)');
+    assert.equal(inspected?.attempts[2]?.threadId, 'thread-1');
+    assert.equal(inspected?.attempts.length, inspected?.maxAttempts, 'the inspection uses the last attempt of the budget');
+    assert.ok(later.say({ type: 'mission.budget', missionId }).ok);
+    assert.ok(later.say({ type: 'mission.authorize', missionId, inspectionId: inspected?.attempts[2]?.id ?? '' }).ok);
     const resumed = await later.settle(missionId, ended);
     assert.equal(resumed?.status, 'review');
-    assert.equal(resumed?.attempts.length, resumed?.maxAttempts, 'the existing budget is enough');
-    assert.equal(resumed?.attempts[2]?.threadId, 'thread-1');
+    assert.equal(resumed?.attempts[3]?.threadId, 'thread-1');
     assert.equal(resumed?.threadId, 'thread-1');
     assert.ok(existsSync(join(box.project, 'result.txt')));
-    assert.equal(codexCalls(box.dataDir), calls + 1);
+    assert.equal(codexCalls(box.dataDir), calls + 2, 'one call for the inspection, one for the write');
   } finally { await later.close(); box.cleanup(); }
 });
 
@@ -284,7 +296,8 @@ for (const threadId of ['', '   ']) test(`a mission thread stored empty or blank
   try {
     assert.ok(h.say({ type: 'mission.resume', missionId }).ok);
     const refused = await h.settle(missionId, ended);
-    assert.equal(refused?.status, 'failed');
+    assert.equal(refused?.status, 'interrupted', 'a resume refused before its turn leaves the earlier unknown result standing');
+    assert.equal(refused?.attempts[1]?.state, 'failed');
     assert.equal(refused?.attempts[1]?.errorCode, 'thread_refused');
     assert.equal(refused?.threadId, threadId);
     assert.equal(codexCalls(box.dataDir), calls);
@@ -506,7 +519,7 @@ test('late turn notifications cannot release an ambiguous run before its connect
 });
 
 async function runAlone(scenario: string, options: { stopOnTurn?: true; stopAtDepart?: true; lingerMs?: number; tools?: TurnTools } = {}) {
-  const h = harness(scenario, sandbox(), 'missions.sqlite', 300, { turnTimeoutMs: 3000, ...(options.tools ? { dynamicTools: true } : {}) });
+  const h = harness(scenario, sandbox(), 'missions.sqlite', undefined, { turnTimeoutMs: 3000, ...(options.tools ? { dynamicTools: true } : {}) });
   const seen = { turns: [] as string[], events: [] as string[], usage: [] as number[], activities: [] as string[] };
   const controller = new AbortController();
   try {
@@ -953,7 +966,7 @@ test('without a readable process listing, a check Codex answered after the stop 
   } finally { await h.close(); h.box.cleanup(); }
 });
 
-for (const stage of ['initial', 'final']) test(`an unknown stop of the ${stage} observation stays unknown after the next observation succeeds`, async () => {
+for (const stage of ['initial', 'final']) test(`an unknown stop of the ${stage} observation ${stage === 'initial' ? 'starts no turn and says so' : 'stays unknown'} after the next observation succeeds`, async () => {
   const h = harness(stage === 'initial' ? 'slow-initial-observe' : 'slow-observe', sandbox(), 'missions.sqlite', undefined, { procRoot: join(tmpdir(), `mino-no-proc-${stage}-${process.pid}-${Date.now()}`) });
   try {
     const projectId = h.addProject('true');
@@ -964,9 +977,10 @@ for (const stage of ['initial', 'final']) test(`an unknown stop of the ${stage} 
     assert.ok(existsSync(held));
     assert.ok(h.say({ type: 'mission.stop', missionId: created.id }).ok);
     const result = await h.settle(created.id, ended);
-    assert.equal(result?.status, 'interrupted');
-    assert.equal(result?.attempts[0]?.state, 'interrupted');
-    assert.equal(result?.attempts[0]?.errorCode, 'unknown_result');
+    const outcome = stage === 'initial' ? { state: 'failed', code: 'tools_alive' } : { state: 'interrupted', code: 'unknown_result' };
+    assert.equal(result?.status, outcome.state);
+    assert.equal(result?.attempts[0]?.state, outcome.state);
+    assert.equal(result?.attempts[0]?.errorCode, outcome.code);
     assert.match(result?.attempts[0]?.errorMessage ?? '', /n’a pas pu vérifier que les outils/);
     assert.equal(result?.can.accept, null);
     assert.equal(result?.attempts[0]?.observed?.error, null, 'a later successful observation does not confirm the earlier stop');

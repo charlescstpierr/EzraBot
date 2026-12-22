@@ -39,7 +39,7 @@ test('Mino receives current registry facts at claim, before the persisted contex
     assert.equal(reads, 1);
     const view = store.view().works.find(w => w.id === claim.workId);
     assert.ok(view?.attempt?.plan, 'the recorded attempt carries the composed context plan');
-    assert.equal(view?.attempt?.plan?.policyVersion, 16);
+    assert.equal(view?.attempt?.plan?.policyVersion, 17);
     const bot = store.view().bots.find(b => b.id === 'mino'); assert.ok(bot);
     const expected = composeContext({ bot, memories: [], exchanges: [], request: { text: 'Un statut ?', attachments: [] }, orchestrator: true, missions: { state: 'unavailable' } });
     assert.deepEqual(claim.turn, expected.turn);
@@ -83,6 +83,31 @@ test('registry projection and origin binding survive reopen; identical confirmat
     assert.ok(JSON.stringify(facts).length < 8_000);
     assert.equal(JSON.stringify(facts).includes(project), false, 'raw project paths are not added to the conversation');
     assert.deepEqual(buildMissionChatContext({ view: () => { throw new Error('db failed'); }, detail: () => null }), { state: 'unavailable' });
+  } finally { missions.close(); rmSync(base, { recursive: true, force: true }); }
+});
+
+for (const observed of [true, false]) test(`after a resume stopped before it left, Mino’s chat reads the attempt whose result is unknown${observed ? '' : ', even with nothing observed'}`, () => {
+  const base = mkdtempSync(join(tmpdir(), 'mino-chat-unknown-'));
+  const project = join(base, 'project'), data = join(base, 'data');
+  mkdirSync(project); mkdirSync(data);
+  const missions = openMissions({ path: join(data, 'missions.sqlite'), minoRoot: join(base, 'app'), dataDir: data, admission: admissionIn(data) });
+  const send = (command: Record<string, unknown>) => missions.dispatch({ requestId: randomUUID(), ...command });
+  try {
+    const p = send({ type: 'project.add', path: project, name: 'Produit' }); assert.ok(p.ok);
+    const m = send({ type: 'mission.create', projectId: p.id, goal: 'Ajoute la fonction.', model: null, effort: null }); assert.ok(m.ok);
+    const first = missions.claimNext(); assert.ok(first);
+    assert.ok(missions.depart(first).ok);
+    missions.bindTurn(first, 'turn-1');
+    assert.equal(missions.finish(first, { kind: 'interrupted', message: 'MARQUEUR_ESSAI_INCONNU' }), 'interrupted');
+    if (observed) missions.setObserved(first.attemptId, { git: true, head: null, status: ['?? effet.txt'], diffStat: '', at: '2026-12-21T00:00:00Z', error: null, changedDuringAttempt: [] });
+    assert.ok(send({ type: 'mission.resume', missionId: m.id }).ok);
+    assert.ok(send({ type: 'mission.stop', missionId: m.id }).ok);
+    const facts = buildMissionChatContext(missions);
+    assert.equal(facts.state, 'available');
+    const mission = facts.state === 'available' ? facts.missions[0] : undefined;
+    assert.equal(mission?.status, 'interrupted');
+    assert.deepEqual([mission?.lastAttempt?.state, mission?.lastAttempt?.error], ['interrupted', 'MARQUEUR_ESSAI_INCONNU']);
+    assert.equal(JSON.stringify(facts).includes(project), false, 'raw project paths are not added to the conversation');
   } finally { missions.close(); rmSync(base, { recursive: true, force: true }); }
 });
 

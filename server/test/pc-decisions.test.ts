@@ -136,7 +136,7 @@ async function start(t: TestContext) {
   const worker = createWorker({ store, engines: { chat: ENGINE, doc: ENGINE } });
   const live = createLiveHub({ rev: store.rev });
   let listener: ((raw: unknown) => void) | null = null;
-  const desktopPilot = createDesktopPilotGateway({ store, channel: { send: () => {}, on: l => { listener = l; }, off: () => { listener = null; } } });
+  const desktopPilot = createDesktopPilotGateway({ turnOpen: () => true, store, channel: { send: () => {}, on: l => { listener = l; }, off: () => { listener = null; } } });
   const saved: unknown[] = [];
   const applied: string[] = [];
   const port = await freePort();
@@ -298,6 +298,8 @@ const SEAMS: [string, Record<string, unknown>][] = [
   ['/api/commands', { type: 'task.continue', requestId: 'requete-1', taskId: 't1' }],
   ['/api/profile/photo', {}],
   ['/api/agents/commands', { type: 'mission.create', requestId: 'requete-1', projectId: 'p1', goal: 'But fictif.', model: null, effort: null }],
+  ['/api/agents/commands', { type: 'mission.inspect', requestId: 'requete-3', missionId: 'm1', unknownId: 'a1' }],
+  ['/api/agents/commands', { type: 'mission.authorize', requestId: 'requete-2', missionId: 'm1', inspectionId: 'a1' }],
   ['/api/agents/commands', { type: 'project.add', requestId: 'requete-1', path: '/srv/fictif' }],
   ['/api/memory/commands', { type: 'memory.enable', requestId: 'requete-1', botId: 'nova', label: 'Nova', acknowledged: true }],
   ['/api/skills/approve', { slug: 'fictif' }],

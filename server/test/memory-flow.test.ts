@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { DEFAULT_POLICY } from '../src/admission.js';
 import { HonchoConfigError, childEnv, takeHonchoConfig } from '../src/child-env.js';
 import type { PcView } from '../src/tools-protocol.js';
-import { startFakeHoncho } from './fixtures/fake-honcho.js';
+import { startFakeHoncho, type FakeRequest } from './fixtures/fake-honcho.js';
 import { BOT, PREFIX, startMemory } from './fixtures/memory-app.js';
 import { sessionFetch as fetch } from './fixtures/pc-session.js';
 
@@ -344,15 +344,27 @@ test('a workspace that already existed is refused, and the next try uses a new n
   }
 });
 
-test('an ingestion without an answer stays uncertain and is never sent again; only the person asks to look again', async () => {
+test('an ingestion without an answer stays uncertain and is never sent again; only the person asks to look again', async t => {
   const honcho = await startFakeHoncho();
-  const app = await startMemory({ honcho, timeoutMs: 150 });
+  const app = await startMemory({ honcho });
   try {
     await app.enable();
-    honcho.intercept = request => request.path.endsWith('/messages') ? 'lose' : undefined;
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    let expire = () => {};
+    const deadlines = t.mock.method(AbortSignal, 'timeout', (ms: number) => {
+      const early = new AbortController();
+      expire = () => early.abort(new DOMException('The operation timed out.', 'TimeoutError'));
+      return AbortSignal.any([timeout(ms), early.signal]);
+    });
+    const unanswered = (outcome: 'lose' | 'hang') => (request: FakeRequest) => {
+      if (!request.path.endsWith('/messages')) return undefined;
+      setImmediate(expire);
+      return outcome;
+    };
+    honcho.intercept = unanswered('lose');
     await app.accepted({ type: 'memory.declare', text: 'Arrivée chez Honcho, réponse perdue.' });
     await app.until(v => app.scopeOf(v).declarations[0]?.sync === 'uncertain', 'the lost answer is uncertain');
-    honcho.intercept = request => request.path.endsWith('/messages') ? 'hang' : undefined;
+    honcho.intercept = unanswered('hang');
     await app.accepted({ type: 'memory.declare', text: 'Jamais arrivée chez Honcho.' });
     const uncertain = await app.until(v => app.scopeOf(v).declarations.every(d => d.sync === 'uncertain'), 'the dropped request is uncertain');
     assert.deepEqual([app.scopeOf(uncertain).note, app.scopeOf(uncertain).resumable], ['timeout', true]);
@@ -361,6 +373,7 @@ test('an ingestion without an answer stays uncertain and is never sent again; on
     const sent = () => ingestions(honcho).map(r => (r.body as { messages: { content: string }[] }).messages[0]?.content);
     assert.deepEqual(sent(), ['Arrivée chez Honcho, réponse perdue.', 'Jamais arrivée chez Honcho.'], 'no ingestion was sent a second time');
     honcho.intercept = null;
+    deadlines.mock.restore();
     assert.equal((await app.ask('Une demande sans mémoire vérifiée ?')).work.attempt?.plan?.memory.recall?.state, 'empty', 'an uncertain source is not recalled');
     await app.until(v => app.scopeOf(v).messages.verified === 1, 'the new request is exported as usual');
 

@@ -4,7 +4,8 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { main } from './bench/cli.js';
 import { loadProduct, mediaWrites, runPlan, fileModificationTimes, type RunOptions } from './bench/run.js';
 import { compare, parseTrace, PROTOCOL, SCENARIOS, stats, type Trace } from './bench/trace.js';
@@ -42,8 +43,99 @@ test('a complete run gives a content-free trace: closed fields, every trial, its
   assert.equal(trace.footer.mediaWrites, 0);
   assert.ok(trace.trials.every(trial => trial.boundaryCalls !== undefined && trial.boundaryNs !== undefined), 'the probe times every trial');
   assert.deepEqual(trace.header.unavailable.map(({ feature }) => feature), ['gnome.selection', 'lease.expiry'], 'the base has no GNOME portal and no lot A');
-  assert.ok(trace.header.calibration.delayErrorP95Ns < 20e6, 'the known delay is measured within its own size');
   assert.doesNotMatch(text, /data:|https?:|clics=|\/home\//, 'no page, address, text or path in the trace');
+});
+
+type Bounds = { least: number; most: number };
+
+async function observedCalibration(t: TestContext, slowReads: readonly number[]): Promise<{ calibration: Trace['header']['calibration']; floor: Bounds[]; delayed: Bounds[] }> {
+  const baselineReadMs = 3;
+  const arm = globalThis.setTimeout;
+  const timers: { ms: number; start: bigint; fired?: bigint }[] = [];
+  const spy = t.mock.method(globalThis, 'setTimeout', (callback: (...args: unknown[]) => void, ms: number, ...args: unknown[]) => {
+    const timer: (typeof timers)[number] = { ms, start: process.hrtime.bigint() };
+    timers.push(timer);
+    return arm(function (this: NodeJS.Timeout) {
+      timer.fired = process.hrtime.bigint();
+      callback.apply(this, args);
+    }, ms);
+  });
+  const readings: { durationNs: number; requests: typeof timers }[] = [];
+  const clocks: bigint[][] = [];
+  const observed: RunOptions['product'] = {
+    ...product,
+    createBrowserSessionRegistry: options => {
+      const registry = product.createBrowserSessionRegistry(options);
+      const clock: bigint[] = [];
+      const series = clocks.push(clock);
+      if (series > 2) return registry;
+      const delayed = series === 2;
+      return {
+        ...registry,
+        snapshot: async (...args) => {
+          const read = clock.length / 2;
+          const firstTimer = timers.length;
+          const start = process.hrtime.bigint();
+          clock.push(start);
+          const result = await registry.snapshot(...args);
+          if (delayed) readings.push({ durationNs: Number(process.hrtime.bigint() - start), requests: timers.slice(firstTimer) });
+          await sleep(baselineReadMs);
+          if (delayed && slowReads.includes(read)) await sleep(35);
+          clock.push(process.hrtime.bigint());
+          return result;
+        },
+        closeAll: () => {
+          clock.push(process.hrtime.bigint());
+          return registry.closeAll();
+        },
+      };
+    },
+  };
+  const { trace } = await traceOf({ product: observed, scenarios: ['chromium.snapshot'], trials: 1 });
+  spy.mock.restore();
+  assert.equal(readings.length, 35, 'all delayed reads, including warm-up');
+  for (const { durationNs, requests: [first, ...remaining] } of readings) {
+    assert.ok(durationNs >= 20e6, 'the read waited 20 ms before any delay added by the test');
+    assert(first);
+    assert.equal(first.ms, 20, 'the driver requests exactly the known delay');
+    let previous = first;
+    for (const next of remaining) {
+      assert(previous.fired);
+      const elapsed = Number(previous.fired - first.start) / 1e6;
+      assert.ok(next.ms > 0 && next.ms <= Math.ceil(20 - elapsed), 'only the unelapsed time can be scheduled again');
+      previous = next;
+    }
+  }
+  const [floor, delayed] = clocks.slice(0, 2).map(clock => {
+    assert.equal(clock.length, 2 * 35 + 1, '5 warm-up reads and 30 measured reads, then the close');
+    return Array.from({ length: 30 }, (_, at) => {
+      const start = 2 * (at + 5);
+      return { least: Number(clock[start + 1]! - clock[start]!), most: Number(clock[start + 2]! - clock[start - 1]!) };
+    });
+  });
+  return { calibration: trace.header.calibration, floor: floor!, delayed: delayed! };
+}
+
+function assertRank(value: number, rank: number, bounds: readonly Bounds[], message: string) {
+  const at = (side: keyof Bounds) => bounds.map(bound => bound[side]).sort((a, b) => a - b)[rank - 1]!;
+  assert.ok(value >= at('least') && value <= at('most'), `${message}: ${value} ns is outside ${at('least')} to ${at('most')} ns`);
+}
+
+test('the calibration records the 95th percentile of its real delay errors, even when reads are slow', async t => {
+  const lastWarmup = 4;
+  const firstSample = 5;
+  const lastSample = 34;
+  for (const slowReads of [[lastWarmup, firstSample], [lastWarmup, firstSample, lastSample]]) {
+    const { calibration, floor, delayed } = await observedCalibration(t, slowReads);
+    t.diagnostic(`slow reads ${slowReads.join(', ')}: recorded p95 delay error ${(calibration.delayErrorP95Ns / 1e6).toFixed(3)} ms`);
+    assert.equal(calibration.knownDelayMs, 20);
+    assertRank(calibration.floorP50Ns, 15, floor, 'the median read without delay');
+    const expected = calibration.floorP50Ns + 20e6;
+    assertRank(calibration.delayErrorP95Ns, 29, delayed.map(({ least, most }) => ({
+      least: Math.max(0, least - expected, expected - most),
+      most: Math.max(Math.abs(least - expected), Math.abs(most - expected)),
+    })), 'the 95th percentile of the delay errors');
+  }
 });
 
 test('a duplicated, mixed, incomplete or malformed trace is refused', async () => {
@@ -94,18 +186,32 @@ test('known delays and errors land in the trace, and timeouts stay in the denomi
 });
 
 test('compare refuses runs it cannot pair, fails a slower or riskier candidate, and passes only the full protocol', async () => {
+  const steadyTraceOf = async (options: Partial<RunOptions>) => {
+    const { trace } = await traceOf(options);
+    const trials = trace.trials.map(trial => trial.outcome !== 'ok' ? trial : {
+      ...trial, ns: 1e6, ...(trial.boundaryNs === undefined ? {} : { boundaryNs: 1e6 }),
+    });
+    const text = [trace.header, ...trials, trace.footer].map(record => JSON.stringify(record)).join('\n');
+    const copy = parseTrace(text);
+    assert.ok(copy.ok, copy.ok ? '' : copy.problems.join('\n'));
+    return { text, trace: copy.trace };
+  };
+  const extraEffect = (trace: Trace): Trace => ({ ...trace, footer: { ...trace.footer, effects: { ...trace.footer.effects, observed: trace.footer.effects.observed + 1 } } });
   const full = { warmup: PROTOCOL.warmup, trials: PROTOCOL.trials };
-  const off = await traceOf({ ...full, probe: 'off' });
-  const on = await traceOf({ ...full, probe: 'on' });
+  const off = await steadyTraceOf({ ...full, probe: 'off' });
+  const on = await steadyTraceOf({ ...full, probe: 'on' });
   assert.equal(compare('probe', off.trace, on.trace, 5).verdict, 'pass');
   assert.equal(compare('probe', on.trace, off.trace, 5).verdict, 'incompatible', 'the probe goes from off to on');
 
-  const short = await traceOf({ probe: 'on' });
-  const shortOff = await traceOf({ probe: 'off' });
+  const short = await steadyTraceOf({ probe: 'on' });
+  const shortOff = await steadyTraceOf({ probe: 'off' });
   assert.equal(compare('probe', shortOff.trace, short.trace, 5).verdict, 'incomplete', 'a short plan is never a pass');
+  const lateRead = { ...short.trace, trials: short.trace.trials.map((trial, at) => at === 1 ? { ...trial, ns: trial.ns + 6e6 } : trial) };
+  assert.equal(compare('probe', shortOff.trace, lateRead, 5).verdict, 'fail', 'one late read out of four fails even a short plan');
+  assert.equal(compare('probe', shortOff.trace, extraEffect(short.trace), 5).verdict, 'fail', 'an extra effect fails even a short plan');
   assert.equal(compare('probe', off.trace, short.trace, 5).verdict, 'incompatible', 'different plans');
 
-  const base = await traceOf({ ...full, role: 'base' });
+  const base = await steadyTraceOf({ ...full, role: 'base' });
   const other = parseTrace(on.text.replace(/"cpuModel":"[^"]*"/, '"cpuModel":"Other CPU"'));
   assert.ok(other.ok);
   assert.equal(compare('probe', off.trace, other.trace, 5).verdict, 'incompatible', 'another machine');
@@ -116,6 +222,12 @@ test('compare refuses runs it cannot pair, fails a slower or riskier candidate, 
   const late = compare('release', base.trace, slower(off.trace, 6e6), 5);
   assert.equal(late.verdict, 'fail', 'a p95 6 ms slower than main fails a 5 ms budget');
   assert.equal(compare('release', base.trace, { ...off.trace, footer: { ...off.trace.footer, mediaWrites: 1 } }, 5).verdict, 'fail', 'one media write fails');
+
+  for (const [mode, before, after] of [['probe', off.trace, on.trace], ['release', base.trace, off.trace]] as const) {
+    assert.equal(compare(mode, before, slower(after, 5e6), 5).verdict, 'pass', `${mode}: the budget itself is accepted`);
+    assert.equal(compare(mode, before, slower(after, 5e6 + 1), 5).verdict, 'fail', `${mode}: one nanosecond over the budget fails`);
+    assert.equal(compare(mode, before, extraEffect(after), 5).verdict, 'fail', `${mode}: an extra effect fails`);
+  }
 });
 
 test('the media scan counts an image written during a run, by name or by its first bytes', () => {

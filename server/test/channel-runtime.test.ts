@@ -141,6 +141,66 @@ test('la configuration se lit dans l’environnement et la liste vide garde le c
   await tg.close();
 });
 
+test('un canal arrêté montre la liste autorisée qui s’appliquerait, avec ou sans jeton', async (t) => {
+  const given = 'chat:-1005550001,user:31415926';
+  const fromEnv = ['chat:-1••••01', 'user:31••••26'];
+  const cases = [
+    { name: 'liste de l’environnement', env: given, saved: null, shown: fromEnv },
+    { name: 'liste du PC', env: given, saved: { chatIds: [], userIds: ['27182818'] }, shown: ['user:27••••18'] },
+    { name: 'liste du PC vide', env: given, saved: { chatIds: [], userIds: [] }, shown: [] },
+    { name: 'aucune liste', env: '', saved: null, shown: [] },
+  ];
+  const credentials = {
+    telegram: { kind: 'telegram', token: TG_TOKEN },
+    slack: { kind: 'slack', appToken: APP_TOKEN, botToken: BOT_TOKEN },
+  } as const;
+  for (const kind of ['telegram', 'slack'] as const) {
+    for (const { name, env, saved, shown } of cases) {
+      await t.test(`${kind} : ${name}`, async () => {
+        const runtime = createChannelRuntime({
+          config: takeChannelConfig({
+            [`EZRABOT_${kind.toUpperCase()}_ALLOWLIST`]: env,
+            [`EZRABOT_${kind.toUpperCase()}_API_BASE`]: 'http://127.0.0.1:9',
+            EZRABOT_CHANNELS_INSECURE_LOOPBACK_FOR_TEST: '1',
+          }),
+          onMessage: () => assert.fail('aucun message attendu'), ...FAST, ledger: ledger(),
+        });
+        await runtime.stopChannel(kind);
+        if (saved) await runtime.configure(kind, { allowlist: saved });
+        const card = () => runtime.status().find((status) => status.kind === kind);
+        const before = card();
+        await runtime.setCredentials(credentials[kind]);
+        const withToken = card();
+        await runtime.removeCredentials(kind);
+        const removed = card();
+        for (const [step, status] of Object.entries({ before, withToken, removed })) {
+          assert.deepEqual([status?.allowlistCount, status?.maskedAllowlist], [shown.length, shown], step);
+          assert.equal(status?.running, false, step);
+          assert.doesNotMatch(JSON.stringify(status), /1005550001|31415926|27182818|secret/, step);
+        }
+        assert.deepEqual([before, removed].map((status) => [status?.configured, status?.state, status?.accountRef, status?.personalCount, status?.unknownOutboxCount]),
+          [[false, 'unconfigured', null, 0, 0], [false, 'unconfigured', null, 0, 0]]);
+        assert.equal(withToken?.configured, true);
+        await runtime.stop();
+      });
+    }
+    await t.test(`${kind} : liste fournie avec le canal sans defaults`, async () => {
+      const channel = { ...credentials[kind], allowlist: parseChannelAllowlist(given), apiBaseUrl: 'http://127.0.0.1:9' };
+      const runtime = createChannelRuntime({
+        config: config({ [kind]: channel }), ledger: ledger(), onMessage: () => assert.fail('aucun message attendu'),
+      });
+      await runtime.stopChannel(kind);
+      const removed = await runtime.removeCredentials(kind);
+      const restored = await runtime.setCredentials(credentials[kind]);
+      assert.equal(removed.configured, false);
+      assert.equal(removed.allowlistCount, 2);
+      assert.deepEqual(removed.maskedAllowlist, fromEnv);
+      assert.deepEqual(restored.maskedAllowlist, fromEnv);
+      await runtime.stop();
+    });
+  }
+});
+
 test('Telegram : un message autorisé entre dans le fil, la réponse repart une fois, un inconnu est ignoré', async () => {
   const tg = await fakeTelegram({ updates: [tgUpdate(5, TG_STRANGER, 'je ne suis pas autorisé'), tgUpdate(6, TG_USER, 'bonjour EzraBot')] });
   const store = openLocalStore();
@@ -609,17 +669,15 @@ function counting(handler: ChannelInboundHandler) {
   return { onMessage, handled };
 }
 
-function cursorCut(channels: ReturnType<typeof ledger>) {
-  let cut = true;
+function withVolatileCursor(channels: ReturnType<typeof ledger>) {
+  const cursors = new Map<string, string>();
   return {
     ...channels,
-    saveCursor(...args: Parameters<typeof channels.saveCursor>) {
-      if (cut) {
-        cut = false;
-        throw new Error('coupure avant l’écriture du curseur');
-      }
-      channels.saveCursor(...args);
+    cursor: (...[kind, account]: Parameters<typeof channels.cursor>) => cursors.get(`${kind}:${account}`) ?? null,
+    saveCursor(...[kind, account, cursor]: Parameters<typeof channels.saveCursor>) {
+      cursors.set(`${kind}:${account}`, cursor);
     },
+    loseCursor: () => cursors.clear(),
   };
 }
 
@@ -698,11 +756,13 @@ test('Telegram : après un envoi incertain libéré, un autre compte au même nu
   const { store, worker, counter } = threadSetup(keep(openLocalStore(), (opened) => opened.close()));
   keep(worker, (opened) => opened.close());
   const { onMessage, handled } = counting(createThreadReplyHandler({ store, worker }));
-  const runtime = keep(createChannelRuntime({ config: config({ telegram: telegram(tg.url).telegram }), onMessage, ...FAST, ledger: cursorCut(store.channels) }), (opened) => opened.stop());
+  const channels = withVolatileCursor(store.channels);
+  const runtime = keep(createChannelRuntime({ config: config({ telegram: telegram(tg.url).telegram }), onMessage, ...FAST, ledger: channels }), (opened) => opened.stop());
   await runtime.start();
   await until(() => runtime.status()[0]?.unknownOutboxCount === 1 && handled.count === 1, 'envoi incertain');
   release(runtime, 'telegram');
   await runtime.stopChannel('telegram');
+  channels.loseCursor();
   updates.splice(0, updates.length, tgUpdate(940, TG_USER, 'QUESTION_DEUX', ROOM_TWO));
   await runtime.setCredentials({ kind: 'telegram', token: OTHER_TOKEN });
   await runtime.startChannel('telegram');
@@ -727,11 +787,13 @@ test('Telegram : le même numéro rejoué vers un autre salon après libération
   const { store, worker, counter } = threadSetup(keep(openLocalStore(), (opened) => opened.close()));
   keep(worker, (opened) => opened.close());
   const { onMessage, handled } = counting(createThreadReplyHandler({ store, worker }));
-  const runtime = keep(createChannelRuntime({ config: config({ telegram: telegram(tg.url).telegram }), onMessage, ...FAST, ledger: cursorCut(store.channels) }), (opened) => opened.stop());
+  const channels = withVolatileCursor(store.channels);
+  const runtime = keep(createChannelRuntime({ config: config({ telegram: telegram(tg.url).telegram }), onMessage, ...FAST, ledger: channels }), (opened) => opened.stop());
   await runtime.start();
   await until(() => runtime.status()[0]?.unknownOutboxCount === 1 && handled.count === 1, 'envoi incertain');
   release(runtime, 'telegram');
   await runtime.stopChannel('telegram');
+  channels.loseCursor();
   updates.splice(0, updates.length, tgUpdate(940, TG_USER, 'QUESTION_UN', ROOM_TWO));
   await runtime.startChannel('telegram');
   await until(() => handled.count === 2, 'rejeu contradictoire traité');
@@ -880,7 +942,7 @@ const tgFailFirst = () => {
   return (_call: TgCall, res: ServerResponse) => (attempts++ === 0 ? reply(res, 502, { ok: false, description: 'Bad Gateway' }) : reply(res, 200, { ok: true, result: { message_id: 300 + attempts } }));
 };
 
-function lives(path: string, channels: () => ChannelEnvConfig, cut = false) {
+function lives(path: string, channels: () => ChannelEnvConfig, volatileCursor = false) {
   let turns = 0;
   return {
     turns: () => turns,
@@ -888,7 +950,7 @@ function lives(path: string, channels: () => ChannelEnvConfig, cut = false) {
       const store = openStore({ path, mascots: loadMascots(join(root, 'assets/mascots.json')) });
       const { worker, counter } = threadSetup(store);
       const { onMessage, handled } = counting(createThreadReplyHandler({ store, worker }));
-      const runtime = createChannelRuntime({ config: channels(), onMessage, ...FAST, ledger: cut ? cursorCut(store.channels) : store.channels });
+      const runtime = createChannelRuntime({ config: channels(), onMessage, ...FAST, ledger: volatileCursor ? withVolatileCursor(store.channels) : store.channels });
       try {
         await runtime.start();
         await step({ store, runtime, handled });

@@ -580,19 +580,7 @@ function Main() {
                       "Un envoi sans réponse ne prouve pas son échec. Le même identifiant empêche une nouvelle intention."}
                   </Text>
                   <Code text={p.bytes} />
-                  <Button
-                    title="Réessayer les mêmes octets et le même identifiant"
-                    disabled={!online}
-                    onPress={() =>
-                      void controller
-                        .retry(p.command.requestId)
-                        .then(() => controller.refresh())
-                    }
-                  />
-                  <Button
-                    title="Retirer de la file locale"
-                    onPress={() => void controller.discard(p.command.requestId)}
-                  />
+                  <OutboxActions requestId={p.command.requestId} online={online} />
                   <Text style={s.muted}>
                     Retirer ne peut pas annuler une commande déjà reçue par le
                     PC.
@@ -644,6 +632,29 @@ function Main() {
         {snapshot.messages.filter(m => m.threadId === room.id).map(item => <Message key={item.id} enter={false} motion={false} channel={roomChannel} item={item} {...messageContext(snapshot, relatedWorks, item)} photo={controller.profilePhoto} openWork={openWork} />)}
       </Sheet>}
     </SafeAreaView>
+  );
+}
+function OutboxActions({ requestId, online }: { requestId: string; online: boolean }) {
+  const [error, setError] = useState("");
+  const run = async (action: "retry" | "discard") => {
+    setError("");
+    try {
+      await controller[action](requestId);
+      if (action === "retry") await controller.refresh();
+    } catch (e) {
+      setError(readableError(e));
+    }
+  };
+  return (
+    <>
+      <Button
+        title="Réessayer les mêmes octets et le même identifiant"
+        disabled={!online}
+        onPress={() => void run("retry")}
+      />
+      <Button title="Retirer de la file locale" onPress={() => void run("discard")} />
+      {!!error && <Text accessibilityRole="alert" style={s.text}>{error}</Text>}
+    </>
   );
 }
 function Pairing({

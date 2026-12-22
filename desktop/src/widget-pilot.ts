@@ -45,6 +45,16 @@ const KEY_LABELS: Readonly<Record<string, string>> = {
 };
 const keyLabel = (key: string) => KEY_LABELS[key] ?? key.charAt(0).toUpperCase() + key.slice(1);
 
+/** Enter is counted apart: it is what sends or runs the text. Nothing else of the text is said. */
+function typedLabel(text: string): string {
+  const enters = text.split('\n').length - 1;
+  const typed = [...text].length - enters;
+  if (typed === 0) return enters === 1 ? 'Touche Entrée' : `Touche Entrée, ${enters} fois`;
+  const said = `Saisie au clavier, ${typed} caractère${typed > 1 ? 's' : ''}`;
+  if (enters === 0) return said;
+  return enters === 1 && text.endsWith('\n') ? `${said}, puis Entrée` : `${said}, avec Entrée ${enters} fois`;
+}
+
 /** Never the typed text: it may be a password, and the widget is on the shared screen. */
 function gestureLabel(gesture: DesktopGesture): string {
   switch (gesture.kind) {
@@ -54,7 +64,7 @@ function gestureLabel(gesture: DesktopGesture): string {
       return gesture.count === 2 ? 'Double-clic' : 'Clic gauche';
     case 'scroll': return 'Défilement';
     case 'keys': return `Touches ${gesture.keys.map(keyLabel).join(' + ')}`;
-    case 'type': return `Saisie au clavier, ${[...gesture.text].length} caractère${[...gesture.text].length > 1 ? 's' : ''}`;
+    case 'type': return typedLabel(gesture.text);
   }
 }
 

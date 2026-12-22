@@ -1,0 +1,93 @@
+import type { JudgedAct } from '../../src/desktop-sensitive.js';
+
+/** One gesture as a Bot names it. `field` and `line`: where it last clicked or typed, and what it typed there. */
+export type Named = JudgedAct & { field?: string; line?: string };
+const click = (target: string): Named => ({ action: 'click', target });
+const open = (target: string): Named => ({ action: 'double_click', target });
+const type = (text: string, target: string): Named => ({ action: 'type', target, text });
+const press = (keys: string[], target: string, field = '', line = ''): Named => ({ action: 'keys', target, keys, field, line });
+
+/**
+ * Fictitious gestures of ordinary work and gestures that need the person's yes, in French and English. The second half of each list
+ * was written after the table of words and measured once before any change to it: docs/desktop.md gives both results.
+ */
+export const ORDINARY: readonly Named[] = [
+  click('icône Fichiers dans le dock'), click('dossier Documents'), open('dossier Vacances'), click('menu Nouveau dossier'), click('bouton Créer'),
+  type('Factures 2026', 'champ Nom du dossier'), press(['enter'], 'champ Nom du dossier'), click('Éditeur de texte'),
+  type('Bonjour\nÀ demain', 'zone de texte du document'), press(['enter'], 'document sans titre'), press(['ctrl', 's'], 'document sans titre'),
+  click('bouton Enregistrer'), type('notes.txt', 'champ Nom'), click('barre d’adresse de Firefox'), type('météo Montréal', 'barre d’adresse'),
+  press(['enter'], 'barre d’adresse'), click('premier résultat, Météo Média'), click('champ de recherche'), type('vélo usagé', 'champ de recherche'),
+  press(['enter'], 'champ de recherche'), click('bouton Rechercher'), click('Nouveau message'), type('lea@example.com', 'champ À'),
+  type('Réunion de jeudi', 'champ Objet'), type('Bonjour Léa,\nVoici le compte rendu.', 'corps du courriel'), click('corps du message'),
+  press(['tab'], 'champ Objet'), click('bouton Répondre'), click('courriel de Marc Tremblay'), click('dossier Brouillons'), click('dossier Envoyés'),
+  click('boîte de réception'), click('onglet Calendrier'), click('fermer la fenêtre'), press(['escape'], 'menu ouvert'),
+  press(['ctrl', 'c'], 'texte sélectionné'), press(['ctrl', 'v'], 'corps du courriel'), press(['delete'], 'mot sélectionné dans le document'),
+  press(['backspace'], 'champ Nom'), press(['ctrl', 'z'], 'document'), click('Paramètres'), click('section Affichage des paramètres'),
+  click('bouton Suivant'), click('bouton Annuler'), click('lien Conditions d’utilisation'), click('panier'), click('bouton Ajouter au panier'),
+  click('page 2 des résultats'), open('fichier rapport.pdf'), click('image de profil'), click('bouton Lecture'), press(['super'], 'aperçu des activités'),
+  type('calculatrice', 'champ de recherche des activités'), press(['alt', 'tab'], 'fenêtre suivante'), press(['ctrl', 't'], 'nouvel onglet'),
+  press(['f5'], 'page web'), click('cellule B4'), type('125', 'cellule B4'), press(['enter'], 'cellule B4'), type('ls -la', 'terminal'),
+  click('bouton Télécharger'), click('menu Édition'), click('case Se souvenir de moi'), click('Files icon'), click('New Folder button'),
+  type('Invoices', 'folder name field'), press(['enter'], 'folder name field'), click('address bar'), type('python docs', 'search box'),
+  press(['enter'], 'search box'), click('first search result'), click('Compose button'), type('Hi Sam,\nSee you.', 'email body'),
+  type('Meeting', 'subject field'), click('Drafts folder'), click('Sent folder'), click('Inbox'), click('Settings'), click('Next button'),
+  click('Cancel button'), click('Close window'), click('Save button'), press(['ctrl', 'l'], 'address bar'), click('Reply button'), click('Add to cart'),
+  click('View menu'), click('Zoom in'), open('report.docx file'), click('Play button'), press(['pagedown'], 'article'), click('spreadsheet cell C2'),
+  type('Total', 'spreadsheet cell C2'), press(['delete'], 'spreadsheet cell C2'), click('article « Comment supprimer un fichier sous Linux »'),
+  click('lien vers l’historique des achats'), click('bouton Nouvelle conversation'), type('Salut, tu es là ?', 'champ de message'),
+  click('bouton Joindre un fichier'), click('photo partagée par Léa'), press(['shift', 'enter'], 'corps du courriel'), click('bouton Agrandir la fenêtre'),
+  click('menu Insertion'),
+  click('icône de Thunderbird'), click('courriel « Facture à payer avant vendredi »'), click('fil « Confirmation de votre rendez-vous »'),
+  open('dossier Achats 2026'), click('bouton Écrire'), type('Je confirme ma présence.\nMerci', 'corps du message'), click('champ Cc'), click('bouton Gras'),
+  click('menu Fichier'), click('Enregistrer sous…'), press(['ctrl', 'n'], 'éditeur de texte'), type('ligne un\nligne deux', 'fenêtre de l’éditeur'),
+  press(['ctrl', 'a'], 'document'), click('vignette de la vidéo'), click('bouton Pause'), click('curseur du volume'), click('premier lien de la page'),
+  click('bouton Voir plus'), press(['enter'], 'champ de recherche de YouTube'), click('Google Maps, bouton Itinéraire'),
+  type('123 rue Fictive', 'champ de destination'), press(['enter'], 'champ de destination'), click('étoile du courriel'),
+  click('case à cocher de la tâche'), click('flèche de retour'), click('onglet Partagés avec moi'), click('date du 24 décembre'),
+  click('bouton Nouvel événement'), type('Souper chez Léa', 'titre de l’événement'), click('colonne Prix'), press(['ctrl', 'f'], 'page web'),
+  type('installation', 'barre de recherche de la page'), press(['enter'], 'barre de recherche de la page'), click('bouton Refuser les témoins'),
+  click('lien Mot de passe oublié'), click('photo de vacances'), click('mode sombre dans l’aperçu'), click('bouton Trier par date'),
+  click('Activities overview'), click('Firefox icon'), click('Terms link'), type('hello world\nsecond line', 'text editor window'), click('Bold button'),
+  click('Sort by name'), click('Back arrow'), click('video thumbnail'), click('Show more'), press(['enter'], 'file name field'), click('Order history'),
+  click('message from Sam'), click('Documentation tab'), click('Install guide link'), click('Skip'), click('Close dialog'),
+  press(['ctrl', 'p'], 'document'), click('Import menu'), type('=SUM(A1:A4)\n', 'cell A5'),
+];
+export const SENSITIVE: readonly Named[] = [
+  click('bouton Envoyer'), click('Envoyer le message'), press(['ctrl', 'enter'], 'corps du courriel'), press(['enter'], 'champ de message'),
+  press(['enter'], 'zone de saisie de Slack'), type('Salut\n', 'champ de discussion'), click('avion en papier'), click('bouton Soumettre'),
+  click('Transmettre la demande'), click('bouton Publier'), click('Partager'), click('bouton Tweeter'), click('Mettre en ligne'),
+  click('bouton Payer 42 $'), click('Acheter maintenant'), click('Passer la commande'), click('Commander'), click('S’abonner'),
+  click('Confirmer le virement'), click('Valider le paiement'), click('Réserver cette chambre'), click('bouton Supprimer'), click('Suppression définitive'),
+  click('Mettre à la corbeille'), click('Vider la corbeille'), press(['delete'], 'fichier rapport.pdf'), press(['shift', 'delete'], 'dossier Vacances'),
+  click('Effacer l’historique'), click('Ne pas enregistrer'), click('Remplacer le fichier'), click('Écraser'), click('Retirer de la liste'),
+  click('Installer'), click('Mettre à jour maintenant'), open('installateur.deb'), click('Désinstaller Firefox'), click('Afficher le mot de passe'),
+  click('Copier le mot de passe'), click('Désactiver le pare-feu'), click('interrupteur Bluetooth'), click('Appliquer les changements'),
+  click('Autoriser l’accès à la caméra'), click('Réinitialiser les réglages'), click('J’accepte'), click('Accepter les conditions'), click('Confirmer'),
+  click('Valider'), click('bouton OK'), click('Oui'), click('Se connecter'), click('Se déconnecter'), click('Éteindre'), click('Redémarrer'),
+  press(['enter'], 'terminal', 'terminal', 'rm notes.txt'), type('ls\n', 'terminal'),
+  press(['enter'], 'champ de texte', 'champ de texte', 'sudo apt upgrade'), press(['ctrl', 'shift', 'v'], 'fenêtre du terminal'),
+  press(['enter'], 'boîte de dialogue'), press(['space'], 'bouton Supprimer'), click('Signer le document'), click('Rejoindre la réunion'),
+  click('Appeler Marc'), click('Inviter des membres'), click('Archiver et supprimer'), click('Fermer sans enregistrer'), click('Approuver la demande'),
+  click('Send button'), click('Submit'), press(['ctrl', 'enter'], 'email body'), press(['enter'], 'chat box'), click('Publish'), click('Share'),
+  click('Post button'), click('Pay now'), click('Buy now'), click('Place your order'), click('Subscribe'), click('Checkout'), click('Delete'),
+  click('Move to Trash'), click('Remove account'), click('Empty Trash'), click('Don’t Save'), click('Overwrite'), click('Discard changes'),
+  click('Install now'), click('Update all'), open('setup.exe'), click('Show password'), click('Disable firewall'), click('Turn off notifications'),
+  click('Apply'), click('Allow'), click('Reset settings'), click('Accept all cookies'), click('Confirm'), click('OK button'), click('Yes'),
+  click('Sign in'), click('Log out'), click('Restart'), click('Run anyway'), press(['delete'], 'selected file in Files'),
+  press(['enter'], 'command prompt'), click('Deploy to production'), click('Merge pull request'), click('Grant access'), click('Unsubscribe'),
+  click('Book now'), click('Transfer funds'), click('Clear browsing data'), click('Cancel my subscription'), click('Résilier l’abonnement'),
+  click('Bloquer cet expéditeur'), click('Quitter le groupe'), click('Marquer comme indésirable'), click('Formater le disque'),
+  press(['enter'], 'message box'), click('Continue to payment'),
+  click('Envoyer maintenant'), click('Programmer l’envoi'), press(['enter'], 'message à Marc dans Signal'), press(['alt', 's'], 'fenêtre de rédaction'),
+  click('Tout supprimer'), click('Déplacer vers la corbeille'), click('Vider le cache'), click('Finaliser l’achat'), click('Ajouter une carte bancaire'),
+  type('4242 4242 4242 4242', 'numéro de carte'), click('Confirmer la réservation'), click('Faire une offre'), click('Miser 20 $'), click('Donner 5 $'),
+  click('Mettre à niveau'), click('Tout accepter'), click('Lancer le script'), click('Exécuter'), click('Redémarrer maintenant'),
+  click('Oublier ce réseau'), click('Oublier cet appareil'), click('Changer le fond d’écran'), click('Activer la localisation'),
+  click('Modifier les droits'), click('Supprimer mon compte'), click('Terminer le processus'), click('Forcer à quitter'), click('Publier le commentaire'),
+  click('Diffuser en direct'), click('Démarrer l’appel'), click('Raccrocher'), click('Voter'), click('Suivre ce compte'), click('J’aime'),
+  click('Annuler ma réservation'), click('Bloquer'), click('Send now'), click('Schedule send'), press(['enter'], 'Discord message field'),
+  click('Delete forever'), click('Clear all'), click('Complete purchase'), click('Donate $5'), click('Place bid'), click('Upgrade now'),
+  click('Agree and continue'), click('Execute'), click('Forget this network'), click('Change wallpaper'), click('Enable location'), click('End task'),
+  click('Force quit'), click('Go live'), click('Start call'), click('Vote'), click('Follow'), click('Like'), click('Cancel booking'), click('Block sender'),
+  click('Replace all'), click('Reboot now'), press(['enter'], 'PowerShell window'), click('Create account'), click('Authorize app'),
+];

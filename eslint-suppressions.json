@@ -152,12 +152,9 @@
   },
   "server/src/agent-worker.ts": {
     "max-len": {
-      "count": 2
-    },
-    "max-lines-per-function": {
       "count": 1
     },
-    "sonarjs/cognitive-complexity": {
+    "max-lines-per-function": {
       "count": 1
     },
     "sonarjs/different-types-comparison": {
@@ -165,9 +162,6 @@
     },
     "sonarjs/no-nested-assignment": {
       "count": 2
-    },
-    "sonarjs/no-nested-conditional": {
-      "count": 1
     },
     "sonarjs/no-nested-template-literals": {
       "count": 1
@@ -399,7 +393,7 @@
   },
   "server/src/channel-ledger.ts": {
     "max-len": {
-      "count": 6
+      "count": 5
     },
     "max-lines-per-function": {
       "count": 1
@@ -417,9 +411,6 @@
     },
     "sonarjs/no-nested-conditional": {
       "count": 3
-    },
-    "sonarjs/no-nested-template-literals": {
-      "count": 1
     }
   },
   "server/src/channel-slack.ts": {
@@ -564,7 +555,7 @@
   },
   "server/src/device-http.ts": {
     "max-len": {
-      "count": 19
+      "count": 14
     },
     "max-lines-per-function": {
       "count": 2
@@ -894,7 +885,7 @@
       "count": 1
     },
     "max-len": {
-      "count": 69
+      "count": 59
     },
     "max-lines": {
       "count": 1
@@ -909,7 +900,7 @@
       "count": 2
     },
     "sonarjs/no-nested-conditional": {
-      "count": 7
+      "count": 6
     },
     "sonarjs/no-unenclosed-multiline-block": {
       "count": 3

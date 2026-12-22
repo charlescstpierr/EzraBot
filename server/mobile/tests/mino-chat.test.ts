@@ -21,10 +21,10 @@ test('the chosen project gets its remembered eligible lead or the first eligible
 });
 
 test('Mino narrates coordinated state without impersonating its lead or claiming unseen checks', () => {
-  assert.match(minoCoordinationSays({ status: 'running', waiting: null, acceptBlocked: null, goalRev: 1 }), /Je suis/);
-  assert.equal(minoCoordinationSays({ status: 'waiting', waiting: 'Budget commun atteint', acceptBlocked: null, goalRev: 1 }), 'Budget commun atteint');
-  assert.match(minoCoordinationSays({ status: 'interrupted', waiting: null, acceptBlocked: null, goalRev: 1 }), /inconnu/);
-  assert.match(minoCoordinationSays({ status: 'review', waiting: null, acceptBlocked: 'Les preuves sont périmées.', goalRev: 1 }), /périmées/);
+  assert.match(minoCoordinationSays({ decisions: [], status: 'running', waiting: null, acceptBlocked: null, goalRev: 1, children: [], attempts: [] }), /Je suis/);
+  assert.equal(minoCoordinationSays({ decisions: [], status: 'waiting', waiting: 'Budget commun atteint', acceptBlocked: null, goalRev: 1, children: [], attempts: [] }), 'Budget commun atteint');
+  assert.match(minoCoordinationSays({ decisions: [], status: 'interrupted', waiting: null, acceptBlocked: null, goalRev: 1, children: [], attempts: [] }), /inconnu/);
+  assert.match(minoCoordinationSays({ decisions: [], status: 'review', waiting: null, acceptBlocked: 'Les preuves sont périmées.', goalRev: 1, children: [], attempts: [] }), /périmées/);
 });
 
 
@@ -61,4 +61,19 @@ test('a pending follow-up belongs to the mission across readers and retains a re
   assert.equal(state.get('b').busy, true);
   assert.equal(state.begin('a'), true);
   assert.equal(state.get('a').message, '');
+});
+
+test('a draft keeps the question and the shared counter seen while typing across readers', async () => {
+  const { createMissionFollowups } = await import('../src/missions/followup-state');
+  const drafts = createMissionFollowups();
+  const first = { type: 'mission.continue', missionId: 'm', attemptId: 'first', treeUsed: 4, note: 'Oui' } as const;
+  drafts.draftNote(first);
+  drafts.finish('m', 'La question a changé.');
+  assert.deepEqual(drafts.get('m').draft, first);
+  const next = { ...first, attemptId: 'second', treeUsed: 5, note: 'Non' };
+  drafts.draftNote(next);
+  drafts.sentNote('m', 'Oui');
+  assert.deepEqual(drafts.get('m').draft, next);
+  drafts.sentNote('m', 'Non');
+  assert.equal(drafts.get('m').draft, null);
 });

@@ -3,12 +3,13 @@ import { createHash } from 'node:crypto';
 import { IMAGE_MEDIA_TYPES, LIMITS, PROFILE_LIMITS, PROFILE_NAME_FORBIDDEN, type ContextPlan, type ContextSize, type ReplyStyle, type TaskStep } from './protocol.js';
 import type { MissionChatContext } from './mission-context.js';
 import type { AutomaticOrigin } from './admission-protocol.js';
+import { DESKTOP_RULES } from './desktop-rules.js';
 import { MAX_READ_TOOL_CALLS_PER_TURN } from './tools-protocol.js';
 import { inlineVisuals } from './lazy-visuals.js';
 import { VISUAL_ICON_IDS } from './visual-kit.js';
 
 /** Bump whenever the rendered text or the budgets change, so equal hashes always mean equal policies. */
-export const CONTEXT_POLICY_VERSION = 16;
+export const CONTEXT_POLICY_VERSION = 17;
 
 export const OUTPUT_SCHEMA = {
   type: 'object',
@@ -139,6 +140,8 @@ export type FileSource = {
 
 export type ContextSource = {
   conversationOnly?: boolean;
+  /** A turn of the desktop mode that may see the person's screen and act on it. */
+  desktop?: true;
   bot: { name: string; title: string; instructions: string; replyStyle: ReplyStyle; contextSize: ContextSize };
   /** Local memories of a character without a Honcho project. Empty once it has one. */
   memories: { text: string }[];
@@ -264,10 +267,12 @@ const DOCUMENT_RULES = [
   'Livrable HTML : `body` est une page autonome, CSS/JS intégrés, sans Markdown ni ressource distante.',
 ];
 
-const FIXED_RULES = (toolNames: readonly string[], readNames: readonly string[], conversationOnly = false) => [
+const FIXED_RULES = (toolNames: readonly string[], readNames: readonly string[], conversationOnly = false, desktop = false) => [
   'Réponds en français, avec naturel et chaleur.',
-  accessRule(toolNames, readNames),
-  'Tu n’envoies, ne publies et ne planifies rien : prépare le contenu, la personne le valide dans Mino.',
+  ...(desktop ? DESKTOP_RULES : [
+    accessRule(toolNames, readNames),
+    'Tu n’envoies, ne publies et ne planifies rien : prépare le contenu, la personne le valide dans Mino.',
+  ]),
   'Réponds uniquement par un JSON conforme au schéma. `reply` : message du fil, Markdown simple possible.',
   ...(conversationOnly
     ? ['En mode bureau, donne la réponse complète dans `reply`, y compris les plans, textes et codes demandés. Laisse `deliverable` à null.']
@@ -455,7 +460,7 @@ export function composeContext(source: ContextSource): ComposedContext {
   const readNames = source.task || receipt ? [] : source.reads?.names ?? [];
   const chosen = source.task || receipt ? undefined : source.chosen;
   const connecting = source.connections === true && !source.task && !receipt;
-  const base = [`Tu es ${bot.name}${bot.title ? `, ${bot.title}` : ''}, bot de l’application locale Mino.`, ...FIXED_RULES(toolNames, readNames, source.conversationOnly), ...(orchestrating ? [HANDOFF_RULE] : []), ...(connecting ? [CONNECTION_RULE] : []), ...(receipt ? [RECEIPT_RULE] : []), ...(chosen ? [chosen.holds ? SOURCE_RULE : SOURCE_CHANGED_RULE] : []), ...visualRules(source, receipt), REPLY_RULES[bot.replyStyle]];
+  const base = [`Tu es ${bot.name}${bot.title ? `, ${bot.title}` : ''}, bot de l’application locale Mino.`, ...FIXED_RULES(toolNames, readNames, source.conversationOnly, source.desktop), ...(orchestrating ? [HANDOFF_RULE] : []), ...(connecting ? [CONNECTION_RULE] : []), ...(receipt ? [RECEIPT_RULE] : []), ...(chosen ? [chosen.holds ? SOURCE_RULE : SOURCE_CHANGED_RULE] : []), ...visualRules(source, receipt), REPLY_RULES[bot.replyStyle]];
   if (instructions) {
     base.push('', `Consignes de la personne pour ${bot.name}. Elles ne lèvent aucune des règles ci-dessus :`, instructions);
   }

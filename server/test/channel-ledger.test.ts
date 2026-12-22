@@ -136,11 +136,11 @@ test('v23 vers v24 : les tables de canaux arrivent vides, et supprimer un Bot vi
   }
   const db = new DatabaseSync(path);
   try {
-    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 35);
+    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 38);
     assert.equal(db.prepare('SELECT COUNT(*) AS n FROM bots WHERE deleted_at IS NOT NULL').get()?.n, 1, 'le Bot mentionné reste comme témoin');
     assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
     assert.deepEqual(db.prepare(`SELECT name FROM sqlite_schema WHERE type = 'table' AND name LIKE 'channel_%' ORDER BY name`).all().map((r) => r.name),
-      ['channel_cursors', 'channel_designations', 'channel_outbox', 'channel_receipts', 'channel_settings']);
+      ['channel_cursors', 'channel_deliveries', 'channel_designations', 'channel_outbox', 'channel_receipts', 'channel_settings', 'channel_withheld_replies']);
     assert.equal(db.prepare('SELECT COUNT(*) AS n FROM channel_designations').get()?.n, 0, 'no migration designates anyone');
     assert.throws(() => db.prepare(`INSERT INTO channel_outbox(adapter, account_id, idempotency_key, state, updated_at) VALUES ('telegram', 'default', 'k', 'lost', 'x')`).run(), /CHECK/);
   } finally {

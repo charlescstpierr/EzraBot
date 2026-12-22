@@ -5,7 +5,7 @@
 
 It owns org.freedesktop.portal.Desktop, GNOME Shell and Mutter's ScreenCast names, and a fake screen on the private
 PipeWire of $XDG_RUNTIME_DIR. Like Mutter, the screen sends a full image when its content changes and a buffer with only
-the pointer metadata when the pointer moves, at most 30 times per second, each dated by the monotonic clock. A stream that
+the pointer metadata when the pointer moves, at most 30 times per second within each uninterrupted stream, each dated by the monotonic clock. A stream that
 starts again sends a full image, and while it is paused nothing is sent, the pointer included. The pointer goes where the Notify calls send it,
 and each click or key changes the colour of the screen, so the next image shows that a gesture arrived. Every portal call
 is one JSON line in the log, with `t` from the monotonic clock. Keys and buttons still pressed are logged on each change.
@@ -17,13 +17,15 @@ cut to 32 bits; again while the keys stay down), `confirm-release` (its keys are
 `gnome-stop-on-call` (GNOME's own stop while the next input call runs: Closed leaves first, then that call fails),
 `lock`, `scene X,Y,WIDTH,HEIGHT,RRGGBB…` (what the screen shows from now on, rectangles from back to front; clicks no
 longer change its colour), `price TEXT` (a window with a button « Payer TEXT $ » in small letters at its centre), `freeze MS`
-(Mutter answers and draws nothing for this long), `lag MS` (only the video is late: no buffer is free for this long), `late MS`
+(Mutter answers and draws nothing for this long), `lag MS` (only the video is late: no buffer is free for this long),
+`hold-until-restart [human X Y | shortcut]` (hold video until the stream restarts, then move or trigger the shortcut if asked),
+`restart-lag MS` (a delay at the next restart). A restart during `lag MS` is logged as `restart-held`. Other actions include `late MS`
 (only the video is late: the next image is made now and arrives after this long), `old MS` (each image from now on says it was
 made this long ago), `corrupted header|chunk|empty` (each image from now on says there that its pixels are corrupted, or that it has none), `portal-crash` (the portal leaves the
-bus), `respond` (answers a held Start). It prints "ready" once every name is owned. Like the real portal, it closes the
+bus), `respond` (answers a held Start, whose dialog is logged as `dialog` once it can be closed). It prints "ready" once every name is owned. Like the real portal, it closes the
 sessions of a client that leaves the bus.
 
-Scenarios: accept, slow (each input call answers after 10 ms, so a stop lands in the middle of a gesture), scaled (logical
+Scenarios: accept, cadence (continuous pointer updates with the capture times logged), slow (each input call answers after 10 ms, so a stop lands in the middle of a gesture), scaled (logical
 size half the image), refuse, cancel, hold, no-control, window-source, two-monitors, no-shortcuts, shortcut-refused,
 stop-shortcut-only (GNOME accepts the stop shortcut and refuses the confirm one),
 no-metadata, no-shell, press-fails (the first key or button press reaches the screen, then its call answers an error, as
@@ -111,6 +113,8 @@ class Screen(pilot.VideoStream):
         self.gestures = 0
         self.scene = None
         self.enabled = False
+        self.on_restart = None
+        self.restart_lag = 0.0
         self.lag_until = 0.0
         self.late = 0.0
         self.old_ns = 0
@@ -118,9 +122,12 @@ class Screen(pilot.VideoStream):
         self.content_dirty = True
         self.cursor_dirty = True
         self.lock = threading.Lock()
+        self.frame_pending = False
+        self.discard_pending_frame = False
+        self.next_frame = 0.0
         super().__init__('ezrabot-faux-ecran', None, pilot.ANY_NODE, pilot.FLAG_DRIVER | pilot.FLAG_MAP_BUFFERS, pilot.DIRECTION_OUTPUT,
                          pilot.video_format((WIDTH, HEIGHT)))
-        threading.Thread(target=self.clock, daemon=True).start()
+        self.clock()
 
     def properties(self):
         return {'media.class': 'Video/Source', 'node.name': 'ezrabot-faux-ecran', 'media.type': 'Video', 'media.category': 'Source',
@@ -142,16 +149,38 @@ class Screen(pilot.VideoStream):
         """As Mutter does (meta_screen_cast_stream_src_enable): a stream that starts redraws the whole screen."""
         with self.lock:
             self.enabled = state == pilot.STREAM_STREAMING
+            on_restart = None
+            if self.enabled:
+                on_restart, self.on_restart = self.on_restart, None
+                if time.monotonic() < self.lag_until:
+                    log(call='restart-held')
+            if self.enabled and self.restart_lag:
+                self.lag_until = time.monotonic() + self.restart_lag
+                self.restart_lag = 0.0
             self.content_dirty = self.content_dirty or self.enabled
+        if on_restart == ['shortcut']:
+            GLib.idle_add(emit_shortcut, on_restart)
+        elif on_restart and on_restart[0] == 'human':
+            self.move(int(on_restart[1]), int(on_restart[2]))
+        if self.enabled:
+            self.request_frame()
+        elif self.frame_pending:
+            self.frame_pending = False
+            self.discard_pending_frame = True
+            self.next_frame = time.monotonic() + 1 / pilot.MAX_FPS
+        elif not self.discard_pending_frame:
+            self.next_frame = 0.0
 
     def move(self, x, y):
-        self.place((int(round(x)), int(round(y))))
+        return self.place((int(round(x)), int(round(y))))
 
     def place(self, cursor):
         """None: the pointer is on another monitor."""
         with self.lock:
+            moved_at = time.monotonic()
             self.cursor = cursor
             self.cursor_dirty = True
+            return moved_at
 
     def changed(self):
         with self.lock:
@@ -177,16 +206,37 @@ class Screen(pilot.VideoStream):
             self.content_dirty = True
 
     def clock(self):
-        while self.stream:
-            time.sleep(1 / pilot.MAX_FPS)
-            with self.lock:
-                due = self.enabled and time.monotonic() >= self.lag_until and (self.content_dirty or self.cursor_dirty)
-            if due:
-                self.locked(lambda: pilot.PW.pw_stream_trigger_process(self.stream) if self.stream else None)
+        if self.enabled and not self.frame_pending:
+            self.locked(self.request_frame)
+        remaining = self.next_frame - time.monotonic()
+        delay = remaining if remaining > 0 else 1 / pilot.MAX_FPS
+        GLib.timeout_add(int(1000 * delay) + 1, self.clock)
+        return False
+
+    def request_frame(self):
+        with self.lock:
+            if not self.enabled or self.frame_pending or self.on_restart is not None:
+                return
+            if time.monotonic() < max(self.next_frame, self.lag_until):
+                return
+            if not (self.content_dirty or self.cursor_dirty):
+                return
+            self.discard_pending_frame = False
+            self.frame_pending = True
+        if pilot.PW.pw_stream_trigger_process(self.stream) < 0:
+            self.frame_pending = False
 
     def process(self):
+        if self.discard_pending_frame:
+            self.discard_pending_frame = False
+            self.next_frame = 0.0
+            GLib.idle_add(self.locked, self.request_frame)
+            return
+        if not self.frame_pending:
+            return
         buffer = pilot.PW.pw_stream_dequeue_buffer(self.stream)
         if not buffer:
+            self.frame_pending = False
             return
         spa = buffer.contents.buffer.contents
         data = spa.datas[0]
@@ -195,9 +245,14 @@ class Screen(pilot.VideoStream):
             full, cursor, gestures, scene = self.content_dirty, self.cursor, self.gestures, self.scene
             self.content_dirty = self.cursor_dirty = False
             late, self.late = self.late, 0.0
+            captured_ns = time.monotonic_ns()
+            self.next_frame = captured_ns / 1e9 + 1 / pilot.MAX_FPS
+            if SCENARIO == 'cadence':
+                self.cursor_dirty = True
+                log(call='frame', t=captured_ns / 1e9)
         header = pilot.find_meta(spa, pilot.META_HEADER, ctypes.sizeof(pilot.Header))
         if header:
-            pilot.Header.from_address(header).pts = time.monotonic_ns() - self.old_ns
+            pilot.Header.from_address(header).pts = captured_ns - self.old_ns
             pilot.Header.from_address(header).flags = pilot.HEADER_CORRUPTED if self.corrupted == 'header' else 0
         chunk.flags = {'chunk': pilot.CHUNK_CORRUPTED, 'empty': pilot.CHUNK_EMPTY}.get(self.corrupted, 0)
         if full and data.data and data.maxsize >= WIDTH * HEIGHT * 4:
@@ -214,6 +269,7 @@ class Screen(pilot.VideoStream):
                 (0, 0, 0, 0, 0, 0, 0) if cursor is None else (1, 0, *cursor, 0, 0, 0))
         time.sleep(late)
         pilot.PW.pw_stream_queue_buffer(self.stream, buffer)
+        self.frame_pending = False
 
     def node(self):
         return self.locked(lambda: pilot.PW.pw_stream_get_node_id(self.stream))
@@ -244,6 +300,7 @@ def request(sender, options, answer):
         return False
     if answer is None:
         state['held'] = respond
+        log(call='dialog', path=path)
     else:
         GLib.timeout_add(30, respond)
     return path
@@ -361,32 +418,45 @@ def release(name):
 actions = open(0, 'rb', buffering=0)
 
 
+def emit_shortcut(words):
+    if state['shortcuts']:
+        at = int(words[1]) if len(words) > 1 else int(time.monotonic() * 1000) % 2**32
+        bus.emit_signal(state['sender'], PATH, 'org.freedesktop.portal.GlobalShortcuts', 'Deactivated' if words[0] == 'confirm-release' else 'Activated',
+                        GLib.Variant('(osta{sv})', (state['shortcuts'], 'stop' if words[0] == 'shortcut' else 'confirm', at, {})))
+    return False
+
+
 def action(_fd, _condition):
     line = actions.readline().decode()
     if not line:
         loop.quit()
         return False
     words = line.split()
-    log(action=words)
-    if words[:1] == ['human'] and len(words) == 3:
-        screen.move(int(words[1]), int(words[2]))
+    started = time.monotonic()
+    if words[:1] == ['scene']:
+        screen.show(rectangle.split(',') for rectangle in words[1:])
+    elif words[:1] == ['price']:
+        screen.price(words[1])
+    elif words[:1] == ['human'] and len(words) == 3:
+        started = screen.move(int(words[1]), int(words[2]))
     elif words == ['leave']:
-        screen.place(None)
-    elif words[:1] in (['shortcut'], ['confirm'], ['confirm-release']) and state['shortcuts']:
-        at = int(words[1]) if len(words) > 1 else int(time.monotonic() * 1000) % 2**32
-        bus.emit_signal(state['sender'], PATH, 'org.freedesktop.portal.GlobalShortcuts', 'Deactivated' if words[0] == 'confirm-release' else 'Activated',
-                        GLib.Variant('(osta{sv})', (state['shortcuts'], 'stop' if words[0] == 'shortcut' else 'confirm', at, {})))
+        started = screen.place(None)
+    elif words[:1] in (['shortcut'], ['confirm'], ['confirm-release']):
+        emit_shortcut(words)
     elif words == ['gnome-stop'] and state['session']:
         state['closed'].add(state['session'])
         bus.emit_signal(state['sender'], state['session'], 'org.freedesktop.portal.Session', 'Closed', GLib.Variant('(a{sv})', ({},)))
     elif words == ['gnome-stop-on-call']:
         state['stop_on_call'] = True
-    elif words[:1] == ['scene']:
-        screen.show(rectangle.split(',') for rectangle in words[1:])
-    elif words[:1] == ['price']:
-        screen.price(words[1])
+    elif words[:1] == ['hold-until-restart']:
+        with screen.lock:
+            screen.on_restart = words[1:]
     elif words[:1] == ['lag']:
-        screen.lag_until = time.monotonic() + int(words[1]) / 1000
+        with screen.lock:
+            screen.lag_until = time.monotonic() + int(words[1]) / 1000
+    elif words[:1] == ['restart-lag']:
+        with screen.lock:
+            screen.restart_lag = int(words[1]) / 1000
     elif words[:1] == ['late']:
         with screen.lock:
             screen.late, screen.content_dirty = int(words[1]) / 1000, True
@@ -397,13 +467,16 @@ def action(_fd, _condition):
     elif words[:1] == ['freeze']:
         # Mutter answers and draws on one thread: the screen shows what it showed, then the scene drawn meanwhile.
         with screen.lock:
+            log(action=words, t=started)
             time.sleep(int(words[1]) / 1000)
+        return True
     elif words == ['lock']:
         bus.emit_signal(None, '/org/gnome/ScreenSaver', 'org.gnome.ScreenSaver', 'ActiveChanged', GLib.Variant('(b)', (True,)))
     elif words == ['portal-crash']:
         release('org.freedesktop.portal.Desktop')
     elif words == ['respond'] and state['held']:
         state['held']()
+    log(action=words, t=started)
     return True
 
 

@@ -164,6 +164,13 @@ export type PodmanSandboxOptions = {
   cgroupRoot?: string;
 };
 
+function mountedWorkspace(cwd: string): { workspace: string } | Extract<ExecOutcome, { kind: 'refused' }> {
+  let workspace: string;
+  try { workspace = realpathSync(cwd); } catch { return { kind: 'refused', message: `Le dossier ${cwd} est introuvable.` }; }
+  if (/[:,\n]/.test(workspace)) return { kind: 'refused', message: 'Podman ne peut pas monter un dossier dont le chemin contient « : », « , » ou un saut de ligne.' };
+  return { workspace };
+}
+
 export function createPodmanSandbox(options: PodmanSandboxOptions): SandboxRuntime {
   const { image, instanceId, relabel = false, podman = runPodman, stopGraceMs = 5_000, adminTimeoutMs = ADMIN_TIMEOUT_MS, procRoot = '/proc', cgroupRoot = '/sys/fs/cgroup' } = options;
   if (!/^[A-Za-z0-9_.-]+$/.test(instanceId)) throw new Error('L’identifiant du bac à sable ne peut contenir que des lettres, chiffres, « _ », « . » ou « - ».');
@@ -216,12 +223,13 @@ export function createPodmanSandbox(options: PodmanSandboxOptions): SandboxRunti
     sweep,
     async exec({ cwd, argv, sandbox: mode, signal, env, timeoutMs = AGENT_LIMITS.checkTimeoutMs }) {
       if (closed) return { kind: 'refused', message: 'Le bac à sable Podman est fermé.' };
-      if (signal.aborted) return { kind: 'cancelled' };
+      if (signal.aborted) return { kind: 'cancelled', beforeStart: true };
       const state = await status();
+      if (signal.aborted) return { kind: 'cancelled', beforeStart: true };
       if (state.state !== 'ready') return { kind: 'refused', message: state.reason };
-      let workspace: string;
-      try { workspace = realpathSync(cwd); } catch { return { kind: 'refused', message: `Le dossier ${cwd} est introuvable.` }; }
-      if (/[:,\n]/.test(workspace)) return { kind: 'refused', message: 'Podman ne peut pas monter un dossier dont le chemin contient « : », « , » ou un saut de ligne.' };
+      const mount = mountedWorkspace(cwd);
+      if ('kind' in mount) return mount;
+      const { workspace } = mount;
       const name = `mino-sbx-${randomUUID()}`;
       const kill = new AbortController();
       const running = podman(podmanArgs({ name, instanceId, image, workspace, mode, argv, ...(env ? { env } : {}), relabel }), { kill: kill.signal });

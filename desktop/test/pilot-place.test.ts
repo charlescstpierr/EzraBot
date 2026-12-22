@@ -38,3 +38,14 @@ test('a gesture is refused in time on a screen that plays a video, and once its 
   for (const { outcome, reason, inputs } of results) assert.deepEqual({ outcome, reason, inputs }, { outcome: 'refused', reason: 'changed', inputs: 0 });
   assert.ok(results[0]!.ms < 2_000, `${results[0]!.ms} ms: the comparisons end after 1.3 s`);
 });
+
+test('the Bot sees an image of at most 1456 x 768 pixels, never enlarged; its place is compared with the whole image', async t => {
+  type Size = [width: number, height: number];
+  const results = await measured<{ screen: Size; event: Size; shown: Size; compared: Size }>('frames');
+  if (typeof results === 'string') return t.skip(results);
+  assert.deepEqual(results.map(({ screen, shown }) => [screen.join('x'), shown.join('x')]), [
+    ['800x450', '800x450'], ['1920x1080', '1365x768'], ['2880x1620', '1365x768'], ['3840x2160', '1365x768'],
+    ['2560x1600', '1229x768'], ['3440x1440', '1456x609'], ['1080x1920', '768x1365'],
+  ]);
+  for (const { screen, event, compared } of results) assert.deepEqual([event, compared], [screen, screen]);
+});

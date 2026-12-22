@@ -222,7 +222,7 @@ function open(): Store {
     return openStore({ path: databases.mino, mascots: loadMascots(join(root, 'assets/mascots.json')), missionContext: () => buildMissionChatContext(missions),
       missions: () => missionOrigins(missions),
       serviceTools: () => desk.hasProvider(), policy, chatCapacity,
-      engines: { default: chatEngine, configured: () => engine.kinds, tools: () => engine.kinds }, readTools: () => desk.readTools(), skills: () => skillsForTurn(skills, log), ...(honcho ? { memory: { workspacePrefix: honcho.workspacePrefix } } : {}),
+      engines: { default: chatEngine, configured: () => engine.kinds, tools: () => engine.kinds }, readTools: () => desk.readTools(), desktopScreen: mode => desktopApp?.tools.screen(mode) ?? null, skills: () => skillsForTurn(skills, log), ...(honcho ? { memory: { workspacePrefix: honcho.workspacePrefix } } : {}),
       ...(eventConfig ? { events: { transport: eventConfig.transport } } : {}) });
   } catch (error) {
     if (error instanceof StoreLockedError) fail(error.message);
@@ -289,7 +289,7 @@ const composioProvider = (apiKey: string) => providerOnFirstCall(async () => {
 });
 const desk = createActionDesk({
   store, port, log, mcp, onReceipt: sessionId => (browserSessions ?? integrationParts?.browserSessions())?.touch(sessionId),
-  ...(desktopApp ? { stops: desktopApp.stops } : {}),
+  ...(desktopApp ? { stops: desktopApp.stops, desktop: desktopApp.tools } : {}),
   reads: builtinReads({ webSearch: webSearch ? createWebSearch(webSearch) : null, browser }),
   ...(sessionTools ? { sessionTools: sessionTools.tools } : {}),
   provider: providerKey ? composioProvider(providerKey) : null,

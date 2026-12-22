@@ -353,7 +353,7 @@ test('après la migration 34, personne n’est désigné : une ancienne demande 
   assert.ok(space.store.view().messages.some(m => m.text.includes(MARK.queued) && m.threadId === BOT), 'the old request stays where it was');
   await space.close();
   const db = new DatabaseSync(path, { readOnly: true });
-  assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 35);
+  assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 38);
   db.close();
 });
 
@@ -511,33 +511,51 @@ for (const adapter of ['telegram', 'slack'] as const) {
     t.after(model.close);
     const space = openSpace(t, freshPath(), model);
     await personalSide(space);
-    let finished = () => {};
-    const handled = new Promise<void>(resolve => { finished = resolve; });
-    const handler = handlerOf(space);
+    let handled = false;
+    let fullReply: string | undefined;
+    const handleWithServerTimeout = createThreadReplyHandler({ store: space.store, worker: space.worker, botFor: () => BOT });
+    const status = () => runtime.current?.status().find(row => row.kind === adapter);
+    let interruption: string | undefined;
+    const observeInterruption = () => {
+      const error = status()?.lastError;
+      if (posts === 1 && error?.startsWith('Réponse interrompue')) interruption = error;
+      return interruption !== undefined;
+    };
     runtime.current = createChannelRuntime({
       config: platform.config, ledger: space.store.channels, ...FAST,
+      log: observeInterruption,
       onMessage: async (message, send, signal) => {
         try {
-          await handler(message, send, signal);
+          await handleWithServerTimeout(message, send, signal);
         } finally {
-          finished();
+          handled = true;
         }
       },
     });
+    const stopListening = space.store.onChange(() => {
+      fullReply ??= space.store.view().messages.find(message => message.role === 'assistant' && message.text.includes(MARK.owner))?.text;
+    });
     try {
       await runtime.current.start();
-      const status = () => runtime.current?.status().find(row => row.kind === adapter);
       await until(() => status()?.accountRef != null && platform.listening(), 'compte vérifié et connexion ouverte');
       card = status()?.accountRef ?? '';
       assert.ok(runtime.current.designate(adapter, card, [IDS[adapter].owner]));
       platform.fire(IDS[adapter].owner, MARK.owner);
-      await handled;
+      await until(() => handled || fullReply !== undefined, 'réponse fabriquée', 30_000);
+      await until(() => handled, 'remise terminée', 8_000);
       assert.equal(posts, 1, 'no part leaves after the withdrawal');
       assert.deepEqual(platform.deliveries().map(delivery => personalIn(delivery.text)), [[]]);
-      await until(() => status()?.lastError != null, 'erreur visible');
-      assert.match(status()?.lastError ?? '', /Réponse interrompue/);
-      assert.equal(status()?.unknownOutboxCount, 1, 'the cut reply stays uncertain and is never sent again on its own');
+      assert.deepEqual(personalIn(fullReply).sort(), [...PERSONAL].sort(), 'the parts held back carry the personal context');
+      await until(observeInterruption, 'interruption visible après le retrait');
+      const afterWithdrawal = status();
+      assert.equal(afterWithdrawal?.state, 'running');
+      if (afterWithdrawal.lastError !== interruption) {
+        assert.equal(adapter, 'telegram');
+        assert.match(afterWithdrawal.lastError ?? '', /^getUpdates : erreur réseau/);
+      }
+      assert.equal(afterWithdrawal.unknownOutboxCount, 1, 'the cut reply stays uncertain and is never sent again on its own');
     } finally {
+      stopListening();
       await runtime.current.stop();
     }
   });

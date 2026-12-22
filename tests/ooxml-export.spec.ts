@@ -17,6 +17,7 @@ import {
   stripInline,
   xmlText,
 } from "../src/documents/ooxml";
+import { expectFirstVersion } from "./fixtures/first-version";
 
 const INSPECT = String.raw`
 import json, sys, zipfile, posixpath, xml.etree.ElementTree as ET
@@ -148,10 +149,11 @@ const readPart = (path: string, name: string) =>
 
 const fr = (text: string) => text.replace(/(\d) (?=\d{3})/g, "$1\u202f");
 
-const elapsed = (run: () => unknown) => {
-  const start = performance.now();
+const threadCpuMs = (run: () => unknown) => {
+  const start = process.threadCpuUsage();
   run();
-  return performance.now() - start;
+  const { user, system } = process.threadCpuUsage(start);
+  return (user + system) / 1_000;
 };
 
 const WIDE = 30;
@@ -514,7 +516,7 @@ test("un très long document s’arrête à la limite de diapositives sans bloqu
   ).join("\n");
   let slides: ReturnType<typeof parseMarkdownSlides> = [];
   expect(
-    elapsed(() => (slides = parseMarkdownSlides("Énorme", sections))),
+    threadCpuMs(() => (slides = parseMarkdownSlides("Énorme", sections))),
   ).toBeLessThan(2_000);
   expect(slides).toHaveLength(MAX_SLIDES);
   expect(slides.at(-1)?.title).toBe(`Partie ${MAX_SLIDES}`);
@@ -524,7 +526,7 @@ test("un très long document s’arrête à la limite de diapositives sans bloqu
 
   const oneSection = `# Seule\n${"- ligne\n".repeat(200_000)}`;
   expect(
-    elapsed(() => (slides = parseMarkdownSlides("Liste", oneSection))),
+    threadCpuMs(() => (slides = parseMarkdownSlides("Liste", oneSection))),
   ).toBeLessThan(2_000);
   expect(slides).toHaveLength(MAX_SLIDES);
 
@@ -551,7 +553,7 @@ test("un très long document s’arrête à la limite de diapositives sans bloqu
     `${" ".repeat(100_000)}-`,
   ])
     expect(
-      elapsed(() => parseMarkdownSlides("Piège", `${hostile}\n${hostile}`)),
+      threadCpuMs(() => parseMarkdownSlides("Piège", `${hostile}\n${hostile}`)),
     ).toBeLessThan(500);
 });
 
@@ -577,8 +579,8 @@ const MARKDOWN = [
 ].join("\n");
 const PAGE = `<!doctype html><html><body><h1>Page seule</h1></body></html>`;
 
-const pcView = async (request: APIRequestContext): Promise<PcView> =>
-  (await request.get(`${TOOLS}/api/view`)).json();
+const pcView = async (request: APIRequestContext, timeout?: number): Promise<PcView> =>
+  (await request.get(`${TOOLS}/api/view`, { timeout })).json();
 
 async function command(request: APIRequestContext, data: object) {
   const response = await request.post(`${TOOLS}/api/commands`, {
@@ -621,17 +623,17 @@ async function botWithDocument(
   });
   const botId: string = created.result.botId;
   createdBots.push(botId);
-  await command(request, {
+  const sent = await command(request, {
     type: "message.send",
     botId,
     text: "Rédige la note synthétique",
     attachments: [],
   });
-  const note = async () =>
-    (await pcView(request)).works.find(
-      (work) => work.botId === botId && work.versions.length > 0,
+  const note = async (timeout?: number) =>
+    (await pcView(request, timeout)).works.find(
+      (work) => work.botId === botId && work.id === sent.result.workId,
     );
-  await expect.poll(async () => (await note())?.versions.length).toBe(1);
+  await expectFirstVersion(note);
   for (const body of bodies) {
     const work = await note();
     await command(request, {

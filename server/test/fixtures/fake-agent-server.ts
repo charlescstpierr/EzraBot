@@ -99,6 +99,7 @@ const reroute = (threadId: string, turnId?: string) =>
   notify('model/rerouted', { threadId, ...(turnId === undefined ? {} : { turnId }), fromModel: 'fake-sol', toModel: 'fake-other', reason: 'highRiskCyberActivity' });
 let afterForeignApproval: (() => void) | null = null;
 const afterAnswer = new Map<number | string, (answer: { result?: unknown; error?: unknown }) => void>();
+let readOnlyTurn = false;
 
 function runTurn(threadId: string, turnId: string, cwd: string, text: string) {
   notify('turn/started', { threadId, turn: { id: turnId, status: 'inProgress', items: [] } });
@@ -118,10 +119,12 @@ function runTurn(threadId: string, turnId: string, cwd: string, text: string) {
 
 function finishTurn(threadId: string, turnId: string, cwd: string, text: string, command: Record<string, unknown>) {
   item('item/completed', threadId, turnId, { ...command, status: 'completed', exitCode: 0, durationMs: 12, aggregatedOutput: '✔ 1 test' });
-  writeFileSync(join(cwd, 'result.txt'), `fait: ${text.length}\n`);
-  item('item/completed', threadId, turnId, { type: 'fileChange', id: 'f1', status: 'completed', changes: [{ path: join(cwd, 'result.txt'), kind: { type: 'add' }, diff: '+fait' }] });
+  if (!readOnlyTurn) {
+    writeFileSync(join(cwd, 'result.txt'), `fait: ${text.length}\n`);
+    item('item/completed', threadId, turnId, { type: 'fileChange', id: 'f1', status: 'completed', changes: [{ path: join(cwd, 'result.txt'), kind: { type: 'add' }, diff: '+fait' }] });
+  }
   usage(threadId, turnId, 100);
-  item('item/completed', threadId, turnId, { type: 'agentMessage', id: 'a1', text: `Rapport : result.txt écrit. ${text.includes('version 2') ? 'OBJECTIF_V2' : 'OBJECTIF_V1'}${text.includes('inspecte l’état réel') ? ' INSPECTION_DEMANDEE' : ''}` });
+  item('item/completed', threadId, turnId, { type: 'agentMessage', id: 'a1', text: `Rapport : ${readOnlyTurn ? 'dossier lu, rien d’écrit' : 'result.txt écrit'}. ${text.includes('version 2') ? 'OBJECTIF_V2' : 'OBJECTIF_V1'}${text.includes('inspecte l’état réel') ? ' INSPECTION_DEMANDEE' : ''}` });
   usage(threadId, turnId, 50);
   notify('turn/completed', { threadId, turn: { id: turnId, status: 'completed', error: null, items: [] } });
   active = null;
@@ -282,7 +285,9 @@ input.on('line', line => {
   if (closingCwd) writeFileSync(join(closingCwd, 'request-during-close.txt'), String(message.method));
   const reply = (result: unknown) => send({ id: message.id, result });
   switch (message.method) {
-    case 'initialize': return reply({ userAgent: 'fake' });
+    case 'initialize':
+      if (scenario === 'initialize-refused') return send({ id: message.id, error: { code: -32000, message: 'Initialisation refusée.' } });
+      return reply({ userAgent: 'fake' });
     case 'initialized': return;
     case 'config/read': return reply({ config: { features: Object.fromEntries([...disabled].map(f => [f, false])), mcp_servers: scenario === 'mcp-config' || scenario === 'mcp-immortal' ? { paper: { enabled: !masking } } : {}, web_search: 'disabled' } });
     case 'account/read': return reply({ account: { type: 'chatgpt' } });
@@ -299,6 +304,10 @@ input.on('line', line => {
       return reply(opened(id, params));
     }
     case 'turn/start': {
+      const sandbox = (params.sandboxPolicy as { type?: unknown } | undefined)?.type;
+      readOnlyTurn = sandbox === 'readOnly';
+      if (process.env.MINO_TEST_TURN_PROBE) appendFileSync(process.env.MINO_TEST_TURN_PROBE, `turn ${String(sandbox)}\n`);
+      if (scenario === 'turn-refused') return send({ id: message.id, error: { code: -32000, message: 'Tour refusé.' } });
       const threadId = String(params.threadId);
       const turnId = `turn-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`;
       const cwd = String(params.cwd ?? threads.get(threadId));
@@ -409,6 +418,7 @@ input.on('line', line => {
       }
       if (argv[0] === 'git') return reply(runGit(argv, cwd, (params.env ?? {}) as Record<string, string | null>));
       if (argv[0] === 'make-report') {
+        if (process.env.MINO_TEST_TURN_PROBE) appendFileSync(process.env.MINO_TEST_TURN_PROBE, `check ${String((params.sandboxPolicy as { type?: unknown } | undefined)?.type)}\n`);
         writeFileSync(join(cwd, 'report.txt'), 'written by the check\n');
         return reply({ exitCode: 0, stdout: 'report written', stderr: '' });
       }
@@ -416,6 +426,7 @@ input.on('line', line => {
         if (message.id !== undefined) slowChecks.set(String(params.processId), message.id);
         // Like Codex 0.167, the terminate below answers without ending the command's own processes.
         tool(cwd, 'late-check.txt');
+        writeFileSync('checking.txt', 'started\n');
         return;
       }
       if (argv[0] === 'hold') { tool(cwd, 'late-hold.txt'); return; }
