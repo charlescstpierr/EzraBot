@@ -223,7 +223,10 @@ function targetsPurged(command: Command, snapshot: MobileSnapshot): boolean {
   if ("taskId" in command) return missing(command.taskId, tasks);
   if ("proposalId" in command) return missing(command.proposalId, [...works, ...tasks].flatMap((owner): { id: string }[] => owner.proposals));
   if ("routineId" in command) return missing(command.routineId, routines);
-  if ("subscriptionId" in command) return missing(command.subscriptionId, events?.subscriptions);
+  if ("subscriptionId" in command && events) {
+    const subscription = events.subscriptions.find((row) => row.id === command.subscriptionId);
+    return !subscription || snapshot.purged.botIds.includes(subscription.botId);
+  }
   if ("threadId" in command)
     return bots.every((bot) => bot.threads) && missing(command.threadId, bots.flatMap((bot) => bot.threads ?? []));
   return false;
@@ -399,8 +402,7 @@ function restoreLocal(spaceId: string, cached: string | null, typed: string | nu
   const purged = view ? MobileSnapshotSchema.shape.purged.safeParse(view.purged).data : { botIds: [], workIds: [] };
   if (!purged) return { kind: "held", held: { drafts: local.drafts, queue: local.queue }, dropDrafts };
   for (const id of purged.botIds) delete local.drafts[id];
-  const readable = local.snapshot;
-  local.queue = queue.filter((p) => !(readable ? targetsPurged(p.command, readable) : targetsPurgedIds(p.command, purged)));
+  local.queue = queue.filter((p) => !targetsPurgedIds(p.command, purged));
   const purgedOnDisk = purged.botIds.filter((id) => typedDrafts && id in typedDrafts);
   return { kind: "ready", local, dropDrafts, purgedOnDisk };
 }
@@ -825,13 +827,16 @@ export class Controller {
       this.held = null;
     }
     const previous = this.local.snapshot;
-    if (previous && snapshot.rev <= previous.rev) {
-      if (snapshot.rev === previous.rev) {
-        const next = refreshEngineSettings(previous, snapshot);
-        if (next !== previous || this.unsavedView) {
-          this.local = { ...this.local, snapshot: next };
-          await this.persistView(snapshot);
-        }
+    if (previous && snapshot.rev < previous.rev) {
+      this.syncPhoto();
+      return;
+    }
+    const queue = this.local.queue.filter((p) => !targetsPurged(p.command, snapshot));
+    if (previous && snapshot.rev === previous.rev) {
+      const next = refreshEngineSettings(previous, snapshot);
+      if (next !== previous || queue.length !== this.local.queue.length || this.unsavedView) {
+        this.local = { ...this.local, snapshot: next, queue };
+        await this.persistView(snapshot);
       }
       this.syncPhoto();
       return;
@@ -848,9 +853,7 @@ export class Controller {
       ...this.local,
       snapshot: previous ? share(previous, snapshot) : snapshot,
       drafts,
-      queue: this.local.queue.filter(
-        (p) => !targetsPurged(p.command, snapshot),
-      ),
+      queue,
       lastSeen: Date.now(),
       selected: snapshot.bots.some((b) => b.id === this.local.selected)
         ? this.local.selected
