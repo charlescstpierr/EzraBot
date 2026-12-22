@@ -50,6 +50,7 @@ import {
   type LiveReplies,
 } from "../server/web/live-replies";
 import type { CommandRunner, Port, Route } from "./port";
+import { useBotSelection, type SelectionOutcome } from "./bot-selection";
 import {
   AgentOutboxProvider,
   AgentRecovery,
@@ -300,7 +301,9 @@ function App() {
   const [view, setView] = useState<PcView | null>(null),
     [agents, setAgents] = useState<AgentsView | null>(null),
     [offline, setOffline] = useState(""),
-    [error, setError] = useState(""),
+    [error, setError] = useState<
+      string | { requestId: string; message: string }
+    >(""),
     [sidebar, setSidebar] = useState(false),
     [dialog, setDialog] = useState<Panel | null>(null),
     [touring, setTouring] = useState(false),
@@ -339,8 +342,6 @@ function App() {
     }),
     [],
   );
-  const [selectionPending, setSelectionPending] =
-    useState<CommandOf<"bot.select"> | null>(null);
   /** Replies being written, by work. Each stays until the view shows its attempt ended. */
   const [live, setLive] = useState<LiveReplies>(() => new Map());
   const refresh = useRef<() => void>(() => {});
@@ -434,6 +435,7 @@ function App() {
       },
     };
   }, [applyApp, applyAgents]);
+  const selection = useBotSelection(view, runner, selectionSettled);
   useEffect(() => {
     const watching = route.page === "missions" || route.page === "inbox";
     watchingMissions.current = watching;
@@ -706,7 +708,7 @@ function App() {
     );
     setDialog(null);
     setTouring(false);
-    setSelectionPending(null);
+    selection.resetForSpace();
   }, [space, drafts]);
   useEffect(() => {
     if (!view) return;
@@ -800,25 +802,44 @@ function App() {
       if (document.activeElement !== back) menu?.focus();
     };
   }, [open]);
-  async function select(command: CommandOf<"bot.select">) {
-    const result = await runner.app(command);
-    if (result.kind === "unknown") {
-      setError(result.message);
-      setSelectionPending(command);
-    } else {
-      setSelectionPending(null);
-      if (result.kind !== "accepted") {
-        setError(result.message);
-        if (result.kind === "refused" && result.code === "not_found")
-          setRoute({ page: "chat", botId: result.view.activeBotId });
-      } else setError("");
+  function selectionSettled(
+    { botId, requestId }: CommandOf<"bot.select">,
+    outcome: SelectionOutcome,
+  ) {
+    if (outcome.kind === "already-active" || outcome.kind === "accepted") {
+      setError("");
+      return;
     }
+    setError(
+      outcome.kind === "unknown"
+        ? { requestId, message: outcome.message }
+        : outcome.message,
+    );
+    if (outcome.kind === "refused" && outcome.code === "not_found")
+      setRoute((shown) =>
+        shown.page === "chat" && shown.botId === botId
+          ? { page: "chat", botId: outcome.view.activeBotId }
+          : shown,
+      );
   }
   function go(next: Route) {
     setRoute(next);
     show(null);
-    if (next.page === "chat" && next.botId && next.botId !== view?.activeBotId)
-      void select({ type: "bot.select", requestId: uid(), botId: next.botId });
+    if (
+      next.page === "chat" &&
+      next.botId &&
+      next.botId !== selection.displayedBotId
+    )
+      void selection.select({
+        type: "bot.select",
+        requestId: uid(),
+        botId: next.botId,
+      });
+  }
+  function pickBotOrRetry(botId: string) {
+    go({ page: "chat", botId });
+    if (botId === selection.retryCommand?.botId)
+      void selection.select(selection.retryCommand);
   }
   const latestGo = useRef(go);
   latestGo.current = go;
@@ -857,8 +878,8 @@ function App() {
       (route.page === "chat"
         ? route.botId
         : route.page === "characters"
-          ? (route.botId ?? view.activeBotId)
-          : view.activeBotId),
+          ? (route.botId ?? selection.displayedBotId)
+          : selection.displayedBotId),
   );
   const actionable = useMemo(
     () => (view ? buildNeedsYou(view, agents).actionableCount : 0),
@@ -875,9 +896,8 @@ function App() {
     : "Préférences";
   const panelTitle =
     dialog && (touring && dialog === "settings" ? "Bienvenue" : PANEL_TITLES[dialog]);
-  /** The Bot of the menu and of « Fil »: the one of the thread shown (also beside its page), else the last one spoken to. */
   const menuBot = view?.bots.find(
-    (b) => b.id === (chatRoute ? chatRoute.botId : view.activeBotId),
+    (b) => b.id === (chatRoute ? chatRoute.botId : selection.displayedBotId),
   );
   const threadKey = (botId: string) =>
     view ? `mimobot:${view.spaceId}:${botId}:thread` : null;
@@ -953,7 +973,14 @@ function App() {
   function panelBody(shown: Panel) {
     if (shown === "search")
       return (
-        port && <SearchPage port={port} state={search} setState={setSearch} />
+        port && (
+          <SearchPage
+            port={port}
+            homeBotId={selection.displayedBotId}
+            state={search}
+            setState={setSearch}
+          />
+        )
       );
     if (shown === "attach")
       return (
@@ -989,7 +1016,10 @@ function App() {
           show(null);
           if (!view) return;
           if (route.page !== "chat")
-            setRoute({ page: "chat", botId: view.activeBotId });
+            setRoute({
+              page: "chat",
+              botId: selection.displayedBotId ?? view.activeBotId,
+            });
           requestAnimationFrame(() =>
             document
               .querySelector<HTMLElement>('textarea[aria-label="Message"]')
@@ -1001,6 +1031,13 @@ function App() {
       />
     );
   }
+  const retrySelection =
+    typeof error !== "string" &&
+    selection.retryCommand?.requestId === error.requestId
+      ? selection.retryCommand
+      : null;
+  const errorMessage =
+    typeof error === "string" ? error : retrySelection && error.message;
   const shell = (
     <div className="app">
       <aside
@@ -1047,7 +1084,7 @@ function App() {
                       key={bot.id}
                       className={current ? "current" : undefined}
                       aria-current={current ? "true" : undefined}
-                      onClick={() => go({ page: "chat", botId: bot.id })}
+                      onClick={() => pickBotOrRetry(bot.id)}
                     >
                       <Mascot shape={bot.shape} color={bot.color} size={34} />
                       <span>{bot.name}</span>
@@ -1204,18 +1241,18 @@ function App() {
             <div id="ez-header-slot" hidden={open} />
           </div>
         </header>
-        {(error || offline) && (
+        {(errorMessage || offline) && (
           <div className="error" role="alert">
-            {error || offline}
-            {selectionPending && (
+            {errorMessage || offline}
+            {retrySelection && (
               <button
                 className="outline"
-                onClick={() => void select(selectionPending)}
+                onClick={() => void selection.select(retrySelection)}
               >
                 Réessayer la sélection
               </button>
             )}
-            {error && (
+            {errorMessage && (
               <button
                 className="icon"
                 aria-label="Fermer l’erreur"
