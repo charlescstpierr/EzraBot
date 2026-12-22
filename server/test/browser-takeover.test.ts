@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { PassThrough } from 'node:stream';
-import { after, test } from 'node:test';
+import { after, test, type TestContext } from 'node:test';
 import type { Lookup } from '../src/browser-sandbox.js';
 import {
   BROWSER_SESSION_LABEL, createBrowserSessionRegistry, podmanSessionDriver, type BrowserSessionRegistry, type BrowserSessionRegistryOptions, type SessionDriver,
@@ -497,6 +497,8 @@ test('navigate under human control is refused before the DNS lookup, and a takeo
 function slowCdpPodman(label: string, held = 1, role = 'button', ignored = false, backendDOMNodeId = 7) {
   const seen: string[] = [];
   let answer = () => {};
+  let hold = () => {};
+  const holding = new Promise<void>(resolve => { hold = resolve; });
   const podman: Podman = async (args, options = {}) => {
     if (args[0] !== 'run') return { exitCode: 0, stdout: '', stderr: '' };
     return new Promise<PodmanResult>(resolve => {
@@ -523,7 +525,7 @@ function slowCdpPodman(label: string, held = 1, role = 'button', ignored = false
           seen.push(step);
           const result = { id, ...(sessionId ? { sessionId } : {}), result: results[step] ?? {} };
           if (method === 'Browser.close') { reply(result); receive.end(); resolve({ exitCode: 0, stdout: '', stderr: '' }); }
-          else if (step === label && seen.filter(call => call === label).length === held) answer = () => reply(result);
+          else if (step === label && seen.filter(call => call === label).length === held) { answer = () => reply(result); hold(); }
           else reply(result);
         }
       });
@@ -531,10 +533,32 @@ function slowCdpPodman(label: string, held = 1, role = 'button', ignored = false
       options.channel?.({ send, receive } satisfies PodmanChannel);
     });
   };
-  return { podman, seen, answer: () => answer() };
+  return { podman, seen, holding, answer: () => answer() };
 }
 
-test('an agent gesture whose node check times out never sends the gesture, even once the late reply comes', async () => {
+const drained = () => new Promise(resolve => setImmediate(resolve));
+
+function stoppedClock(t: TestContext) {
+  let now = performance.now();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.method(performance, 'now', () => now);
+  return (ms: number) => { now += ms; t.mock.timers.tick(ms); };
+}
+
+async function timesOutWhileHeld(fake: ReturnType<typeof slowCdpPodman>, gesture: Promise<SessionResult<unknown>>, advance: (ms: number) => void, budgetMs: number) {
+  let outcome = 'waiting';
+  void gesture.then(result => { outcome = code(result); });
+  await Promise.race([fake.holding, gesture]);
+  advance(budgetMs - 1);
+  await drained();
+  assert.equal(outcome, 'waiting');
+  advance(1);
+  await drained();
+  assert.equal(outcome, 'timeout');
+}
+
+test('an agent gesture whose node check times out never sends the gesture, even once the late reply comes', async t => {
+  const advance = stoppedClock(t);
   for (const action of ['click', 'type'] as const) {
     const fake = slowCdpPodman('Accessibility.getPartialAXTree', 2, action === 'click' ? 'button' : 'textbox');
     const registry = createBrowserSessionRegistry({
@@ -542,12 +566,13 @@ test('an agent gesture whose node check times out never sends the gesture, even 
       allowDataUrlsForTest: true,
     });
     assert.ok((await registry.open('s1', 'data:text/html,x')).ok);
-    const result = action === 'click' ? await approvedGesture(registry, 's1', { action: 'click', intent: 'tester le geste', hint: { x: 10, y: 10 } }) : await approvedGesture(registry, 's1', { action: 'type', intent: 'tester le geste', hint: { selector: '#field' }, text: 'agent' });
-    assert.equal(code(result), 'timeout');
+    const gesture = action === 'click' ? approvedGesture(registry, 's1', { action: 'click', intent: 'tester le geste', hint: { x: 10, y: 10 } }) : approvedGesture(registry, 's1', { action: 'type', intent: 'tester le geste', hint: { selector: '#field' }, text: 'agent' });
+    await timesOutWhileHeld(fake, gesture, advance, 50);
     const lease = await registry.requestTakeover('s1', { controllerId: 'alice' });
     assert.ok(lease.ok, 'the person gets the session while the check is still unanswered');
     fake.answer();
-    await tick(50);
+    await drained();
+    assert.equal(registry.info('s1')?.mode, 'control', `${action}: the late reply leaves the hand to the person`);
     assert.equal(fake.seen.filter(step => step === 'Accessibility.getPartialAXTree').length, 2);
     assert.deepEqual(fake.seen.filter(step => step === 'gesture' || step.startsWith('Input.')), [], `${action}: nothing follows the late reply`);
     const released = await registry.releaseTakeover('s1', { reason: 'release', leaseId: lease.value.leaseId });
@@ -556,7 +581,8 @@ test('an agent gesture whose node check times out never sends the gesture, even 
   }
 });
 
-test('an agent gesture whose command times out is recorded uncertain, sent once, and never followed by another', async () => {
+test('an agent gesture whose command times out is recorded uncertain, sent once, and never followed by another', async t => {
+  const advance = stoppedClock(t);
   for (const action of ['click', 'type'] as const) {
     const fake = slowCdpPodman('gesture', 1, action === 'click' ? 'button' : 'textbox');
     const registry = createBrowserSessionRegistry({
@@ -564,13 +590,15 @@ test('an agent gesture whose command times out is recorded uncertain, sent once,
       allowDataUrlsForTest: true,
     });
     assert.ok((await registry.open('s1', 'data:text/html,x')).ok);
-    const result = action === 'click' ? await approvedGesture(registry, 's1', { action: 'click', intent: 'tester le geste', hint: { selector: '#ok' } }) : await approvedGesture(registry, 's1', { action: 'type', intent: 'tester le geste', hint: { selector: '#field' }, text: 'agent' });
-    assert.equal(code(result), 'timeout');
+    const gesture = action === 'click' ? approvedGesture(registry, 's1', { action: 'click', intent: 'tester le geste', hint: { selector: '#ok' } }) : approvedGesture(registry, 's1', { action: 'type', intent: 'tester le geste', hint: { selector: '#field' }, text: 'agent' });
+    await timesOutWhileHeld(fake, gesture, advance, 50);
     const lease = await registry.requestTakeover('s1', { controllerId: 'alice' });
     assert.ok(lease.ok);
     fake.answer();
-    await tick(50);
+    await drained();
+    assert.equal(registry.info('s1')?.mode, 'control', `${action}: the late reply leaves the hand to the person`);
     const released = await registry.releaseTakeover('s1', { reason: 'release', leaseId: lease.value.leaseId });
+    assert.equal(fake.seen.filter(step => step === 'Accessibility.getPartialAXTree').length, 2);
     assert.deepEqual(released.ok && released.value.uncertain.map(entry => [entry.action, entry.status]), [[action, 'unknown']]);
     assert.deepEqual(fake.seen.filter(step => step === 'gesture' || step.startsWith('Input.')), ['gesture'], `${action}: one gesture, and no global input`);
     await registry.closeAll();
