@@ -1,12 +1,9 @@
 import { mkdirSync } from "node:fs";
-import {
-  expect,
-  test,
-  type APIRequestContext,
-  type Page,
-} from "@playwright/test";
+import { expect, type APIRequestContext, type Page } from "@playwright/test";
 import type { PcView } from "../server/src/tools-protocol";
 import { stripMarkdownForSpeech } from "../src/chat/voice";
+import { heldReplyTest as test } from "./fixtures/held-reply";
+import { QA_STORAGE } from "./fixtures/pc-login";
 
 const TOOLS = "http://127.0.0.1:4398";
 const HEADERS = { origin: TOOLS, "x-mino-csrf": "test-only-token" };
@@ -87,8 +84,11 @@ const settle = (page: Page) =>
       new Promise((done) => requestAnimationFrame(() => setTimeout(done, 100))),
   );
 
-const view = async (request: APIRequestContext): Promise<PcView> =>
-  (await request.get(`${TOOLS}/api/view`)).json();
+async function view(request: APIRequestContext): Promise<PcView> {
+  const response = await request.get(`${TOOLS}/api/view`);
+  expect(response.status()).toBe(200);
+  return response.json();
+}
 const created: string[] = [];
 async function character(request: APIRequestContext, name: string) {
   created.push(name);
@@ -106,6 +106,28 @@ async function character(request: APIRequestContext, name: string) {
   });
   expect(response.status(), await response.text()).toBe(200);
 }
+async function deleteBot(request: APIRequestContext, name: string) {
+  const id = (await view(request)).bots.find((b) => b.name === name)?.id;
+  if (!id) return;
+  // The server refuses to delete a Bot while it replies, and a test that failed early leaves a reply running.
+  const running = async () =>
+    (await view(request)).works.filter(
+      (w) => w.botId === id && ["pending", "running"].includes(w.state),
+    ).length;
+  await expect.poll(running, { timeout: 15_000 }).toBe(0);
+  const bot = (await view(request)).bots.find((b) => b.id === id);
+  const response = await request.post(`${TOOLS}/api/commands`, {
+    headers: HEADERS,
+    data: {
+      type: "bot.delete",
+      requestId: crypto.randomUUID(),
+      botId: id,
+      confirmName: name,
+      expected: bot?.deletion,
+    },
+  });
+  expect(response.status(), await response.text()).toBe(200);
+}
 async function openThread(page: Page, name: string) {
   await page
     .locator(".threads")
@@ -117,7 +139,22 @@ const message = (page: Page) =>
   page.getByRole("textbox", { name: "Message", exact: true });
 async function say(page: Page, text: string) {
   await message(page).fill(text);
-  await page.getByRole("button", { name: "Envoyer le message" }).click();
+  const [sent] = await Promise.all([
+    page.waitForRequest(
+      (r) =>
+        r.url() === `${TOOLS}/api/commands` &&
+        r.method() === "POST" &&
+        r.postDataJSON()?.type === "message.say",
+    ),
+    page.getByRole("button", { name: "Envoyer le message" }).click(),
+  ]);
+  expect(sent.postDataJSON().text).toBe(text);
+  // The page keeps the text until the receipt arrives, however late: `response` is null when the request fails.
+  const response = await sent.response();
+  expect(response?.status()).toBe(200);
+  const { result } = await response?.json();
+  expect(result.messageId).toBeTruthy();
+  expect(result.workId).toBeTruthy();
   await expect(message(page)).toHaveValue("");
 }
 const replies = (page: Page) =>
@@ -146,23 +183,17 @@ async function botWithReplies(
 }
 
 test.beforeAll(() => mkdirSync(EVIDENCE, { recursive: true }));
-test.afterEach(async ({ request }) => {
-  for (const name of created.splice(0))
-    for (const bot of (await view(request)).bots.filter(
-      (b) => b.name === name,
-    )) {
-      const response = await request.post(`${TOOLS}/api/commands`, {
-        headers: HEADERS,
-        data: {
-          type: "bot.delete",
-          requestId: crypto.randomUUID(),
-          botId: bot.id,
-          confirmName: bot.name,
-          expected: bot.deletion,
-        },
-      });
-      expect(response.status(), await response.text()).toBe(200);
-    }
+test.afterEach(async ({ held, playwright }) => {
+  held.release();
+  // A new context opens its own connection: the server may have closed the one of the test, idle since the creation.
+  const request = await playwright.request.newContext({
+    storageState: QA_STORAGE,
+  });
+  try {
+    for (const name of created.splice(0)) await deleteBot(request, name);
+  } finally {
+    await request.dispose();
+  }
 });
 
 test("le texte lu à voix haute n’a ni code, ni adresse de lien, ni marque Markdown, et suit l’analyse Markdown", () => {
@@ -236,6 +267,7 @@ test("le texte lu à voix haute n’a ni code, ni adresse de lien, ni marque Mar
 test("Écouter lit la réponse en français sans Markdown, puis le bouton revient à la fin", async ({
   page,
   request,
+  held,
 }) => {
   await fakeSynthesis(page);
   const name = `Lecture ${Date.now().toString(36)}`;
@@ -244,12 +276,15 @@ test("Écouter lit la réponse en français sans Markdown, puis le bouton revien
   await openThread(page, name);
   await say(
     page,
-    "réponse lente **importante** avec `code` et [la note](https://exemple.org/note)",
+    `réponse lente **importante** avec \`code\` et [la note](https://exemple.org/note) ${held.mark}`,
   );
   const live = page.locator(".ez-chat-live");
   await expect(live).toBeVisible();
+  await expect(live).toContainText("Phrase 1 écrite pas à pas.");
   await expect(live.getByRole("button", { name: READ })).toHaveCount(0);
   await expect(page.locator(".ez-chat-user [data-tts-message]")).toHaveCount(0);
+  await expect(replies(page)).toHaveCount(0);
+  held.release();
   await expect(replies(page)).toHaveCount(1, { timeout: 15_000 });
   await page.screenshot({ path: `${EVIDENCE}/1-bouton-ecouter.png` });
 
@@ -265,7 +300,7 @@ test("Écouter lit la réponse en français sans Markdown, puis le bouton revien
   expect(spoken).toHaveLength(1);
   expect(spoken[0]?.lang).toBe("fr-FR");
   expect(spoken[0]?.text).toContain(
-    "réponse lente importante avec code et la note",
+    `réponse lente importante avec code et la note ${held.mark}`,
   );
   expect(spoken[0]?.text).not.toMatch(/[*`[\]]|https?:/);
   expect(spoken[0]?.text).toContain("Phrase 8 écrite pas à pas.");
