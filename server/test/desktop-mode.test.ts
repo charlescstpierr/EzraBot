@@ -6,7 +6,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
-import { setTimeout as sleep } from 'node:timers/promises';
 import { DEFAULT_POLICY, withReadCapabilities } from '../src/admission.js';
 import { builtinReads } from '../src/builtin-reads.js';
 import { createBrowserSessionRegistry } from '../src/browser-session.js';
@@ -109,7 +108,8 @@ const origin = (path: string, workId: string) => {
 };
 const inThread = (store: Store, threadId: string) => store.view().messages.filter(m => (m.threadId ?? m.threadBotId) === threadId).map(m => [m.role, m.text]);
 
-test('the registry keeps one mode, on a live conversation only, ended by leave, a new mode, idle time, a drift or a lost link', async () => {
+test('the registry keeps one mode, on a live conversation only, ended by leave, a new mode, idle time, a drift or a lost link', t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
   let live: LiveConversation | null = { ...FACE, engine: 'codex' };
   const ended: [number, DesktopModeEnd][] = [];
   const registry = createDesktopModeRegistry({ spaceId: 's', conversation: (botId, threadId) => (botId === 'pixel' && threadId === 'th_a' ? live : null), onEnd: (g, r) => ended.push([g, r]), idleMs: 40 });
@@ -127,20 +127,25 @@ test('the registry keeps one mode, on a live conversation only, ended by leave, 
   registry.leave('x'.repeat(43));
   assert.deepEqual(ended, [], 'leaving another reference ends nothing');
 
+  t.mock.timers.tick(25);
   const second = opened(registry, 'pixel', 'th_a');
   assert.notEqual(second.ref, first.ref);
   assert.deepEqual(registry.ticket(first.ref), { state: 'closed' });
+  t.mock.timers.tick(25);
+  assert.deepEqual(ended, [[1, 'replaced']], 'the idle deadline of a replaced mode does not end the new one');
   registry.leave(second.ref);
   assert.deepEqual(ended, [[1, 'replaced'], [2, 'left']]);
 
   const third = opened(registry, 'pixel', 'th_a');
-  await sleep(25);
+  t.mock.timers.tick(25);
   assert.equal(registry.ticket(third.ref).state, 'live', 'each use renews the idle time');
-  await sleep(25);
+  t.mock.timers.tick(25);
   assert.equal(registry.ticket(third.ref).state, 'live');
-  await sleep(80);
+  t.mock.timers.tick(39);
+  assert.equal(ended.length, 2, 'the mode stays open until its renewed deadline');
+  t.mock.timers.tick(1);
+  assert.deepEqual(ended.slice(2), [[3, 'expired']], 'the idle timer reports the end before any use');
   assert.deepEqual(registry.ticket(third.ref), { state: 'closed' });
-  assert.deepEqual(ended.at(-1), [3, 'expired']);
 
   const fourth = opened(registry, 'pixel', 'th_a');
   live = { ...FACE, engine: 'claude' };
