@@ -148,9 +148,10 @@ test('usage before completion and after a failure is kept, and a call without us
 
 test('a cancelled call keeps the usage Codex reports after the interruption, and stays cancelled', async () => {
   const probe = join(mkdtempSync(join(tmpdir(), 'mino-interrupt-')), 'interrupts.log');
-  process.env.MINO_TEST_INTERRUPT_PROBE = probe;
   const mino = app('slow');
+  const previous = process.env.MINO_TEST_INTERRUPT_PROBE;
   try {
+    process.env.MINO_TEST_INTERRUPT_PROBE = probe;
     const workId = mino.send('Réponds lentement');
     const turnId = await eventually(() => attempt(mino.store.view(), workId)?.turnId, 'turn confirmed');
     assert.equal(attempt(mino.store.view(), workId)?.usage, null, 'no usage is reported before the interruption');
@@ -162,7 +163,8 @@ test('a cancelled call keeps the usage Codex reports after the interruption, and
     assert.deepEqual([view.works[0]?.state, attempt(view, workId)?.state], ['cancelled', 'cancelled']);
     assert.equal(view.messages.filter(m => m.role === 'assistant').length, 0);
   } finally {
-    delete process.env.MINO_TEST_INTERRUPT_PROBE;
+    if (previous === undefined) delete process.env.MINO_TEST_INTERRUPT_PROBE;
+    else process.env.MINO_TEST_INTERRUPT_PROBE = previous;
     await mino.stop();
   }
 });

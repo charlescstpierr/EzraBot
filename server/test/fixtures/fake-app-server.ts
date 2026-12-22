@@ -615,6 +615,7 @@ function handle(method: string, params: Record<string, unknown>): unknown {
         return {};
       }
       const turn = activeTurn;
+      if (scenario === 'slow' && (turn?.threadId !== params.threadId || turn?.turnId !== params.turnId)) throw new Error('unknown turn');
       if (turn) {
         setTimeout(() => {
           complete(turn.threadId, turn.turnId, 'interrupted');
