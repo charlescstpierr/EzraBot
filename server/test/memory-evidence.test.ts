@@ -60,6 +60,10 @@ test('a proof is read for one turn only: a turn that never reached the engine ha
     const second = lost('Demande perdue après la première.');
     assert.throws(() => app.turn(second), /belongs to another attempt/);
     assert.match(app.turn(work.id).input, /Demande bien reçue\./, 'the trace still proves its own turn');
+    const proof = join(app.dir, 'turn.json');
+    const recorded = JSON.parse(readFileSync(proof, 'utf8'));
+    writeFileSync(proof, JSON.stringify({ ...recorded, turnId: 'another-turn-on-the-same-thread' }));
+    assert.throws(() => app.turn(work.id), /another turn/);
   } finally {
     await app.stop();
   }
