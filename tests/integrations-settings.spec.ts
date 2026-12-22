@@ -88,7 +88,9 @@ async function submitTelegram(
   let firstRead: Request | undefined;
   const record = (request: Request) => {
     if (isSave(request)) save ??= request;
-    if (isRead(request) && save?.existingResponse()) firstRead ??= request;
+    // Headers alone can arrive while another channel read is already starting.
+    if (isRead(request) && save && save.timing().responseEnd >= 0)
+      firstRead ??= request;
   };
   page.on("request", record);
   try {
