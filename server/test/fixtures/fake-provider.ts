@@ -13,6 +13,8 @@ export async function startFakeProvider(scripts: Scripted[]) {
   const requests: ProviderRequest[] = [];
   let next = 0;
   const server = createServer((req, res) => {
+    // One connection per request: fetch would lose the request it sends on a connection this server is closing as idle.
+    res.setHeader('connection', 'close');
     const chunks: Buffer[] = [];
     req.on('data', chunk => chunks.push(chunk as Buffer));
     req.on('end', () => {
