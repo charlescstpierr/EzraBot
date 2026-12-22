@@ -12,8 +12,7 @@ import type { PcView, ToolsReplyOf } from "../server/src/tools-protocol";
 
 // Dictation is driven by a synthetic recognizer injected as window.__minoSpeechRecognition: no microphone, no
 // speech service and no real audio. The chat behind it is the real QA server. On 4398 the replies come from the fake
-// App Server: a request that says « réponse lente » streams for about 3 seconds, any other one answers at once. One that
-// ends with « tenue <uuid> » keeps its last piece until the test releases it.
+// App Server: a request that says « réponse lente » streams for about 3 seconds, any other one answers at once.
 const TOOLS = "http://127.0.0.1:4398";
 const HEADERS = { origin: TOOLS, "x-mino-csrf": "test-only-token" };
 const EVIDENCE = "test-results/voice-dictation";
@@ -23,9 +22,9 @@ type HeldReply = { mark: string; release(): void };
 const test = base.extend<{ held: HeldReply }>({
   held: async ({}, use) => {
     const id = randomUUID();
-    const file = join(tmpdir(), `mino-qa-hold-${id}`);
-    const release = () => rmSync(file, { force: true });
-    writeFileSync(file, "", { flag: "wx" });
+    const holdFile = join(tmpdir(), `mino-qa-hold-${id}`);
+    const release = () => rmSync(holdFile, { force: true });
+    writeFileSync(holdFile, "", { flag: "wx" });
     try {
       await use({ mark: `tenue ${id}`, release });
     } finally {
@@ -205,6 +204,22 @@ const dictate = (page: Page) =>
 const stopDictation = (page: Page) =>
   page.getByRole("button", { name: "Arrêter la dictée", exact: true });
 
+async function sendDictatedMessage(page: Page) {
+  const [response] = await Promise.all([
+    page.waitForResponse(
+      (r) =>
+        r.url() === `${TOOLS}/api/commands` &&
+        r.request().method() === "POST" &&
+        r.request().postDataJSON()?.type === "message.say",
+    ),
+    page.getByRole("button", { name: "Envoyer le message" }).click(),
+  ]);
+  expect(response.status()).toBe(200);
+  const { result } = await response.json();
+  expect(result.workId).toBeTruthy();
+  return result.workId as string;
+}
+
 async function workState(request: APIRequestContext, workId?: string) {
   return (await pcView(request)).works.find((w) => w.id === workId)?.state;
 }
@@ -310,7 +325,7 @@ test("le micro s’ouvre seulement au clic, nomme le fournisseur du navigateur, 
 
   const reviewed = `réponse lente pour ${name}, relue, ${held.mark}`;
   await message(page).fill(reviewed);
-  await page.getByRole("button", { name: "Envoyer le message" }).click();
+  const workId = await sendDictatedMessage(page);
   await expect(message(page)).toHaveValue("");
   const live = page.locator(".ez-chat-live");
   await expect(live).toBeVisible();
@@ -323,6 +338,7 @@ test("le micro s’ouvre seulement au clic, nomme le fournisseur du navigateur, 
   await expect(live).toContainText("Phrase 1 écrite pas à pas.");
   await expect.poll(async () => (await receipts(page)).length).toBe(1);
   const [receipt] = await receipts(page);
+  expect(receipt?.workId).toBe(workId);
   expect(await workState(request, receipt?.workId)).toBe("running");
   await page.screenshot({ path: `${EVIDENCE}/3-arret-pendant-reponse.png` });
   held.release();
@@ -363,14 +379,15 @@ test("deux demandes dictées dans deux fils finissent hors ordre et chacune gard
   await dictate(page).click();
   await hear(page, slowText, true);
   await stopDictation(page).click();
-  await page.getByRole("button", { name: "Envoyer le message" }).click();
+  const slowWorkId = await sendDictatedMessage(page);
   await expect(message(page)).toHaveValue("");
+  await expect(page.locator(".ez-chat-live")).toBeVisible();
 
   await openThread(page, second);
   await dictate(page).click();
   await hear(page, fastText, true);
   await stopDictation(page).click();
-  await page.getByRole("button", { name: "Envoyer le message" }).click();
+  const fastWorkId = await sendDictatedMessage(page);
   await expect(
     page.locator(".ez-chat-assistant").filter({ hasText: FAST_REPLY }),
   ).toBeVisible();
@@ -379,6 +396,8 @@ test("deux demandes dictées dans deux fils finissent hors ordre et chacune gard
   const slow = book.find((r) => r.text === slowText);
   const fast = book.find((r) => r.text === fastText);
   expect(slow && fast).toBeTruthy();
+  expect(slow?.workId).toBe(slowWorkId);
+  expect(fast?.workId).toBe(fastWorkId);
   expect(slow?.requestId).not.toBe(fast?.requestId);
   expect(slow?.workId).not.toBe(fast?.workId);
 

@@ -319,10 +319,8 @@ async function loopTurn(threadId: string, turnId: string, input: string) {
   complete(threadId, turnId, 'completed');
 }
 
-/** « tenue <uuid> » at the end of a slow request: its last piece waits while the test keeps the file `mino-qa-hold-<uuid>`. */
-const HELD = /réponse lente.* tenue ([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/;
-/** As long as a whole browser test: past it, nobody can still release the reply, and the turn fails. */
-const HOLD_LIMIT_MS = 30_000;
+const HELD_REPLY_SUFFIX = / tenue (?<holdId>[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/;
+const HELD_REPLY_TIMEOUT_MS = 30_000;
 
 const namedService = (asked: string): string | null => /\b(gmail|slack|notion|agenda)\b/i.exec(asked)?.[1] ?? null;
 
@@ -337,11 +335,14 @@ function plainTurn(threadId: string, turnId: string, input: string, offered: boo
   const asked = input.split('\n').at(-1) ?? '';
   if (!state && asked.includes('réponse lente')) {
     const reply = `Réponse lente à « ${asked} ». ` + Array.from({ length: 8 }, (_, i) => `Phrase ${i + 1} écrite pas à pas.`).join(' ');
-    const id = HELD.exec(asked)?.[1];
-    if (id) setTimeout(() => {
-      if (activeTurn?.turnId === turnId) complete(threadId, turnId, 'failed', { message: 'reply never released', codexErrorInfo: 'other' });
-    }, HOLD_LIMIT_MS).unref();
-    const mayEnd = id ? () => !existsSync(join(tmpdir(), `mino-qa-hold-${id}`)) : undefined;
+    const id = HELD_REPLY_SUFFIX.exec(asked)?.groups?.holdId;
+    const holdFile = id && join(tmpdir(), `mino-qa-hold-${id}`);
+    if (holdFile) {
+      setTimeout(() => {
+        if (activeTurn?.turnId === turnId) complete(threadId, turnId, 'failed', { message: 'reply never released', codexErrorInfo: 'other' });
+      }, HELD_REPLY_TIMEOUT_MS).unref();
+    }
+    const mayEnd = holdFile ? () => !existsSync(holdFile) : undefined;
     return streamed(threadId, turnId, JSON.stringify({ reply, deliverable: null }), 16, 200, () => complete(threadId, turnId, 'completed'), mayEnd);
   }
   const service = offered && !state ? namedService(asked) : null;
