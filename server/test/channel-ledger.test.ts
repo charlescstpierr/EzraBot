@@ -51,15 +51,15 @@ test('un envoi interrompu par l’arrêt du serveur devient unknown au démarrag
   store = open(path);
   try {
     assert.equal(store.channels.outbox('telegram').get(key)?.state, 'unknown');
-    assert.equal(store.channels.unknownCount('telegram'), 1);
+    assert.equal(store.channels.unknownCount('telegram', 'default'), 1);
     const adapter = countingAdapter();
     const guard = new ChannelOutboxGuard(adapter, store.channels.outbox('telegram'));
     const blocked = await guard.send(TARGET, 'réponse', 'reply:1', AbortSignal.timeout(1000));
     assert.deepEqual(blocked.ok ? 'ok' : blocked.outcome, 'unknown');
     assert.equal(adapter.sends, 0, 'un envoi incertain ne repart jamais seul');
 
-    assert.equal(store.channels.releaseUnknown('telegram'), 1);
-    assert.equal(store.channels.unknownCount('telegram'), 0);
+    assert.equal(store.channels.releaseUnknown('telegram', 'default'), 1);
+    assert.equal(store.channels.unknownCount('telegram', 'default'), 0);
     assert.deepEqual(await guard.send(TARGET, 'réponse', 'reply:1', AbortSignal.timeout(1000)), { ok: true, remoteMessageIds: ['7'] });
     assert.deepEqual(await guard.send(TARGET, 'réponse', 'reply:1', AbortSignal.timeout(1000)), { ok: true, remoteMessageIds: ['7'] });
     assert.equal(adapter.sends, 1, 'une clé envoyée garde son premier résultat');
@@ -136,11 +136,12 @@ test('v23 vers v24 : les tables de canaux arrivent vides, et supprimer un Bot vi
   }
   const db = new DatabaseSync(path);
   try {
-    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 32);
+    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 35);
     assert.equal(db.prepare('SELECT COUNT(*) AS n FROM bots WHERE deleted_at IS NOT NULL').get()?.n, 1, 'le Bot mentionné reste comme témoin');
     assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
     assert.deepEqual(db.prepare(`SELECT name FROM sqlite_schema WHERE type = 'table' AND name LIKE 'channel_%' ORDER BY name`).all().map((r) => r.name),
-      ['channel_cursors', 'channel_outbox', 'channel_receipts', 'channel_settings']);
+      ['channel_cursors', 'channel_designations', 'channel_outbox', 'channel_receipts', 'channel_settings']);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM channel_designations').get()?.n, 0, 'no migration designates anyone');
     assert.throws(() => db.prepare(`INSERT INTO channel_outbox(adapter, account_id, idempotency_key, state, updated_at) VALUES ('telegram', 'default', 'k', 'lost', 'x')`).run(), /CHECK/);
   } finally {
     db.close();
@@ -163,4 +164,28 @@ test('une raison d’envoi ne garde jamais un secret configuré en SQLite', () =
   raw.close();
   assert.ok(!rows.includes(secret), rows);
   assert.match(rows, /\[secret\]/);
+});
+
+test('un curseur Telegram inchangé depuis 24 h n’est plus rendu : Telegram a oublié tout ce qui le précède', () => {
+  const path = fresh();
+  let clock = Date.parse('2026-12-21T10:00:00.000Z');
+  const now = () => new Date(clock).toISOString();
+  let store = openStore({ path, mascots, now });
+  try {
+    store.channels.saveCursor('telegram', '987654321', '941');
+    clock += 24 * 3_600_000 - 1;
+    assert.equal(store.channels.cursor('telegram', '987654321'), '941');
+  } finally {
+    store.close();
+  }
+  store = openStore({ path, mascots, now });
+  try {
+    assert.equal(store.channels.cursor('telegram', '987654321'), '941', 'la réouverture garde un curseur récent');
+    clock += 1;
+    assert.equal(store.channels.cursor('telegram', '987654321'), null, 'à 24 h, le curseur ne confirme plus rien');
+    store.channels.saveCursor('telegram', '987654321', '38');
+    assert.equal(store.channels.cursor('telegram', '987654321'), '38');
+  } finally {
+    store.close();
+  }
 });

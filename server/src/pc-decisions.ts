@@ -21,7 +21,7 @@ export const DECISION_COMMANDS: ReadonlySet<string> = new Set([
   'tools.approve', 'tools.refuse', 'tools.report.retry', 'publication.propose', 'publication.approve', 'publication.reject', 'doc.adopt', 'doc.dismiss',
   'work.accept',
   // A right of a Bot, in either direction: a service, an event subscription, a folder it works in.
-  'tools.grant', 'tools.revoke', 'subscription.revoke', 'project.archive',
+  'tools.grant', 'tools.revoke', 'tools.replies.decide', 'subscription.revoke', 'project.archive',
   // A Bot's configuration: what it is told and remembers, and the engine and model that spend the budget.
   'bot.create', 'bot.update', 'bot.configure', 'memory.create', 'memory.update', 'memory.import', 'memory.declare', 'memory.correct',
   // What starts or widens a Bot's work without a message: routines, check-ins, event subscriptions, missions, their projects
@@ -62,7 +62,7 @@ export const DECISION_ROUTES: readonly RegExp[] = [
   // Phones: pairing, their rights and their keys.
   /^\/api\/devices\//,
   // A chat channel: who may write to a Bot, its start, its unblock. Its stop stays open.
-  /^\/api\/channels\/[^/]+\/(?:config|start|release-unknown)$/,
+  /^\/api\/channels\/[^/]+\/(?:config|personal|start|release-unknown)$/,
   /^\/api\/providers\/config(?:\/remove|\/decision|\/decision\/remove)?$/,
   /^\/api\/providers\/oauth\/xai\/(?:start|disconnect)$/,
   // Budgets, tokens and services.

@@ -387,7 +387,46 @@ Un ancien PC ne transmet pas le champ `engine` du Bot. Dans ce cas, le télépho
 
 Une vue du PC à la même révision complète les épinglages absents d’un ancien cache sans remplacer la conversation. Mettez les deux applications à jour ensemble, en particulier si la liste des moteurs pris en charge change.
 
-Si un épinglage est illisible dans le cache du téléphone, l’application garde l’association, la conversation, les brouillons et la file d’envoi. Elle masque le catalogue par défaut jusqu’à la prochaine vue valide du PC. Un moteur inconnu dans une réponse du PC laisse le téléphone hors ligne, sans envoi. Les contrôles de l’espace et du contenu des commandes restent obligatoires.
+### Récupération du cache du téléphone
+
+Le PC reste la référence pour les droits et les purges. Le téléphone vérifie séparément l’association, la vue, la file d’envoi et les brouillons. Une erreur de lecture ou de nettoyage au démarrage suspend les sauvegardes et les envois. Relancez l’application une fois le stockage accessible.
+
+| État local au démarrage | Ce que fait le téléphone |
+|---|---|
+| Autre espace ou commande altérée | Il retire l’association et ses données, même si d’autres champs sont illisibles. Un ancien cache sans champ `queue` a une file vide. |
+| Compte moteur ou épinglage illisible | Il garde la conversation, les brouillons et la file. Il masque le catalogue de remplacement jusqu’à la prochaine vue valide, même à la même révision. Une réponse réseau avec un moteur inconnu le laisse hors ligne, sans envoi. |
+| Vue mal formée, espace et purges lisibles | Il ignore la vue, applique les purges reconnues et récupère les autres brouillons et commandes vérifiées. |
+| Même espace, purges illisibles | Il garde les brouillons et la file en attente. Il ne réécrit pas le cache principal et n’accepte aucune nouvelle commande avant une vue valide du même espace. |
+| Espace illisible, cache vide (`""` ou `{}`) ou JSON invalide | Il garde l’association. Seuls les brouillons de la clé séparée attendent la vue du PC. Aucune commande de ce cache ne part. |
+| Clé principale absente | Il lit la clé des brouillons comme avant la première vue. Il ne peut pas distinguer cette situation d’une suppression de la clé principale. |
+
+La première vue valide applique ses purges avant de rendre les éléments en attente. Le téléphone relit la clé des brouillons. Si elle est valide, une suppression y fait foi et la dernière écriture réussie l’emporte. Une entrée abîmée reprend sa dernière copie valide si elle existe. Une saisie en cours dans cet onglet reste affichée.
+
+Le téléphone tente les deux sauvegardes même si l’une échoue. Si seule la vue est enregistrée, le démarrage suivant termine le nettoyage des brouillons. Si la vue manque, l’actualisation suivante la redemande sans attendre une révision plus récente. Une vue identique déjà enregistrée ne déclenche aucune écriture. Si les deux écritures échouent, les données antérieures peuvent revenir au redémarrage.
+
+### Association et déconnexion
+
+Après une panne du cache, vous pouvez effacer une association lisible ou la remplacer par QR. Si l’association elle-même est illisible, rétablissez d’abord l’accès au stockage.
+
+Le téléphone enregistre la nouvelle association avant de l’utiliser. Après un accusé du PC pour un QR, il vérifie le statut sans renvoyer la demande à chaque actualisation. Si l’enregistrement de l’activation échoue, il vérifie de nouveau le statut avant de terminer cet enregistrement. Après un redémarrage ou la perte de l’accusé, il peut renvoyer la même demande. Le PC reconnaît alors le même appareil.
+
+Dans Safari, une demande d’accès après une panne relit l’état local. Après un effacement interrompu, le navigateur termine le nettoyage sur l’appareil. Il vérifie ensuite l’association auprès du PC, même si une autre association est apparue sur le disque. Si le PC confirme qu’il n’y a plus d’appareil, le navigateur utilise cette réponse pour demander l’accès. Si le PC reconnaît un appareil dont le cache doit être effacé, le navigateur vérifie de nouveau la session après cet effacement. Un second cache invalide arrête la demande. Il garde une demande déjà en cours. Deux clics simultanés partagent la même opération. Une demande d’accès et une déconnexion s’excluent.
+
+Pour se déconnecter, Safari termine d’abord tout effacement en attente, même hors ligne. Il relit une association illisible sans charger la conversation. Si la lecture échoue encore, Safari signale la panne de stockage et ne demande pas la déconnexion au PC.
+
+- La déconnexion suspend les nouveaux départs. Si la sauvegarde préalable à un envoi échoue, le téléphone garde la commande dans son état précédent et ne l’envoie pas. Une commande retenue par la déconnexion retrouve aussi son état précédent en mémoire. Si cet état ne peut pas être enregistré, elle peut afficher un résultat inconnu sur le disque. Après un redémarrage, le téléphone classe toute commande sans décision comme incertaine. Une approbation incertaine attend un nouvel accord.
+- Pour une commande déjà envoyée, le téléphone enregistre la décision du PC avec la vue. Si seul le nettoyage des brouillons échoue, la commande ne repart pas au redémarrage. Si l’enregistrement de la décision échoue, la prochaine vue valide tente de l’enregistrer, même à la même révision. Un arrêt avant cet enregistrement peut laisser le résultat inconnu sur le disque.
+- Si le PC refuse la déconnexion ou reste inaccessible, une association valide reste en place. Si le navigateur a dû la relire, il reprend le chargement. Après une panne transitoire du réseau ou du PC, il la vérifie au plus une fois par actualisation. Un refus ou une panne de stockage arrête ces vérifications.
+
+### Effacement interrompu
+
+Une déconnexion confirmée ou une révocation invalide l’association en mémoire. Le téléphone inscrit à sa place une instruction qui contient seulement les identifiants de l’espace et de l’appareil. Il retire les brouillons, puis le cache principal, puis l’instruction. Si le PC signale une autre association, Safari nettoie les anciennes données.
+
+Au démarrage, l’instruction sert uniquement à terminer cet effacement, sans contacter le PC. Sa lecture ne redonne aucun droit. Le téléphone ne la réécrit pas. Si elle est invalide, il ne touche à aucune autre clé. Si l’adresse d’une association lisible est refusée, il retire les deux clés de cet espace sans envoyer de requête. Safari vérifie aussi l’origine hors ligne.
+
+Le navigateur relit l’identité locale après la réponse du PC et vérifie l’espace et l’appareil avant l’effacement. Si un autre onglet a déjà enregistré une autre association, il conserve celle qu’il vient de lire. Ces lectures et écritures ne constituent pas une transaction entre onglets.
+
+Si l’instruction ne peut pas être écrite, le téléphone tente de retirer l’association directement. En cas d’échec, il remplace le cache principal par une marque d’effacement sans secret. Les anciennes marques restent reconnues. Tant que l’application reste ouverte, elle garde aussi l’espace et l’appareil à nettoyer. Une révocation reste affichée avec le diagnostic de stockage. La prochaine reprise, déconnexion ou association termine le nettoyage avant de continuer. La reprise vérifie sur place si une nouvelle association a été enregistrée. Elle peut ainsi terminer hors ligne. Le téléphone n’annonce la fin de l’effacement qu’après le retrait des clés.
 
 ## Limites connues
 
@@ -400,4 +439,6 @@ Si un épinglage est illisible dans le cache du téléphone, l’application gar
 - Le moteur `local` est vérifié avec un faux serveur compatible Ollama (liste des modèles, HTTP 400 sur `reasoning_effort`, appel d’outil en un seul morceau, compteur de jetons tardif ou absent). Aucun vrai Ollama ni vLLM ne tournait sur la machine pendant les tests automatiques.
 - Gemini avec outils reçoit le schéma dans ses consignes, sans contrainte de format : une réponse hors format échoue.
 - Aucun écran n’affiche encore le choix du moteur ni les coûts.
+- Si l’instruction d’effacement ne peut pas être écrite mais que l’association est effacée, puis qu’un retrait échoue et que l’application s’arrête avant une nouvelle tentative, la clé restante reste sur le disque. La nouvelle association native reçoit un autre identifiant d’appareil et ne relit plus cette clé. Dans Safari, si le cookie du PC reste actif, le démarrage suivant relit la même association et ce cache. Un cache refusé l’est alors de nouveau, car il est retiré en dernier.
+- Si aucune écriture durable ne réussit (ni l’instruction, ni l’effacement de l’association, ni la marque), par exemple si les deux stockages sont en panne, ou si l’application s’arrête avant la fin de la première écriture, l’association, les brouillons et la file peuvent revenir au redémarrage.
 - Le test de régression du téléphone utilise les routes HTTPS locales avec le moteur `openai`. Il ne contacte aucun fournisseur et ne requiert aucun appareil physique.

@@ -347,3 +347,22 @@ test('the image reaches the model and nothing else: no file, database, log, audi
   assert.ok(files.includes(app.path) && existsSync(app.path));
   assert.deepEqual(files.filter(path => holds(readFileSync(path))), []);
 });
+
+test('dropping a tool image keeps the right check on its caption', async () => {
+  for (const [provider, model] of SIGHTED) {
+    for (const revoked of [true, false]) {
+      let calls = 0;
+      const { tools } = look((_call, n) => {
+        calls = n;
+        const reply: ToolReply = { success: true, text: 'LÉGENDE_' + n, image: shot('privé' + n) };
+        return { ...reply, replyUnderCurrentRights: () => revoked && n === 1 && calls >= 3
+          ? { success: false, text: 'ACCÈS_RETIRÉ' } : reply };
+      });
+      const exchange = JSON.stringify(await lastExchange(provider, model, [['a'], ['b'], ['c']], tools));
+      assert.equal(exchange.includes('LÉGENDE_1'), !revoked, provider);
+      assert.equal(exchange.includes('ACCÈS_RETIRÉ'), revoked, provider);
+      assert.equal(exchange.includes(screen('privé1').toString('base64')), false, provider);
+      assert.ok(exchange.includes('LÉGENDE_3'), provider);
+    }
+  }
+});

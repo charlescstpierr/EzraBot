@@ -84,12 +84,29 @@ function usage(threadId: string, turnId: string, total: number) {
   notify('thread/tokenUsage/updated', { threadId, turnId, tokenUsage: { last: b, total: b, modelContextWindow: 1000 } });
 }
 
+const STALE_TURN = 'turn-stale';
+
+function emitStaleTurnBeforeReply(threadId: string, ends: boolean) {
+  notify('turn/started', { threadId, turn: { id: STALE_TURN, status: 'inProgress', items: [] } });
+  item('item/completed', threadId, STALE_TURN, { type: 'agentMessage', id: 'a0', text: 'RAPPORT_PÉRIMÉ' });
+  usage(threadId, STALE_TURN, 9000);
+  if (ends) notify('turn/completed', { threadId, turn: { id: STALE_TURN, status: 'completed', error: null, items: [] } });
+}
+
+const foreignError = (threadId: string) =>
+  notify('error', { threadId, turnId: STALE_TURN, willRetry: false, error: { message: 'ERREUR_AUTRE_TOUR', codexErrorInfo: 'usageLimitExceeded' } });
+const reroute = (threadId: string, turnId?: string) =>
+  notify('model/rerouted', { threadId, ...(turnId === undefined ? {} : { turnId }), fromModel: 'fake-sol', toModel: 'fake-other', reason: 'highRiskCyberActivity' });
+let afterForeignApproval: (() => void) | null = null;
+const afterAnswer = new Map<number | string, (answer: { result?: unknown; error?: unknown }) => void>();
+
 function runTurn(threadId: string, turnId: string, cwd: string, text: string) {
   notify('turn/started', { threadId, turn: { id: turnId, status: 'inProgress', items: [] } });
   const command = { type: 'commandExecution', id: 'c1', command: 'node --test', cwd, status: 'inProgress', exitCode: null, durationMs: null, aggregatedOutput: null };
   item('item/started', threadId, turnId, command);
   if (scenario === 'exit-mid') { setTimeout(() => process.exit(3), 20); return; }
   if (scenario === 'hang' || scenario === 'deaf') return;
+  if (scenario === 'in-progress-on-stop') return;
   if (scenario === 'mcp') { item('item/started', threadId, turnId, { type: 'mcpToolCall', id: 'm1' }); return; }
   if (readsDir) { callReads(readsDir, threadId, turnId, cwd, text, command); return; }
   if (scenario === 'approval') {
@@ -108,6 +125,92 @@ function finishTurn(threadId: string, turnId: string, cwd: string, text: string,
   usage(threadId, turnId, 50);
   notify('turn/completed', { threadId, turn: { id: turnId, status: 'completed', error: null, items: [] } });
   active = null;
+}
+
+function orderedTurn(startId: number | string, threadId: string, turnId: string, cwd: string, text: string) {
+  const answer = () => send({ id: startId, result: { turn: { id: turnId, status: 'inProgress', items: [] } } });
+  const ask = (id: string, method: string, params: Record<string, unknown>, then: (reply: { result?: unknown; error?: unknown }) => void) => {
+    afterAnswer.set(id, then);
+    send({ id, method, params });
+  };
+  const declined = (then: () => void) => (reply: { result?: unknown }) => { if (/decline|denied/.test(JSON.stringify(reply.result ?? null))) then(); };
+  const refused = (then: () => void) => (reply: { error?: unknown }) => { if (reply.error !== undefined) then(); };
+  const endEarly = () => {
+    notify('turn/started', { threadId, turn: { id: turnId, status: 'inProgress', items: [] } });
+    item('item/completed', threadId, turnId, { type: 'agentMessage', id: 'a1', text: 'AVANT_FIN' });
+    notify('turn/completed', { threadId, turn: { id: turnId, status: 'completed', error: null, items: [] } });
+    active = null;
+  };
+  const unoffered = (callTurn: string) => ({ threadId, turnId: callTurn, callId: 'call-unoffered', namespace: 'ezrabot_services', tool: 'unoffered_tool', arguments: {} });
+  switch (scenario) {
+    case 'turn-order-in-progress':
+      notify('turn/completed', { threadId, turn: { id: turnId, status: 'inProgress' } });
+      endEarly();
+      return answer();
+    case 'turn-order-unknown-status':
+    case 'turn-order-foreign-status':
+      notify('turn/completed', { threadId, turn: { id: scenario === 'turn-order-unknown-status' ? turnId : 'other', status: 'cancelled' } });
+      if (scenario === 'turn-order-foreign-status') endEarly();
+      return answer();
+    case 'turn-order-approval-refused':
+      return ask('approval-unscoped', 'execCommandApproval', { threadId, command: 'curl https://exemple.invalid', reason: 'SANS_TOUR_REFUSE' },
+        declined(() => send({ id: startId, error: { code: -32600, message: 'refused' } })));
+    case 'turn-order-approval-after-end':
+      endEarly();
+      return ask('approval-unscoped', 'execCommandApproval', { threadId, command: 'echo tard', reason: 'APRES_FIN' }, declined(answer));
+    case 'turn-order-approval-threads':
+      answer();
+      return ask('approval-other-thread', 'item/commandExecution/requestApproval', { threadId: 'thread-autre', itemId: 'c0', command: 'rm -rf /tmp/x', reason: 'AUTRE_FIL' }, declined(() =>
+        ask('approval-unscoped', 'execCommandApproval', { threadId, command: 'curl https://exemple.invalid', reason: 'SANS_TOUR_LEGITIME' }, declined(() => runTurn(threadId, turnId, cwd, text)))));
+    case 'turn-order-approval-fields':
+      answer();
+      return ask('modern', 'item/commandExecution/requestApproval', { threadId: ' ', conversationId: 'other', turnId, reason: 'MODERN' }, declined(() =>
+        ask('legacy', 'execCommandApproval', { threadId: 'other', conversationId: threadId, reason: 'LEGACY' }, declined(() => runTurn(threadId, turnId, cwd, text)))));
+    case 'turn-order-legacy-turn':
+      return ask('legacy-turn', 'applyPatchApproval', { conversationId: threadId, turnId: 'other', reason: 'ANCIEN_FORMAT' }, declined(() => { answer(); runTurn(threadId, turnId, cwd, text); }));
+    case 'turn-order-tool-fields':
+      return ask('mixed', 'item/tool/call', { threadId: ' ', conversationId: 'other', turnId }, refused(() => { answer(); runTurn(threadId, turnId, cwd, text); }));
+    case 'turn-order-approval-legacy':
+      answer();
+      return ask('approval-legacy-other', 'execCommandApproval', { conversationId: 'thread-autre', callId: 'c8', command: 'rm -rf /tmp/x', reason: 'AUTRE_FIL_ANCIEN' }, declined(() =>
+        ask('approval-legacy-own', 'execCommandApproval', { conversationId: threadId, callId: 'c9', command: 'curl https://exemple.invalid', reason: 'MEME_FIL_ANCIEN' }, declined(() => runTurn(threadId, turnId, cwd, text)))));
+    case 'turn-order-blocked-then-end':
+      notify('turn/started', { threadId, turn: { id: turnId, status: 'inProgress', items: [] } });
+      item('item/started', threadId, turnId, { type: 'mcpToolCall', id: 'm1' });
+      notify('turn/completed', { threadId, turn: { id: turnId, status: 'completed', error: null, items: [] } });
+      active = null;
+      return answer();
+    case 'turn-order-blank-item':
+      answer();
+      item('item/started', threadId, '  ', { type: 'mcpToolCall', id: 'm1' });
+      return runTurn(threadId, turnId, cwd, text);
+    case 'turn-order-tool-other-thread':
+      answer();
+      return ask('call-other-thread', 'item/tool/call', { threadId: 'thread-autre', turnId, callId: 'call-other', namespace: 'ezrabot_services', tool: 'read_note', arguments: {} }, refused(() => runTurn(threadId, turnId, cwd, text)));
+    case 'turn-order-garbled-tool-other-thread':
+      return ask('call-garbled', 'item/tool/call', { threadId: 'thread-autre', turnId: STALE_TURN, tool: null }, refused(() => { answer(); runTurn(threadId, turnId, cwd, text); }));
+    case 'turn-order-garbled-tool-refused':
+      return ask('call-garbled', 'item/tool/call', { threadId, turnId: STALE_TURN, tool: null }, refused(() => send({ id: startId, error: { code: -32600, message: 'refused' } })));
+    case 'turn-order-garbled-tool':
+      return ask('call-garbled', 'item/tool/call', { callId: 'call-garbled' }, refused(() => { answer(); runTurn(threadId, turnId, cwd, text); }));
+    case 'turn-order-blocked-then-text':
+      notify('turn/started', { threadId, turn: { id: turnId, status: 'inProgress', items: [] } });
+      item('item/started', threadId, turnId, { type: 'mcpToolCall', id: 'm1' });
+      item('item/started', threadId, turnId, { type: 'agentMessage', id: 'a1' });
+      notify('item/agentMessage/delta', { threadId, turnId, itemId: 'a1', delta: 'TEXTE_APRES_BLOCAGE' });
+      item('item/completed', threadId, turnId, { type: 'agentMessage', id: 'a1', text: 'TEXTE_APRES_BLOCAGE' });
+      usage(threadId, turnId, 210);
+      return answer();
+    case 'turn-order-foreign-tool-after-end':
+      endEarly();
+      return ask('call-unoffered', 'item/tool/call', unoffered(STALE_TURN), refused(answer));
+    case 'turn-order-foreign-tool':
+      answer();
+      return ask('call-unoffered', 'item/tool/call', unoffered(STALE_TURN), refused(() => runTurn(threadId, turnId, cwd, text)));
+    case 'turn-order-own-tool':
+      answer();
+      return ask('call-unoffered', 'item/tool/call', unoffered(turnId), () => {});
+  }
 }
 
 const toolAnswers = new Map<number | string, (answer: unknown) => void>();
@@ -158,6 +261,16 @@ input.on('line', line => {
       answered(message.error === undefined ? message.result : { error: message.error });
       return;
     }
+    const next = message.id === undefined ? undefined : afterAnswer.get(message.id);
+    if (next && message.id !== undefined) {
+      afterAnswer.delete(message.id);
+      next(message);
+      return;
+    }
+    if (message.id === 'approval-stale' && JSON.stringify(message.result ?? null).includes('decline')) {
+      afterForeignApproval?.();
+      return;
+    }
     if (scenario === 'approval' && active && message.result && JSON.stringify(message.result).includes('decline')) {
       const cwd = turnCwd.get(active.threadId) ?? '.';
       finishTurn(active.threadId, active.turnId, cwd, 'après refus', { type: 'commandExecution', id: 'c1', command: 'curl https://example.com', cwd, status: 'declined' });
@@ -192,6 +305,63 @@ input.on('line', line => {
       turnCwd.set(threadId, cwd);
       active = { threadId, turnId };
       if (scenario === 'turn-late-close') return;
+      if (scenario.startsWith('turn-order-')) return orderedTurn(message.id ?? 0, threadId, turnId, cwd, JSON.stringify((params.input as unknown[])[0] ?? ''));
+      if (scenario.startsWith('turn-stale') || scenario === 'turn-early-end' || scenario === 'turn-blank') {
+        const text = JSON.stringify((params.input as unknown[])[0] ?? '');
+        if (scenario === 'turn-early-end' || scenario === 'turn-blank') {
+          const answered = scenario === 'turn-blank' ? '  ' : turnId;
+          runTurn(threadId, answered, cwd, text);
+          return reply({ turn: { id: answered, status: 'inProgress', items: [] } });
+        }
+        emitStaleTurnBeforeReply(threadId, scenario === 'turn-stale' || scenario === 'turn-stale-refused');
+        if (scenario === 'turn-stale-read') send({ id: serverId++, method: 'item/tool/call', params: { threadId, turnId: STALE_TURN, callId: 'call-stale', namespace: 'ezrabot_services', tool: 'read_note', arguments: {} } });
+        if (scenario === 'turn-stale-refused') return send({ id: message.id, error: { code: -32600, message: 'refused' } });
+        reply({ turn: { id: turnId, status: 'inProgress', items: [] } });
+        if (scenario !== 'turn-stale-hang') setTimeout(() => runTurn(threadId, turnId, cwd, text), 5);
+        return;
+      }
+      if (scenario.startsWith('turn-foreign-') || scenario.startsWith('turn-reroute-') || scenario === 'turn-after-end') {
+        const text = JSON.stringify((params.input as unknown[])[0] ?? '');
+        const answer = () => reply({ turn: { id: turnId, status: 'inProgress', items: [] } });
+        switch (scenario) {
+          case 'turn-after-end':
+            notify('turn/started', { threadId, turn: { id: turnId, status: 'inProgress', items: [] } });
+            usage(threadId, turnId, 100);
+            item('item/completed', threadId, turnId, { type: 'agentMessage', id: 'a1', text: 'AVANT_FIN' });
+            notify('turn/completed', { threadId, turn: { id: turnId, status: 'completed', error: null, items: [] } });
+            item('item/started', threadId, turnId, { type: 'reasoning', id: 'r2' });
+            item('item/completed', threadId, turnId, { type: 'agentMessage', id: 'a2', text: 'APRES_FIN' });
+            foreignError(threadId);
+            usage(threadId, turnId, 800);
+            active = null;
+            return answer();
+          case 'turn-foreign-error':
+            foreignError(threadId);
+            answer();
+            return setTimeout(() => {
+              foreignError(threadId);
+              notify('turn/completed', { threadId, turn: { id: turnId, status: 'failed', error: null, items: [] } });
+              active = null;
+            }, 5);
+          case 'turn-foreign-reroute':
+            reroute(threadId, STALE_TURN);
+            answer();
+            return setTimeout(() => { reroute(threadId, STALE_TURN); runTurn(threadId, turnId, cwd, text); }, 5);
+          case 'turn-foreign-approval':
+            afterForeignApproval = () => { answer(); setTimeout(() => runTurn(threadId, turnId, cwd, text), 5); };
+            return send({ id: 'approval-stale', method: 'item/commandExecution/requestApproval', params: { threadId, turnId: STALE_TURN, itemId: 'c0', command: 'curl https://example.com', reason: 'MOTIF_AUTRE_TOUR' } });
+          case 'turn-reroute-own':
+            answer();
+            return setTimeout(() => reroute(threadId, turnId), 5);
+          case 'turn-reroute-unscoped':
+            answer();
+            return setTimeout(() => reroute(threadId), 5);
+          case 'turn-reroute-blank':
+            answer();
+            return setTimeout(() => reroute(threadId, '  '), 5);
+        }
+        return;
+      }
       if (scenario === 'turn-silent' || scenario === 'turn-garbled') {
         writeFileSync(join(cwd, 'effect.txt'), 'the turn acted\n');
         tool(cwd, 'tool-after.txt');
@@ -220,7 +390,9 @@ input.on('line', line => {
       return;
     }
     case 'turn/interrupt': {
+      if (process.env.MINO_TEST_INTERRUPT_PROBE) appendFileSync(process.env.MINO_TEST_INTERRUPT_PROBE, `${String(params.turnId)}\n`);
       reply({});
+      if (scenario === 'in-progress-on-stop' && active) return notify('turn/completed', { threadId: active.threadId, turn: { id: active.turnId, status: 'inProgress', error: null, items: [] } });
       if (scenario === 'deaf' || !active) return;
       notify('turn/completed', { threadId: active.threadId, turn: { id: active.turnId, status: 'interrupted', error: null, items: [] } });
       active = null;

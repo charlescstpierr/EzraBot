@@ -42,15 +42,27 @@ const printable = (value: string) => /^[^\p{Cc}]$/u.test(value);
 const step = z.number().int().min(-20).max(20);
 const namedOrPrintable = (key: string) => (NAMED_KEYS as readonly string[]).includes(key) || printable(key);
 
+/** The random name of one image of the screen, given by `frame`. It means nothing in another GNOME session. */
+const imageName = z.string().regex(/^[A-Za-z0-9_-]{16}$/);
+const length = z.number().int().min(1).max(16384);
+/**
+ * The image a gesture was decided from. The gesture then leaves only if its place still looks like this image: around its point,
+ * with `zone` when given. A gesture of the keyboard has no point: its place is `zone`, or the whole screen. Otherwise it is refused
+ * as `changed`, and the Bot must read a new image. A gesture without `seen` leaves without this check (docs/desktop.md).
+ */
+const seen = z.object({
+  image: imageName, zone: z.object({ x: coordinate, y: coordinate, width: length, height: length }).strict().optional(),
+}).strict().optional();
+
 /** Coordinates are pixels of the last image of the screen. The same rules hold in the desktop app and in its helper. */
 export const DesktopGestureSchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('move'), x: coordinate, y: coordinate }).strict(),
-  z.object({ kind: z.literal('click'), x: coordinate, y: coordinate, button: z.enum(['left', 'right']), count: z.union([z.literal(1), z.literal(2)]) })
+  z.object({ kind: z.literal('move'), x: coordinate, y: coordinate, seen }).strict(),
+  z.object({ kind: z.literal('click'), x: coordinate, y: coordinate, button: z.enum(['left', 'right']), count: z.union([z.literal(1), z.literal(2)]), seen })
     .strict().refine(click => click.button === 'left' || click.count === 1, 'un double clic se fait avec le bouton gauche'),
-  z.object({ kind: z.literal('scroll'), x: coordinate, y: coordinate, dx: step, dy: step }).strict().refine(scroll => scroll.dx !== 0 || scroll.dy !== 0),
-  z.object({ kind: z.literal('keys'), keys: z.array(z.string().refine(namedOrPrintable)).min(1).max(4) })
+  z.object({ kind: z.literal('scroll'), x: coordinate, y: coordinate, dx: step, dy: step, seen }).strict().refine(scroll => scroll.dx !== 0 || scroll.dy !== 0),
+  z.object({ kind: z.literal('keys'), keys: z.array(z.string().refine(namedOrPrintable)).min(1).max(4), seen })
     .strict().refine(keys => new Set(keys.keys).size === keys.keys.length),
-  z.object({ kind: z.literal('type'), text: z.string().refine(text => /^(?:[^\p{Cc}]|\n)+$/u.test(text) && [...text].length <= 200) }).strict(),
+  z.object({ kind: z.literal('type'), text: z.string().refine(text => /^(?:[^\p{Cc}]|\n)+$/u.test(text) && [...text].length <= 200), seen }).strict(),
 ]);
 export type DesktopGesture = z.infer<typeof DesktopGestureSchema>;
 
@@ -81,11 +93,12 @@ export type PilotChannel = {
 
 /**
  * The newest image of the shared screen, in memory only: never written to a file, a log or the thread. Coordinates of a
- * gesture are pixels of this image; `logicalWidth / width` is GNOME's scale. `ageMs`: how old the image was when read.
+ * gesture are pixels of this image, and `image` is the name such a gesture gives back in `seen`. `logicalWidth / width` is
+ * GNOME's scale. `ageMs`: how old the image was when read.
  */
 export type DesktopFrame =
   | {
-    ok: true; jpeg: Buffer; width: number; height: number; logicalWidth: number; logicalHeight: number;
+    ok: true; image: string; jpeg: Buffer; width: number; height: number; logicalWidth: number; logicalHeight: number;
     pointer: { x: number; y: number } | null; ageMs: number;
   }
   | { ok: false; text: string };
@@ -137,7 +150,8 @@ const AnswerSchema = z.discriminatedUnion('outcome', [
 const side = z.number().int().min(1).max(16384);
 const ImageSchema = z.discriminatedUnion('ok', [
   z.object({
-    type: z.literal(PILOT_MESSAGES.image), id: z.string(), ok: z.literal(true), jpeg: z.string().max(48 * 1024 * 1024).regex(/^[A-Za-z0-9+/]+=*$/),
+    type: z.literal(PILOT_MESSAGES.image), id: z.string(), ok: z.literal(true), image: imageName,
+    jpeg: z.string().max(48 * 1024 * 1024).regex(/^[A-Za-z0-9+/]+=*$/),
     width: side, height: side, logicalWidth: side, logicalHeight: side,
     pointer: z.object({ x: z.number().int(), y: z.number().int() }).strict().nullable(), ageMs: z.number().int().min(0),
   }).strict(),
@@ -171,6 +185,7 @@ const REFUSED_TEXT: Record<string, string> = {
   busy: 'un autre geste est en cours.',
   no_session: NO_SESSION,
   no_frame: 'aucune image récente de l’écran.',
+  changed: 'l’écran n’est plus celui de l’image qui a servi à choisir ce geste. Regarde une nouvelle image, puis choisis de nouveau.',
   outside: 'ce point est hors de l’écran partagé.',
   invalid: 'geste mal formé.',
   confirming: 'une question attend la réponse de la personne. Aucun geste ne part d’ici là.',
@@ -264,6 +279,11 @@ function ask<T>(waiting: Map<string, (value: T) => void>, ms: number, timeout: T
 
 /** The app drops the question, or the approval it became: this server uses neither any more. */
 const withdraw = (link: Link, id: string): void => link.options.channel.send({ type: PILOT_MESSAGES.withdraw, id });
+
+/** An approval ends with the GNOME session it was given in: nothing of its gesture stays in memory. */
+function forgetApproval(link: Link): void {
+  if (link.confirmation.state === 'approved' && link.confirmation.instance !== link.instance) link.confirmation = { state: 'free' };
+}
 
 /** The turn that asks may still act now. */
 function turnLive({ store }: GatewayOptions, claim: Claim, signal?: AbortSignal): boolean {
@@ -384,7 +404,7 @@ async function readFrame(link: Link, signal?: AbortSignal): Promise<DesktopFrame
   const jpeg = Buffer.from(image.jpeg, 'base64');
   if (jpeg.length < 4 || jpeg[0] !== 0xff || jpeg[1] !== 0xd8) return { ok: false, text: 'Image de l’écran illisible.' };
   const { width, height, logicalWidth, logicalHeight, pointer, ageMs } = image;
-  return { ok: true, jpeg, width, height, logicalWidth, logicalHeight, pointer, ageMs };
+  return { ok: true, image: image.image, jpeg, width, height, logicalWidth, logicalHeight, pointer, ageMs };
 }
 
 export function createDesktopPilotGateway(options: GatewayOptions): DesktopPilotGateway {
@@ -397,6 +417,7 @@ export function createDesktopPilotGateway(options: GatewayOptions): DesktopPilot
     if (state.success) {
       link.kind = state.data.kind;
       link.instance = state.data.instance;
+      forgetApproval(link);
       options.log?.({ event: 'desktop-pilot-session', kind: link.kind, open: link.instance !== null });
       return;
     }
@@ -425,6 +446,7 @@ export function createDesktopPilotGateway(options: GatewayOptions): DesktopPilot
     close() {
       link.closed = true;
       link.instance = null;
+      forgetApproval(link);
       options.channel.off(listener);
       for (const settle of [...link.answers.values()]) settle('link');
       for (const settle of [...link.images.values()]) settle(null);

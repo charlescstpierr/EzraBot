@@ -14,6 +14,17 @@ import { createSkillRegistry, skillsForTurn, type SkillApproval } from '../src/s
 import { openStore } from '../src/store.js';
 import type { Worker } from '../src/worker.js';
 import { pcSession, sessionFetch as fetch } from './fixtures/pc-session.js';
+import { askFromRoom } from './fixtures/channel-fakes.js';
+
+test('une compétence personnelle ne se prépare pas à partir d’un salon', async () => {
+  const app = await start();
+  try {
+    const threadId = askFromRoom(app.store, 'nova');
+    const response = await app.post('/api/skills/drafts/from-thread', { botId: 'nova', threadId });
+    assert.equal(response.status, 422);
+    assert.doesNotMatch(JSON.stringify(response.body), /Programme du salon/);
+  } finally { await app.stop(); }
+});
 
 const root = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const CSRF = 'c'.repeat(64);

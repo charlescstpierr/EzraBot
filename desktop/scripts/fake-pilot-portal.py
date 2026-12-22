@@ -5,7 +5,8 @@
 
 It owns org.freedesktop.portal.Desktop, GNOME Shell and Mutter's ScreenCast names, and a fake screen on the private
 PipeWire of $XDG_RUNTIME_DIR. Like Mutter, the screen sends a full image when its content changes and a buffer with only
-the pointer metadata when the pointer moves, at most 30 times per second. The pointer goes where the Notify calls send it,
+the pointer metadata when the pointer moves, at most 30 times per second, each dated by the monotonic clock. A stream that
+starts again sends a full image, and while it is paused nothing is sent, the pointer included. The pointer goes where the Notify calls send it,
 and each click or key changes the colour of the screen, so the next image shows that a gesture arrived. Every portal call
 is one JSON line in the log, with `t` from the monotonic clock. Keys and buttons still pressed are logged on each change.
 
@@ -14,8 +15,13 @@ the pointer to another monitor: the metadata says id 0 until the next move), `sh
 [T]` (the confirm shortcut, which GNOME says was pressed at T: now by default, in milliseconds of the monotonic clock
 cut to 32 bits; again while the keys stay down), `confirm-release` (its keys are up), `gnome-stop` (GNOME's own stop),
 `gnome-stop-on-call` (GNOME's own stop while the next input call runs: Closed leaves first, then that call fails),
-`lock`, `portal-crash` (the portal leaves the bus), `respond` (answers a held Start). It prints "ready" once every name
-is owned. Like the real portal, it closes the sessions of a client that leaves the bus.
+`lock`, `scene X,Y,WIDTH,HEIGHT,RRGGBB…` (what the screen shows from now on, rectangles from back to front; clicks no
+longer change its colour), `price TEXT` (a window with a button « Payer TEXT $ » in small letters at its centre), `freeze MS`
+(Mutter answers and draws nothing for this long), `lag MS` (only the video is late: no buffer is free for this long), `late MS`
+(only the video is late: the next image is made now and arrives after this long), `old MS` (each image from now on says it was
+made this long ago), `corrupted header|chunk|empty` (each image from now on says there that its pixels are corrupted, or that it has none), `portal-crash` (the portal leaves the
+bus), `respond` (answers a held Start). It prints "ready" once every name is owned. Like the real portal, it closes the
+sessions of a client that leaves the bus.
 
 Scenarios: accept, slow (each input call answers after 10 ms, so a stop lands in the middle of a gesture), scaled (logical
 size half the image), refuse, cancel, hold, no-control, window-source, two-monitors, no-shortcuts, shortcut-refused,
@@ -37,6 +43,7 @@ import gi
 gi.require_version('Gio', '2.0')
 gi.require_version('GLib', '2.0')
 from gi.repository import Gio, GLib
+from PIL import Image, ImageDraw, ImageFont
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 # No __pycache__ in the source tree.
@@ -102,6 +109,12 @@ class Screen(pilot.VideoStream):
     def __init__(self):
         self.cursor = (WIDTH // 2, HEIGHT // 2)
         self.gestures = 0
+        self.scene = None
+        self.enabled = False
+        self.lag_until = 0.0
+        self.late = 0.0
+        self.old_ns = 0
+        self.corrupted = None
         self.content_dirty = True
         self.cursor_dirty = True
         self.lock = threading.Lock()
@@ -125,6 +138,12 @@ class Screen(pilot.VideoStream):
             (pilot.META_SIZE, pilot.pod_int(32 if kind == pilot.META_HEADER else pilot.cursor_meta_size(64, 64))),
         ]) for kind in meta_types]
 
+    def state_changed(self, state):
+        """As Mutter does (meta_screen_cast_stream_src_enable): a stream that starts redraws the whole screen."""
+        with self.lock:
+            self.enabled = state == pilot.STREAM_STREAMING
+            self.content_dirty = self.content_dirty or self.enabled
+
     def move(self, x, y):
         self.place((int(round(x)), int(round(y))))
 
@@ -139,11 +158,29 @@ class Screen(pilot.VideoStream):
             self.gestures += 1
             self.content_dirty = True
 
+    def show(self, rectangles):
+        scene = Image.new('RGB', (WIDTH, HEIGHT))
+        for x, y, width, height, colour in rectangles:
+            scene.paste(f'#{colour}', (int(x), int(y), int(x) + int(width), int(y) + int(height)))
+        self.draw(scene)
+
+    def price(self, text):
+        scene = Image.new('RGB', (WIDTH, HEIGHT), '#fafafa')
+        pen = ImageDraw.Draw(scene)
+        pen.rectangle((300, 180, 500, 220), fill='#3584e4')
+        pen.text((WIDTH // 2, 200), f'Payer {text} $', '#ffffff', ImageFont.load_default(11), 'mm')
+        self.draw(scene)
+
+    def draw(self, scene):
+        with self.lock:
+            self.scene = scene.tobytes('raw', 'BGRX')
+            self.content_dirty = True
+
     def clock(self):
         while self.stream:
             time.sleep(1 / pilot.MAX_FPS)
             with self.lock:
-                due = self.content_dirty or self.cursor_dirty
+                due = self.enabled and time.monotonic() >= self.lag_until and (self.content_dirty or self.cursor_dirty)
             if due:
                 self.locked(lambda: pilot.PW.pw_stream_trigger_process(self.stream) if self.stream else None)
 
@@ -155,11 +192,17 @@ class Screen(pilot.VideoStream):
         data = spa.datas[0]
         chunk = data.chunk.contents
         with self.lock:
-            full, cursor, gestures = self.content_dirty, self.cursor, self.gestures
+            full, cursor, gestures, scene = self.content_dirty, self.cursor, self.gestures, self.scene
             self.content_dirty = self.cursor_dirty = False
+            late, self.late = self.late, 0.0
+        header = pilot.find_meta(spa, pilot.META_HEADER, ctypes.sizeof(pilot.Header))
+        if header:
+            pilot.Header.from_address(header).pts = time.monotonic_ns() - self.old_ns
+            pilot.Header.from_address(header).flags = pilot.HEADER_CORRUPTED if self.corrupted == 'header' else 0
+        chunk.flags = {'chunk': pilot.CHUNK_CORRUPTED, 'empty': pilot.CHUNK_EMPTY}.get(self.corrupted, 0)
         if full and data.data and data.maxsize >= WIDTH * HEIGHT * 4:
             colour = struct.pack('<I', 0xff2e7d32 if gestures % 2 == 0 else 0xff1565c0)
-            ctypes.memmove(data.data, colour * (WIDTH * HEIGHT), WIDTH * HEIGHT * 4)
+            ctypes.memmove(data.data, scene or colour * (WIDTH * HEIGHT), WIDTH * HEIGHT * 4)
             chunk.offset, chunk.size, chunk.stride = 0, WIDTH * HEIGHT * 4, WIDTH * 4
         else:
             chunk.offset, chunk.size, chunk.stride = 0, 0, WIDTH * 4
@@ -169,6 +212,7 @@ class Screen(pilot.VideoStream):
             # Like Mutter, id 0 when the pointer is not on this monitor.
             target.id, target.flags, target.x, target.y, target.hotspot_x, target.hotspot_y, target.bitmap_offset = (
                 (0, 0, 0, 0, 0, 0, 0) if cursor is None else (1, 0, *cursor, 0, 0, 0))
+        time.sleep(late)
         pilot.PW.pw_stream_queue_buffer(self.stream, buffer)
 
     def node(self):
@@ -337,6 +381,23 @@ def action(_fd, _condition):
         bus.emit_signal(state['sender'], state['session'], 'org.freedesktop.portal.Session', 'Closed', GLib.Variant('(a{sv})', ({},)))
     elif words == ['gnome-stop-on-call']:
         state['stop_on_call'] = True
+    elif words[:1] == ['scene']:
+        screen.show(rectangle.split(',') for rectangle in words[1:])
+    elif words[:1] == ['price']:
+        screen.price(words[1])
+    elif words[:1] == ['lag']:
+        screen.lag_until = time.monotonic() + int(words[1]) / 1000
+    elif words[:1] == ['late']:
+        with screen.lock:
+            screen.late, screen.content_dirty = int(words[1]) / 1000, True
+    elif words[:1] == ['old']:
+        screen.old_ns = int(words[1]) * 10**6
+    elif words[:1] == ['corrupted']:
+        screen.corrupted = words[1]
+    elif words[:1] == ['freeze']:
+        # Mutter answers and draws on one thread: the screen shows what it showed, then the scene drawn meanwhile.
+        with screen.lock:
+            time.sleep(int(words[1]) / 1000)
     elif words == ['lock']:
         bus.emit_signal(None, '/org/gnome/ScreenSaver', 'org.gnome.ScreenSaver', 'ActiveChanged', GLib.Variant('(b)', (True,)))
     elif words == ['portal-crash']:

@@ -27,7 +27,15 @@ export const TOOL_LIMITS = {
   schemaBytes: 64 * 1024,
   summaryBytes: 16 * 1024,
   descriptionChars: 1024,
+  withdrawalsPerChoice: 100,
 } as const;
+
+/**
+ * May the model still receive the old replies that can quote a withdrawn right? The choice names the rights it was made
+ * for: any other right withdrawn at the same time waits for its own.
+ */
+const PriorRepliesSchema = z.strictObject({ reuse: z.enum(['keep', 'exclude']), grantIds: z.array(id).min(1).max(TOOL_LIMITS.withdrawalsPerChoice) });
+export type PriorReplies = z.infer<typeof PriorRepliesSchema>;
 
 export const ToolCommandSchema = z.discriminatedUnion('type', [
   /** The bot's rights on this service become exactly these actions of this account. */
@@ -36,8 +44,11 @@ export const ToolCommandSchema = z.discriminatedUnion('type', [
     toolSlugs: z.array(toolSlug).min(1).max(TOOL_LIMITS.grantsPerBot),
     /** Enforced server-side against live tool facts: `read_only` accepts only reads, `known` refuses `unknown`. */
     grantScope: z.enum(['read_only', 'known']).optional(),
+    /** Absent from an older client: the replies are held until the PC decides. */
+    priorReplies: PriorRepliesSchema.optional(),
   }),
-  z.strictObject({ type: z.literal('tools.revoke'), requestId, botId: id, grantId: id }),
+  z.strictObject({ type: z.literal('tools.revoke'), requestId, botId: id, grantId: id, priorReplies: PriorRepliesSchema.optional() }),
+  z.strictObject({ type: z.literal('tools.replies.decide'), requestId, botId: id, ...PriorRepliesSchema.shape }),
   z.strictObject({ type: z.literal('tools.approve'), requestId, proposalId: id, fingerprint: sha256 }),
   z.strictObject({ type: z.literal('tools.refuse'), requestId, proposalId: id }),
   z.strictObject({ type: z.literal('tools.report.retry'), requestId, executionId: id }),
@@ -51,6 +62,7 @@ export type StaleReason = (typeof STALE_REASONS)[number];
 export const ToolResultSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('grants'), botId: z.string(), toolkit: z.string(), grantIds: z.array(z.string()) }),
   z.strictObject({ kind: z.literal('revoked'), botId: z.string(), grantId: z.string() }),
+  z.strictObject({ kind: z.literal('replies'), botId: z.string(), grantIds: z.array(z.string()), reuse: PriorRepliesSchema.shape.reuse }),
   z.strictObject({
     kind: z.literal('decision'),
     proposalId: z.string(),
@@ -122,6 +134,13 @@ export const GrantViewSchema = z.strictObject({
 });
 export type GrantView = z.infer<typeof GrantViewSchema>;
 
+/** A withdrawn right whose old replies are held out of the model's requests until the person decides. */
+export const WithdrawalViewSchema = z.strictObject({
+  grantId: z.string(), botId: z.string(), toolkit: z.string(), accountAlias: z.string(), toolSlug: z.string(), withdrawnAt: z.string(),
+  replies: z.number().int().positive(),
+});
+export type WithdrawalView = z.infer<typeof WithdrawalViewSchema>;
+
 export const EXECUTION_STATES = ['approved', 'dispatching', 'completed', 'failed', 'blocked', 'unknown', 'voided'] as const;
 export const REPORT_STATES = ['none', 'queued', 'running', 'done', 'failed', 'suppressed'] as const;
 
@@ -134,6 +153,7 @@ export const ExecutionViewSchema = z.strictObject({
   /** Bounded and redacted provider result. External data, shown as such. */
   summary: z.string().nullable(),
   report: z.enum(REPORT_STATES),
+  grantWithdrawn: z.literal(true).optional(),
   updatedAt: z.string(),
 });
 export type ExecutionView = z.infer<typeof ExecutionViewSchema>;
@@ -188,6 +208,8 @@ export const ToolsViewSchema = z.strictObject({
   links: z.array(LinkViewSchema),
   /** Active rights by bot. A bot without an entry has no right. */
   grants: z.record(z.string(), z.array(GrantViewSchema)),
+  /** Absent when no withdrawal waits for a choice. */
+  withdrawals: z.array(WithdrawalViewSchema).optional(),
   proposals: z.array(ToolProposalViewSchema),
   /** Every request prepared from a document version, with or without a proposal. */
   sources: z.array(SourceViewSchema),

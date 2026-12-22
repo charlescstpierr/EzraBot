@@ -26,6 +26,7 @@ import type { ReceiptContext } from './context.js';
 import type { ToolCall, ToolReply } from './engine.js';
 import type { MemoryLedger } from './memory-ledger.js';
 import type { WorkState } from './protocol.js';
+import type { ReplyReuse } from './reply-reuse.js';
 import type { FrozenSource, Sources } from './source.js';
 import { int, oneOf, oneOfOrNull, str, strOrNull, type Row } from './sql-rows.js';
 import {
@@ -47,6 +48,7 @@ import {
   type SourceView,
   type StaleReason,
   type ToolCommand,
+  type PriorReplies,
   type ToolCommandOf,
   type ToolOutcome,
   type ToolProposalView,
@@ -105,6 +107,8 @@ export type ReportClaim = {
   requestMessageId: string;
   requestSeq: number;
   requestText: string;
+  /** The turn whose reply the receipt repeats. Null when that reply is withheld. */
+  repliedBy: string | null;
   receipt: ReceiptContext;
 };
 
@@ -137,6 +141,11 @@ export type ToolLedger = {
   observeAccount(account: AccountFacts): void;
   account(accountId: string): AccountFacts | null;
   grantsFor(botId: string): GrantSnapshot[];
+  isGrantActive(grantId: string): boolean;
+  /** This turn's reply may quote a withdrawn right, and the person has not kept it. */
+  repliesWithheld(attemptId: string): boolean;
+  isProposalGrantActive(proposalId: string): boolean;
+  isReceiptGrantActive(executionId: string): boolean;
   propose(turn: TurnIdentity, call: ToolCall): ToolReply;
   /** True when an active rule may let this read run inside its own turn. False sends the call the ordinary way, to `propose`. */
   inlineRule(turn: TurnIdentity, call: ToolCall): boolean;
@@ -652,6 +661,8 @@ export const TOOL_PURGE_ORDER = [
   ['tool_approval_rules', 'id'],
 ] as const;
 
+const WITHHELD_FROM_RECEIPT = '(non transmis : ce texte peut citer un droit retiré)';
+
 class ToolRefusal extends Error {
   constructor(readonly code: ToolRefusalCode, message: string) {
     super(message);
@@ -758,7 +769,7 @@ const CAPABILITY = 'composio.action';
 export function createToolLedger(kit: LedgerKit, receipts: {
   find(requestId: string): { type: string; fingerprint: string; result: string } | null;
   save(requestId: string, type: string, fingerprint: string, result: string): void;
-}, admission: Admission, sources: Sources, connections: Connections, memory: Pick<MemoryLedger, 'holds'>): ToolLedger {
+}, admission: Admission, sources: Sources, connections: Connections, memory: Pick<MemoryLedger, 'holds'>, replies: ReplyReuse): ToolLedger {
   const { get, all, run, now, newId } = kit;
 
   kit.transaction(() => {
@@ -820,10 +831,37 @@ export function createToolLedger(kit: LedgerKit, receipts: {
     voidApproved('proposal_id IN (SELECT id FROM tool_proposals WHERE account_id = ?)', 'account_inactive', account.id);
   }
 
+  const isGrantActive = (grantId: string): boolean => get('SELECT 1 AS x FROM tool_grants WHERE id = ? AND revoked_at IS NULL', grantId) !== undefined;
+
+  const suppressRevokedReports = () => run(`UPDATE tool_executions SET report = 'suppressed' WHERE report IN ('queued','failed')
+    AND proposal_id IN (SELECT p.id FROM tool_proposals p JOIN tool_grants g ON g.id = p.grant_id WHERE g.revoked_at IS NOT NULL)`);
+
   function revokeGrant(grantId: string): void {
     run('UPDATE tool_grants SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL', now(), grantId);
     closeProposals(`state IN ('drafted','open') AND grant_id = ?`, 'grant_changed', grantId);
     voidApproved('proposal_id IN (SELECT id FROM tool_proposals WHERE grant_id = ?)', 'grant_changed', grantId);
+    suppressRevokedReports();
+    replies.withdraw(grantId);
+  }
+
+  /** Another client may have withdrawn a named right first: the choice still counts. */
+  function choosePriorReplies(botId: string, choice: PriorReplies | undefined): void {
+    if (!choice) return;
+    for (const grantId of choice.grantIds) {
+      const withdrawn = get('SELECT 1 AS x FROM tool_grants WHERE id = ? AND bot_id = ? AND revoked_at IS NOT NULL', grantId, botId);
+      if (withdrawn) replies.decide(grantId, choice.reuse);
+    }
+  }
+
+  function decidePriorReplies(command: ToolCommandOf<'tools.replies.decide'>): ToolResult {
+    for (const grantId of command.grantIds) {
+      const row = get('SELECT revoked_at FROM tool_grants WHERE id = ? AND bot_id = ?', grantId, command.botId);
+      if (!row) throw new ToolRefusal('not_found', 'Ce droit n’existe pas pour ce Bot. Rien n’a changé.');
+      if (row.revoked_at === null) throw new ToolRefusal('invalid_transition', 'Ce droit est encore actif. Rien n’a changé.');
+      const decided = replies.decide(grantId, command.reuse);
+      if (!decided) throw new ToolRefusal('invalid_transition', 'Ces anciennes réponses sont déjà écartées. Rien n’a changé.');
+    }
+    return { kind: 'replies', botId: command.botId, grantIds: command.grantIds, reuse: command.reuse };
   }
 
   const grantMatches = (proposal: Row): boolean => get(
@@ -870,6 +908,7 @@ export function createToolLedger(kit: LedgerKit, receipts: {
       if (same && str(current, 'account_id') === account.id) kept.add(same.slug);
       else revokeGrant(str(current, 'id'));
     }
+    choosePriorReplies(command.botId, command.priorReplies);
     for (const tool of wanted) {
       if (kept.has(tool.slug)) continue;
       run(`INSERT INTO tool_grants(id, bot_id, toolkit, account_id, tool_slug, version, schema_sha256, input_schema, description, granted_at)
@@ -1097,8 +1136,9 @@ export function createToolLedger(kit: LedgerKit, receipts: {
     }
     const botId = input.scope === 'thread' ? input.botId : null;
     if (botId !== null && !liveBot(botId)) return { ok: false, code: 'not_found', message: 'Ce Bot n’existe pas ou a été supprimé.' };
-    if (input.scope === 'thread' && !get('SELECT 1 AS x FROM threads WHERE id = ? AND bot_id = ? AND archived_at IS NULL', input.threadId, input.botId)) {
-      return { ok: false, code: 'not_found', message: 'Ce fil n’existe pas, est archivé ou n’appartient pas à ce Bot.' };
+    if (input.scope === 'thread' && !get('SELECT 1 AS x FROM threads WHERE id = ? AND bot_id = ? AND archived_at IS NULL AND channel_room IS NULL',
+      input.threadId, input.botId)) {
+      return { ok: false, code: 'not_found', message: 'Choisissez un fil personnel ouvert de ce Bot.' };
     }
     const granted = get(`SELECT 1 AS x FROM tool_grants g JOIN bots b ON b.id = g.bot_id AND b.deleted_at IS NULL WHERE g.revoked_at IS NULL AND g.toolkit = ?
       AND g.account_id = ? AND g.tool_slug = ? AND g.version = ? AND g.schema_sha256 = ? AND (? IS NULL OR g.bot_id = ?)`,
@@ -1175,7 +1215,7 @@ export function createToolLedger(kit: LedgerKit, receipts: {
     return outcome;
   }
 
-  const reportEligible = (proposal: Row): boolean => liveBot(str(proposal, 'bot_id')) && workAfterTurn(proposal);
+  const reportEligible = (proposal: Row): boolean => isGrantActive(str(proposal, 'grant_id')) && liveBot(str(proposal, 'bot_id')) && workAfterTurn(proposal);
 
   function execute(command: ToolCommand, live: LiveFacts | null): ToolResult {
     switch (command.type) {
@@ -1183,10 +1223,12 @@ export function createToolLedger(kit: LedgerKit, receipts: {
       case 'tools.revoke': {
         const row = get('SELECT * FROM tool_grants WHERE id = ? AND bot_id = ?', command.grantId, command.botId);
         if (!row) throw new ToolRefusal('not_found', 'Ce droit n’existe pas pour ce Bot.');
-        if (row.revoked_at !== null) throw new ToolRefusal('invalid_transition', 'Ce droit est déjà retiré.');
-        revokeGrant(command.grantId);
+        if (row.revoked_at === null) revokeGrant(command.grantId);
+        else if (!command.priorReplies) throw new ToolRefusal('invalid_transition', 'Ce droit est déjà retiré.');
+        choosePriorReplies(command.botId, command.priorReplies);
         return { kind: 'revoked', botId: command.botId, grantId: command.grantId };
       }
+      case 'tools.replies.decide': return decidePriorReplies(command);
       case 'tools.approve': return approve(command, live);
       case 'tools.refuse': {
         const proposal = requireProposal(command.proposalId);
@@ -1195,8 +1237,12 @@ export function createToolLedger(kit: LedgerKit, receipts: {
         return { kind: 'decision', proposalId: command.proposalId, decision: 'refused', executionId: null, staleReason: null };
       }
       case 'tools.report.retry': {
-        const execution = get('SELECT e.*, p.work_id, p.bot_id FROM tool_executions e JOIN tool_proposals p ON p.id = e.proposal_id WHERE e.id = ?', command.executionId);
+        const execution = get(`SELECT e.*, p.work_id, p.bot_id, p.grant_id FROM tool_executions e JOIN tool_proposals p ON p.id = e.proposal_id
+          WHERE e.id = ?`, command.executionId);
         if (!execution) throw new ToolRefusal('not_found', 'Ce reçu n’existe pas.');
+        if (!isGrantActive(str(execution, 'grant_id'))) {
+          throw new ToolRefusal('invalid_transition', 'Le droit de cette action a été retiré. Son résultat n’est plus transmis au Bot. Rien n’a été relancé.');
+        }
         if (str(execution, 'report') !== 'failed') throw new ToolRefusal('invalid_transition', 'Ce compte rendu n’est pas en échec. Rien n’a été relancé.');
         if (!reportEligible(execution)) throw new ToolRefusal('invalid_transition', 'Ce travail ne peut pas recevoir de compte rendu maintenant.');
         run(`UPDATE tool_executions SET report = 'queued', updated_at = ? WHERE id = ?`, now(), command.executionId);
@@ -1322,12 +1368,14 @@ export function createToolLedger(kit: LedgerKit, receipts: {
 
   function settle(permit: DispatchPermit, result: SendResult, inTurn = false): void {
     kit.transaction(() => {
-      const row = get(`SELECT p.work_id, p.bot_id FROM tool_executions e JOIN tool_proposals p ON p.id = e.proposal_id WHERE e.id = ? AND e.state = 'dispatching'`, permit.executionId);
+      const row = get(`SELECT p.work_id, p.bot_id, p.grant_id FROM tool_executions e JOIN tool_proposals p ON p.id = e.proposal_id
+        WHERE e.id = ? AND e.state = 'dispatching'`, permit.executionId);
       if (!row) return;
       admission.settle(CAPABILITY, { kind: 'service', id: permit.executionId }, result.kind === 'unknown' ? 'unknown' : 'ended');
       const at = now();
       if (result.kind === 'not_sent') {
-        run(`UPDATE tool_executions SET state = 'voided', category = ?, updated_at = ? WHERE id = ?`, result.reason, at, permit.executionId);
+        run(`UPDATE tool_executions SET state = 'voided', category = ?, updated_at = ? WHERE id = ?`,
+          result.reason === 'session' && !isGrantActive(str(row, 'grant_id')) ? 'grant_changed' : result.reason, at, permit.executionId);
         return;
       }
       const report = inTurn ? 'none' : reportEligible(row) ? 'queued' : 'suppressed';
@@ -1345,7 +1393,7 @@ export function createToolLedger(kit: LedgerKit, receipts: {
 
   function nextReport(): ReportClaim | null {
     const row = get(`SELECT e.id AS execution_id, e.state AS execution_state, e.category, e.log_id, e.summary,
-        p.work_id, p.bot_id, p.toolkit, p.tool_slug, p.version, p.arguments, p.account_id,
+        p.work_id, p.bot_id, p.toolkit, p.tool_slug, p.version, p.arguments, p.account_id, p.attempt_id,
         request.id AS request_id, request.bot_id AS thread_bot_id, request.seq, request.text AS request_text, reply.text AS prior_reply, account.alias
       FROM tool_executions e JOIN tool_proposals p ON p.id = e.proposal_id JOIN works w ON w.id = p.work_id
         JOIN bots b ON b.id = p.bot_id AND b.deleted_at IS NULL
@@ -1353,19 +1401,23 @@ export function createToolLedger(kit: LedgerKit, receipts: {
         LEFT JOIN tool_accounts account ON account.id = p.account_id
       WHERE e.report = 'queued' AND w.state IN ('review','done') ORDER BY e.rowid LIMIT 1`);
     if (!row) return null;
+    const withheld = replies.withheld(str(row, 'attempt_id'));
     return {
+      repliedBy: withheld ? null : str(row, 'attempt_id'),
       executionId: str(row, 'execution_id'), workId: str(row, 'work_id'), botId: str(row, 'bot_id'), threadBotId: str(row, 'thread_bot_id'),
       requestMessageId: str(row, 'request_id'), requestSeq: int(row, 'seq'), requestText: str(row, 'request_text'),
       receipt: {
-        priorReply: str(row, 'prior_reply'), toolkit: str(row, 'toolkit'), accountAlias: strOrNull(row, 'alias') ?? str(row, 'account_id'),
-        toolSlug: str(row, 'tool_slug'), version: str(row, 'version'), arguments: str(row, 'arguments'),
+        priorReply: withheld ? WITHHELD_FROM_RECEIPT : str(row, 'prior_reply'),
+        toolkit: str(row, 'toolkit'), accountAlias: strOrNull(row, 'alias') ?? str(row, 'account_id'),
+        toolSlug: str(row, 'tool_slug'), version: str(row, 'version'), arguments: withheld ? WITHHELD_FROM_RECEIPT : str(row, 'arguments'),
         state: oneOf(row, 'execution_state', REPORTABLE), category: strOrNull(row, 'category'), logId: strOrNull(row, 'log_id'), summary: strOrNull(row, 'summary'),
       },
     };
   }
 
   const workOf = (executionId: string): Row => {
-    const row = get('SELECT e.report, e.report_from, p.work_id FROM tool_executions e JOIN tool_proposals p ON p.id = e.proposal_id WHERE e.id = ?', executionId);
+    const row = get(`SELECT e.report, e.report_from, p.work_id, p.grant_id FROM tool_executions e JOIN tool_proposals p ON p.id = e.proposal_id
+      WHERE e.id = ?`, executionId);
     if (!row) throw new Error('Reçu absent');
     return row;
   };
@@ -1387,6 +1439,7 @@ export function createToolLedger(kit: LedgerKit, receipts: {
       || run(`UPDATE works SET state = ?, updated_at = ? WHERE id = ? AND state = 'running'`, from, now(), str(row, 'work_id')) !== 1) {
       throw new Error('Compte rendu non terminable');
     }
+    suppressRevokedReports();
     return from;
   }
 
@@ -1412,7 +1465,7 @@ export function createToolLedger(kit: LedgerKit, receipts: {
     const frozen = new Map(sources.list().map(source => [source.messageId, sourceView(source)]));
     // A read run inside a turn that ended without a reply stays visible, on the request it answered.
     const proposals: ToolProposalView[] = all(`SELECT p.*, COALESCE(reply.id, request.id) AS message_id, request.bot_id AS thread_bot_id,
-        COALESCE(request.chat_thread_id, request.bot_id) AS thread_id, a.alias, g.description AS grant_description,
+        COALESCE(request.chat_thread_id, request.bot_id) AS thread_id, a.alias, g.description AS grant_description, g.revoked_at AS grant_revoked_at,
         (SELECT group_concat(DISTINCT l.action_class) FROM tool_audit_log l WHERE l.proposal_id = p.id
           AND (l.action_class <> 'read' OR l.decision = 'approved_rule')) AS judged_classes,
         e.id AS execution_id, e.state AS execution_state, e.category, e.log_id, e.summary, e.report, e.updated_at AS execution_updated_at
@@ -1424,6 +1477,7 @@ export function createToolLedger(kit: LedgerKit, receipts: {
       const execution: ExecutionView | null = row.execution_id === null ? null : {
         id: str(row, 'execution_id'), state: oneOf(row, 'execution_state', EXECUTION_STATES), category: strOrNull(row, 'category'),
         logId: strOrNull(row, 'log_id'), summary: strOrNull(row, 'summary'), report: oneOf(row, 'report', REPORT_STATES), updatedAt: str(row, 'execution_updated_at'),
+        ...(row.grant_revoked_at !== null ? { grantWithdrawn: true as const } : {}),
       };
       return {
         id: str(row, 'id'), botId: str(row, 'bot_id'), threadBotId: str(row, 'thread_bot_id'), threadId: str(row, 'thread_id'), workId: str(row, 'work_id'),
@@ -1436,8 +1490,10 @@ export function createToolLedger(kit: LedgerKit, receipts: {
         createdAt: str(row, 'created_at'), execution, source: frozen.get(strOrNull(row, 'source_message_id') ?? '') ?? null,
       };
     });
+    const withdrawals = replies.pending();
     return {
       status,
+      ...(withdrawals.length ? { withdrawals } : {}),
       accounts: all('SELECT * FROM tool_accounts ORDER BY toolkit, alias, id').map(row => ({ ...accountOf(row), checkedAt: str(row, 'checked_at') })),
       links: all(`SELECT * FROM tool_links WHERE state IS NOT 'active' ORDER BY created_at DESC, rowid DESC LIMIT 10`).map(linkOf),
       grants,
@@ -1475,6 +1531,15 @@ export function createToolLedger(kit: LedgerKit, receipts: {
     account(accountId) {
       const row = get('SELECT * FROM tool_accounts WHERE id = ?', accountId);
       return row ? accountOf(row) : null;
+    },
+    isGrantActive,
+    repliesWithheld: replies.withheld,
+    isProposalGrantActive(proposalId) {
+      return get(`SELECT 1 AS x FROM tool_proposals p JOIN tool_grants g ON g.id = p.grant_id
+        WHERE p.id = ? AND g.revoked_at IS NULL`, proposalId) !== undefined;
+    },
+    isReceiptGrantActive(executionId) {
+      return isGrantActive(str(workOf(executionId), 'grant_id'));
     },
     grantsFor(botId) {
       return all(`SELECT g.* FROM tool_grants g JOIN tool_accounts a ON a.id = g.account_id AND a.status = 'ACTIVE'
@@ -1546,10 +1611,12 @@ export function createToolLedger(kit: LedgerKit, receipts: {
         run(`UPDATE tool_executions SET report = 'failed', updated_at = ? WHERE id = ?`, at, str(row, 'id'));
       }
       let unknown = 0;
-      for (const row of all(`SELECT e.id, p.work_id, p.bot_id FROM tool_executions e JOIN tool_proposals p ON p.id = e.proposal_id WHERE e.state = 'dispatching'`)) {
+      for (const row of all(`SELECT e.id, p.work_id, p.bot_id, p.grant_id FROM tool_executions e JOIN tool_proposals p ON p.id = e.proposal_id
+        WHERE e.state = 'dispatching'`)) {
         unknown += run(`UPDATE tool_executions SET state = 'unknown', category = 'interrupted', report = ?, updated_at = ? WHERE id = ?`,
           reportEligible(row) ? 'queued' : 'suppressed', at, str(row, 'id'));
       }
+      suppressRevokedReports();
       return unknown;
     },
     blocksPurge(botId, erasedWorks) {

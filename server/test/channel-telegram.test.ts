@@ -173,6 +173,7 @@ test('a poll advances the cursor past bot, non-text, refused and malformed updat
       senderName: 'ada',
       text: 'bonjour 103',
       receivedAt: NOW.toISOString(),
+      conversation: 'room',
       untrusted: true,
     }] satisfies ChannelInboundMessage[]);
     assert.deepEqual(mock.calls[0]?.body, { offset: 99, timeout: 0, allowed_updates: ['message'] });
@@ -180,6 +181,49 @@ test('a poll advances the cursor past bot, non-text, refused and malformed updat
     const first = await adapter(mock.url).poll(null, signal());
     assert.equal(first.nextCursor, '106');
     assert.equal('offset' in (mock.calls[1]?.body ?? {}), false);
+  } finally {
+    await mock.close();
+  }
+});
+
+test('only a private chat with its own sender is direct; any other, odd or absent chat type is a room', async () => {
+  const typed = (updateId: number, chat: Record<string, unknown>) => ({ ...message(updateId), message: { ...message(updateId).message, chat } });
+  const updates = [
+    typed(1, { id: Number(USER), type: 'private' }),
+    typed(2, { id: 4343, type: 'private' }),
+    typed(3, { id: Number(USER), type: 'group' }),
+    typed(4, { id: Number(USER) }),
+    typed(5, { id: Number(USER), type: 'supergroup' }),
+    typed(6, { id: Number(USER), type: 'channel' }),
+  ];
+  const mock = await mockTelegram({ getUpdates: (_call, res) => reply(res, 200, { ok: true, result: updates }) });
+  try {
+    const { items } = await adapter(mock.url, { allowedChatIds: [], allowedUserIds: [USER] }).poll(null, signal());
+    assert.deepEqual(items.map((item) => [item.updateId, item.conversation]), [['1', 'direct'], ['2', 'room'], ['3', 'room'], ['4', 'room'], ['5', 'room'], ['6', 'room']]);
+  } finally {
+    await mock.close();
+  }
+});
+
+test('an odd chat type keeps the message as a room, and a private chat is direct only with its own positive sender', async () => {
+  const typed = (updateId: number, chat: Record<string, unknown>, from = Number(USER)) =>
+    ({ ...message(updateId), message: { ...message(updateId).message, from: { ...message(updateId).message.from, id: from }, chat } });
+  const updates = [
+    typed(1, { id: Number(USER), type: null }),
+    typed(2, { id: Number(USER), type: 4 }),
+    typed(3, { id: Number(USER), type: { kind: 'private' } }),
+    typed(4, { id: Number(USER), type: 'private'.repeat(20) }),
+    typed(5, { id: -100123, type: 'private' }, -100123),
+    typed(6, { id: 0, type: 'private' }, 0),
+    typed(7, { id: Number(USER), type: 'private' }),
+  ];
+  const mock = await mockTelegram({ getUpdates: (_call, res) => reply(res, 200, { ok: true, result: updates }) });
+  try {
+    const { items } = await adapter(mock.url, { allowedChatIds: [], allowedUserIds: [USER, '-100123', '0'] }).poll(null, signal());
+    assert.deepEqual(items.map((item) => [item.updateId, item.conversation, item.text]), [
+      ['1', 'room', 'bonjour 1'], ['2', 'room', 'bonjour 2'], ['3', 'room', 'bonjour 3'], ['4', 'room', 'bonjour 4'],
+      ['5', 'room', 'bonjour 5'], ['6', 'room', 'bonjour 6'], ['7', 'direct', 'bonjour 7'],
+    ]);
   } finally {
     await mock.close();
   }
@@ -326,7 +370,7 @@ test('the polling loop backs off on 503, saves the cursor after each batch, and 
   try {
     const loop = runTelegramPollingLoop({
       adapter: adapter(mock.url),
-      initialCursor: null,
+      cursor: () => saved.at(-1) ?? null,
       signal: controller.signal,
       backoffMs: { initial: 10, max: 15 },
       onMessage: (item) => { received.push(item.updateId); },
@@ -357,7 +401,7 @@ test('the polling loop stops with a redacted error when the token is refused', a
   const mock = await mockTelegram({ getUpdates: (_call, res) => reply(res, 401, { ok: false, description: `Unauthorized ${TOKEN}` }) });
   try {
     await assert.rejects(
-      runTelegramPollingLoop({ adapter: adapter(mock.url), initialCursor: null, signal: signal(), onMessage: () => {}, saveCursor: () => {} }),
+      runTelegramPollingLoop({ adapter: adapter(mock.url), cursor: () => null, signal: signal(), onMessage: () => {}, saveCursor: () => {} }),
       (error: unknown) => error instanceof ChannelRequestError && !error.message.includes(TOKEN),
     );
   } finally {
