@@ -146,7 +146,7 @@ function read(turn: Turn, raw: unknown): Asked | ToolReply {
   const { forbidden, effects } = effectsOf(turn.agreement, args, gesture, last);
   if (forbidden) {
     return refuse('le Bot ne tape jamais un mot de passe ni un code secret. Demande à la personne de le taper elle-même. '
-      + 'Un bouton se presse avec un clic. Pour écrire dans un autre champ, clique d’abord dedans et nomme-le.');
+      + 'Un bouton se presse avec un clic. Pour écrire dans un autre champ, clique d’abord dedans, puis écris-y une seule ligne en le nommant.');
   }
   // One yes is worth one action: the person reads « puis Entrée », never a list of them.
   if (effects.length && gesture.kind === 'type' && gesture.text.slice(0, -1).includes('\n')) {

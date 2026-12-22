@@ -19,9 +19,10 @@ export type JudgedAct = {
  * Where the keys of the Bot go, as far as the server knows: every name the Bot gave that place since its last click, and the line it
  * wrote there. `sure`: nothing since could move the focus. A name no longer sure can still add a question. It takes none away.
  * `away`: Tab left that place and nobody said for where. The next place the Bot names is then another one.
+ * `clicked`: with `behind`, the last place clicked, as long as the keys pressed since only edit a text there.
  * `behind`: the places before the last clicks, when none of these clicks was in a field: a menu or a toolbar gives the keyboard back.
  */
-export type Focus = { names: readonly string[]; line: string; sure: boolean; away?: boolean; behind?: readonly string[] };
+export type Focus = { names: readonly string[]; line: string; sure: boolean; away?: boolean; clicked?: string; behind?: readonly string[] };
 export const NOWHERE: Focus = { names: [], line: '', sure: false };
 /** `effects`: all those the words find, none for an ordinary gesture. `forbidden`: writing a password, whoever agrees. */
 export type Judgement = { forbidden: boolean; effects: readonly DesktopEffect[] };
@@ -281,13 +282,16 @@ user name, username, email address, address, city, phone, phone number, subject,
 corps du message`.split(/,\s+/));
 /** « Champ public » may be a switch. */
 const STATE = words('visible*, accessible*, public, publics, publique, publiques, prive*, private, partage*, shared');
-/** A field by its own name, whatever is in it. */
+const VAGUE = words('texte, text, saisie');
+/** A field by its own name, whatever is in it: « champ Ville », and not « champ de texte », which may be the one the keyboard was in. */
 export const isCalledField = (target: string): boolean => {
   const place = plain(target);
-  return !has(place, STATE) && (/^(?:champ|zone de texte|zone de saisie|barre d adresse|barre de recherche|text box|search box|address bar)(?: |$)/.test(place)
-    || /^cell(?:ule)? [a-z]{1,3}\d+$/.test(place)
-    || FIELD_NAMES.has(place));
+  if (has(place, STATE)) return false;
+  if (/^(?:barre d adresse|barre de recherche|address bar|search box)(?: |$)/.test(place)) return true;
+  return /^(?:champ|zone|text box) /.test(place) && namesPlace({ target: place.replace(VAGUE, ' ') });
 };
+/** A click there surely gives the keyboard to that place. */
+const takesFocus = (target: string): boolean => isCalledField(target) || FIELD_NAMES.has(plain(target)) || /^cell(?:ule)? [a-z]{1,3}\d+$/.test(plain(target));
 /** What a menu does with a place, which is then not that place: « Masquer le mot de passe ». In doubt, the place is kept. */
 const ABOUT = words(`masquer, afficher, copier, fermer, ouvrir, traduire, exporter, imprimer, citer, hide, show, copy, close, open, translate, export, print,
   quote`);
@@ -297,9 +301,20 @@ const mayHoldKeys = (target: string): boolean => {
   const place = plain(target);
   return !has(place, BUTTON) && !has(place, PASTE) && !has(place.split(' ')[0] ?? '', ABOUT) && SENSITIVE.some(list => has(place, list));
 };
-/** The Bot writes in the place it just clicked, and names it: the keyboard is there, whatever was behind. Only a document takes several lines. */
-const writesWhereClicked = (act: JudgedAct, focus: Focus): boolean => act.text !== undefined && namesPlace(act)
-  && (!act.text.includes('\n') || plain(act.target).search(EDITOR) === 0) && focus.sure && focus.names.some(name => sameName(name, act.target));
+const MENU = words('menu, menus, edition, edit, barre d outils, toolbar, onglet, tab');
+/** Selects the text, or moves in it. */
+const EDITS = new Set(['ctrl+a', 'home', 'end', 'left', 'right', 'up', 'down', 'backspace', 'delete']);
+const editsText = (press: Press): boolean => writes(press) || EDITS.has(press.join('+')) || EDITS.has([...press].reverse().join('+'));
+/**
+ * The Bot writes or pastes in the place it just clicked, and names it: the keyboard is there, whatever was behind. Only a document takes
+ * several lines: elsewhere the first Enter may still go to the place behind.
+ */
+function writesWhereClicked(act: JudgedAct, { clicked }: Focus): boolean {
+  if (clicked === undefined || !namesPlace(act) || !sameName(clicked, act.target)) return false;
+  if (act.text !== undefined) return !act.text.includes('\n') || plain(act.target).search(EDITOR) === 0;
+  const presses = pressesOf(act);
+  return presses.some(press => press.includes('ctrl') && press.includes('v')) && !has(plain(act.target), MENU);
+}
 
 /** The line the Bot wrote, once these keys went down. */
 function lineAfter(line: string, presses: readonly Press[]): string {
@@ -323,9 +338,10 @@ function afterLeaving(focus: Focus, act: JudgedAct): Focus {
 }
 /** The other keys do not say where they go: a new name joins the ones known, unless Tab left them. */
 function afterKeys(before: Focus, act: JudgedAct): Focus {
-  const { behind, ...clicked } = before;
-  const focus = behind && writesWhereClicked(act, before) ? { ...clicked, line: '' } : before;
+  const { behind, clicked, ...rest } = before;
   const presses = pressesOf(act);
+  const here = behind && writesWhereClicked(act, before) ? { ...rest, line: '', sure: true } : { ...rest, ...(behind ? { behind } : {}) };
+  const focus = clicked !== undefined && presses.every(editsText) ? { ...here, clicked } : here;
   if (presses.some(leaves)) return afterLeaving(focus, act);
   const line = lineAfter(focus.line, presses);
   const named = namesPlace(act);
@@ -340,17 +356,22 @@ function afterKeys(before: Focus, act: JudgedAct): Focus {
 function afterClick(focus: Focus, target: string): Focus {
   // « Coller » writes in the field and gives it back.
   if (has(plain(target), PASTE)) return { ...focus, sure: false };
-  if (isCalledField(target)) return { names: [target], line: '', sure: true };
+  if (takesFocus(target)) return { names: [target], line: '', sure: true };
   const behind = [...focus.names, ...(focus.behind ?? [])].filter(mayHoldKeys);
-  return { names: [target], line: focus.line, sure: true, ...(behind.length ? { behind } : {}) };
+  return { names: [target], line: focus.line, sure: true, ...(behind.length ? { behind, clicked: target } : {}) };
+}
+/** Its menu is about the place clicked, which may be the one known, under another name. Clicked both ways under one name, it is a field. */
+function afterRightClick(focus: Focus, act: JudgedAct): Focus {
+  const { behind, ...rest } = focus;
+  const kept = focus.clicked !== undefined && sameName(focus.clicked, act.target) ? { ...rest, line: '' } : focus;
+  return { ...kept, names: [...focus.names, ...(namesPlace(act) ? [act.target] : [])], sure: false };
 }
 /** What the server knows of the focus once this gesture left. */
 export function focusAfter(focus: Focus, act: JudgedAct): Focus {
   switch (act.action) {
     case 'click':
     case 'double_click': return afterClick(focus, act.target);
-    // Its menu is about the place clicked, which may be the one known, under another name.
-    case 'right_click': return { ...focus, names: [...focus.names, ...(namesPlace(act) ? [act.target] : [])], sure: false };
+    case 'right_click': return afterRightClick(focus, act);
     case 'type':
     case 'keys': return afterKeys(focus, act);
     case 'scroll': return focus;

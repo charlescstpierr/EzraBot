@@ -103,7 +103,7 @@ test('the target named now comes first, and a field the focus may have left take
   assert.equal(focusAfter(search, press('a', 'liste')).sure, true);
   const chat = focusAfter({ names: ['champ de message'], line: 'Salut', sure: true }, press('left', 'texte'));
   assert.deepEqual(judge(press('enter', 'champ de texte'), chat).effects, ['send'], 'it still adds one');
-  assert.deepEqual(focusAfter(chat, { action: 'click', target: 'dossier Vacances' }), { names: ['dossier Vacances'], line: 'Salut', sure: true, behind: ['champ de message'] });
+  assert.deepEqual(focusAfter(chat, { action: 'click', target: 'dossier Vacances' }), { names: ['dossier Vacances'], line: 'Salut', sure: true, behind: ['champ de message'], clicked: 'dossier Vacances' });
   assert.deepEqual(focusAfter(NOWHERE, { action: 'scroll', target: 'page' }), NOWHERE);
 });
 
@@ -197,6 +197,18 @@ test('a menu or a toolbar gives the keyboard back to the field, with its line, w
     assert.equal(last(...there, text('champ actif', 'Alice')), 'forbidden', field);
     assert.equal(last(...there, text(field, 'Alice')), null, field);
     assert.equal(last(...there, text(field, 'Alice'), text('champ actif', ' Roy')), null, field);
+  }
+  for (const field of ['Server address', 'Titre du document', 'Code promo']) {
+    const there = [onto('champ mot de passe'), onto(field)];
+    assert.equal(last(...there, keys(field, 'ctrl', 'a'), text(field, 'prod')), null, field);
+    assert.equal(last(...there, keys(field, 'ctrl', 'a'), keys(field, 'backspace'), text(field, 'prod')), null, field);
+    assert.equal(last(...there, keys(field, 'end'), text(field, 'prod')), null, field);
+    assert.equal(last(...there, keys(field, 'ctrl', 'v')), null, field);
+    assert.equal(last(...there, { action: 'right_click', target: field }, onto('Coller')), null, field);
+    assert.equal(last(...there, keys('touche Échap', 'escape'), text(field, 'prod')), 'forbidden', `${field}: the keyboard may have left`);
+  }
+  for (const vague of ['zone de saisie', 'champ', 'champ actif', 'champ de saisie', 'champ de texte', 'zone de texte', 'text box']) {
+    assert.equal(last(onto('champ mot de passe'), onto(vague), text('champ actif', 'Secret123')), 'forbidden', vague);
   }
   assert.equal(last(onto('terminal'), text('terminal', 'sudo reboot'), onto('Filtrer les résultats'), text('Filtrer les résultats', 'facture'),
     keys('touche Entrée', 'enter')), null, 'the line of the terminal stays there');

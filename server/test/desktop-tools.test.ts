@@ -312,7 +312,7 @@ test('a refused button stays refused, whatever presses it: a click, Enter or Esp
 test('a refused checkbox stays refused; the name of a key says nothing of the next place it goes to', async t => {
   const space = { action: 'keys', keys: ['space'], target: 'touche espace' };
   for (const target of ['case Renouvellement automatique', 'checkbox Auto-renew', 'Document public', 'Rendre mon courriel public', 'Document visible par tous', 'Lock document',
-    'Courriel visible par tous', 'Zone publique', 'lien', 'case']) {
+    'Courriel visible par tous', 'Zone publique', 'Document', 'Rechercher', 'lien', 'case']) {
     for (const [first, next] of [[{ ...CLICK, target }, space], [space, { ...CLICK, target }]]) {
       const { app, bot } = await turn(t);
       app.person = 'refused';
