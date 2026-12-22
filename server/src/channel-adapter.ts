@@ -51,6 +51,8 @@ export type ChannelSendResult =
   | { ok: true; remoteMessageIds: string[] }
   | { ok: false; outcome: 'failed' | 'unknown'; reason: string };
 
+export type ChannelReply = (text: string, canSendNextPart?: () => boolean) => Promise<ChannelSendResult>;
+
 export interface ChannelTarget {
   chatId: string;
   threadKey: string | null;
@@ -64,7 +66,7 @@ export interface ChannelAdapter {
   readonly accountId: string;
   poll?(cursor: string | null, signal: AbortSignal): Promise<ChannelPollResult>;
   connect?(onMessage: ChannelMessageHandler, signal: AbortSignal): Promise<void>;
-  send(target: ChannelTarget, text: string, idempotencyKey: string, signal: AbortSignal): Promise<ChannelSendResult>;
+  send(target: ChannelTarget, text: string, idempotencyKey: string, signal: AbortSignal, canSendNextPart?: () => boolean): Promise<ChannelSendResult>;
 }
 
 export interface ChannelAllowlist {
@@ -225,8 +227,10 @@ export async function channelPost(request: {
   signal: AbortSignal;
   timeoutMs: number;
   secrets: readonly string[];
+  canSendNextPart?: (() => boolean) | undefined;
 }): Promise<ChannelHttpResult> {
   if (request.signal.aborted) return { kind: 'not-sent', reason: 'annulé avant l’envoi' };
+  if (request.canSendNextPart && !request.canSendNextPart()) return { kind: 'not-sent', reason: 'envoi arrêté avant ce morceau' };
   const signal = AbortSignal.any([request.signal, AbortSignal.timeout(request.timeoutMs)]);
   let response: Response;
   try {
@@ -342,7 +346,7 @@ export class ChannelOutboxGuard {
     return JSON.stringify([this.adapter.kind, this.adapter.accountId, idempotencyKey]);
   }
 
-  async send(target: ChannelTarget, text: string, idempotencyKey: string, signal: AbortSignal): Promise<ChannelSendResult> {
+  async send(target: ChannelTarget, text: string, idempotencyKey: string, signal: AbortSignal, canSendNextPart?: () => boolean): Promise<ChannelSendResult> {
     const key = this.#key(idempotencyKey);
     const previous = this.store.get(key);
     if (previous?.state === 'sent') return { ok: true, remoteMessageIds: previous.remoteMessageIds };
@@ -352,7 +356,7 @@ export class ChannelOutboxGuard {
     this.store.set(key, { state: 'sending' });
     let result: ChannelSendResult;
     try {
-      result = await this.adapter.send(target, text, idempotencyKey, signal);
+      result = await this.adapter.send(target, text, idempotencyKey, signal, canSendNextPart);
     } catch {
       result = { ok: false, outcome: 'unknown', reason: 'l’adaptateur a échoué pendant l’envoi ; une action de l’opérateur est requise' };
     }

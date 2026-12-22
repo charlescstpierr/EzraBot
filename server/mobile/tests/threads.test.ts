@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { userMessageAuthor } from '../src/profile';
 import { filterThreads, inRoom, projectThreads, roomThreadIds, type ThreadAgents, type ThreadSnapshot } from '../src/threads';
 
 const bot = (id: string, name: string) => ({ id, name, shape: 'sprout', color: '#8de343' });
@@ -207,4 +208,18 @@ test('a snapshot without the room mark keeps every thread in the conversation of
   });
   assert.deepEqual(projectThreads(source).map(row => [row.key, row.preview]), [['conversation:mino', 'Message d’un ancien PC']]);
   assert.equal(inRoom(source.messages[0]!, roomThreadIds(source.bots)), false);
+});
+
+test('a private chat kept apart is named apart from the rooms, by its mark and not by its title', () => {
+  const thread = (id: string, title: string, privateChat: boolean) => ({
+    id, botId: 'mino', title, isDefault: false, createdAt: '2026-12-21T10:00:00Z', updatedAt: '2026-12-21T10:00:00Z', archivedAt: null,
+    room: true as const, ...(privateChat ? { privateChat: true as const } : {}),
+  });
+  const rows = projectThreads({
+    bots: [{ ...bot('mino', 'Mino'), threads: [thread('th-p', 'Salon du quartier', true), thread('th-r', 'Privé Telegram 51••••51', false)] }],
+    messages: [], works: [],
+  });
+  assert.deepEqual(rows.flatMap(row => row.kind === 'room' ? [[row.threadId, row.channel]] : []), [['th-p', 'private'], ['th-r', 'room']]);
+  assert.equal(userMessageAuthor({}, { name: 'Ada', photo: null }, 'private').label, 'Conversation privée');
+  assert.equal(userMessageAuthor({}, { name: 'Ada', photo: null }, 'room').label, 'Salon');
 });

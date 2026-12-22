@@ -6,6 +6,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createThreadReplyHandler } from "../server/src/channel-runtime";
 import { loadMascots } from "../server/src/domain";
 import type { Engine } from "../server/src/engine";
 import { createHttpServer } from "../server/src/http";
@@ -20,6 +21,9 @@ const PRIVATE = "Notre répétition privée aura lieu à huit heures.";
 const ASKED = "[Telegram · Camille] À quelle heure commence le concert du quartier ?";
 const DRAFT = "Brouillon du fil principal";
 const NOTICE = /Lecture seule.*salon Telegram ou Slack/;
+const PRIVATE_CHAT = "Privé Telegram 51••••51";
+const ASKED_PRIVATELY = "[Telegram · Camille] Pouvez-vous me rappeler l’heure de la répétition ?";
+const PRIVATE_NOTICE = /Lecture seule.*conversation privée Telegram ou Slack/;
 
 const instant: Engine = {
   status: () => ({ state: "unavailable", message: "Moteur du test." }),
@@ -49,18 +53,28 @@ async function ask(store: Store, botId: string, text: string, context: Omit<Disp
   if (!outcome.ok) throw new Error(`${outcome.code}: ${outcome.message}`);
 }
 
-async function openLab(page: Page) {
+type Lab = { store: Store; worker: ReturnType<typeof createWorker>; botId: string };
+
+const fromRoom = ({ store, botId }: Lab) => ask(store, botId, ASKED, {
+  entry: "channel",
+  channelKind: "telegram",
+  channelConversation: { kind: "room", key: "c".repeat(64), title: ROOM },
+  transport: "salon-synthetique",
+});
+
+const fromPrivateChat = ({ store, worker, botId }: Lab) => createThreadReplyHandler({ store, worker, botFor: () => botId, replyTimeoutMs: 5_000 })({
+  adapter: "telegram", accountId: "987654321", updateId: "1", messageId: "1", chatId: "515151", threadKey: null, senderId: "515151",
+  senderName: "Camille", text: ASKED_PRIVATELY.slice("[Telegram · Camille] ".length), receivedAt: new Date(0).toISOString(),
+  conversation: "direct", untrusted: true,
+}, async () => ({ ok: true, remoteMessageIds: ["1"] }), new AbortController().signal);
+
+async function openLab(page: Page, fromChannel: (lab: Lab) => void | Promise<void> = fromRoom) {
   const dir = mkdtempSync(join(tmpdir(), "ezrabot-salon-"));
   const store = openStore({ path: join(dir, "mino.sqlite"), mascots: loadMascots(join(root, "server/assets/mascots.json")) });
   const worker = createWorker({ store, engines: { chat: instant, doc: instant } });
   const botId = store.view().activeBotId;
   await ask(store, botId, PRIVATE, { entry: "pc" });
-  await ask(store, botId, ASKED, {
-    entry: "channel",
-    channelKind: "telegram",
-    channelConversation: { kind: "room", key: "c".repeat(64), title: ROOM },
-    transport: "salon-synthetique",
-  });
+  await fromChannel({ store, worker, botId });
   worker.kick();
   await worker.idle();
   const outer = createServer();
@@ -172,6 +186,64 @@ test("« Parler à » ouvre le fil principal quand le dernier fil ouvert est un 
     await expect(input(page)).toBeVisible();
     await expect(page.getByRole("button", { name: "Arrêter la dictée", exact: true })).toBeVisible();
     expect(await page.evaluate(() => (window as unknown as { __starts: number }).__starts)).toBe(1);
+  } finally {
+    await lab.close();
+  }
+});
+
+test("une conversation privée à part se lit comme telle, jamais comme un salon, même renommée « Salon »", async ({ page }) => {
+  const lab = await openLab(page, fromPrivateChat);
+  try {
+    await page.goto(lab.url);
+    await menu(page);
+    await tab(page, PRIVATE_CHAT).click();
+    const expectPrivate = async () => {
+      await expect(page.getByRole("status").filter({ hasText: PRIVATE_NOTICE })).toBeVisible();
+      await expect(page.getByRole("status").filter({ hasText: NOTICE })).toHaveCount(0);
+      await expect(said(page, ASKED_PRIVATELY)).toBeVisible();
+      await expect(said(page, PRIVATE)).toHaveCount(0);
+      const authors = page.locator(".ez-chat-scroll .ez-chat-author");
+      await expect(authors.getByText("Conversation privée", { exact: true })).toBeVisible();
+      await expect(authors.getByText("Salon", { exact: true })).toHaveCount(0);
+      await expect(input(page)).toHaveCount(0);
+    };
+    await expectPrivate();
+
+    await menu(page);
+    await page.getByRole("button", { name: "Renommer", exact: true }).click();
+    await page.getByRole("textbox", { name: "Nom du fil" }).fill("Salon du quartier");
+    await page.getByRole("button", { name: "Enregistrer", exact: true }).click();
+    await expect(tab(page, "Salon du quartier")).toHaveAttribute("aria-pressed", "true");
+    await expectPrivate();
+  } finally {
+    await lab.close();
+  }
+});
+test("le journal avancé distingue les messages personnels, privés et de salon dans le fil et la recherche", async ({ page }) => {
+  const lab = await openLab(page, async context => {
+    await fromRoom(context);
+    await fromPrivateChat(context);
+  });
+  try {
+    await page.goto(lab.url + "advanced");
+    const sent = page.locator(".user-message");
+    await expect(sent.filter({ hasText: PRIVATE })).toHaveAccessibleName("Votre message à " + lab.botName);
+    for (const [request, source] of [[ASKED, "Salon"], [ASKED_PRIVATELY, "Conversation privée"]] as const) {
+      const message = sent.filter({ hasText: request });
+      await expect(message).toHaveAccessibleName(new RegExp("^" + source));
+      await expect(message).toContainText(source);
+    }
+    await page.keyboard.press("Control+k");
+    await page.locator("#search-input").fill("Camille");
+    const hits = page.locator(".search-hit-row small");
+    await expect(hits.filter({ hasText: "Conversation privée" })).toHaveCount(1);
+    await expect(hits.filter({ hasText: "Salon" })).toHaveCount(1);
+    await expect(hits.filter({ hasText: "vous" })).toHaveCount(0);
+    await page.locator("#search-input").fill("Réponse");
+    for (const author of ["Conversation privée", "Salon"]) {
+      await expect(hits.filter({ hasText: author })).toHaveCount(1);
+      await expect(hits.filter({ hasText: author })).toHaveText(/réponse/);
+    }
   } finally {
     await lab.close();
   }

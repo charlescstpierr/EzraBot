@@ -12,7 +12,7 @@ import {
 } from "react";
 import { CalendarClock, Info, Square, Volume2, Zap } from "lucide-react";
 import { LIMITS } from "../../server/src/constants";
-import type { BotView, MessageView, WorkView } from "../../server/src/protocol";
+import type { BotView, MessageView, ThreadView, WorkView } from "../../server/src/protocol";
 import type { DraftBook } from "../../server/web/drafts";
 import { profilePhotoUrl } from "../api";
 import type { ReplyPartial } from "../../server/src/live-protocol";
@@ -94,6 +94,20 @@ const TRIGGERS: Record<"routine" | "event" | "voice" | "checkin", string> = {
   voice: "Voix",
   checkin: "Bilan",
 };
+const CHANNEL_THREADS = {
+  room: {
+    author: "Salon",
+    source: "d’un salon Telegram ou Slack",
+    target: "le salon",
+  },
+  private: {
+    author: "Conversation privée",
+    source: "d’une conversation privée Telegram ou Slack",
+    target: "cette conversation",
+  },
+} as const;
+const channelThreadKind = (thread: ThreadView | undefined) =>
+  thread?.privateChat ? "private" : "room";
 const TIME = new Intl.DateTimeFormat("fr-CA", {
   hour: "2-digit",
   minute: "2-digit",
@@ -548,6 +562,7 @@ function Thread({
   const bot = port.view.bots.find((b) => b.id === botId);
   const thread = bot?.threads.find((t) => t.id === threadId);
   const room = thread?.room === true;
+  const channel = CHANNEL_THREADS[channelThreadKind(thread)];
   const draftId = draftIdOf(port.view.spaceId, botId, threadId);
   /** Shows an error in the composer of this thread shown now. */
   const report = useCallback(
@@ -774,7 +789,7 @@ function Thread({
       for (const id of scope.authorizedMessageIds) ids.add(id);
     return ids;
   }, [port.view.memory.scopes, botId, proposalIds]);
-  const requestAuthor = room ? "Salon" : port.view.profile.name;
+  const requestAuthor = room ? channel.author : port.view.profile.name;
   const rows = useMemo(
     () =>
       visibleMessages.map((m) => {
@@ -1098,9 +1113,8 @@ function Thread({
       {room ? (
         <div className="ez-chat-compose-area">
           <p className="ez-chat-room" role="status">
-            Lecture seule : ce fil reçoit les messages d’un salon Telegram ou
-            Slack et les réponses de {bot.name}. Rien ne part d’ici vers le
-            salon.{" "}
+            Lecture seule : ce fil reçoit les messages {channel.source} et les
+            réponses de {bot.name}. Rien ne part d’ici vers {channel.target}.{" "}
             <button type="button" onClick={() => pickThread(botId)}>
               Ouvrir le fil principal
             </button>

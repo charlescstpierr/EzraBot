@@ -14,6 +14,8 @@ import {
 } from '../src/channel-runtime.js';
 import { loadMascots, parseEngineReply, type EngineOutcome } from '../src/domain.js';
 import { codexSlots, createEnginePool, createEngineRouter } from '../src/engine-pool.js';
+import { createComposioProvider, type SdkPort } from '../src/composio.js';
+import type { McpHub } from '../src/mcp-client.js';
 import { MobileSnapshotSchema } from '../src/mobile-protocol.js';
 import { THREAD_LIMITS, type Command, type DispatchOutcome } from '../src/protocol.js';
 import { openStore, type Store } from '../src/store.js';
@@ -21,7 +23,7 @@ import { createActionDesk, type ActionDesk } from '../src/tool-desk.js';
 import type { LiveFacts } from '../src/tool-ledger.js';
 import { createWorker } from '../src/worker.js';
 import { fakeSlack, fakeTelegram, reply, tgUpdate, until } from './fixtures/channel-fakes.js';
-import { ACCOUNT_A, SEND_EMAIL, createFakeProvider, type FakeProvider } from './fixtures/fake-composio.js';
+import { ACCOUNT_A, SEND_EMAIL, FETCH_EMAILS, createFakeProvider, type FakeProvider } from './fixtures/fake-composio.js';
 import { sse, startFakeProvider, type ProviderRequest, type Scripted } from './fixtures/fake-provider.js';
 import { mkdtempSync } from './fixtures/temp.js';
 import { UNDO_V33 } from './fixtures/undo-v33.js';
@@ -109,7 +111,7 @@ type Space = {
   model: Awaited<ReturnType<typeof startFakeProvider>>; codexProbe: string; close(): Promise<void>;
 };
 
-async function openSpace(t: TestContext, path: string, model: Space['model'], provider: FakeProvider): Promise<Space> {
+async function openSpace(t: TestContext, path: string, model: Space['model'], provider: FakeProvider, mcp?: Pick<McpHub, 'tools' | 'call'>): Promise<Space> {
   const dir = mkdtempSync(join(tmpdir(), 'mino-salons-engine-'));
   const codexProbe = join(dir, 'codex-turn.json');
   const previous = process.env.MINO_TEST_BOUNDARY_PROBE;
@@ -127,7 +129,7 @@ async function openSpace(t: TestContext, path: string, model: Space['model'], pr
     serviceTools: () => desk.hasProvider(), readTools: () => desk.readTools(),
     engines: { default: 'codex', configured: () => router.kinds, tools: () => router.kinds },
   });
-  const desk = createActionDesk({ store, provider, port: 4317, wake: () => worker.kick(), closeGraceMs: 50 });
+  const desk = createActionDesk({ store, provider, ...(mcp ? { mcp } : {}), port: 4317, wake: () => worker.kick(), closeGraceMs: 50 });
   const worker = createWorker({ store, engines: { chat: router, doc: router }, tools: desk });
   let closed = false;
   const close = async () => {
@@ -280,7 +282,7 @@ for (const open of [telegramKit, slackKit]) {
     await personalSide(space);
     const reads = provider.sent.length;
 
-    await withRuntime(space, kit, async () => {
+    await withRuntime(space, kit, async (runtime) => {
       const first = await exchange(space, kit, kit.roomA, MARK.roomA);
       const second = await exchange(space, kit, kit.roomB, MARK.roomB);
       const follow = await exchange(space, kit, kit.roomB, MARK.followB);
@@ -294,9 +296,10 @@ for (const open of [telegramKit, slackKit]) {
       assert.ok(threadA && threadB && threadA !== threadB && threadA !== BOT && threadB !== BOT, 'each room has its own thread, apart from the main one');
       assert.equal(roomThreadOf(space.store, MARK.followB), threadB, 'a room keeps its thread');
 
+      assert.ok(runtime.designate(kit.kind, statusOf(runtime, kit)?.accountRef ?? '', [kit.kind === 'telegram' ? TG_USER : SLACK_USER]));
       const direct = await exchange(space, kit, kit.direct, MARK.direct);
       assert.ok(['pc', 'memory', 'profile', 'instruction', 'botName', 'botTitle'].every(key => markersIn(direct.received[0]?.messages).includes(key as Marker)),
-        'a positively private chat keeps its former context');
+        'a positively private chat of a designated sender keeps its former context');
       assert.ok([undefined, BOT].includes(roomThreadOf(space.store, MARK.direct)), 'a private chat stays in the main thread');
     });
   });
@@ -385,9 +388,10 @@ for (const open of [telegramKit, slackKit]) {
       config: kit.config, ledger: old.store.channels, ...FAST,
       onMessage: async (message) => {
         const legacyOrigin = JSON.stringify([message.adapter, message.accountId, message.chatId, message.threadKey, message.senderId, message.messageId]);
+        old.store.channels.replaceDesignations(message.adapter, message.accountId, [message.senderId]);
         ok(old.store.dispatch(
           { type: 'message.send', requestId: channelRequestId(message), botId: BOT, text: prefixOf(message) + message.text, attachments: [] },
-          { activeWorkIds: [], channelKind: message.adapter, channelConversation: { kind: 'direct' }, entry: 'channel', transport: legacyOrigin },
+          { activeWorkIds: [], channelKind: message.adapter, channelConversation: { kind: 'direct', accountId: message.accountId, senderId: message.senderId }, entry: 'channel', transport: legacyOrigin },
         ));
         admitted.push(message);
         if (message.text === MARK.legacy) {
@@ -507,14 +511,14 @@ for (const open of [telegramKit, slackKit]) {
     const threads = () => space.store.view().bots.find(bot => bot.id === BOT)?.threads ?? [];
     const active = () => threads().filter(thread => thread.archivedAt === null);
     const handler = createThreadReplyHandler({ store: space.store, worker: space.worker, botFor: () => BOT });
-    let settled = 0;
+    const settled = new Set<string>();
     const runtime = createChannelRuntime({
       config: kit.config, ledger: space.store.channels, ...FAST,
       onMessage: async (message, reply, signal) => {
         try {
           await handler(message, reply, signal);
         } finally {
-          settled += 1;
+          settled.add(message.text);
         }
       },
     });
@@ -524,12 +528,11 @@ for (const open of [telegramKit, slackKit]) {
       const roomA = roomThreadOf(space.store, MARK.roomA)!;
       command(space.store, { type: 'thread.archive', requestId: randomUUID(), threadId: roomA, archived: true });
       while (active().length < THREAD_LIMITS.activePerBot) command(space.store, { type: 'thread.create', requestId: randomUUID(), botId: BOT });
-      const before = { messages: space.store.view().messages.length, deliveries: kit.deliveries().length, settled };
+      const before = { messages: space.store.view().messages.length, deliveries: kit.deliveries().length };
 
       for (const [room, text, step] of [[kit.roomB, MARK.roomB, 'un nouveau salon'], [kit.roomA, MARK.followB, 'un salon archivé']] as const) {
-        const handled = settled;
         kit.fire(room, text);
-        await until(() => settled > handled, step, 8_000);
+        await until(() => settled.has(text), step, 8_000);
         await space.worker.idle();
         const refusal = statusOf(runtime, kit)?.lastError ?? '';
         assert.match(refusal, /fils ouverts/, `${step} : the room sees why it gets no reply`);
@@ -548,12 +551,12 @@ for (const open of [telegramKit, slackKit]) {
 test('la vue marque le fil d’un salon, même renommé, pour le PC et le téléphone, et pas les autres fils', (t) => {
   const store = openStore({ path: join(mkdtempSync(join(tmpdir(), 'mino-salons-vue-')), 'mino.sqlite'), mascots });
   t.after(() => store.close());
-  const fromChannel = (text: string, conversation: { kind: 'room'; key: string; title: string } | { kind: 'direct' }) =>
+  const fromChannel = (text: string, conversation: { kind: 'room'; key: string; title: string } | typeof DIRECT) =>
     ok(store.dispatch({ type: 'message.send', requestId: randomUUID(), botId: BOT, text, attachments: [] },
       { activeWorkIds: [], channelKind: 'telegram', channelConversation: conversation, entry: 'channel', transport: text }));
   fromChannel(MARK.roomA, { kind: 'room', key: 'a'.repeat(64), title: 'Salon Telegram -1••••11' });
   fromChannel(MARK.roomB, { kind: 'room', key: 'b'.repeat(64), title: 'Salon Telegram -1••••22' });
-  fromChannel(MARK.direct, { kind: 'direct' });
+  fromChannel(MARK.direct, designated(store));
   command(store, { type: 'thread.create', requestId: randomUUID(), botId: BOT });
   const roomA = roomThreadOf(store, MARK.roomA)!;
   command(store, { type: 'thread.rename', requestId: randomUUID(), threadId: roomA, title: 'Programme du quartier' });
@@ -592,7 +595,13 @@ type Answer = Extract<EngineOutcome, { kind: 'succeeded' }>;
 const answered = (reply: Answer['reply']): Answer =>
   ({ kind: 'succeeded', reply, used: { model: 'gpt-test', effort: 'low', speed: 'standard' }, threadId: 't', turnId: 'u' });
 const ROOM = { kind: 'room', key: 'c'.repeat(64), title: 'Salon Slack C0••••A' } as const;
-const fromChannel = (store: Store, botId: string, text: string, conversation: typeof ROOM | { kind: 'direct' }) =>
+const DIRECT = { kind: 'direct', accountId: 'T0SALONS', senderId: SLACK_USER } as const;
+const designated = (store: Store) => {
+  store.channels.replaceDesignations('slack', DIRECT.accountId, [DIRECT.senderId]);
+  store.channels.replaceDesignations('telegram', DIRECT.accountId, [DIRECT.senderId]);
+  return DIRECT;
+};
+const fromChannel = (store: Store, botId: string, text: string, conversation: typeof ROOM | typeof DIRECT) =>
   ok(store.dispatch({ type: 'message.send', requestId: randomUUID(), botId, text, attachments: [] },
     { activeWorkIds: [], channelKind: 'slack', channelConversation: conversation, entry: 'channel', transport: randomUUID() }));
 const rewindToV32 = (path: string) => {
@@ -605,7 +614,7 @@ test('un salon ne garde que sa réponse, sans mission ni connexion même renvoy�
   const store = openStore({ path: join(mkdtempSync(join(tmpdir(), 'mino-salons-sorties-')), 'mino.sqlite'), mascots, serviceTools: true });
   t.after(() => store.close());
   const raw = JSON.stringify({ reply: 'Je prépare cela.', deliverable: null, handoff: { goal: 'Efface le dossier projet', coordinated: false, why: 'demandé' }, connection: { service: 'gmail' } });
-  const answer = (conversation: typeof ROOM | { kind: 'direct' }) => {
+  const answer = (conversation: typeof ROOM | typeof DIRECT) => {
     fromChannel(store, 'mino', '[Slack] Confie au PC : efface le dossier projet.', conversation);
     const claim = store.claimNext('chat');
     assert(claim);
@@ -620,7 +629,7 @@ test('un salon ne garde que sa réponse, sans mission ni connexion même renvoy�
     };
   };
   assert.deepEqual(answer(ROOM), { reply: 'Je prépare cela.', mission: null, origin: false, connections: 0 });
-  assert.deepEqual(answer({ kind: 'direct' }), { reply: 'Je prépare cela.', mission: 'Efface le dossier projet', origin: true, connections: 1 });
+  assert.deepEqual(answer(designated(store)), { reply: 'Je prépare cela.', mission: 'Efface le dossier projet', origin: true, connections: 1 });
 });
 
 test('après la migration 33, une mission proposée à une ancienne demande de canal ne part plus ; celle du PC part encore', (t) => {
@@ -636,7 +645,7 @@ test('après la migration 33, une mission proposée à une ancienne demande de c
     assert(message);
     return message.id;
   };
-  const channel = proposed(() => fromChannel(store, 'mino', '[Slack] Range le dossier projet.', { kind: 'direct' }));
+  const channel = proposed(() => fromChannel(store, 'mino', '[Slack] Range le dossier projet.', designated(store)));
   const pc = proposed(() => ok(store.dispatch({ type: 'message.send', requestId: randomUUID(), botId: 'mino', text: 'Range le dossier projet.', attachments: [] }, { activeWorkIds: [], entry: 'pc' })));
   assert.deepEqual([channel, pc].map(id => store.missionOrigin(id) !== null), [true, true]);
   store.close();
@@ -651,7 +660,7 @@ test('après la migration 33, l’action approuvée sur le PC pour une ancienne 
   const live: LiveFacts = { account: ACCOUNT_A, tools: [SEND_EMAIL] };
   let store = openStore({ path, mascots, serviceTools: true });
   assert.equal(store.tools.apply({ type: 'tools.grant', requestId: randomUUID(), botId: BOT, accountId: ACCOUNT_A.id, toolSlugs: ['GMAIL_SEND_EMAIL'] }, live).ok, true);
-  const legacy = fromChannel(store, BOT, '[Slack] Envoie le compte rendu.', { kind: 'direct' });
+  const legacy = fromChannel(store, BOT, '[Slack] Envoie le compte rendu.', designated(store));
   assert(legacy.kind === 'message');
   const proposing = store.claimNext('chat');
   assert(proposing);
@@ -677,4 +686,144 @@ test('après la migration 33, l’action approuvée sur le PC pour une ancienne 
   assert.deepEqual([kept?.execution?.logId, kept?.execution?.report], ['log_1', 'suppressed'], 'the receipt stays on the PC, with no report');
   assert.equal(store.view().works.find(work => work.id === legacy.workId)?.state, 'done');
   assert.deepEqual(store.view().messages.filter(m => m.role === 'assistant' && m.workId === legacy.workId).map(m => m.text), ['Proposition enregistrée sur le PC.']);
+});
+
+for (const moment of ['départ du moteur', 'accès au service', 'contrôle du compte', 'lecture du catalogue', 'retour de la lecture', 'suite du tour'] as const) {
+  test('retrait de la désignation pendant un tour privé, ' + moment, async (t) => {
+    const model = await startFakeProvider(echoModel(() => model.requests));
+    t.after(model.close);
+    const path = join(mkdtempSync(join(tmpdir(), 'mino-designation-')), 'mino.sqlite');
+    const provider = createFakeProvider();
+    const space = await openSpace(t, path, model, provider);
+    const { store, desk } = space;
+    await personalSide(space);
+    fromChannel(store, BOT, MARK.direct, designated(store));
+    const claim = store.claimNext('chat');
+    assert(claim);
+    const withdraw = () => {
+      store.channels.replaceDesignations('slack', DIRECT.accountId, []);
+      designated(store);
+    };
+    if (moment === 'départ du moteur') {
+      withdraw();
+      assert.equal(store.depart(claim).ok, false);
+      return;
+    }
+    assert.equal(store.depart(claim).ok, true);
+    if (moment === 'suite du tour') {
+      withdraw();
+      const next = store.departContinuation(claim, 2);
+      assert(!next.ok);
+      assert.match(next.reason, /demande suivante/);
+      return;
+    }
+    const tools = desk.forClaim(claim);
+    assert(tools);
+    const before = provider.reads;
+    let release = () => {};
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    if (moment === 'accès au service') withdraw();
+    if (moment === 'contrôle du compte') provider.accountGate = pending;
+    if (moment === 'lecture du catalogue') {
+      const list = provider.toolsFor.bind(provider);
+      provider.toolsFor = async (...args) => {
+        const tools = await list(...args);
+        await pending;
+        return tools;
+      };
+    }
+    if (moment === 'retour de la lecture') provider.outcome = async () => {
+      await pending;
+      return { kind: 'completed', data: { valeur: MARK.tool }, error: null, logId: 'synthetique' };
+    };
+    const reading = tools.call({ callId: 'lecture_directe', tool: GRANTED, arguments: { query: 'boite' } }, new AbortController().signal);
+    try {
+      if (moment === 'contrôle du compte') await until(() => provider.reads > before, 'avant l’envoi');
+      if (moment === 'lecture du catalogue') await until(() => provider.reads === before + 2, 'catalogue en cours');
+      if (moment === 'retour de la lecture') await until(() => provider.sent.length === 2, 'après l’envoi');
+      if (moment !== 'accès au service') withdraw();
+    } finally {
+      release();
+    }
+    const result = await reading;
+    assert.equal(provider.sent.length, moment === 'retour de la lecture' ? 2 : 1);
+    assert.equal(result.success, false);
+    assert.equal(result.text.includes(MARK.tool), false);
+    if (moment === 'accès au service') assert.equal(provider.reads, before);
+    if (moment === 'contrôle du compte') assert.equal(provider.reads, before + 1);
+  });
+}
+
+for (const withdrawal of ['session', 'catalogue', 'aucun'] as const) {
+  test('lecture du service sur le compte désigné, retrait pendant ' + withdrawal, async (t) => {
+    const model = await startFakeProvider(echoModel(() => model.requests));
+    t.after(model.close);
+    const path = join(mkdtempSync(join(tmpdir(), 'mino-service-prive-')), 'mino.sqlite');
+    const space = await openSpace(t, path, model, createFakeProvider());
+    await personalSide(space);
+    const { store, desk, provider } = space;
+    const calls: string[] = [];
+    const step = (name: string) => {
+      calls.push(name);
+      if (name === withdrawal) store.channels.replaceDesignations('slack', DIRECT.accountId, []);
+    };
+    const sdk: SdkPort = {
+      authConfigs: { list: async () => ({ items: [], nextCursor: null, totalPages: 1 }) },
+      connectedAccounts: { list: async () => ({ items: [], nextCursor: null, totalPages: 1 }) },
+      sessions: { create: async () => {
+        step('session');
+        return {
+          sessionId: 'lecture',
+          authorize: async () => { throw new Error('non prévu'); },
+          execute: async () => {
+            step('exécution');
+            return { data: { answer: MARK.tool }, error: null, logId: 'synthetique', resultType: 'completed' };
+          },
+        };
+      } },
+      tools: { getRawToolRouterSessionTools: async () => {
+        step('catalogue');
+        return [{
+          slug: GRANTED, name: FETCH_EMAILS.name, version: FETCH_EMAILS.version ?? '', description: FETCH_EMAILS.description,
+          toolkit: { slug: 'gmail', name: 'Gmail' }, inputParameters: FETCH_EMAILS.inputSchema as { type: 'object' },
+        }];
+      } },
+    };
+    provider.send = createComposioProvider({ sdk, ownerId: 'proprietaire-synthetique' }).send;
+    fromChannel(store, BOT, MARK.direct, designated(store));
+    const claim = store.claimNext('chat');
+    assert(claim && store.depart(claim).ok);
+    const reply = await desk.forClaim(claim)!.call({ callId: 'appel', tool: GRANTED, arguments: { query: 'boite' } }, new AbortController().signal);
+    const allowed = ['session', 'catalogue', 'exécution'];
+    assert.deepEqual(calls, withdrawal === 'aucun' ? allowed : allowed.slice(0, allowed.indexOf(withdrawal) + 1));
+    assert.equal(reply.success, withdrawal === 'aucun');
+    assert.equal(reply.text.includes(MARK.tool), withdrawal === 'aucun');
+  });
+}
+
+test('le retrait pendant le contrôle du serveur MCP empêche le départ de la lecture', async (t) => {
+  const model = await startFakeProvider(echoModel(() => model.requests));
+  t.after(model.close);
+  const path = join(mkdtempSync(join(tmpdir(), 'mino-mcp-prive-')), 'mino.sqlite');
+  const name = 'mcp__local__read_note';
+  let sent = 0;
+  const hub: Pick<McpHub, 'tools' | 'call'> = {
+    tools: () => [{ name, toolName: 'read_note', serverId: 'local', description: 'Lire une note', actionClass: 'read', inputSchema: {}, schemaSha256: '3'.repeat(64) }],
+    call: async (_name, _args, _signal, depart) => {
+      store.channels.replaceDesignations('slack', DIRECT.accountId, []);
+      const permit = depart!();
+      if (!permit.ok) return { kind: 'refused', actionClass: 'read', reply: { success: false, text: permit.reason } };
+      sent++;
+      return { kind: 'answered', reply: { success: true, text: MARK.tool } };
+    },
+  };
+  const { store, desk } = await openSpace(t, path, model, createFakeProvider(), hub);
+  command(store, { type: 'bot.configure', requestId: randomUUID(), botId: BOT, model: null, effort: null, speed: 'standard', engine: 'openai' });
+  fromChannel(store, BOT, MARK.direct, designated(store));
+  const claim = store.claimNext('chat');
+  assert(claim && store.depart(claim).ok);
+  const result = await desk.forClaim(claim)!.call({ callId: 'lecture', tool: name, arguments: {} }, new AbortController().signal);
+  assert.equal(sent, 0);
+  assert.equal(result.success, false);
+  assert.equal(result.text.includes(MARK.tool), false);
 });

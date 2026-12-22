@@ -102,13 +102,14 @@ import { createMemoryLedger, type Candidate, type MemoryLedger, type RecallOutco
 import { MEMORY_MIGRATION, MEMORY_PURGE_ORDER } from './memory-schema.js';
 import { ROUTINE_MIGRATION, ROUTINE_PURGE_ORDER, ROUTINE_REPEAT_MIGRATION, createRoutines, type MissionOrigin } from './routines.js';
 import { CHECKIN_MIGRATION, createCheckins } from './checkins.js';
-import { CHANNEL_MIGRATION, createChannelLedger, type ChannelLedger } from './channel-ledger.js';
+import { CHANNEL_DESIGNATIONS_TABLE, CHANNEL_MIGRATION, createChannelLedger, type ChannelLedger } from './channel-ledger.js';
 import { EVENT_MIGRATION, EVENT_POLL_MIGRATION, EVENT_READ_TOOLS, EVENT_ROTATION_MIGRATION, EventCommandSchema, createEvents, type PollCommit, type PolledPage, type ReceiveOutcome } from './events.js';
 import type { VerifiedDelivery } from './event-ingress.js';
 import type { DesktopModeTicket, LiveConversation } from './desktop-mode.js';
 import { GESTURE_RECEIPTS_MIGRATION, createGestureReceipts, type GestureReceipts } from './gesture-receipts.js';
 
 export type Claim = {
+  channelDesignationId?: string;
   lane: Lane;
   workId: string;
   attemptId: string;
@@ -143,6 +144,10 @@ export type ProfilePhotoOutcome = { ok: true; profile: ProfileView } | { ok: fal
 export type MessageVisualSource = { found: false } | { found: true; verdict: VisualProvenanceVerdict; text: string };
 export type DiscardOutcome = { ok: true; removed: boolean } | { ok: false; code: 'invalid_transition'; message: string };
 
+type ChannelConversation =
+  | { kind: 'direct'; accountId: string; senderId: string }
+  | { kind: 'room' | 'private'; key: string; title: string };
+
 /** What the HTTP layer knows about both lanes at the instant it dispatches, in the same synchronous tick: calls not returned yet. */
 export type DispatchContext = {
   activeWorkIds: readonly string[];
@@ -159,11 +164,7 @@ export type DispatchContext = {
   transport?: string;
   /** For `message.send`: the external channel the request arrived through. Recorded on its origin; its reply never renders visuals. */
   channelKind?: ChannelKind;
-  /**
-   * For a channel's `message.send`: `direct` for a chat the platform marks private, else the room it came from. A room
-   * request enters that room's own thread and its turn sees that thread only. Absent: the request is never treated as direct.
-   */
-  channelConversation?: { kind: 'direct' } | { kind: 'room'; key: string; title: string };
+  channelConversation?: ChannelConversation;
   /**
    * For `message.send`: the route the request came in through, set by that route and never read from the body. Recorded on
    * its origin. Absent: unknown, and the request never reaches a « Navigateur des Bots » session.
@@ -644,6 +645,15 @@ ALTER TABLE threads ADD COLUMN channel_room TEXT CHECK(channel_room IS NULL OR (
 CREATE UNIQUE INDEX threads_by_channel_room ON threads(bot_id, channel_room) WHERE channel_room IS NOT NULL;
 `;
 
+const CHANNEL_DESIGNATIONS_MIGRATION = `${CHANNEL_DESIGNATIONS_TABLE}
+ALTER TABLE origins ADD COLUMN channel_designation TEXT CHECK(channel_designation IS NULL OR channel_conversation = 'direct');
+ALTER TABLE threads ADD COLUMN channel_private INTEGER NOT NULL DEFAULT 0
+  CHECK(channel_private IN (0, 1) AND (channel_private = 0 OR channel_room IS NOT NULL));
+CREATE TRIGGER origins_channel_designation BEFORE INSERT ON origins
+  WHEN NEW.channel_conversation = 'direct' AND NEW.channel_designation IS NULL
+  BEGIN SELECT RAISE(ABORT, 'a private channel request keeps its designation'); END;
+`;
+
 /** Migration backups Mino writes next to the database. Each holds the whole space at that time. */
 const MANAGED_BACKUPS = ['.pre-v2'] as const;
 
@@ -968,6 +978,7 @@ CREATE TRIGGER works_admitted BEFORE INSERT ON works
   { sql: GESTURE_RECEIPTS_MIGRATION },
   { sql: INPUT_MIGRATION },
   { sql: CHANNEL_ROOMS_MIGRATION },
+  { sql: CHANNEL_DESIGNATIONS_MIGRATION },
 ];
 export const SQLITE_COMPANIONS = ['', '-wal', '-shm', '-journal'] as const;
 export const managedBackupPaths = (path: string): string[] =>
@@ -1249,7 +1260,7 @@ export function openStore(options: StoreOptions): Store {
     (budget, utcDay) => (budget in RATES ? usageLedger.usdMicrosOnUtcDay(budget as PricedEngineKind, utcDay) : null),
   );
   const gestures = createGestureReceipts({ get, all, run, transaction, now, newId }, admission);
-  const channels = createChannelLedger({ get, all, run, now });
+  const channels = createChannelLedger({ get, all, run, now, transaction });
   const engineSettings = options.engines ?? { default: 'codex', configured: ['codex'], tools: ['codex'] };
   const listOf = (list: readonly EngineKind[] | (() => readonly EngineKind[])) => (typeof list === 'function' ? list() : list);
   const engines = {
@@ -1857,7 +1868,7 @@ export function openStore(options: StoreOptions): Store {
     entry?: RequestEntry; desktopMode?: string; input?: 'dictation';
   };
 
-  function roomThread(botId: string, room: { key: string; title: string }): string {
+  function roomThread(botId: string, room: { kind: 'room' | 'private'; key: string; title: string }): string {
     const known = get('SELECT id, archived_at, updated_at FROM threads WHERE bot_id = ? AND channel_room = ?', botId, room.key);
     if (known && strOrNull(known, 'archived_at') === null) return str(known, 'id');
     requireThreadRoom(botId);
@@ -1868,8 +1879,8 @@ export function openStore(options: StoreOptions): Store {
     }
     const threadId = newId('th');
     const at = now();
-    run('INSERT INTO threads(id, bot_id, title, is_default, created_at, updated_at, channel_room) VALUES (?, ?, ?, 0, ?, ?, ?)',
-      threadId, botId, room.title, at, at, room.key);
+    run('INSERT INTO threads(id, bot_id, title, is_default, created_at, updated_at, channel_room, channel_private) VALUES (?, ?, ?, 0, ?, ?, ?, ?)',
+      threadId, botId, room.title, at, at, room.key, room.kind === 'private' ? 1 : 0);
     return threadId;
   }
 
@@ -1909,7 +1920,13 @@ export function openStore(options: StoreOptions): Store {
     }
     const uploads = request.files ?? [];
     if (request.attachments.length + uploads.length > LIMITS.attachments) throw new Refusal('invalid_command', `Une demande porte au plus ${LIMITS.attachments} fichiers.`);
-    const room = channelKind !== undefined && channelConversation?.kind === 'room' ? channelConversation : null;
+    const room = channelKind !== undefined && channelConversation && channelConversation.kind !== 'direct' ? channelConversation : null;
+    const direct = channelKind !== undefined && channelConversation?.kind === 'direct' ? { adapter: channelKind, ...channelConversation } : null;
+    const designation = direct ? channels.currentDesignationId(direct) : null;
+    if (direct && designation === null) {
+      throw new Refusal('invalid_transition',
+        'Cet expéditeur n’est pas désigné sur ce compte : sa conversation privée reste à part. Rien n’a été envoyé.');
+    }
     if (room && request.threadId !== undefined) throw new Refusal('invalid_command', 'Un message de salon entre seulement dans le fil de son salon.');
     const chosenThread = request.threadId === undefined || request.threadId === request.botId ? null : request.threadId;
     const chatThreadId = room ? roomThread(request.botId, room) : chosenThread;
@@ -1918,7 +1935,8 @@ export function openStore(options: StoreOptions): Store {
       if (str(thread, 'bot_id') !== request.botId) throw new Refusal('invalid_command', 'Ce fil appartient à un autre Bot.');
       if (strOrNull(thread, 'archived_at') !== null) throw new Refusal('invalid_transition', 'Ce fil est archivé. Rouvrez-le pour y écrire.');
       if (strOrNull(thread, 'channel_room') !== (room?.key ?? null)) {
-        throw new Refusal('invalid_transition', 'Ce fil reçoit seulement les messages de son salon Telegram ou Slack. Rien n’a été envoyé.');
+        const source = int(thread, 'channel_private') === 1 ? 'de sa conversation privée' : 'de son salon';
+        throw new Refusal('invalid_transition', `Ce fil reçoit seulement les messages ${source} Telegram ou Slack. Rien n’a été envoyé.`);
       }
     }
     const messageId = newId('m');
@@ -1926,10 +1944,13 @@ export function openStore(options: StoreOptions): Store {
     const at = now();
     run(`INSERT INTO messages(id, bot_id, role, text, attempt_id, created_at, chat_thread_id) VALUES (?, ?, 'user', ?, NULL, ?, ?)`,
       messageId, request.botId, request.text, at, chatThreadId);
-    const conversation = channelKind === undefined ? null : channelConversation?.kind ?? 'room';
-    run(`INSERT INTO origins(message_id, bot_id, kind, occurrence, fingerprint, created_at, channel_kind, entry, desktop_mode, input, channel_conversation)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      messageId, request.botId, origin.kind, occurrence, print, at, channelKind ?? null, entry ?? null, desktopMode ?? null, input ?? null, conversation);
+    let conversation: 'direct' | 'room' | null = null;
+    if (channelKind !== undefined) conversation = direct ? 'direct' : 'room';
+    run(`INSERT INTO origins(message_id, bot_id, kind, occurrence, fingerprint, created_at, channel_kind, entry, desktop_mode, input, channel_conversation,
+        channel_designation)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      messageId, request.botId, origin.kind, occurrence, print, at, channelKind ?? null, entry ?? null, desktopMode ?? null, input ?? null, conversation,
+      designation);
     const personal = channelKind === undefined || conversation === 'direct';
     if (origin.kind === 'human' && personal) memory.observe({ id: messageId, threadBotId: request.botId });
     for (const file of request.attachments) {
@@ -2307,8 +2328,15 @@ export function openStore(options: StoreOptions): Store {
   const pcWork = (workId: string): boolean =>
     get(`SELECT 1 AS x FROM works w JOIN origins o ON o.message_id = w.request_message_id WHERE w.id = ? AND ${PC_WORK}`, workId) !== undefined;
 
-  const roomRequest = (messageId: string): boolean =>
-    get(`SELECT 1 AS x FROM origins WHERE message_id = ? AND channel_kind IS NOT NULL AND channel_conversation IS NOT 'direct'`, messageId) !== undefined;
+  function channelAccess(messageId: string) {
+    const row = get(`SELECT d.designation_id FROM origins o LEFT JOIN channel_designations d
+      ON o.channel_conversation IS 'direct' AND d.designation_id = o.channel_designation
+      WHERE o.message_id = ? AND o.channel_kind IS NOT NULL`, messageId);
+    if (!row) return { kind: 'local' } as const;
+    const id = strOrNull(row, 'designation_id');
+    return id === null ? { kind: 'isolated' } as const : { kind: 'personal', id } as const;
+  }
+  const outsidePersonalContext = (messageId: string) => channelAccess(messageId).kind === 'isolated';
   const inRoomThread = (messageId: string): boolean =>
     get('SELECT 1 AS x FROM messages m JOIN threads t ON t.id = m.chat_thread_id WHERE m.id = ? AND t.channel_room IS NOT NULL', messageId) !== undefined;
 
@@ -2384,7 +2412,8 @@ export function openStore(options: StoreOptions): Store {
   function startAttempt(lane: Lane, given: Prepared, frozen: {
     step: TaskStep; taskRevision: number; baseVersionId: string | null; eventsThrough: number; handoffId: string | null; continued: boolean;
   } | null, purpose: Claim['purpose'] = { kind: 'request' }): Claim {
-    const fromRoom = roomRequest(given.requestMessageId);
+    const access = channelAccess(given.requestMessageId);
+    const fromRoom = access.kind === 'isolated';
     const prepared = fromRoom ? roomTurn(given) : given;
     const trigger = prepared.source.request.trigger;
     // An event never gets a right, an MCP read, a connection or a skill; a check-in gets nothing beyond its fact list.
@@ -2449,6 +2478,7 @@ export function openStore(options: StoreOptions): Store {
       replyAttemptIds: [...composed.used.replyAttemptIds, ...(prepared.builtOn ?? [])],
     });
     return {
+      ...(access.kind === 'personal' ? { channelDesignationId: access.id } : {}),
       lane, workId: prepared.workId, attemptId, n, botId: prepared.botId, threadBotId: prepared.threadBotId,
       chatThreadId: threadKeyOf(prepared.requestMessageId), choice, engine, turn: composed.turn, toolGrants, readTools, purpose,
     };
@@ -2517,7 +2547,7 @@ export function openStore(options: StoreOptions): Store {
     const plan = transaction((): RecallPlan => {
       if (chatFull() || nextReport()) return { kind: 'none' };
       const next = peekChat();
-      return next && str(next, 'origin_kind') !== 'event' && str(next, 'origin_kind') !== 'checkin' && !roomRequest(str(next, 'message_id'))
+      return next && str(next, 'origin_kind') !== 'event' && str(next, 'origin_kind') !== 'checkin' && !outsidePersonalContext(str(next, 'message_id'))
         ? memory.plan(candidateOf(next)) : { kind: 'none' };
     });
     if (plan.kind === 'unavailable') changed();
@@ -2534,14 +2564,14 @@ export function openStore(options: StoreOptions): Store {
     const recalledFor = recall && 'workId' in recall ? recall.workId : null;
     const next = peekChat(recalledFor);
     const report = next && str(next, 'work_id') === recalledFor ? null : nextReport();
-    if (report && roomRequest(report.requestMessageId)) return suppressRoomReport(report);
+    if (report && outsidePersonalContext(report.requestMessageId)) return suppressRoomReport(report);
     if (report) return claimReport(report);
     if (!next) return null;
     if (str(next, 'origin_kind') === 'checkin') return claimCheckin(next);
     const workId = str(next, 'work_id');
     const botId = str(next, 'bot_id');
     const fromEvent = str(next, 'origin_kind') === 'event';
-    const recalled = fromEvent || roomRequest(str(next, 'message_id')) ? null : memory.recall(candidateOf(next), recall);
+    const recalled = fromEvent || outsidePersonalContext(str(next, 'message_id')) ? null : memory.recall(candidateOf(next), recall);
     if (recalled === 'replan') return 'replan';
     const bot = requireBot(botId);
     const memories = memoriesOf(botId);
@@ -2706,10 +2736,19 @@ export function openStore(options: StoreOptions): Store {
     return claim;
   }
 
+  function departureRefusal(claim: Claim, phase: 'start' | 'continue'): Departure | null {
+    if (claim.channelDesignationId && !channels.hasDesignation(claim.channelDesignationId)) {
+      const unsent = phase === 'start' ? 'Cet appel n’est pas parti.' : 'La demande suivante n’est pas partie.';
+      return { ok: false, reason: `La désignation pour le contexte personnel a été retirée. ${unsent}` };
+    }
+    const moved = holdOf(claim.attemptId);
+    return moved ? { ok: false, reason: ENGINE_ERRORS[moved] } : null;
+  }
+
   function depart(claim: Claim): Departure {
     return transaction((): Departure => {
-      const moved = holdOf(claim.attemptId);
-      if (moved) return { ok: false, reason: ENGINE_ERRORS[moved] };
+      const refused = departureRefusal(claim, 'start');
+      if (refused) return refused;
       const row = get(`SELECT a.state, w.state AS work_state, t.revision FROM attempts a JOIN works w ON w.id = a.work_id
         LEFT JOIN tasks t ON t.id = w.task_id WHERE a.id = ?`, claim.attemptId);
       if (!row || str(row, 'state') !== 'running' || str(row, 'work_state') !== 'running') {
@@ -2724,8 +2763,8 @@ export function openStore(options: StoreOptions): Store {
   function departContinuation(claim: Claim, round: number): Departure {
     return transaction((): Departure => {
       if (claim.lane !== 'chat') return { ok: false, reason: 'Seul un appel de chat continue son tour après un outil.' };
-      const moved = holdOf(claim.attemptId);
-      if (moved) return { ok: false, reason: ENGINE_ERRORS[moved] };
+      const refused = departureRefusal(claim, 'continue');
+      if (refused) return refused;
       const row = get(`SELECT a.state, w.state AS work_state, w.request_message_id, o.kind AS origin_kind FROM attempts a JOIN works w ON w.id = a.work_id
         JOIN origins o ON o.message_id = w.request_message_id WHERE a.id = ?`, claim.attemptId);
       if (!row || str(row, 'state') !== 'running' || str(row, 'work_state') !== 'running') {
@@ -2829,7 +2868,7 @@ export function openStore(options: StoreOptions): Store {
         const fromEvent = origin === 'event';
         const checkin = origin === 'checkin';
         const inDesktopMode = desktopWork(claim.workId);
-        const reply: EngineReply = roomRequest(str(work, 'request_message_id'))
+        const reply: EngineReply = outsidePersonalContext(str(work, 'request_message_id'))
           ? { reply: outcome.reply.reply, deliverable: outcome.reply.deliverable }
           : outcome.reply;
         const handoff = reportOf === null && !fromEvent && !checkin && !inDesktopMode && str(work, 'bot_id') === MINO_ID && threadBot === MINO_ID ? reply.handoff ?? null : null;
@@ -3035,6 +3074,7 @@ export function openStore(options: StoreOptions): Store {
         id: str(row, 'id'), botId: str(row, 'bot_id'), title: str(row, 'title'), isDefault: int(row, 'is_default') === 1,
         createdAt: str(row, 'created_at'), updatedAt: str(row, 'updated_at'), archivedAt: strOrNull(row, 'archived_at'),
         ...(strOrNull(row, 'channel_room') === null ? {} : { room: true as const }),
+        ...(int(row, 'channel_private') === 1 ? { privateChat: true as const } : {}),
       });
       threadsByBot.set(str(row, 'bot_id'), list);
     }
@@ -3461,7 +3501,7 @@ export function openStore(options: StoreOptions): Store {
         FROM messages reply JOIN attempts a ON a.id = reply.attempt_id JOIN works w ON w.id = a.work_id
         JOIN messages request ON request.id = w.request_message_id
         WHERE reply.id = ? AND reply.role = 'assistant' AND reply.handoff IS NOT NULL AND reply.bot_id = ? AND request.bot_id = ?`, messageId, MINO_ID, MINO_ID);
-      return row && !roomRequest(str(row, 'request_id')) ? { text: str(row, 'text') } : null;
+      return row && !outsidePersonalContext(str(row, 'request_id')) ? { text: str(row, 'text') } : null;
     },
     leadCandidate(botId) {
       const bot = get('SELECT id, name, shape, color FROM bots WHERE id = ? AND deleted_at IS NULL', botId);
@@ -3529,13 +3569,14 @@ export function openStore(options: StoreOptions): Store {
         ? [`Profil : ${person ?? 'Vous'}${photo ? ` · photo locale (${photo.mediaType}, SHA-256 ${photo.sha256.slice(0, 12)})` : ''}`, '']
         : [];
       const lines = ['# Fil Mino', '', ...profileHeader];
-      const rooms = new Set(all('SELECT id FROM threads WHERE channel_room IS NOT NULL').map(row => str(row, 'id')));
+      const channelThreads = new Map(all('SELECT id, channel_private FROM threads WHERE channel_room IS NOT NULL')
+        .map(row => [str(row, 'id'), int(row, 'channel_private') === 1 ? 'Conversation privée' : 'Salon']));
       const automatic = new Map(all(`SELECT message_id, kind FROM origins WHERE kind <> 'human'`).map(row => [str(row, 'message_id'), oneOf(row, 'kind', ORIGIN_KINDS)] as const));
       // The person wrote or dictated it; a routine, an event or a check-in keeps its own label.
       const author = (kind: Origin['kind']) => !person ? ORIGIN_LABELS[kind] : kind === 'human' ? person : kind === 'voice' ? `${person} (Voix)` : ORIGIN_LABELS[kind];
       for (const message of snapshot.messages.filter(m => !threadBotId || m.threadBotId === threadBotId)) {
         const bot = names.get(message.botId) ?? 'Bot';
-        const sender = message.threadId && rooms.has(message.threadId) ? 'Salon' : author(automatic.get(message.id) ?? 'human');
+        const sender = channelThreads.get(message.threadId ?? '') ?? author(automatic.get(message.id) ?? 'human');
         lines.push(message.role === 'user' ? `**${sender} → ${bot}${message.mentions.length ? ' (' + [...new Set(message.mentions.map(m => names.get(m.botId) ?? m.botId))].map(n => '@' + n).join(', ') + ')' : ''}** · ${message.createdAt}` : `**${bot}** · ${message.createdAt}`, '', message.text, '');
       }
       return { filename: 'fil-mino.md', content: lines.join('\n'), mediaType: 'text/markdown' };

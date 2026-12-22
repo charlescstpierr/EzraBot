@@ -197,7 +197,7 @@ test('fetchProfilePhoto rejects mismatched content-type and pause() cancels an i
 
 test('a message of a room is never labelled as the person', () => {
   const profile: MobileSnapshot['profile'] = { name: 'Charlotte', photo: { mediaType: 'image/png', sha256: shaA } };
-  assert.deepEqual(userMessageAuthor({}, profile, true), { label: 'Salon', showPhoto: false, voice: false });
-  assert.deepEqual(userMessageAuthor({ trigger: { kind: 'voice' } }, profile, true), { label: 'Salon', showPhoto: false, voice: false });
+  assert.deepEqual(userMessageAuthor({}, profile, 'room'), { label: 'Salon', showPhoto: false, voice: false });
+  assert.deepEqual(userMessageAuthor({ trigger: { kind: 'voice' } }, profile, 'room'), { label: 'Salon', showPhoto: false, voice: false });
   assert.equal(userMessageAuthor({}, profile).label, 'Charlotte');
 });
