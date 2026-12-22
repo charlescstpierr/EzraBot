@@ -108,13 +108,17 @@ async function character(request: APIRequestContext, name: string) {
   const { result } = await response.json();
   expect(result.kind).toBe("bot");
   expect(result.botId).toBeTruthy();
-  created.push({ id: result.botId, name });
+  const bot: CreatedBot = { id: result.botId, name };
+  created.push(bot);
+  return bot;
 }
 async function deleteBot(request: APIRequestContext, { id, name }: CreatedBot) {
   // The server refuses to delete a Bot while it replies, and a test that failed early leaves a reply running.
   const running = async () =>
     (await view(request)).works.filter(
-      (w) => w.botId === id && ["pending", "running"].includes(w.state),
+      (w) =>
+        (w.botId === id || w.threadBotId === id) &&
+        ["pending", "running"].includes(w.state),
     ).length;
   await expect.poll(running, { timeout: 15_000 }).toBe(0);
   const bot = (await view(request)).bots.find((b) => b.id === id);
@@ -144,7 +148,7 @@ async function openThread(page: Page, name: string) {
 }
 const message = (page: Page) =>
   page.getByRole("textbox", { name: "Message", exact: true });
-async function say(page: Page, text: string) {
+async function say(page: Page, botId: string, text: string) {
   await message(page).fill(text);
   const [sent] = await Promise.all([
     page.waitForRequest(
@@ -155,12 +159,18 @@ async function say(page: Page, text: string) {
     ),
     page.getByRole("button", { name: "Envoyer le message" }).click(),
   ]);
-  expect(sent.postDataJSON().text).toBe(text);
+  expect(sent.postDataJSON()).toMatchObject({ botId, text });
   const response = await sent.response();
   expect(response?.status()).toBe(200);
-  const { result } = await response?.json();
+  const { result, view: snapshot } = await response?.json();
   expect(result.messageId).toBeTruthy();
   expect(result.workId).toBeTruthy();
+  const work = (snapshot as PcView).works.find((w) => w.id === result.workId);
+  expect(work).toMatchObject({
+    botId,
+    threadBotId: botId,
+    requestMessageId: result.messageId,
+  });
   await expect(message(page)).toHaveValue("");
 }
 const replies = (page: Page) =>
@@ -178,19 +188,18 @@ async function botWithReplies(
   count: number,
 ) {
   const name = `${prefix} ${Date.now().toString(36)}`;
-  await character(request, name);
+  const bot = await character(request, name);
   await page.goto(TOOLS);
   await openThread(page, name);
   for (let i = 0; i < count; i++) {
-    await say(page, `Bonjour ${i + 1}`);
+    await say(page, bot.id, `Bonjour ${i + 1}`);
     await expect(replies(page)).toHaveCount(i + 1);
   }
-  return name;
+  return bot;
 }
 
 test.beforeAll(() => mkdirSync(EVIDENCE, { recursive: true }));
-test.afterEach(async ({ held, playwright }) => {
-  held.release();
+test.afterEach(async ({ playwright }) => {
   const bots = created.splice(0);
   if (bots.length === 0) return;
   const request = await playwright.request.newContext({
@@ -278,20 +287,27 @@ test("Écouter lit la réponse en français sans Markdown, puis le bouton revien
 }) => {
   await fakeSynthesis(page);
   const name = `Lecture ${Date.now().toString(36)}`;
-  await character(request, name);
+  const bot = await character(request, name);
   await page.goto(TOOLS);
   await openThread(page, name);
-  await say(
-    page,
-    `réponse lente **importante** avec \`code\` et [la note](https://exemple.org/note) ${held.mark}`,
-  );
-  const live = page.locator(".ez-chat-live");
-  await expect(live).toBeVisible();
-  await expect(live).toContainText("Phrase 1 écrite pas à pas.");
-  await expect(live.getByRole("button", { name: READ })).toHaveCount(0);
-  await expect(page.locator(".ez-chat-user [data-tts-message]")).toHaveCount(0);
-  await expect(replies(page)).toHaveCount(0);
-  held.release();
+  try {
+    await say(
+      page,
+      bot.id,
+      `réponse lente **importante** avec \`code\` et [la note](https://exemple.org/note) ${held.mark}`,
+    );
+    const live = page.locator(".ez-chat-live");
+    await expect(live).toBeVisible();
+    await expect(live).toContainText("Phrase 1 écrite pas à pas.");
+    await expect(live.getByRole("button", { name: READ })).toHaveCount(0);
+    await expect(page.locator(".ez-chat-user")).toContainText(held.mark);
+    await expect(page.locator(".ez-chat-user [data-tts-message]")).toHaveCount(
+      0,
+    );
+    await expect(replies(page)).toHaveCount(0);
+  } finally {
+    held.release();
+  }
   await expect(replies(page)).toHaveCount(1, { timeout: 15_000 });
   await page.screenshot({ path: `${EVIDENCE}/1-bouton-ecouter.png` });
 
@@ -327,7 +343,7 @@ test("Arrêter la lecture coupe la voix tout de suite, et changer de Bot ou cach
   request,
 }) => {
   await fakeSynthesis(page);
-  const name = await botWithReplies(page, request, "Arrêt", 1);
+  const { name } = await botWithReplies(page, request, "Arrêt", 1);
   await listen(page, 0).click();
   await expect(stopReading(page)).toBeVisible();
   await stopReading(page).click();
@@ -457,7 +473,7 @@ test("sans synthèse vocale, Écouter le dit en français et le chat reste utili
         configurable: true,
       });
   });
-  await botWithReplies(page, request, "Sans voix", 1);
+  const bot = await botWithReplies(page, request, "Sans voix", 1);
   await listen(page, 0).click();
   await expect(page.getByRole("alert")).toContainText(
     "La lecture vocale n’est pas disponible dans ce navigateur.",
@@ -465,7 +481,7 @@ test("sans synthèse vocale, Écouter le dit en français et le chat reste utili
   await expect(page.getByRole("alert")).not.toContainText("aucune voix");
   await expect(listen(page, 0)).toHaveAttribute("aria-pressed", "false");
   await page.screenshot({ path: `${EVIDENCE}/3-non-pris-en-charge.png` });
-  await say(page, "Encore une question");
+  await say(page, bot.id, "Encore une question");
   await expect(replies(page)).toHaveCount(2);
 });
 
@@ -481,14 +497,14 @@ test("si lire window.speechSynthesis lève une erreur, Écouter le dit sans cass
       configurable: true,
     });
   });
-  await botWithReplies(page, request, "Getter", 1);
+  const bot = await botWithReplies(page, request, "Getter", 1);
   await listen(page, 0).click();
   await expect(page.getByRole("alert")).toContainText(
     "La lecture vocale n’est pas disponible dans ce navigateur.",
   );
   await expect(page.getByRole("alert")).not.toContainText("aucune voix");
   await expect(listen(page, 0)).toBeVisible();
-  await say(page, "Encore une question");
+  await say(page, bot.id, "Encore une question");
   await expect(replies(page)).toHaveCount(2);
 });
 
