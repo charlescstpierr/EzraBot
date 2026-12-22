@@ -80,6 +80,8 @@ export const PC_ROUTES = [
   '/api/desktop/gestures/unlock',
   '/api/desktop/logs/open',
   '/api/desktop/settings',
+  '/api/desktop/trace',
+  '/api/desktop/trace?botId=nova&threadId=nova',
   '/api/devices',
   '/api/devices/access-key/remove',
   '/api/devices/access-key/validate',
@@ -278,7 +280,7 @@ const PC_VIEWS: Record<string, View> = {
   '/api/skills': {}, '/api/skills/:skill': {},
   '/api/browser-sessions': {},
   '/api/tools/rules': {}, '/api/tools/audit': {},
-  '/api/desktop/settings': {}, '/api/desktop/gestures': {},
+  '/api/desktop/settings': {}, '/api/desktop/gestures': {}, '/api/desktop/trace?botId=nova&threadId=nova': {},
   '/api/providers/config': { standIn: true }, '/api/integrations/config': { standIn: true },
 };
 const PHONE_VIEWS: Record<string, View> = {

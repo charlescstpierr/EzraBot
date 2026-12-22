@@ -38,6 +38,7 @@ import type { PcSessions } from './pc-session.js';
 import type { DesktopModeRegistry, DesktopModeTicket } from './desktop-mode.js';
 import { DESKTOP_SESSION_ID } from './desktop-pilot.js';
 import { DESKTOP_GESTURES_PATH, DESKTOP_GESTURES_UNLOCK_PATH, type DesktopGestureReceipt } from './desktop-gestures-protocol.js';
+import { DESKTOP_TRACE_PATH } from './desktop-trace-protocol.js';
 import type { WorkReceiptView } from './gesture-receipts.js';
 
 export type HttpOptions = {
@@ -185,6 +186,7 @@ export function storeViewSoon(store: Store, schedule: 'immediate' | 'microtask' 
 }
 
 const UnlockSchema = z.strictObject({ receiptId: z.string().min(1).max(64) });
+const TraceSchema = z.strictObject({ botId: z.string().min(1).max(80), threadId: z.string().min(1).max(80) });
 
 class HttpRefusal extends Error {
   /** `code` reaches only the « Navigateur des Bots » panel, which reads codes. */
@@ -422,6 +424,15 @@ export function createHttpServer(options: HttpOptions): Server {
     if (!receipt) throw new HttpRefusal(404, 'Ce reçu ne bloque aucun geste du bureau.');
     store.touch();
     return sendJson(res, 200, { ok: true, receipt: desktopReceipt(receipt), receipts: desktopLocks() });
+  }
+
+  /** What the Bot did on the desktop in one conversation, in codes and durations. Only the PC page reaches it. */
+  function desktopTrace(req: IncomingMessage, res: ServerResponse, query: URLSearchParams): void {
+    if (req.method !== 'GET') throw new HttpRefusal(405, 'Méthode refusée.');
+    requireLocalGet(req);
+    const place = TraceSchema.safeParse(Object.fromEntries(query));
+    if (!place.success) throw new HttpRefusal(422, 'Donnez « botId » et « threadId », la conversation à lire.');
+    return sendJson(res, 200, { ok: true, turns: store.desktopTraces.turns(place.data.botId, place.data.threadId) });
   }
 
   /** The « Navigateur des Bots » routes load at their first request, and only on a server that has the sessions. A new registry gets a new handler. */
@@ -773,6 +784,7 @@ export function createHttpServer(options: HttpOptions): Server {
       return sendJson(res, reply.status, reply.body);
     }
     if (path === DESKTOP_GESTURES_PATH || path === DESKTOP_GESTURES_UNLOCK_PATH) return desktopGestures(req, res, path);
+    if (path === DESKTOP_TRACE_PATH) return desktopTrace(req, res, url.searchParams);
     if (path === '/api/desktop/settings' || path === '/api/desktop/logs/open') {
       if (req.method === 'GET' && path === '/api/desktop/settings') requireLocalGet(req);
       else if (req.method === 'POST') requireLocalPost(req);

@@ -9,7 +9,7 @@ import {
 import { csrfToken } from "../api";
 
 /** The receipt keeps only the kind of gesture: never the text, the keys, the place or the image. */
-const ACTION_WORDS: Record<string, string> = {
+export const ACTION_WORDS: Record<string, string> = {
   move: "Déplacement du pointeur",
   click: "Clic",
   double_click: "Double clic",
@@ -27,7 +27,7 @@ const time = (iso: string) =>
   });
 
 /** The desktop pilot and its gestures exist only beside the desktop app (docs/desktop.md#agir-sur-mon-bureau). */
-const inDesktopApp = () =>
+export const inDesktopApp = () =>
   typeof window !== "undefined" &&
   (window as { ezrabotDesktop?: unknown }).ezrabotDesktop !== undefined;
 

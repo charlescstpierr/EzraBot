@@ -394,7 +394,7 @@ Un appel refusé compte aussi. Le temps d'attente de la réponse de la personne 
 
 Dans tous les cas, une image déjà envoyée à un fournisseur ne peut pas être reprise.
 
-**Rien n'est gardé.** L'image va au modèle et nulle part ailleurs : ni fichier, ni base, ni journal, ni fil. Le journal note `desktop-step` avec le tour, l'outil, l'action, l'effet et l'issue, jamais la cible, le texte, les touches ou une position.
+**Ce qui est gardé.** L'image va au modèle et nulle part ailleurs : ni fichier, ni base, ni journal, ni fil. Le journal note `desktop-step` avec le tour, l'outil, l'action, l'effet et l'issue, jamais la cible, le texte, les touches ou une position. La base garde les mêmes codes et des durées : voir [Trace des gestes](#trace-des-gestes).
 
 **Limites connues.**
 
@@ -402,6 +402,53 @@ Dans tous les cas, une image déjà envoyée à un fournisseur ne peut pas être
 - Sur un écran 4K à l'échelle 1, un texte ordinaire mesure environ 5 pixels dans l'image : le Bot peut mal le lire. Il n'y a pas encore de vue agrandie.
 - Pendant la préparation d'une image 4K, l'auxiliaire n'entend pas un arrêt : 109 ms (p50) et 194 ms (p95) sur un PC chargé, contre 69 et 156 ms sans la réduction (40 essais).
 - La boucle complète n'a pas été essayée dans une vraie session GNOME (#393).
+
+## Trace des gestes
+
+Sous la réponse d'un tour qui a utilisé le bureau, le fil montre une ligne : le nombre de gestes, la durée, les questions et l'arrêt par la personne (#535). Un clic, Entrée ou Espace ouvre la liste, dans l'ordre. Si le tour n'a pas de réponse, la ligne est sous la demande. Elle arrive à la fin du tour. Un tour sans bureau ne montre rien.
+
+La ligne existe seulement dans la fenêtre de l'application. Le téléphone et le Bot ne la lisent pas.
+
+**Chaque étape** donne l'action, l'effet demandé à la personne, l'issue et la durée.
+
+| Issue | Sens |
+| --- | --- |
+| image reçue | le Bot a lu l'écran, sans geste |
+| fait | le geste est parti |
+| refusé | le geste n'est pas parti |
+| refusé, question non posée | la question n'a pas pu s'afficher, ou la personne avait déjà refusé cet effet |
+| accord refusé ou sans réponse | la personne a dit non, ou n'a pas répondu |
+| écran changé, rien fait | l'écran n'était plus celui de l'image |
+| arrêté par vous | la personne a repris la main ou arrêté le Bot |
+| résultat inconnu | aucune réponse fiable : le geste a peut-être agi |
+
+**Mesures.**
+
+- La durée du tour va du début du tour à la fin du moteur. Le temps de réponse de la personne y est compris, et il est aussi donné à part.
+- La durée d'un geste va de l'appel du Bot à l'image suivante, sans le temps de réponse de la personne.
+- Le p50 et le p95 portent sur les gestes faits dont la durée est connue. Ce sont des durées mesurées (rang le plus proche), jamais une moyenne entre deux.
+- Les jetons et le coût viennent du moteur. S'il ne les donne pas tous, la trace dit « non fourni ».
+- Si le serveur s'arrête pendant un tour ou un geste, la durée est dite « incomplète ». Elle n'est jamais devinée.
+
+**Lire les mesures d'une tâche.** Quittez EzraBot, car il garde la base pour lui seul. Puis, dans le dépôt :
+
+```bash
+npm run measure:desktop --prefix server                          # le dernier tour, données de l'application installée
+npm run measure:desktop --prefix server -- --json                # avec la liste des étapes
+npm run measure:desktop --prefix server -- <tour> --data <dossier>
+```
+
+`<tour>` est l'`attemptId` de `desktop-step` dans le journal. `<dossier>` contient `mino.sqlite`. La commande lit la base sans rien y écrire.
+
+**Ce qui est gardé** (version 39 de la base). Le [reçu](#agir-sur-mon-bureau) d'un geste reste la seule source de son action et de son issue. La table `desktop_steps` ajoute la durée, l'attente, l'effet, et les appels qui n'ont rien envoyé. `attempts.desktop_ms` garde la durée du tour. Il n'y a que des codes et des durées : jamais une cible, un texte, une touche, une position, un titre de fenêtre ou une image. Supprimer le Bot efface la trace avec le fil.
+
+La trace s'écrit après le geste et son image. Elle ne retarde donc aucun geste. Si l'écriture échoue, le geste garde son reçu et sa réponse, la liste le montre avec une durée incomplète, et le journal note `desktop-trace-lost`.
+
+**Limites connues.**
+
+- Un arrêt entre deux gestes qui ferme la session GNOME sans annuler le tour, comme **Ctrl+Alt+B**, n'a pas de raison connue du serveur. La ligne dit « contrôle du bureau arrêté pendant le tour », sans dire par qui.
+- Un tour d'avant la version 39 montre ses gestes sans durée, et sans les appels qui n'ont rien envoyé.
+- La trace ne montre pas les appels mal formés ni ceux qui dépassent les limites du tour.
 
 ## Quels gestes demandent l'accord
 

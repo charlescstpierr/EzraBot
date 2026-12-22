@@ -53,6 +53,9 @@ export function serveDesktopApp(store: Store, log: (event: Record<string, unknow
     current.sync();
     log({ event: 'desktop-stop', kind, cancelled: works.length });
   };
-  const tools = createDesktopTools({ store, pilot, mode: () => mode.live(), turnOpen, onStep: step => log({ event: 'desktop-step', ...step }) });
+  const tools = createDesktopTools({
+    store, pilot, mode: () => mode.live(), turnOpen,
+    onStep: step => log({ event: 'desktop-step', ...step }), onTraceLost: () => log({ event: 'desktop-trace-lost' }),
+  });
   return { mode, pilot, tools, stops: serveDesktopStops({ send, on }, { onStop: endTurn }) };
 }

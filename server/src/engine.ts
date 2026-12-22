@@ -85,6 +85,8 @@ export type TurnTools = {
   about?: string;
   /** The turn's own limits. Absent, the engine keeps its shared ones. */
   limits?: TurnLimits;
+  /** Told once that the engine has returned. A server that stops tells nothing. */
+  ended?(): void;
 };
 
 const SERVICE_TOOLS_ABOUT = 'Outils de service d’EzraBot : les lectures autorisées répondent dans ce tour, toute autre action attend une confirmation sur le PC.';
