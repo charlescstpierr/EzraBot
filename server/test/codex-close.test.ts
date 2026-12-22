@@ -99,6 +99,25 @@ function createLab(create: (typeof ADAPTERS)[string], { held, lateAnswer = 'ok',
   };
 }
 
+test('cleanup closes the adapter without sending a signal to a PID read from the trace', async t => {
+  const signals: unknown[][] = [];
+  t.mock.method(process, 'kill', (...args: unknown[]) => { signals.push(args); return true; });
+  let closed = 0;
+  for (const trace of ['', '17 start\n', '0 start\n', '-1 start\n']) {
+    const lab = createLab((args, dir) => {
+      writeFileSync(join(dir, 'trace'), trace);
+      return {
+        catalog: async () => false,
+        runUnusableAnswer: async () => {},
+        close: async () => { closed++; },
+      };
+    }, { held: NEVER_HELD });
+    await lab.end();
+  }
+  assert.equal(closed, 4);
+  assert.deepEqual(signals, []);
+});
+
 function eachAdapter(title: string, body: (open: (setup: Setup) => Lab) => Promise<void>): void {
   for (const [name, create] of Object.entries(ADAPTERS)) {
     test(`${name}: ${title}`, async () => {
