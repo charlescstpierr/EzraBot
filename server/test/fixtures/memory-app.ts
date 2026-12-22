@@ -185,9 +185,14 @@ export async function startMemory(options: Options) {
       const attempt = store.diagnostics().attempts.filter(a => a.workId === workId).at(-1);
       assert(attempt?.threadId, `the work ${workId} opened no engine thread: ${attempt?.errorCode ?? 'no error recorded'}`);
       assert(existsSync(probe), 'the fake App Server received no turn');
-      const recorded = JSON.parse(readFileSync(probe, 'utf8')) as { thread: { baseInstructions: string }; turn: { threadId: string; input: { type: string; text: string }[] } };
+      const recorded = JSON.parse(readFileSync(probe, 'utf8')) as {
+        thread: { baseInstructions: string };
+        turn: { threadId: string; input: { type: string; text: string }[] };
+        turnId: string;
+      };
       assert.equal(recorded.turn.threadId, attempt.threadId, 'the recorded turn belongs to another attempt');
       assert(attempt.turnId, 'the attempt has no confirmed turn');
+      assert.equal(recorded.turnId, attempt.turnId, 'the recorded input belongs to another turn');
       const base = recorded.thread.baseInstructions;
       assert(base.trim(), 'empty base instructions');
       const parts = recorded.turn.input;
