@@ -5,7 +5,7 @@
 
 It owns org.freedesktop.portal.Desktop, GNOME Shell and Mutter's ScreenCast names, and a fake screen on the private
 PipeWire of $XDG_RUNTIME_DIR. Like Mutter, the screen sends a full image when its content changes and a buffer with only
-the pointer metadata when the pointer moves, at most 30 times per second, each dated by the monotonic clock. A stream that
+the pointer metadata when the pointer moves, at most 30 times per second within each uninterrupted stream, each dated by the monotonic clock. A stream that
 starts again sends a full image, and while it is paused nothing is sent, the pointer included. The pointer goes where the Notify calls send it,
 and each click or key changes the colour of the screen, so the next image shows that a gesture arrived. Every portal call
 is one JSON line in the log, with `t` from the monotonic clock. Keys and buttons still pressed are logged on each change.
@@ -23,7 +23,7 @@ made this long ago), `corrupted header|chunk|empty` (each image from now on says
 bus), `respond` (answers a held Start, whose dialog is logged as `dialog` once it can be closed). It prints "ready" once every name is owned. Like the real portal, it closes the
 sessions of a client that leaves the bus.
 
-Scenarios: accept, slow (each input call answers after 10 ms, so a stop lands in the middle of a gesture), scaled (logical
+Scenarios: accept, cadence (continuous pointer updates with the capture times logged), slow (each input call answers after 10 ms, so a stop lands in the middle of a gesture), scaled (logical
 size half the image), refuse, cancel, hold, no-control, window-source, two-monitors, no-shortcuts, shortcut-refused,
 stop-shortcut-only (GNOME accepts the stop shortcut and refuses the confirm one),
 no-metadata, no-shell, press-fails (the first key or button press reaches the screen, then its call answers an error, as
@@ -226,6 +226,9 @@ class Screen(pilot.VideoStream):
             late, self.late = self.late, 0.0
             captured_ns = time.monotonic_ns()
             self.next_frame = captured_ns / 1e9 + 1 / pilot.MAX_FPS
+            if SCENARIO == 'cadence':
+                self.cursor_dirty = True
+                log(call='frame', t=captured_ns / 1e9)
         header = pilot.find_meta(spa, pilot.META_HEADER, ctypes.sizeof(pilot.Header))
         if header:
             pilot.Header.from_address(header).pts = captured_ns - self.old_ns

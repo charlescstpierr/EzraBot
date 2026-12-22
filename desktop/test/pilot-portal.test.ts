@@ -196,6 +196,23 @@ for (const [scenario, reason, dialog] of [
   });
 }
 
+test('the private screen keeps pointer updates a frame apart from the first image', async t => {
+  if (skip) return t.skip(skip);
+  const pilot = await run('cadence');
+  try {
+    await pilot.next('started');
+    await logged('five frames', calls => calls.filter(c => c.call === 'frame')[4]);
+    const frames = desktop!.calls().filter(c => c.call === 'frame');
+    for (let i = 1; i < frames.length; i++) {
+      const interval = frames[i]!.t - frames[i - 1]!.t;
+      assert.ok(interval >= 1 / 30, `frames ${i} and ${i + 1} were ${interval * 1000} ms apart`);
+    }
+  } finally {
+    pilot.closeInput();
+    assert.equal(await ended(pilot), 'stopped');
+  }
+});
+
 test('accept: one GNOME dialog, no restore token, then gestures land where asked and the screen shows them', async t => {
   if (skip) return t.skip(skip);
   const pilot = await run('accept');
