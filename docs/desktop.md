@@ -358,7 +358,7 @@ Un chat ordinaire, un téléphone, une mission, une routine et un événement n'
 - `target` dit ce que le Bot vise, en 2 à 80 caractères, comptés sans les espaces en trop ni les caractères invisibles.
 - `zone` est la fenêtre ou la boîte de dialogue qui montre ce qui va se passer. Ses quatre nombres sont entiers et elle commence dans l'image. Le serveur coupe ce qui dépasse. Il doit rester au moins 64 × 32 pixels de l'image du Bot, sinon l'appel est refusé.
 
-**Image suivante.** Après un geste, le serveur lit l'écran toutes les 300 ms. Il rend l'image quand deux images de suite sont identiques, ou après 2 s. Si l'écran a changé avant le geste (`changed`), rien ne part : le Bot reçoit la nouvelle image et choisit de nouveau. Rien n'est rejoué. Si l'image manque après un geste, le texte dit que le geste est déjà parti.
+**Image suivante.** Après un geste, le serveur lit l'écran toutes les 300 ms. Il rend l'image quand deux images de suite sont identiques, ou après environ 2 s : aucune nouvelle lecture n'est prévue plus tard. Si l'écran a changé avant le geste (`changed`), rien ne part : le Bot reçoit la nouvelle image et choisit de nouveau. Rien n'est rejoué. Si l'image manque après un geste, le texte dit que le geste est déjà parti.
 
 **Coordonnées.** Le Bot donne des pixels de l'image réduite. Le serveur vise le centre de ce pixel et le convertit en pixels de l'écran complet. Une `zone` est arrondie vers l'extérieur. Un point hors de l'image est refusé.
 
@@ -379,7 +379,7 @@ L'image tient dans 1456 × 768 pixels pour qu'aucun moteur ne la réduise encore
 | appels à `desktop_look` | 10 | chaque geste rend déjà une image |
 | durée | 10 minutes | 15 s pour chacun des 40 appels |
 
-Un appel refusé compte aussi. Le temps d'attente de la réponse de la personne ne compte pas dans la durée. Avec un fournisseur par API, chaque appel d'outil prend une place du budget du jour (200 par défaut) : un tour complet en prend 41.
+Un appel refusé compte aussi. Le temps d'attente de la réponse de la personne ne compte pas dans la durée. Avec un fournisseur par API, chaque requête au fournisseur prend une place du budget du jour (200 par défaut), la première comprise. Plusieurs appels d'outils dans une même réponse du modèle comptent pour une seule requête. Un tour de 40 appels séparés en prend donc 41.
 
 **Après un refus ou un silence**, aucun geste avec le même effet ne part jusqu'à la fin du tour, et aucune nouvelle question ne s'affiche pour lui. Si un geste a plusieurs effets, un seul effet déjà refusé suffit à le refuser. Le même geste reste refusé, même si le Bot change le nom de la cible ou l'effet. « Le même geste » veut dire : un clic à moins de 60 × 24 pixels du premier, ou les mêmes touches dans le même champ, tapées ou pressées.
 
@@ -398,7 +398,7 @@ Dans tous les cas, une image déjà envoyée à un fournisseur ne peut pas être
 
 **Limites connues.**
 
-- L'image va au fournisseur du modèle choisi, avec tout ce que montre l'écran partagé.
+- L'image va au fournisseur du modèle choisi, avec tout ce que montre l'écran partagé. La fenêtre **Le Bot agit** le dit avant l'accord dans GNOME, et le widget le dit dans **Envois** tant que le pilote est ouvert.
 - Sur un écran 4K à l'échelle 1, un texte ordinaire mesure environ 5 pixels dans l'image : le Bot peut mal le lire. Il n'y a pas encore de vue agrandie.
 - Pendant la préparation d'une image 4K, l'auxiliaire n'entend pas un arrêt : 109 ms (p50) et 194 ms (p95) sur un PC chargé, contre 69 et 156 ms sans la réduction (40 essais).
 - La boucle complète n'a pas été essayée dans une vraie session GNOME (#393).

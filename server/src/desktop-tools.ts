@@ -3,7 +3,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { DESKTOP_ACT } from './admission.js';
 import { jpegSize } from './attachments.js';
 import { ACT_SPEC, gestureOf, LOOK, LOOK_SPEC, parseAct, type ActArgs, type Shown } from './desktop-act.js';
-import { effectsOf, left, mark, newAgreement, type Agreement } from './desktop-agreement.js';
+import { agreed, effectsOf, left, mark, newAgreement, type Agreement } from './desktop-agreement.js';
 import {
   gestureAction, type DesktopConfirmation, type DesktopConfirmRequest, type DesktopEffect, type DesktopFrame, type DesktopGesture, type DesktopPilotGateway,
 } from './desktop-pilot.js';
@@ -107,7 +107,7 @@ function show(turn: Turn, frame: DesktopFrame, lead: string, signal: AbortSignal
   return { ...reply, replyUnderCurrentRights };
 }
 
-/** The screen once it stopped changing, or as it is at the end of the wait. */
+/** The screen once it stopped changing, or as it is at the end of the wait: no new read is planned past `maxMs`. */
 async function settled(turn: Turn, signal: AbortSignal): Promise<DesktopFrame> {
   const { everyMs, maxMs } = turn.desk.settle ?? SETTLE;
   const until = performance.now() + maxMs;
@@ -115,7 +115,7 @@ async function settled(turn: Turn, signal: AbortSignal): Promise<DesktopFrame> {
   for (;;) {
     await sleep(everyMs, undefined, { signal }).catch(() => undefined);
     const frame = await newest(turn, signal);
-    if (!frame.ok || before?.equals(frame.jpeg) || performance.now() >= until) return frame;
+    if (!frame.ok || before?.equals(frame.jpeg) || performance.now() + everyMs >= until) return frame;
     before = frame.jpeg;
   }
 }
@@ -182,6 +182,7 @@ async function act(turn: Turn, raw: unknown, signal: AbortSignal): Promise<ToolR
   const asked = read(turn, raw);
   if ('success' in asked) return asked;
   const { args, gesture } = asked;
+  const { last } = turn;
   const effect = gravest(asked.effects);
   const step = (outcome: DesktopStep['outcome']) => turn.desk.onStep?.({
     attemptId: turn.claim.attemptId, tool: 'act', action: args.action, outcome, ...(effect ? { effect, ruled: args.effect === 'none' } : {}),
@@ -204,6 +205,7 @@ async function act(turn: Turn, raw: unknown, signal: AbortSignal): Promise<ToolR
     return { success: false, text: sent.text };
   }
   step('done');
+  if (answer && last) agreed(turn.agreement, gesture, last);
   left(turn.agreement, args, gesture);
   return show(turn, await settled(turn, signal), `Geste envoyé (${gestureAction(gesture)}) : ne le refais pas sans voir qu’il a manqué.`, signal);
 }

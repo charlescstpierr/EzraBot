@@ -59,6 +59,14 @@ export function mark(agreement: Agreement, gesture: DesktopGesture, effect: Desk
   agreement.marks.push({ effect, gesture, field: agreement.focus.field, at: agreement.at });
 }
 
+/**
+ * The person said yes and the gesture left: the question it still owed is answered. The next one is judged afresh. What the person
+ * refused stays in `refused`, and no gesture with such a mark gets here.
+ */
+export function agreed(agreement: Agreement, gesture: DesktopGesture, last: Shown): void {
+  agreement.marks = agreement.marks.filter(each => !same(each, gesture, agreement, last));
+}
+
 /** The gesture left: the keyboard may now go elsewhere. */
 export function left(agreement: Agreement, args: ActArgs, gesture: DesktopGesture): void {
   agreement.focus = focusAfter(agreement.focus, judged(args, gesture));

@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { DEFAULT_POLICY } from '../src/admission.js';
 import { DESKTOP_LIMITS } from '../src/desktop-rules.js';
+import { PILOT_MESSAGES } from '../src/desktop-pilot.js';
 import { toScreen, zoneToScreen } from '../src/desktop-act.js';
 import type { ToolReply } from '../src/engine.js';
 import { hand, imageOf, rig } from './fixtures/desktop-rig.js';
@@ -439,6 +440,34 @@ test('the next image waits for a screen at rest, and not for ever', async t => {
   video.app.restless = 10_000;
   const reply = await video.bot.act(CLICK);
   assert.ok(reply.image, 'a video never rests: its image comes at the end of the wait');
+});
+
+test('no read of the screen starts past the wait: a slow image of a video ends it', async t => {
+  const { app, bot } = await turn(t, { settle: { everyMs: 40, maxMs: 200 } });
+  app.restless = 10_000;
+  const read = app.frames;
+  // The first image comes 170 ms after the gesture: the next read would start past 200 ms.
+  app.before = async message => { if (message.type === PILOT_MESSAGES.frame) await new Promise(done => { setTimeout(done, 130); }); };
+  assert.ok((await bot.act(CLICK)).image);
+  assert.equal(app.frames - read, 1);
+});
+
+test('a yes answers the question a gesture still owed: an ordinary search in the same field asks nothing', async t => {
+  const { app, bot } = await turn(t);
+  const field = { target: 'champ de recherche' };
+  const search = async (text: string) => {
+    await bot.act({ action: 'type', text, ...field });
+    const enter = { action: 'keys', keys: ['enter'], ...field };
+    const first = await bot.act(enter);
+    return first.success ? first : bot.act({ ...enter, effect: 'other', zone: { x: 0, y: 0, width: 400, height: 200 } });
+  };
+  await bot.act({ ...CLICK, ...field });
+  assert.equal((await search('git status')).success, true);
+  assert.equal(app.questions.length, 1, 'what looks like a command asks');
+  assert.equal((await search('code postal')).success, true);
+  assert.equal(app.questions.length, 1, 'an ordinary search does not');
+  assert.equal((await search('git status')).success, true);
+  assert.equal(app.questions.length, 2, 'a command asks again');
 });
 
 test('a turn has 30 acts and 10 looks, refused ones included, and says so to the Bot', async t => {
