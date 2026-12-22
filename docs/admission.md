@@ -202,8 +202,9 @@ Si vous restaurez seulement `missions.sqlite`, une tentative peut revenir en fil
 La copie restaurée peut aussi avoir perdu une mission entière. Mino ne recrée pas cette mission et ne relance rien. Son départ reste dans `mino.sqlite`, avec une empreinte du dossier et la possibilité d’écrire. Au démarrage, Mino périme les constats déjà faits dans ce dossier, y compris pour un accord en file. Il explique le refus et demande un nouveau constat en lecture seule.
 
 - Un départ perdu compte une seule fois par registre. Le nouveau constat reste donc valable aux démarrages suivants. Si vous restaurez encore une copie plus ancienne, le départ compte à nouveau.
-- Une lecture, un permis jamais utilisé ou un autre dossier ne périment rien.
-- Un départ antérieur au schéma 38 ne nomme pas son dossier. S’il manque dans le registre, Mino périme une fois les constats de tous les projets.
+- Un permis jamais utilisé ne périme aucun constat. Depuis le schéma 38, Mino distingue aussi les lectures seules et les écritures dans un autre dossier. Une relecture perdue reste sans résultat connu pour sa mission, mais elle ne périme pas le constat d’une autre mission.
+- Le dossier correspond au chemin réel du projet. Deux enregistrements du même chemin désignent le même dossier. Un sous-dossier enregistré séparément reste un autre projet.
+- Avant le schéma 38, le départ ne nommait pas son dossier. Si ni la mission ni sa racine ne permettent de le retrouver, Mino périme une fois les constats de tous les projets.
 - La comparaison ne dépend pas de l’horloge.
 
 ### Vérifier le fil de reprise

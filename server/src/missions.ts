@@ -1494,7 +1494,8 @@ export function openMissions(options: {
     }
     const message = (next: string) => lostDeparture('cette tentative, pourtant partie', next);
     if (isRoot(mission)) return { kind: 'lead', sandbox: 'read-only', message: message('réveillez le responsable') };
-    return { kind: 'continue', sandbox: 'workspace-write', message: message(n(mission, 'lost') === 1 ? LOST_STEP_NEXT : 'reprenez explicitement') };
+    const sandbox = departure.writes === false ? 'read-only' : 'workspace-write';
+    return { kind: 'continue', sandbox, message: message(n(mission, 'lost') === 1 ? LOST_STEP_NEXT : 'reprenez explicitement') };
   }
 
   /**

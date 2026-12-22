@@ -79,6 +79,11 @@ export const MISSION_FOLDER_MIGRATION = `
 ALTER TABLE reservations ADD COLUMN source_folder TEXT;
 ALTER TABLE reservations ADD COLUMN source_writes INTEGER CHECK(source_writes IN (0,1));
 ALTER TABLE mission_checks ADD COLUMN folder TEXT;
+CREATE TRIGGER reservation_mission_evidence BEFORE UPDATE OF source_root_id, source_folder, source_writes ON reservations
+  WHEN NEW.source_root_id IS NOT OLD.source_root_id OR NEW.source_folder IS NOT OLD.source_folder OR NEW.source_writes IS NOT OLD.source_writes
+  BEGIN SELECT RAISE(ABORT, 'mission evidence cannot change'); END;
+CREATE TRIGGER mission_check_evidence BEFORE UPDATE ON mission_checks
+  BEGIN SELECT RAISE(ABORT, 'mission evidence cannot change'); END;
 `;
 
 /** One read on a declared MCP server. It shares the ceiling of the service actions. */
@@ -345,10 +350,13 @@ export function createAdmission(
   function reserve(request: ReservationRequest): Reserved | Denied {
     return kit.transaction((): Reserved | Denied => {
       const { capability, source, target } = request;
+      const writes = source.writes === undefined ? null : Number(source.writes);
       const existing = live(capability, target);
       if (existing) {
         if (stateOf(existing) !== 'reserved') return denied('already_departed', 'Cet appel est déjà parti une fois. Son permis ne se redonne pas.');
-        const same = str(existing, 'source_kind') === source.kind && str(existing, 'source_id') === source.id && strOrNull(existing, 'target_revision') === revisionOf(target);
+        const same = str(existing, 'source_kind') === source.kind && str(existing, 'source_id') === source.id
+          && existing.source_root_id === (source.rootId ?? null) && existing.source_folder === (source.folder ?? null)
+          && existing.source_writes === writes && strOrNull(existing, 'target_revision') === revisionOf(target);
         return same ? { ok: true, reservationId: str(existing, 'id') }
           : denied('conflict', 'Cet appel est déjà réservé pour une autre demande ou une autre révision. Aucun appel n’est parti.');
       }
@@ -383,7 +391,7 @@ export function createAdmission(
           target_kind, target_id, target_revision, state, cost_kind, cost_micros, cost_currency, cost_note, reserved_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'reserved', ?, ?, ?, ?, ?)`,
       reservationId, capability, declared.budget, day, source.kind, source.id, source.rootId ?? null,
-      source.folder ?? null, source.writes === undefined ? null : Number(source.writes),
+      source.folder ?? null, writes,
       target.kind, target.id, revisionOf(target), ...costColumns(cost), now());
       return { ok: true, reservationId };
     });

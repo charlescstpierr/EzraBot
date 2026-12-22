@@ -531,6 +531,25 @@ test('a whole coordinated mission lost with the registry also invalidates the in
   await onlyANewInspectionAuthorizes(box, missionId, inspectionId);
 });
 
+test('a lost read-only review of a known mission does not invalidate another mission’s inspection', async () => {
+  const box = sandbox();
+  const reviewed = reopened(box, missions => finishedMission(missions, project(missions, box)));
+  const { missionId, inspectionId } = await cutThenInspected(box);
+  const restore = backupOf(box);
+  reopened(box, missions => done(missions, { type: 'mission.review', missionId: reviewed }));
+  assert.deepEqual(await play(box, [{ says: 'Relu.' }]), ['read-only']);
+  restore();
+  reopened(box, missions => {
+    const lost = detailOf(missions, reviewed);
+    assert.equal(lost.status, 'interrupted');
+    assert.equal(lost.can.accept, null);
+    assert.equal(lost.attempts.at(-1)?.sandbox, 'read-only');
+    assert.equal(detailOf(missions, missionId).can.authorize, inspectionId);
+  });
+  reopened(box, missions => done(missions, authorize(missionId, inspectionId)));
+  assert.deepEqual(await play(box, [{ says: 'Repris.' }]), ['workspace-write']);
+});
+
 test('the same folder is recognized when the lost work ran under another registration of it', async () => {
   const box = sandbox();
   reopened(box, () => {});
