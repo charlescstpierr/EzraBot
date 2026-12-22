@@ -1,6 +1,6 @@
 // docs/desktop.md#arrêt-et-reprise-de-la-main
 import { z } from 'zod';
-import { createDriverLease, STOP_KINDS, type Clock, type DriverLease, type StopKind } from './driver-lease.js';
+import { createDriverLease, STOP_CAUSES, STOP_KINDS, type Clock, type DriverLease, type StopCause, type StopKind } from './driver-lease.js';
 import { DESKTOP_MODE_REF } from './protocol.js';
 
 /** The server's own driver: the Chromium sessions of « Navigateur des Bots ». */
@@ -19,6 +19,8 @@ const StopMessage = z.discriminatedUnion('type', [
   z.strictObject({
     type: z.literal('desktop:stop'), kind: z.enum(STOP_KINDS), generation: Generation, epoch: Generation, granted: z.boolean(),
     ref: z.string().regex(DESKTOP_MODE_REF).optional(),
+    // Only informs: one this server cannot read never holds back the stop.
+    cause: z.enum(STOP_CAUSES).optional().catch(undefined),
   }),
 ]);
 
@@ -75,7 +77,7 @@ function renewer(lease: DriverLease, channel: DesktopStopChannel, renewMs: numbe
  * it, then asks the server to end the turn of the desktop mode.
  */
 export function serveDesktopStops(channel: DesktopStopChannel, options: {
-  onStop(kind: StopKind, ref: string | null): void;
+  onStop(kind: StopKind, ref: string | null, cause?: StopCause): void;
   clock?: Clock;
   renewMs?: number;
   bindMs?: number;
@@ -106,7 +108,7 @@ export function serveDesktopStops(channel: DesktopStopChannel, options: {
     const done = lease.revoke(message);
     channel.send({ type: 'desktop:stop:done', ...done, driver: BROWSER_DRIVER });
     wake();
-    options.onStop(message.kind, message.ref ?? null);
+    options.onStop(message.kind, message.ref ?? null, message.cause);
   });
 
   return {

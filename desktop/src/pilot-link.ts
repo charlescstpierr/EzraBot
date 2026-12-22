@@ -47,11 +47,11 @@ export function parseConfirm({ id, gesture, effect, summary }: Message): Confirm
   return { id, gesture: parsed, effect: effect as Effect, summary };
 }
 
-/** `idle` only once the helper is gone: no input can leave any more. */
-export function pilotState(kind: PilotKind, session: PilotSession | null): Record<string, unknown> {
+/** `idle` only once the helper is gone: no input can leave any more. `cause`: what stops the session, a code. */
+export function pilotState(kind: PilotKind, session: PilotSession | null, cause: string | null = null): Record<string, unknown> {
   return session
     ? { type: PILOT_MESSAGES.state, kind, instance: session.instance, width: session.width, height: session.height }
-    : { type: PILOT_MESSAGES.state, kind, instance: null };
+    : { type: PILOT_MESSAGES.state, kind, instance: null, ...(cause ? { cause } : {}) };
 }
 
 async function serveFrame(pilot: DesktopPilot, link: PilotLink, id: string, instance: unknown): Promise<void> {
@@ -129,7 +129,7 @@ export function servePilotLink(pilot: DesktopPilot, link: PilotLink, log: (event
 export type ServerLink = {
   attach(next: PilotLink | null): void;
   /** The pilot's `onChange`. */
-  changed(kind: PilotKind, session: PilotSession | null): void;
+  changed(kind: PilotKind, session: PilotSession | null, cause: string | null): void;
 };
 
 export function holdServerLink(pilot: () => DesktopPilot, log: (event: Record<string, unknown>) => void): ServerLink {
@@ -141,8 +141,8 @@ export function holdServerLink(pilot: () => DesktopPilot, log: (event: Record<st
       link = next;
       detach = next ? servePilotLink(pilot(), next, log) : null;
     },
-    changed(kind, session) {
-      link?.send(pilotState(kind, session));
+    changed(kind, session, cause) {
+      link?.send(pilotState(kind, session, cause));
     },
   };
 }

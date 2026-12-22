@@ -214,7 +214,7 @@ Restent possibles : écrire et envoyer un message, modifier le texte d'un docume
 
 Le menu de la zone de notification suit la même règle. Ses cases « Rester en arrière-plan à la fermeture », « Notifications système » et « Démarrer à la connexion » changent les réglages du bureau : tant que le pilote n'est pas au repos, un clic ne change rien et la case reprend la valeur enregistrée.
 
-L'application dit au serveur l'état du pilote sur le canal privé, à chaque changement et à chaque nouveau canal : `desktop:pilot:state { kind, instance }`. Le pilote compte comme actif dans les états `consenting` (accord de GNOME en attente), `acting` et `stopping`. `idle` arrive seulement après la sortie de l'auxiliaire : plus aucune entrée ne peut partir. Règle de sûreté :
+L'application dit au serveur l'état du pilote sur le canal privé, à chaque changement et à chaque nouveau canal : `desktop:pilot:state { kind, instance, cause? }`. `cause` dit en code ce qui arrête la session ([trace](#trace-des-gestes)). Le pilote compte comme actif dans les états `consenting` (accord de GNOME en attente), `acting` et `stopping`. `idle` arrive seulement après la sortie de l'auxiliaire : plus aucune entrée ne peut partir. Règle de sûreté :
 
 - avant le premier état de l'application, le pilote compte comme actif ;
 - si le canal se perd alors que le pilote n'était pas au repos, le serveur garde l'état actif jusqu'à sa fin. Ce processus ne reçoit plus jamais rien de l'application : le canal IPC de Node ne se rouvre pas. Le canal se perd quand l'application meurt ; le tube de vie (descripteur 3) arrête alors aussi le serveur en 15 s au plus. Un nouveau serveur apprend l'état réel au branchement de son canal ;
@@ -297,7 +297,7 @@ Raisons d'un refus :
 - la personne : `refused`, `silence` ;
 - la question : `not_shown`, `no_shortcut`, `withdrawn`, `confirming` (une autre question attend), `busy`, `outside`, `reserved`, `invalid` ;
 - le serveur : `no_right`, `no_session`, `locked_work` (un reçu `unknown` bloque ce travail), `turn_over`, `timeout` (90 s sans réponse de l'application), `link` ;
-- l'arrêt de la session : `human`, `user`, `shortcut`, `interrupt`, `takeover`, `quit`, `locked`, `suspend`, `portal_closed`, `server_lost`, et les autres raisons de fin du pilote, avec `_` à la place de `-`.
+- l'arrêt de la session : `human`, `user`, `shortcut`, `voice`, `caution`, `interrupt`, `takeover`, `quit`, `locked`, `suspend`, `portal_closed`, `server_lost`, et les autres raisons de fin du pilote, avec `_` à la place de `-`.
 
 ```
 serveur → app  desktop:pilot:confirm  { id, instance, gesture, effect, summary }
@@ -420,10 +420,12 @@ La ligne existe seulement dans la fenêtre de l'application. Le téléphone et l
 | refusé, question non posée | la personne n'a pas vu de question : elle n'a pas pu s'afficher, ou la personne avait déjà refusé cet effet |
 | accord refusé ou sans réponse | la personne a dit non, ou n'a pas répondu |
 | écran changé, rien fait | l'écran n'était plus celui de l'image |
-| arrêté par vous | la personne a repris la souris, utilisé le raccourci, ou demandé l'arrêt |
+| arrêté par vous | la personne a repris la souris, utilisé le raccourci, ou demandé l'arrêt par un bouton ou à la voix |
 | résultat inconnu | aucune réponse fiable : le geste a peut-être agi |
 
-**Arrêt.** La ligne dit « arrêté par vous » seulement pour un acte connu de la personne : souris reprise, raccourci, **Arrêter**, reprise de la main, ou annulation dans le fil. Sinon, elle dit « contrôle du bureau arrêté pendant le tour ». Un code inconnu n'est jamais attribué à la personne. Une seule table, `server/src/desktop-reasons.ts`, donne le sens de chaque code. La cause reste gardée en code, et la commande plus bas l'affiche.
+**Arrêt.** La ligne dit « arrêté par vous » seulement pour un acte connu de la personne : souris reprise, **Ctrl+Alt+B**, **Arrêter**, **Arrêter le Bot**, carré rouge, **Arrêter le mode bureau**, **Interrompre la réponse**, **Reprendre la main**, « arrête » dit à la voix, ou annulation dans le fil. Une panne, un verrouillage, la veille, la fermeture de l'application et un arrêt par prudence de la dictée n'en sont pas. Sinon, elle dit « contrôle du bureau arrêté pendant le tour ». Un code inconnu n'est jamais attribué à la personne. Une seule table, `server/src/desktop-reasons.ts`, donne le sens de chaque code. La cause reste gardée en code, et la commande plus bas l'affiche.
+
+L'application donne la cause à côté de l'arrêt, en code seulement : `cause` dans [`desktop:stop`](#arrêt-et-reprise-de-la-main) (`user` un bouton ou une touche d'EzraBot, `voice` la voix, `caution` la prudence de la dictée), et `cause` dans l'état du pilote quand la session GNOME s'arrête (`shortcut`, `human`, `locked`, etc.). Le genre de l'arrêt (`quit`, `interrupt`, `takeover`) ne dit jamais qui l'a demandé. Sans cause, ou avec une cause illisible, l'arrêt a le même effet et la ligne reste neutre. Si la personne arrête la session GNOME et que le mode se ferme ensuite, l'arrêt reste le sien.
 
 **Liste incomplète.** Si l'écriture d'une étape échoue, un geste parti garde sa place dans la liste, avec une durée incomplète. Un appel sans reçu, comme une lecture de l'écran ou un refus, ne peut pas revenir. La ligne dit alors « liste incomplète ».
 
@@ -455,9 +457,9 @@ La trace s'écrit après le geste et son image. Elle ne retarde donc aucun geste
 
 **Limites connues.**
 
-- Un arrêt entre deux gestes qui ferme la session GNOME sans annuler le tour, comme **Ctrl+Alt+B**, n'a pas de raison connue du serveur. La ligne dit « contrôle du bureau arrêté pendant le tour », sans dire par qui.
-- Un arrêt par prudence de la dictée, quand son moteur répond trop tard, envoie le même code qu'un « arrête » prononcé (`interrupt`). La ligne dit « arrêté par vous ».
-- Le bouton rouge du widget envoie le même code que la panne du widget, le verrouillage de l'écran et la fermeture de l'application (`quit`). La ligne dit « contrôle du bureau arrêté pendant le tour », même si la personne a cliqué.
+- Le Bot peut cliquer sur un bouton d'arrêt du widget ou de la fenêtre **Le Bot agit** (#443). Pendant qu'il agit, EzraBot ne distingue pas son clic de celui de la personne : la ligne dit « arrêté par vous ».
+- La ligne reste neutre quand la personne arrête par l'indicateur de GNOME, qui ne dit pas qui l'a fermé, ou ferme la fenêtre du widget ou **Le Bot agit** autrement que par ses boutons, comme avec Alt+F4 : une application qui se ferme donne le même signal.
+- La ligne reste neutre quand la personne quitte le mode depuis le chat, change de fil ou cache la fenêtre : ces gestes ferment le mode sans demander l'arrêt du Bot.
 - Une question coupée avant toute réponse, par une panne ou par l'annulation du tour dans le fil, n'est pas comptée. Son temps reste dans la durée du geste.
 - Si l'écriture de la fin du tour échoue aussi, la durée est « incomplète » et la trace ne sait pas dire si une étape manque après la dernière gardée. S'il ne reste aucune étape ni aucun reçu, la ligne n'apparaît pas.
 - Si le serveur s'arrête pendant un tour, les dernières étapes perdues ne sont pas comptées.
@@ -915,7 +917,7 @@ Un arrêt ne ferme pas la session web de la personne : les sessions Chromium de 
 - Avant chaque commande à l’auxiliaire (geste ou image), le pilote renouvelle son bail, puis le vérifie de façon synchrone (`depart`) juste avant l’envoi. Refus sans rien envoyer : `held` si la personne a la main (« la personne a repris la main sur le PC »), `expired` si la réponse de l’autorité arrive après l’échéance de 500 ms, `stopped` si la génération a changé.
 - `interrupt`, `takeover` et `quit` révoquent le bail, puis arrêtent la session GNOME dans le même tour, qu’elle attende l’accord ou qu’elle agisse. L’auxiliaire coupe le geste en cours (`cut`) et relâche ce qui est appuyé. Le pilote confirme ensuite à l’autorité avec l’heure de sa dernière commande partie. Toute révocation ferme la session GNOME : pour continuer, la personne en ouvre une nouvelle depuis le menu, et GNOME redemande son accord.
 - `mute` ne touche pas le pilote.
-- Pendant une [question à la personne](#confirmer-un-geste-sensible), chaque arrêt la termine avec sa raison. Aucun accord ne survit à un arrêt. La fermeture du widget est la fin du mode, donc `quit`.
+- Pendant une [question à la personne](#confirmer-un-geste-sensible), chaque arrêt la termine avec sa raison : sa cause si elle est connue, sinon son genre. Aucun accord ne survit à un arrêt. La fermeture du widget est la fin du mode, donc `quit`.
 - Le pilote n’utilise pas `createInputGate` : il envoie une commande par geste, et l’auxiliaire presse puis relâche lui-même chaque touche. À l’arrêt, c’est l’auxiliaire qui relâche ce qui est tenu (voir [Agir sur mon bureau](#agir-sur-mon-bureau)).
 - Côté serveur, une fois la session fermée, un geste est refusé avant tout envoi (« aucune session de contrôle n’est ouverte dans GNOME »). Un geste déjà en route reçoit la raison du pilote.
 
@@ -924,11 +926,11 @@ Un arrêt ne ferme pas la session web de la personne : les sessions Chromium de 
 ```
 serveur → app  desktop:lease:challenge { driver: 'browser', nonce, generation }
 app → serveur  desktop:lease:answer    { driver: 'browser', nonce, generation, epoch, granted }
-app → serveur  desktop:stop            { kind, generation, epoch, granted, ref? }
+app → serveur  desktop:stop            { kind, generation, epoch, granted, ref?, cause? }
 serveur → app  desktop:stop:done       { driver: 'browser', generation, at, lastDepartureAt }
 ```
 
-Le serveur valide chaque message avec un schéma strict. L’application n’accepte qu’un `nonce` UUID. Le journal note `stop-requested`, `stop-settled` (délais au dixième de ms : révocation, confirmation ou expiration de chaque pilote, dernier départ) et `stop-restored`, jamais la référence du mode.
+Le serveur valide chaque message avec un schéma strict. Seule exception : une `cause` inconnue ou mal formée est ignorée, et l’arrêt s’applique. L’application n’accepte qu’un `nonce` UUID. Le journal note `stop-requested`, `stop-settled` (délais au dixième de ms : révocation, confirmation ou expiration de chaque pilote, dernier départ) et `stop-restored`, jamais la référence du mode.
 
 `desktop/test/desktop-pilot.test.ts` vérifie le pilote branché à une vraie autorité ; `desktop/test/driver-lease.test.ts` et `server/test/driver-lease.test.ts` montrent le contrat sur un faux pilote. Pendant une question, la voix ne peut rien confirmer. L’arrêt [dit à la voix](#arrêter-le-bot-à-la-voix) passe par le même `stops.stop('interrupt')` que **Interrompre la réponse**.
 

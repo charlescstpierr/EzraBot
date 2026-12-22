@@ -18,6 +18,7 @@ import type { Engine, EngineCommand, EngineFailure } from './dictation-engine';
 import { Microphone, type MicFailure } from './dictation-mic';
 import { DICTATION_LIMITS, DRAFT_MAX, NOTICES, nothingHeard, VOICE_STOP_LOST } from './dictation-notices';
 import { blocksOf } from './dictation-segmenter';
+import type { StopCause } from './driver-lease';
 import { stitch } from './dictation-text';
 import { WarmEngine } from './dictation-warm';
 import type { PilotKind } from './desktop-pilot';
@@ -70,8 +71,8 @@ export type DictationDeps = {
   returnDraft(place: { botId: string; threadId: string }, text: string, requestId: string | null): void;
   /** « Attention, » in French, placed before a phrase judged as a stop order (stop-ear.ts). */
   stopLead: Int16Array;
-  /** The person said to stop. `at`: the end of their word, in `now()` time. */
-  stopOrder(at: number): void;
+  /** `voice`: the person said to stop, and `at` is the end of their word, in `now()` time. `caution`: an order cannot be excluded. */
+  stopOrder(at: number, cause: Exclude<StopCause, 'user'>): void;
   onChange(): void;
   log(event: Record<string, unknown>): void;
   now?: () => number;
@@ -355,7 +356,7 @@ class DictationController implements Dictation {
       this.readings = new VoiceReadings(engine, {
         acts: session => session === this.acting,
         late: () => {
-          this.deps.stopOrder(this.now());
+          this.deps.stopOrder(this.now(), 'caution');
           this.say(NOTICES.late);
         },
         failed: (failed, error) => this.engine.failed(failed, error),
@@ -366,7 +367,7 @@ class DictationController implements Dictation {
       readings: this.readings, lead: this.deps.stopLead, now: this.now,
       acting: () => this.acting,
       dictating: () => this.dictating,
-      order: (session, at) => { if (session === this.acting) this.deps.stopOrder(at); },
+      order: (session, at) => { if (session === this.acting) this.deps.stopOrder(at, 'voice'); },
       words: (text, joinsCut) => this.addToDraft(s, text, joinsCut),
       changed: () => this.deps.onChange(),
     });

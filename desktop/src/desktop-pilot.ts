@@ -8,7 +8,7 @@
  * docs/desktop.md#agir-sur-mon-bureau
  */
 import { randomBytes } from 'node:crypto';
-import { createDriverLease, type Clock, type DriverLease, type LeaseRefusal, type StopAuthority } from './driver-lease';
+import { createDriverLease, type Clock, type DriverLease, type LeaseRefusal, type StopAuthority, type StopCause } from './driver-lease';
 import { createPilotQuestion, isPersonChord, usesKeyboard, type ConfirmAnswer, type ConfirmRequest, type PilotQuestion } from './pilot-confirm';
 import {
   type DesktopGesture, type GestureOutcome, type PilotHelper, type PilotHelperCallbacks, type PilotHelperMessage, type PilotStarted,
@@ -52,7 +52,8 @@ export type DesktopPilotDeps = {
   unsupported(): PilotStop | null;
   openIndicator(events: IndicatorEvents): PilotIndicator;
   spawnHelper(callbacks: PilotHelperCallbacks): PilotHelper;
-  onChange(kind: PilotKind, session: PilotSession | null): void;
+  /** `cause`: the code of what stops the session, for the server's trace. Null while nothing does. */
+  onChange(kind: PilotKind, session: PilotSession | null, cause: string | null): void;
   onEnded(reason: PilotStop): void;
   /** The question to the person appeared, changed or went away. */
   onQuestion(): void;
@@ -121,6 +122,7 @@ type Active = {
   indicator: PilotIndicator | null;
   session: PilotSession | null;
   stopReason: PilotStop | null;
+  stopCause: string | null;
   timer?: NodeJS.Timeout;
   commandTimer?: NodeJS.Timeout;
   pending: Pending | null;
@@ -142,7 +144,7 @@ function renew(owner: Owner): LeaseRefusal | null {
 function set(owner: Owner, next: PilotKind): void {
   owner.kind = next;
   owner.deps.log({ event: 'pilot-state', kind: next });
-  owner.deps.onChange(next, next === 'acting' ? owner.active?.session ?? null : null);
+  owner.deps.onChange(next, next === 'acting' ? owner.active?.session ?? null : null, owner.active?.stopCause ?? null);
 }
 
 function report(owner: Owner, reason: PilotStop): void {
@@ -179,11 +181,12 @@ function finish(owner: Owner, current: Active): void {
   for (const done of owner.idleWaiters.splice(0)) done();
 }
 
-function stopActive(owner: Owner, current: Active, reason: PilotStop): void {
+function stopActive(owner: Owner, current: Active, reason: PilotStop, cause: PilotStop | StopCause = reason): void {
   if (!live(owner, current)) return;
   current.stopReason = reason;
+  current.stopCause = cause.replaceAll('-', '_');
   clearTimeout(current.timer);
-  current.question.end(reason.replaceAll('-', '_'));
+  current.question.end(current.stopCause);
   current.indicator?.close();
   set(owner, 'stopping');
   if (!current.helper) {
@@ -396,7 +399,7 @@ function start(owner: Owner): void {
   }
   const bound = owner.lease.generation();
   const current: Active = {
-    step: 'indicator', helper: null, indicator: null, session: null, stopReason: null, pending: null, nextId: 0, bound,
+    step: 'indicator', helper: null, indicator: null, session: null, stopReason: null, stopCause: null, pending: null, nextId: 0, bound,
     question: questionOf(owner, () => current),
   };
   owner.active = current;
@@ -420,7 +423,7 @@ export function createDesktopPilot(deps: DesktopPilotDeps): DesktopPilot {
   // gesture in flight. The confirmation goes back once the authority finished telling every driver.
   deps.authority.attach(DESKTOP_DRIVER, revocation => {
     const done = lease.revoke(revocation);
-    if (owner.active) stopActive(owner, owner.active, revocation.kind);
+    if (owner.active) stopActive(owner, owner.active, revocation.kind, revocation.cause);
     queueMicrotask(() => deps.authority.confirm(done));
   });
   return {

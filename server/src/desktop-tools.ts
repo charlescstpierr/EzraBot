@@ -34,7 +34,7 @@ export type DesktopStep = {
 
 type Desk = {
   store: Pick<Store, 'admission' | 'desktopTraces'>;
-  pilot: Pick<DesktopPilotGateway, 'instance' | 'gesture' | 'confirm' | 'approved' | 'frame'>;
+  pilot: Pick<DesktopPilotGateway, 'instance' | 'stoppedBy' | 'gesture' | 'confirm' | 'approved' | 'frame'>;
   /** The desktop mode open now, or null. */
   mode: () => string | null;
   /** The turn runs, and answers a request of the desktop mode that is still open. */
@@ -295,7 +295,7 @@ export function createDesktopTools(desk: Desk): DesktopTools {
       };
       return {
         specs: [LOOK_SPEC, ACT_SPEC], about: DESKTOP_ABOUT, call: (asked, signal) => call(turn, asked, signal),
-        ended: () => turn.trace.end(desk.pilot.instance() !== turn.instance),
+        ended: () => turn.trace.end(desk.pilot.instance() === turn.instance ? null : desk.pilot.stoppedBy(turn.instance) ?? 'closed'),
         limits: {
           rounds: DESKTOP_LIMITS.acts + DESKTOP_LIMITS.looks, ms: DESKTOP_LIMITS.ms,
           waitedMs: () => turn.waitedMs + (turn.waitingSince === null ? 0 : performance.now() - turn.waitingSince),

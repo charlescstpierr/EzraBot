@@ -2,7 +2,7 @@
 import { createDesktopMode, type DesktopMode, type ModeEnd, type ModeLink, type ModeSession } from './desktop-mode';
 import { createDesktopStops, type DesktopStops, type StopLink } from './desktop-stop';
 import { createDictation, type Dictation, type DictationDeps } from './dictation';
-import type { StopKind } from './driver-lease';
+import type { StopCause, StopKind } from './driver-lease';
 import { createModeWidget, type ModeWidget, type ModeWidgetDeps } from './mode-widget';
 
 export type ModeStops = {
@@ -35,13 +35,14 @@ export function createModeStops(options: {
   /** The open mode, whose turn a stop ends: the server checks its ref again before cancelling anything. */
   let open: { generation: number; ref: string; quit: boolean } | null = null;
   const dictation = createDictation({
-    ...options.dictation, log, onChange: () => widget.dictationChanged(), stopOrder: at => widget.interrupt(performance.timeOrigin + at),
+    ...options.dictation, log, onChange: () => widget.dictationChanged(),
+    stopOrder: (at, cause) => widget.interrupt(performance.timeOrigin + at, cause),
   });
-  const stop = (kind: StopKind, requestedAt?: number) => {
+  const stop = (kind: StopKind, requestedAt?: number, cause?: StopCause) => {
     // `requestedAt` is wall-clock time; the dictation counts from this process's time origin.
     if (kind === 'mute' || kind === 'quit') dictation.cut(kind, requestedAt === undefined ? undefined : requestedAt - performance.timeOrigin);
     if (kind === 'quit' && open) open.quit = true;
-    return stops.stop(kind, { ref: open?.ref ?? null, ...(requestedAt === undefined ? {} : { requestedAt }) });
+    return stops.stop(kind, { ref: open?.ref ?? null, requestedAt, cause });
   };
   const mode = createDesktopMode({
     log,

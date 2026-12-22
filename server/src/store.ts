@@ -107,7 +107,7 @@ import { CHANNEL_DELIVERIES_MIGRATION, CHANNEL_DESIGNATIONS_TABLE, CHANNEL_MIGRA
 import { EVENT_MIGRATION, EVENT_POLL_MIGRATION, EVENT_READ_TOOLS, EVENT_ROTATION_MIGRATION, EventCommandSchema, createEvents, type PollCommit, type PolledPage, type ReceiveOutcome } from './events.js';
 import type { VerifiedDelivery } from './event-ingress.js';
 import type { DesktopModeTicket, LiveConversation } from './desktop-mode.js';
-import type { StopKind } from './driver-lease.js';
+import type { StopCause, StopKind } from './driver-lease.js';
 import { GESTURE_RECEIPTS_MIGRATION, createGestureReceipts, type GestureReceipts } from './gesture-receipts.js';
 import { DESKTOP_TRACE_MIGRATION, DESKTOP_TRACE_PURGE_ORDER, createDesktopTraces, type DesktopTraces } from './desktop-trace.js';
 
@@ -179,8 +179,8 @@ export type DispatchContext = {
   entry?: RequestEntry;
   /** For `message.say` with `desktopMode`: what the server's registry says of that reference for this route. Absent: closed. */
   desktopMode?: DesktopModeTicket;
-  /** For `work.cancel`: the stop of the desktop app that ends this work. Absent: the person cancelled it in a thread. */
-  stop?: StopKind;
+  /** For `work.cancel`: the cause of the stop of the desktop app that ends this work, or its kind. Absent: the person cancelled it in a thread. */
+  stop?: StopCause | StopKind;
 };
 
 export type Store = {

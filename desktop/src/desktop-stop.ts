@@ -5,7 +5,9 @@
  * the GNOME desktop driver (#392) attaches in this process. Kept free of Electron so the tests call it directly.
  */
 import type { ModeLink } from './desktop-mode';
-import { createStopAuthority, type Answer, type Clock, type Grant, type Revocation, type StopAuthority, type StopKind, type StopRecord } from './driver-lease';
+import {
+  createStopAuthority, type Answer, type Clock, type Grant, type Revocation, type StopAuthority, type StopCause, type StopKind, type StopRecord,
+} from './driver-lease';
 
 /** The server's driver: the Chromium sessions of « Navigateur des Bots ». */
 export const BROWSER_DRIVER = 'browser';
@@ -31,7 +33,7 @@ export type DesktopStops = {
    * Revokes every driver now and resolves once each one confirmed or surely expired: at most LEASE_MS later.
    * `ref` names the desktop mode whose turn ends. `mute` resolves at once: it reaches no driver.
    */
-  stop(kind: StopKind, options?: { ref?: string | null; requestedAt?: number }): Promise<StopRecord | null>;
+  stop(kind: StopKind, options?: { ref?: string | null; requestedAt?: number | undefined; cause?: StopCause | undefined }): Promise<StopRecord | null>;
   /** The person gives the hand back: a new authorization. Null when the hand was not taken. */
   restore(): Grant | null;
 };
@@ -106,7 +108,7 @@ export function createDesktopStops(options: { log(event: Record<string, unknown>
     },
     stop(kind, stopOptions = {}) {
       scope = stopOptions.ref ?? null;
-      const record = authority.stop(kind, stopOptions.requestedAt);
+      const record = authority.stop(kind, stopOptions.requestedAt, stopOptions.cause);
       scope = null;
       if (!record) return Promise.resolve(null);
       options.log({ event: 'stop-requested', kind, generation: record.generation, pending: authority.pending().length });
