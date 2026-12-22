@@ -533,12 +533,14 @@ test("un envoi vers les services garde sa commande exacte après un rechargement
       ok: true,
       replayed: false,
       result: { kind: "message" },
-      view: { works: expect.any(Array) },
+      view: { works: expect.any(Array), tasks: expect.any(Array) },
     });
     const view: PcView = reply.view;
     const result: Extract<CommandResult, { kind: "message" }> = reply.result;
     expect(view.works.find((work) => work.id === result.workId)).toMatchObject({
       requestMessageId: result.messageId,
+      taskId: result.taskId ?? null,
+      threadBotId: "atlas",
       botId: "atlas",
       threadId: "atlas",
     });
@@ -566,6 +568,7 @@ test("un envoi vers les services garde sa commande exacte après un rechargement
   expect(first).not.toHaveProperty("document");
   expect(commands[1]?.postDataJSON()).toEqual(first);
   const resumed = await accepted(commands[1]);
+  expect(resumed.result.taskId).toBeUndefined();
   await expect(fact(page, "Objet")).toHaveText(
     "ObjetEnvoie le rappel de demain",
   );
@@ -592,22 +595,23 @@ test("un envoi vers les services garde sa commande exacte après un rechargement
     threadId: "atlas",
     goal,
   };
-  expect(receipt.tasks.at(-1)).toMatchObject(task);
 
   // Read the store on a connection independent of the idle setup request.
   const response = await page.request.get(`${TOOLS}/api/view`);
   expect(response.status()).toBe(200);
   const view: PcView = await response.json();
-  expect(view.tasks.at(-1)).toMatchObject(task);
-  expect(
-    view.tools.proposals.filter((proposal) => proposal.botId === "atlas"),
-  ).toMatchObject([
-    {
-      workId: resumed.result.workId,
-      threadId: "atlas",
-      toolSlug: "GMAIL_SEND_EMAIL",
-    },
-  ]);
+  for (const current of [receipt, view]) {
+    expect(current.tasks.at(-1)).toMatchObject(task);
+    expect(
+      current.tools.proposals.filter((proposal) => proposal.botId === "atlas"),
+    ).toMatchObject([
+      {
+        workId: resumed.result.workId,
+        threadId: "atlas",
+        toolSlug: "GMAIL_SEND_EMAIL",
+      },
+    ]);
+  }
   expect(commands).toHaveLength(3);
 });
 
