@@ -186,9 +186,11 @@ class Screen(pilot.VideoStream):
             self.content_dirty = True
 
     def clock(self):
+        next_frame = time.monotonic()
         while self.stream:
-            self.start_frame.wait(1 / pilot.MAX_FPS)
+            self.start_frame.wait(max(0, next_frame - time.monotonic()))
             self.start_frame.clear()
+            next_frame = time.monotonic() + 1 / pilot.MAX_FPS
             with self.lock:
                 due = self.enabled and time.monotonic() >= self.lag_until and (self.content_dirty or self.cursor_dirty)
             if due:
