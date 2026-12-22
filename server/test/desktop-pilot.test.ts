@@ -258,8 +258,8 @@ test('one gesture at a time per work, and a gesture from an ended turn never lea
   aborted.abort();
   assert.equal((await s.gateway.gesture(claim, { kind: 'move', x: 3, y: 3 }, aborted.signal)).state, 'not_sent');
   assert.equal(s.sent.filter(m => m.type === PILOT_MESSAGES.gesture).length, 1);
-  assert.deepEqual(s.rows(`SELECT state FROM reservations WHERE capability = '${DESKTOP_ACT}' ORDER BY rowid`).map(r => r.state), ['settled', 'released'],
-    'the refused one gave its reservation back');
+  assert.deepEqual(s.rows(`SELECT state FROM reservations WHERE capability = '${DESKTOP_ACT}' ORDER BY rowid`).map(r => r.state), ['settled'],
+    'the refused ones took no right to act');
 });
 
 test('a gesture names the GNOME session it was decided for: a new consent does not receive an old gesture', async t => {
@@ -406,6 +406,52 @@ test('the question is asked only with the right, an open session, no gesture in 
   assert.equal(s.sent.filter(m => m.type === PILOT_MESSAGES.confirm).length, 0);
 });
 
+test('the last word: while the app compares the screen, each condition lost keeps the gesture back, and the receipt says why', async t => {
+  const word = (s: ReturnType<typeof setup>) => {
+    const { id } = s.sent.filter(m => m.type === PILOT_MESSAGES.gesture).at(-1)!;
+    const before = s.sent.length;
+    s.hear({ type: PILOT_MESSAGES.ready, id });
+    const said = s.sent.slice(before);
+    assert.deepEqual(said.map(m => [m.type, m.id]), [[PILOT_MESSAGES.leave, id]], 'one answer, in the same step');
+    return said[0]!.refusal;
+  };
+  for (const [name, lose, refusal] of [
+    ['nothing lost', () => {}, null],
+    ['the turn cancelled', (_s, stop) => stop.abort(), 'turn_over'],
+    ['the mode closed, or the turn ended', s => { s.store.holds = () => false; }, 'turn_over'],
+    ['desktop.act withdrawn', s => { s.store.admission.policy = () => DEFAULT_POLICY; }, 'no_right'],
+    ['another GNOME session', s => s.open('consentement-2'), 'no_session'],
+  ] as [string, (s: ReturnType<typeof setup>, stop: AbortController) => void, string | null][]) {
+    const s = setup(t);
+    s.open();
+    const stop = new AbortController();
+    const pending = s.gateway.gesture(s.claimFor('Clique'), { kind: 'click', x: 1, y: 1, button: 'left', count: 1, seen: { image: IMAGE } }, stop.signal);
+    lose(s, stop);
+    assert.equal(word(s), refusal, name);
+    assert.equal(word(s), 'turn_over', `${name}: one word per gesture`);
+    s.answer(refusal === null ? 'done' : 'refused', refusal ?? 'sent');
+    const reply = await pending;
+    assert.deepEqual([reply.state, reply.reason], refusal === null ? ['unverified', 'sent'] : ['refused', refusal], name);
+    if (refusal !== null) assert.match(reply.text, /^Geste refusé : .*Rien n’a été fait\.$/, name);
+    assert.deepEqual(receiptsOf(s).map(r => [r.state, r.reason]), [[reply.state, reply.reason]], `${name}: the receipt`);
+  }
+});
+
+test('a gesture this server no longer waits for never leaves, and a word that did not come in time is told as such', async t => {
+  const s = setup(t, { answerMs: 20 });
+  s.open();
+  const claim = s.claimFor('Clique');
+  assert.equal((await s.gateway.gesture(claim, { kind: 'move', x: 1, y: 1 })).state, 'unknown');
+  const { id } = s.sent.at(-1)!;
+  s.hear({ type: PILOT_MESSAGES.ready, id });
+  assert.deepEqual(s.sent.at(-1), { type: PILOT_MESSAGES.leave, id, refusal: 'turn_over' });
+  const late = setup(t);
+  late.open();
+  const pending = late.gateway.gesture(late.claimFor('Clique'), { kind: 'move', x: 1, y: 1 });
+  late.answer('refused', 'no_word');
+  assert.match((await pending).text, /dernière vérification.*Rien n’a été fait/);
+});
+
 test('every end without a yes gives its reason and frees the pilot: the app’s refusal, no answer, a lost link, a cancelled turn', async t => {
   for (const [reason, end, text] of [
     ['silence', (s: Setup) => s.say({ outcome: 'refused', reason: 'silence' }), /pas répondu à temps/],
@@ -446,7 +492,8 @@ test('every end without a yes gives its reason and frees the pilot: the app’s 
 });
 
 test('an approval belongs to its turn and its GNOME session, for a short time, and any other gesture ends it', async t => {
-  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const clock = { now: performance.now() };
+  t.mock.method(performance, 'now', () => clock.now);
   const s = setup(t);
   s.open();
   const claim = s.claimFor('Envoie');
@@ -457,7 +504,7 @@ test('an approval belongs to its turn and its GNOME session, for a short time, a
   let approval = await approve(s, claim);
   assert.equal((await s.gateway.approved(other, approval)).state, 'not_sent', 'another turn');
   await none('another approval', randomUUID());
-  t.mock.timers.tick(15_000);
+  clock.now += 15_000;
   await none('too late', approval);
   approval = await approve(s, claim);
   s.open('consentement-2');

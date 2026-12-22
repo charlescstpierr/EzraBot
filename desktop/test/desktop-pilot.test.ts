@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import {
-  COMMAND_MS, createDesktopPilot, HELPER_START_MS, INDICATOR_READY_MS, pilotEndedMessage, pilotUnsupported, STOP_GRACE_MS,
-  type IndicatorEvents, type IndicatorStop, type PilotKind, type PilotSession, type PilotStop,
+  COMMAND_MS, createDesktopPilot, HELPER_START_MS, INDICATOR_READY_MS, LAST_WORD_MS, STOP_GRACE_MS, type IndicatorEvents, type PilotKind, type PilotSession,
 } from '../src/desktop-pilot';
 import { createStopAuthority, LEASE_MS, type Clock, type StopAuthority } from '../src/driver-lease';
 import { parseGesture, type DesktopGesture, type PilotCommand, type PilotHelperCallbacks, type PilotHelperMessage } from '../src/pilot-helper';
 import { holdServerLink, PILOT_MESSAGES, pilotState, servePilotLink, type ServerLink } from '../src/pilot-link';
+import { pilotEndedMessage, pilotUnsupported, type IndicatorStop, type PilotStop } from '../src/pilot-stop';
 
 const IMAGE = 'image-fictive-01';
 const JPEG = Buffer.from([0xff, 0xd8, 1, 2, 0xff, 0xd9]);
@@ -522,16 +522,22 @@ async function comparing(t: TestContext, gesture: DesktopGesture) {
   };
   const options: HarnessOptions = { authority, clock, keyboardHere: () => time.focus };
   const h = harness(t, options);
-  const answer = h.pilot.gesture(h.acting(), gesture);
+  // The server's last word: null lets the gesture leave. A test may hold it back.
+  const server = { word: async (): Promise<string | null> => null };
+  const answer = h.pilot.gesture(h.acting(), gesture, undefined, () => server.word());
   assert.deepEqual(h.seen.sent.map(c => c.op), ['gesture']);
-  return { h, time, options, authority: real, answer };
+  const ready = async () => {
+    h.send({ event: 'ready', id: 1 });
+    await h.flush();
+  };
+  return { h, time, options, authority: real, answer, server, ready };
 }
 const LOOKED = { ...CLICK, seen: { image: IMAGE } } as const;
 const TYPED = { kind: 'type', text: 'Montréal', seen: { image: IMAGE } } as const;
 
 test('a gesture compared with its image leaves on a last word of the app, and only when nothing changed since', async t => {
-  const { h, answer } = await comparing(t, TYPED);
-  h.send({ event: 'ready', id: 1 });
+  const { h, answer, ready } = await comparing(t, TYPED);
+  await ready();
   assert.deepEqual(h.seen.sent.at(-1), { op: 'go', id: 1 });
   h.send({ event: 'done', id: 1, outcome: 'done', reason: 'sent' });
   assert.deepEqual(await answer, { outcome: 'done', reason: 'sent' });
@@ -545,19 +551,19 @@ test('a helper that dies during the comparison sent nothing; after « go », nob
   before.h.exit();
   assert.deepEqual(await before.answer, { outcome: 'refused', reason: 'helper_exit' });
   const after = await comparing(t, LOOKED);
-  after.h.send({ event: 'ready', id: 1 });
+  await after.ready();
   after.h.exit();
   assert.deepEqual(await after.answer, { outcome: 'unknown', reason: 'helper_exit' });
   const unsent = await comparing(t, LOOKED);
   unsent.options.sendFails = true;
-  unsent.h.send({ event: 'ready', id: 1 });
+  await unsent.ready();
   unsent.h.exit();
   assert.deepEqual(await unsent.answer, { outcome: 'refused', reason: 'helper_exit' }, '« go » could not be written');
 });
 
 test('a helper asks for the last word once: a second « ready » ends the session and never hides that the gesture left', async t => {
-  const { h, time, answer } = await comparing(t, TYPED);
-  h.send({ event: 'ready', id: 1 });
+  const { h, time, answer, ready } = await comparing(t, TYPED);
+  await ready();
   time.focus = true;
   h.send({ event: 'ready', id: 1 });
   assert.deepEqual(h.seen.sent.map(c => c.op), ['gesture', 'go']);
@@ -572,9 +578,9 @@ for (const [label, change, reason] of [
   ['the lease could not be renewed in time', time => { time.blocked = LEASE_MS; }, 'expired'],
 ] as [string, (time: { focus: boolean; blocked: number }) => void, string][]) {
   test(`${label} during the comparison: the gesture is dropped as ${reason}, and the session goes on`, async t => {
-    const { h, time, answer } = await comparing(t, TYPED);
+    const { h, time, answer, ready } = await comparing(t, TYPED);
     change(time);
-    h.send({ event: 'ready', id: 1 });
+    await ready();
     assert.deepEqual(h.seen.sent.at(-1), { op: 'drop', id: 1 });
     h.send({ event: 'done', id: 1, outcome: 'refused', reason: 'stopped' });
     assert.deepEqual(await answer, { outcome: 'refused', reason });
@@ -589,15 +595,82 @@ for (const [label, stop] of [
   ['the Arrêter button', h => h.press()], ['the lost server', h => h.pilot.stop('server-lost')],
 ] as [string, (h: ReturnType<typeof harness>, authority: StopAuthority) => void][]) {
   test(`${label} during the comparison: a helper that was already ready never hears « go »`, async t => {
-    const { h, authority, answer } = await comparing(t, LOOKED);
+    const { h, authority, answer, ready } = await comparing(t, LOOKED);
     stop(h, authority);
-    h.send({ event: 'ready', id: 1 });
+    await ready();
     h.send({ event: 'done', id: 1, outcome: 'refused', reason: 'stopped' });
     assert.deepEqual(await answer, { outcome: 'refused', reason: 'stopped' });
     assert.deepEqual(h.seen.sent.map(c => c.op), ['gesture']);
     h.exit();
   });
 }
+
+for (const [label, word, reason] of [
+  ['the server says why not', async () => 'turn_over', 'turn_over'],
+  ['the server never answers', () => new Promise<null>(() => {}), 'no_word'],
+  ['the question could not be asked', async () => { throw new Error('link'); }, 'no_word'],
+] as [string, () => Promise<string | null>, string][]) {
+  test(`${label} right before the first input: the gesture is dropped as ${reason}, and the session goes on`, async t => {
+    const { h, answer, server, ready } = await comparing(t, LOOKED);
+    server.word = word;
+    await ready();
+    h.tick(LAST_WORD_MS);
+    await h.flush();
+    assert.deepEqual(h.seen.sent.map(c => c.op), ['gesture', 'drop']);
+    h.send({ event: 'done', id: 1, outcome: 'refused', reason: 'stopped' });
+    assert.deepEqual(await answer, { outcome: 'refused', reason });
+    assert.equal(h.pilot.kind(), 'acting');
+    h.press();
+    h.exit();
+  });
+}
+
+test('while the server answers, a stop, a window with the keyboard or a helper that gave up still keeps the gesture back', async t => {
+  type Held = Awaited<ReturnType<typeof comparing>>;
+  for (const [meanwhile, ops, reason] of [
+    [({ h }: Held) => { h.press(); h.send({ event: 'done', id: 1, outcome: 'refused', reason: 'stopped' }); }, ['gesture'], 'stopped'],
+    [({ h }: Held) => { h.send({ event: 'done', id: 1, outcome: 'refused', reason: 'changed' }); }, ['gesture'], 'changed'],
+    [({ time }: Held) => { time.focus = true; }, ['gesture', 'drop'], 'focus'],
+  ] as const) {
+    const held = await comparing(t, TYPED);
+    let say: (word: null) => void = () => {};
+    held.server.word = () => new Promise(resolve => { say = resolve; });
+    await held.ready();
+    meanwhile(held);
+    say(null);
+    await held.h.flush();
+    assert.deepEqual(held.h.seen.sent.map(c => c.op), ops, reason);
+    if (ops.length > 1) held.h.send({ event: 'done', id: 1, outcome: 'refused', reason: 'stopped' });
+    assert.deepEqual(await held.answer, { outcome: 'refused', reason });
+    held.h.press();
+    held.h.exit();
+  }
+});
+
+test('the link asks the server by the name of the gesture, and only a clear yes lets it leave', async t => {
+  for (const [said, op, reason] of [
+    [{ refusal: null }, 'go', 'sent'], [{ refusal: 'no_right' }, 'drop', 'no_right'], [{ refusal: null, id: 'g2' }, 'drop', 'no_word'], [{}, 'drop', 'no_word'],
+  ] as const) {
+    const h = harness(t);
+    const told: Record<string, unknown>[] = [];
+    let hear: (raw: unknown) => void = () => {};
+    servePilotLink(h.pilot, { send: message => told.push(message), on: listener => { hear = listener; }, off: () => {} }, () => {});
+    const instance = h.acting();
+    hear({ type: PILOT_MESSAGES.gesture, id: 'g1', instance, gesture: LOOKED });
+    h.send({ event: 'ready', id: 1 });
+    assert.deepEqual(told.at(-1), { type: PILOT_MESSAGES.ready, id: 'g1' });
+    hear({ type: PILOT_MESSAGES.leave, id: 'g1', ...said });
+    await h.flush();
+    h.tick(LAST_WORD_MS);
+    await h.flush();
+    assert.deepEqual(h.seen.sent.at(-1), { op, id: 1 }, JSON.stringify(said));
+    h.send(op === 'go' ? { event: 'done', id: 1, outcome: 'done', reason: 'sent' } : { event: 'done', id: 1, outcome: 'refused', reason: 'stopped' });
+    await h.flush();
+    assert.equal(told.at(-1)!.reason, reason);
+    h.press();
+    h.exit();
+  }
+});
 
 test('mute reaches no driver: the pilot keeps acting', async t => {
   const authority = createStopAuthority();

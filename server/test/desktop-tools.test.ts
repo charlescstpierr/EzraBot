@@ -129,7 +129,7 @@ test('each condition lost during the turn stops it: zero gesture, before the cal
 
 test('a condition lost after a gesture: the reply says that the gesture left, and shows nothing', async t => {
   const live = await turn(t);
-  live.app.before = message => { if (message.type === 'desktop:pilot:gesture') queueMicrotask(() => live.mode.leave(live.ref)); };
+  live.app.left = () => live.mode.leave(live.ref);
   const reply = await live.bot.act(CLICK);
   assert.equal(live.app.gestures.length, 1);
   assert.equal(reply.image, undefined);
