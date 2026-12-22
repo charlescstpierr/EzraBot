@@ -338,11 +338,13 @@ test("le micro s’ouvre seulement au clic, nomme le fournisseur du navigateur, 
   await expect(message(page)).toHaveValue("");
   const live = page.locator(".ez-chat-live");
   await expect(live).toBeVisible();
+  await expect(live).toContainText("Phrase 1 écrite pas à pas.");
 
   await dictate(page).click();
   await hear(page, "une suite à relire plus tard", true);
   await stopDictation(page).click();
   await expect(message(page)).toHaveValue("une suite à relire plus tard");
+  await expect(dictate(page)).toBeVisible();
   expect(await voiceOf(page)).toMatchObject({ stops: 2, live: false });
   await expect(live).toHaveAttribute("aria-busy", "true");
   await expect(live).toContainText("Phrase 1 écrite pas à pas.");
@@ -444,11 +446,9 @@ test("deux demandes dictées dans deux fils finissent hors ordre et chacune gard
 
   await page.reload();
   await expect(message(page)).toBeEnabled();
-  expect(
-    (await receipts(page)).filter((r) =>
-      [slow?.requestId, fast?.requestId].includes(r.requestId),
-    ),
-  ).toEqual(expect.arrayContaining([slow, fast]));
+  const restored = await receipts(page);
+  expect(restored).toHaveLength(2);
+  expect(restored).toEqual(expect.arrayContaining([slow, fast]));
   await openThread(page, first);
   await expect(
     page
