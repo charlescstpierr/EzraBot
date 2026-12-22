@@ -37,9 +37,9 @@ function sandbox() {
 }
 type Box = ReturnType<typeof sandbox>;
 
-function registries(box: Box) {
-  const store = openStore({ path: box.chatDb, mascots });
-  const missions = openMissions({ path: box.missionsDb, minoRoot: box.minoRoot, dataDir: box.dataDir, home: box.home, admission: store.admission });
+function registries(box: Box, now = () => new Date().toISOString()) {
+  const store = openStore({ path: box.chatDb, mascots, now });
+  const missions = openMissions({ path: box.missionsDb, minoRoot: box.minoRoot, dataDir: box.dataDir, home: box.home, admission: store.admission, now });
   missions.recoverInterrupted();
   store.recoverInterrupted();
   return { store, missions, close() { missions.close(); store.close(); } };
@@ -386,5 +386,188 @@ for (const accepted of [false, true]) {
         assert.equal(missions.claimNext(), null);
       });
     } finally { rmSync(box.base, { recursive: true, force: true }); }
+  });
+}
+
+type Turn = { says: string | null; writes?: string };
+const CUT: Turn = { says: null };
+const DRAFT = 'brouillon.txt';
+const draftOf = (box: Box) => readFileSync(join(box.project, DRAFT), 'utf8');
+
+/** Runs the queue through the real worker: a simulated turn that may write really replaces the untracked draft. Returns the sandbox of each departure. */
+async function play(box: Box, turns: Turn[], now?: () => string): Promise<string[]> {
+  const open = registries(box, now);
+  const left: string[] = [];
+  const engine: Pick<AgentEngine, 'exec' | 'run' | 'close'> = {
+    exec: async ({ argv: [command = '', ...args], cwd }) => ({ kind: 'exited', exitCode: 0, stdout: execFileSync(command, args, { cwd, encoding: 'utf8' }), stderr: '' }),
+    close: async () => {},
+    run: async input => {
+      const next = turns.shift();
+      assert(next, 'no other turn is expected');
+      const threadId = input.threadId ?? `thread-${randomUUID()}`;
+      input.onThread(threadId, 'fake-sol', 'low');
+      const departure = input.depart();
+      if (!departure.ok) return { kind: 'failed', code: 'admission_refused', message: departure.reason, effects: false };
+      left.push(input.sandbox);
+      const turnId = `turn-${randomUUID()}`;
+      input.onTurn(turnId);
+      if (next.writes !== undefined && input.sandbox === 'workspace-write') writeFileSync(join(input.cwd, DRAFT), next.writes);
+      return next.says === null ? { kind: 'interrupted', message: 'coupure' } : { kind: 'completed', finalText: next.says, threadId, turnId };
+    },
+  };
+  const worker = createAgentWorker({ missions: open.missions, engine: engine as AgentEngine, sandbox: null });
+  try {
+    worker.kick();
+    await worker.idle();
+  } finally {
+    await worker.close();
+    open.close();
+  }
+  return left;
+}
+
+const direct = (missions: Missions, projectId: string, goal: string) =>
+  done(missions, { type: 'mission.create', projectId, goal, model: null, effort: null });
+
+function folder(box: Box, name: string): string {
+  const path = join(box.home, 'projets', name);
+  mkdirSync(path);
+  execFileSync('git', ['init', '-q'], { cwd: path });
+  execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'init', '--allow-empty'], { cwd: path });
+  return path;
+}
+
+async function inspected(box: Box, missionId: string): Promise<string> {
+  reopened(box, missions => done(missions, { type: 'mission.inspect', missionId, unknownId: detailOf(missions, missionId).can.inspect }));
+  assert.deepEqual(await play(box, [{ says: 'Constat.' }]), ['read-only']);
+  const inspectionId = reopened(box, missions => detailOf(missions, missionId).can.authorize);
+  assert(inspectionId);
+  return inspectionId;
+}
+
+/** A mission cut after its departure, then inspected, in a folder that already holds an untracked draft. */
+async function cutThenInspected(box: Box) {
+  writeFileSync(join(box.project, DRAFT), 'avant');
+  const projectId = reopened(box, missions => project(missions, box));
+  const missionId = reopened(box, missions => direct(missions, projectId, 'Écris A.'));
+  await play(box, [CUT]);
+  reopened(box, missions => done(missions, { type: 'mission.budget', missionId }));
+  return { projectId, missionId, inspectionId: await inspected(box, missionId) };
+}
+
+const authorize = (missionId: string, inspectionId: string) => ({ type: 'mission.authorize', missionId, inspectionId });
+
+/** The older inspection starts nothing on two restarts and says why. A new one is valid, stays valid, and starts one write. */
+async function onlyANewInspectionAuthorizes(box: Box, missionId: string, inspectionId: string): Promise<void> {
+  const kept = draftOf(box);
+  const known = reopened(box, missions => missions.view().missions.length);
+  for (let restart = 0; restart < 2; restart += 1) {
+    assert.deepEqual(await play(box, [{ says: 'Repris.', writes: 'écrasé par A' }]), [], 'nothing leaves');
+    reopened(box, missions => {
+      const refused = ask(missions, authorize(missionId, inspectionId));
+      assert(!refused.ok);
+      assert.equal(refused.code, 'stale');
+      const mission = detailOf(missions, missionId);
+      assert.equal(mission.can.authorize, null);
+      assert.match(mission.authorizeBlocked ?? '', /a pu écrire.*Refaites un constat en lecture seule/);
+      assert.equal(missions.view().missions.length, known, 'no mission is invented');
+    });
+  }
+  assert.equal(draftOf(box), kept);
+  const fresh = await inspected(box, missionId);
+  reopened(box, () => {});
+  reopened(box, missions => done(missions, authorize(missionId, fresh)));
+  assert.deepEqual(await play(box, [{ says: 'Repris.', writes: 'repris par A' }]), ['workspace-write']);
+  assert.equal(draftOf(box), 'repris par A');
+}
+
+const YESTERDAY = () => new Date(Date.now() - 86_400_000).toISOString();
+
+for (const accord of ['not given', 'queued'] as const) {
+  test(`an accord ${accord} never overwrites the work of a mission that the restored registry lost, whatever the clock said`, async () => {
+    const box = sandbox();
+    const { projectId, missionId, inspectionId } = await cutThenInspected(box);
+    if (accord === 'queued') reopened(box, missions => done(missions, authorize(missionId, inspectionId)));
+    const restore = backupOf(box);
+    reopened(box, missions => {
+      if (accord === 'queued') done(missions, { type: 'mission.stop', missionId });
+      direct(missions, projectId, 'Écris B.');
+    });
+    assert.deepEqual(await play(box, [{ says: 'Fait.', writes: 'écrit par B' }], YESTERDAY), ['workspace-write']);
+    restore();
+    reopened(box, () => {});
+    restore();
+    await onlyANewInspectionAuthorizes(box, missionId, inspectionId);
+  });
+}
+
+const finished = (children: { id: string; attemptId: string | null }[]) => decision({
+  kind: 'finish', summary: 'Livré.', limits: 'Aucune.', evidence: children.map(child => ({ childId: child.id, attemptId: child.attemptId })),
+});
+
+/** A whole coordinated mission in this project: its lead, a step that writes, then the final check. */
+async function coordinatedWork(box: Box, projectId: string, writes: string): Promise<void> {
+  const rootId = reopened(box, missions => {
+    done(missions, { type: 'project.update', projectId, checkCommand: 'git status' });
+    return coordinated(missions, projectId);
+  });
+  await play(box, [{ says: decision({ title: 'Étape', goal: 'Écris B.' }) }, { says: 'Fait.', writes }, { says: decision({ kind: 'ask', question: 'Finir ?' }) }]);
+  const children = reopened(box, missions => {
+    done(missions, { type: 'mission.continue', missionId: rootId, note: 'Oui.', attemptId: detailOf(missions, rootId).attempts.at(-1)?.id });
+    return detailOf(missions, rootId).children.map(({ id }) => ({ id, attemptId: detailOf(missions, id).attempts.at(-1)?.id ?? null }));
+  });
+  await play(box, [{ says: finished(children) }]);
+  reopened(box, missions => assert.equal(detailOf(missions, rootId).attempts.at(-1)?.check?.exitCode, 0, 'the final check ran'));
+}
+
+test('a whole coordinated mission lost with the registry also invalidates the inspection', async () => {
+  const box = sandbox();
+  const { projectId, missionId, inspectionId } = await cutThenInspected(box);
+  const restore = backupOf(box);
+  await coordinatedWork(box, projectId, 'écrit par B');
+  restore();
+  assert.equal(draftOf(box), 'écrit par B');
+  await onlyANewInspectionAuthorizes(box, missionId, inspectionId);
+});
+
+test('the same folder is recognized when the lost work ran under another registration of it', async () => {
+  const box = sandbox();
+  reopened(box, () => {});
+  const empty = backupOf(box);
+  const { missionId, inspectionId } = await cutThenInspected(box);
+  const restore = backupOf(box);
+  empty();
+  reopened(box, missions => direct(missions, project(missions, box), 'Écris B.'));
+  await play(box, [{ says: 'Fait.', writes: 'écrit par B' }]);
+  restore();
+  await onlyANewInspectionAuthorizes(box, missionId, inspectionId);
+});
+
+const HARMLESS: Record<string, (box: Box, projectId: string) => Promise<void>> = {
+  'only read this folder': async (box, projectId) => {
+    reopened(box, missions => coordinated(missions, projectId));
+    assert.deepEqual(await play(box, [{ says: decision({ kind: 'ask', question: 'Quelle page ?' }) }]), ['read-only']);
+  },
+  'never left': async (box, projectId) => reopened(box, missions => {
+    direct(missions, projectId, 'Écris B.');
+    advance(missions, 'reserved');
+  }),
+  'wrote and ran its final check in another project': async box => {
+    const path = folder(box, 'autre');
+    await coordinatedWork(box, reopened(box, missions => done(missions, { type: 'project.add', path, checkCommand: '' })), 'écrit ailleurs');
+    assert.equal(readFileSync(join(path, DRAFT), 'utf8'), 'écrit ailleurs');
+  },
+};
+
+for (const [what, lost] of Object.entries(HARMLESS)) {
+  test(`a lost mission that ${what} leaves the inspection valid`, async () => {
+    const box = sandbox();
+    const { projectId, missionId, inspectionId } = await cutThenInspected(box);
+    const restore = backupOf(box);
+    await lost(box, projectId);
+    restore();
+    reopened(box, () => {});
+    reopened(box, missions => done(missions, authorize(missionId, inspectionId)));
+    assert.deepEqual(await play(box, [{ says: 'Repris.', writes: 'repris par A' }]), ['workspace-write']);
   });
 }
