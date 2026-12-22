@@ -89,17 +89,16 @@ class Blocks:
         self.open = False
         self.rest = b''
         self.count = 0
-        # When the capture would have begun, by each recent arrival. The earliest one had the least delay.
-        self.begun = collections.deque(maxlen=PACE_BLOCKS)
-        self.opened_at = 0.0
+        # For each arrival of the last PACE_BLOCKS, the block count and when the capture would have begun if that arrival had
+        # no delay. The earliest is the truest. The first entry is when the source was asked to open.
+        self.begun = collections.deque()
         # The block counts at which the marks are sent, in order.
         self.marks = collections.deque()
 
-    def start(self):
+    def start(self, asked_at):
         with self.lock:
             self.open, self.rest, self.count = True, b'', 0
-            self.opened_at = time.monotonic()
-            self.begun.clear()
+            self.begun = collections.deque([(0, asked_at)])
             self.marks.clear()
 
     def feed(self, data):
@@ -113,15 +112,17 @@ class Blocks:
                 self.count += 1
                 self.send_marks()
             self.rest = data[whole:]
-            self.begun.append(time.monotonic() - (self.count + len(self.rest) / BLOCK_BYTES) * BLOCK_S)
+            self.begun.append((self.count, time.monotonic() - (self.count + len(self.rest) / BLOCK_BYTES) * BLOCK_S))
+            while self.begun[0][0] < self.count - PACE_BLOCKS:
+                self.begun.popleft()
 
     def mark(self):
         """After a freeze or under load, sound captured before now is still on its way: the clock says how many blocks.
 
-        If the source lost sound, the mark comes late and the start of a dictation is lost, never the reverse."""
+        If the source lost sound or was slow to open, the mark comes late and the start of a dictation is lost, never the reverse."""
         with self.lock:
             if self.open:
-                begun = min(self.begun, default=self.opened_at)
+                begun = min(at for _, at in self.begun)
                 self.marks.append(math.ceil((time.monotonic() - begun) / BLOCK_S))
                 self.send_marks()
 
@@ -244,6 +245,7 @@ class Capture:
         with self.lock:
             if self.state != 'idle':
                 return
+            asked_at = time.monotonic()
             if not self.source.open():
                 event('refused')
                 return
@@ -251,7 +253,7 @@ class Capture:
             # and a sample given before that is dropped.
             self.state = 'open'
             event('opened')
-            self.blocks.start()
+            self.blocks.start(asked_at)
 
     def close(self):
         with self.lock:

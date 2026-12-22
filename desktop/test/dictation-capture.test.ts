@@ -139,9 +139,10 @@ test('a mark waits for the sound captured before it that the source gives late, 
     '        now = at',
     '        blocks.feed(bytes(helper.BLOCK_BYTES))',
     '        at += 0.0001 if count > 1 else 0',
-    'blocks.start()',
-    // A source that starts 100 ms late, then runs on time.
-    'for i in range(20): feed(0.12 + i * 0.02)',
+    // A freeze from the opening on: five late blocks come before the mark, the 15 others after it.
+    'blocks.start(0.0); feed(0.4, 5); blocks.mark(); feed(now, 15); feed(0.42); frozen = marks.pop()',
+    'now = 0.0; blocks.start(0.0)',
+    'for i in range(20): feed(0.02 + i * 0.02)',
     'now += 0.01; blocks.mark(); feed(now + 0.01)',
     // A freeze of 300 ms. The first late block comes before the mark, the 14 others after it.
     'end = now; feed(end + 0.3); blocks.mark(); feed(now, 14); late = blocks.count; feed(now + 0.02)',
@@ -149,12 +150,18 @@ test('a mark waits for the sound captured before it that the source gives late, 
     'start = now + 0.2',
     'for i in range(501): feed(start + i * 0.02)',
     'lost = blocks.count; now += 0.01; blocks.mark(); feed(now + 0.01)',
-    'print(json.dumps([marks, late, lost]))',
+    // The same with sound that comes in runs of ten blocks.
+    'blocks.start(now)',
+    'for i in range(60): now += 0.2 + (0.2 if i == 5 else 0); blocks.feed(bytes(10 * helper.BLOCK_BYTES))',
+    'runs = blocks.count; blocks.mark()',
+    'print(json.dumps([marks, late, lost, frozen, runs]))',
   ].join('\n');
-  const [marks, late, lost] = JSON.parse(execFileSync('/usr/bin/python3', ['-I', '-B', '-c', script]).toString()) as [number[], number, number];
+  const [marks, late, lost, frozen, runs] = JSON.parse(execFileSync('/usr/bin/python3', ['-I', '-B', '-c', script]).toString()) as [number[], ...number[]] as [number[], number, number, number, number];
   assert.equal(marks[0], 21, 'on time: after the block that was being captured');
   assert.ok(late === 36 && marks[1]! >= late && marks[1]! <= late + 1, `${marks[1]}: after the late blocks`);
   assert.equal(marks[2], lost + 1);
+  assert.ok(frozen >= 20 && frozen <= 21, `${frozen}: after the late blocks of the opening`);
+  assert.equal(marks[3], runs, 'ten seconds of sound, not 500 deliveries');
 });
 
 test('SIGTERM ends the helper even while its output is full: the signal never waits for a write', async t => {
