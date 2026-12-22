@@ -298,6 +298,8 @@ Le résultat, l’appel suivant et la fermeture n’attendent pas la réponse au
 - Mino traite encore les compteurs d’usage qui lui parviennent après le tour. Si App Server produit de nouveaux compteurs après le désabonnement, il peut ne plus les envoyer à Mino.
 - Si le processus s’arrête, il libère les fils qu’il gardait en mémoire.
 
+Fermer un moteur Codex (chat, documents ou missions) termine aussi un App Server en cours de démarrage. Chaque fermeture attend la fin de ce processus. Un appel qui attend l’ouverture de la connexion ou qui arrive pendant la fermeture échoue sans relancer Codex. Un tour déjà transmis peut encore aboutir. Après la fermeture, un nouvel appel peut relancer Codex.
+
 ## Budgets
 
 Chaque fournisseur API a sa capacité (`openai.chat`, `anthropic.chat`, `gemini.chat`, `local.chat`, `xai.chat`, `compatible.chat`) et son budget du même nom : 200 appels par jour par défaut, réglable avec `MINO_BUDGETS`. Un appel local ne prend jamais de place dans le budget d’OpenAI. Chaque requête payante réserve sa place avant de partir. La première requête d’un tour utilise la place réservée à la prise de l’appel. Après un tour d’outils, chaque requête suivante réserve et prend une nouvelle place dans le même budget. Si le budget du jour est épuisé, le tour échoue avec la raison et la requête ne part pas. Un tour avec 5 tours d’outils prend donc 6 places. Codex et Claude Code gardent `codex.chat` : une place par tour.
@@ -393,16 +395,43 @@ Le PC reste la référence pour les droits et les purges. Le téléphone vérifi
 
 | État local au démarrage | Ce que fait le téléphone |
 |---|---|
-| Autre espace ou commande altérée | Il retire l’association et ses données, même si d’autres champs sont illisibles. Un ancien cache sans champ `queue` a une file vide. |
+| Autre espace, commande altérée ou même identifiant avec deux contenus | Il retire l’association et ses données, même si d’autres champs sont illisibles. Un ancien cache sans champ `queue` a une file vide. |
+| Commande intacte réservée au PC, mémoire Honcho comprise | Il retire cette commande seule. Les autres commandes et les brouillons restent. |
+| Commande qui vise des données effacées | Il retire cette commande seule, même si la référence est un relecteur, une mention, un fil, une routine ou un abonnement. |
+| Copies identiques d’une commande | Il garde une seule copie à la place de la première. Si le PC a refusé une copie, ce refus l’emporte. Le téléphone garde le motif connu ou signale que les motifs diffèrent. |
 | Compte moteur ou épinglage illisible | Il garde la conversation, les brouillons et la file. Il masque le catalogue de remplacement jusqu’à la prochaine vue valide, même à la même révision. Une réponse réseau avec un moteur inconnu le laisse hors ligne, sans envoi. |
 | Vue mal formée, espace et purges lisibles | Il ignore la vue, applique les purges reconnues et récupère les autres brouillons et commandes vérifiées. |
 | Même espace, purges illisibles | Il garde les brouillons et la file en attente. Il ne réécrit pas le cache principal et n’accepte aucune nouvelle commande avant une vue valide du même espace. |
 | Espace illisible, cache vide (`""` ou `{}`) ou JSON invalide | Il garde l’association. Seuls les brouillons de la clé séparée attendent la vue du PC. Aucune commande de ce cache ne part. |
 | Clé principale absente | Il lit la clé des brouillons comme avant la première vue. Il ne peut pas distinguer cette situation d’une suppression de la clé principale. |
 
+La saisie et le démarrage suivent la même règle. `phoneRefusal`, dans `server/src/mobile-protocol.ts`, dit quelles commandes un téléphone peut envoyer. Le serveur applique cette règle à chaque demande, même si le téléphone ne l’a pas fait.
+
+Le cache peut dater d’avant la création d’un fil ou d’une proposition. Au démarrage, le téléphone retire les commandes dont la cible figure dans les identifiants purgés. Il attend la vue du PC pour vérifier les autres références avant l’envoi, même à révision égale. Un abonnement peut encore figurer dans cette vue après la suppression de son Bot. Le téléphone vérifie donc aussi l’identifiant de ce Bot.
+
 La première vue valide applique ses purges avant de rendre les éléments en attente. Le téléphone relit la clé des brouillons. Si elle est valide, une suppression y fait foi et la dernière écriture réussie l’emporte. Une entrée abîmée reprend sa dernière copie valide si elle existe. Une saisie en cours dans cet onglet reste affichée.
 
 Le téléphone tente les deux sauvegardes même si l’une échoue. Si seule la vue est enregistrée, le démarrage suivant termine le nettoyage des brouillons. Si la vue manque, l’actualisation suivante la redemande sans attendre une révision plus récente. Une vue identique déjà enregistrée ne déclenche aucune écriture. Si les deux écritures échouent, les données antérieures peuvent revenir au redémarrage.
+
+### Plusieurs onglets du même navigateur
+
+Les onglets d’un même navigateur partagent l’association, la file et les brouillons. Avant chaque écriture, un onglet prend le verrou `mino:local` de [Web Locks](https://developer.mozilla.org/docs/Web/API/Web_Locks_API) et relit les données enregistrées.
+
+- La file enregistrée fait foi. Un onglet en retard garde les commandes des autres onglets. Il ne rétablit pas une commande retirée, acceptée, refusée ou purgée.
+- Si un autre onglet a mis fin à l’association, l’onglet efface ses données en mémoire. Il n’écrit et n’envoie plus rien.
+- Un second verrou, `mino:send`, réserve l’envoi à un seul onglet. Les autres onglets restent utilisables pendant une requête lente. L’onglet qui envoie prend aussi leurs nouvelles commandes, dans l’ordre de la file.
+- Après une réponse perdue, tout onglet peut renvoyer les mêmes octets avec le même identifiant. Une approbation incertaine attend un nouvel accord dans tous les onglets.
+- Une approbation qui n’est pas encore partie reste à l’onglet qui l’a reçue ou à un onglet déjà ouvert à ce moment. Un onglet ouvert ensuite l’affiche comme incertaine et ne l’envoie pas sans un nouvel accord. Il ne bloque pas l’envoi par les autres onglets. Après la fermeture de tous les onglets, elle attend donc un nouvel accord.
+- Une approbation est refusée si un autre onglet garde un brouillon enregistré.
+- Si le cache devient illisible pendant qu’un onglet est ouvert, cet onglet suit les règles du démarrage. Il ne réécrit pas le cache principal avant une vue valide du PC. Il garde les commandes encore lisibles sur le disque. Si la file elle-même est perdue, il oublie aussi sa copie, car un autre onglet a pu retirer ces commandes.
+- Si l’enregistrement d’une décision du PC échoue, l’onglet garde cette décision en mémoire et ne renvoie pas la commande. Un autre onglet, ou le même après un rechargement, ne connaît pas cette décision. Il peut renvoyer les mêmes octets, sauf pour une approbation.
+- Si l’enregistrement d’une reprise ou d’un retrait échoue, la commande garde son état précédent.
+
+Un navigateur sans Web Locks affiche les données du PC, mais il refuse les nouvelles commandes, les reprises et les retraits. Il n’envoie pas la file. Le brouillon et les commandes enregistrées restent en place, sauf si le PC a purgé leurs données. Mettez le navigateur à jour pour reprendre les envois. L’application native n’a qu’un processus et n’utilise pas ces verrous.
+
+Si le navigateur propose Web Locks mais refuse un verrou, l’onglet passe hors ligne avec ce motif. Il n’écrit et n’envoie rien. Il réessaie à chaque actualisation.
+
+Après une mise à jour, rechargez tous les onglets. Un onglet resté sur l’ancienne version n’applique pas ces règles.
 
 ### Association et déconnexion
 
@@ -424,7 +453,7 @@ Une déconnexion confirmée ou une révocation invalide l’association en mémo
 
 Au démarrage, l’instruction sert uniquement à terminer cet effacement, sans contacter le PC. Sa lecture ne redonne aucun droit. Le téléphone ne la réécrit pas. Si elle est invalide, il ne touche à aucune autre clé. Si l’adresse d’une association lisible est refusée, il retire les deux clés de cet espace sans envoyer de requête. Safari vérifie aussi l’origine hors ligne.
 
-Le navigateur relit l’identité locale après la réponse du PC et vérifie l’espace et l’appareil avant l’effacement. Si un autre onglet a déjà enregistré une autre association, il conserve celle qu’il vient de lire. Ces lectures et écritures ne constituent pas une transaction entre onglets.
+Le navigateur relit l’identité locale après la réponse du PC et vérifie l’espace et l’appareil avant l’effacement. Si un autre onglet a déjà enregistré une autre association, il conserve celle qu’il vient de lire. Avec Web Locks, il fait ces lectures et ces écritures sous le verrou `mino:local`. Au démarrage, il relit aussi l’association sous ce verrou avant de charger les données.
 
 Si l’instruction ne peut pas être écrite, le téléphone tente de retirer l’association directement. En cas d’échec, il remplace le cache principal par une marque d’effacement sans secret. Les anciennes marques restent reconnues. Tant que l’application reste ouverte, elle garde aussi l’espace et l’appareil à nettoyer. Une révocation reste affichée avec le diagnostic de stockage. La prochaine reprise, déconnexion ou association termine le nettoyage avant de continuer. La reprise vérifie sur place si une nouvelle association a été enregistrée. Elle peut ainsi terminer hors ligne. Le téléphone n’annonce la fin de l’effacement qu’après le retrait des clés.
 

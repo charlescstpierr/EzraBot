@@ -140,7 +140,8 @@
           "stopped",
           "interrupted",
           "waiting"
-        ]
+        ],
+        "refusedDecisionReason": "[function refusedDecisionReason/1]"
       }
     },
     "approval-policy.ts": {
@@ -599,6 +600,7 @@
         "PhoneBrowserReplySchema": "[zod PhoneBrowserReplySchema]",
         "PhoneBrowserSessionSchema": "[zod PhoneBrowserSessionSchema]",
         "phoneCheckinActions": "[function phoneCheckinActions/1]",
+        "phoneRefusal": "[function phoneRefusal/1]",
         "phoneRoutineActions": "[function phoneRoutineActions/1]",
         "phoneSubscriptionActions": "[function phoneSubscriptionActions/1]"
       }

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { MCP_LIMITS, McpConfigError, TRUNCATED, classifyMcpTool, createMcpClient, createMcpHub, externalData, takeMcpConfig, type McpServerConfig } from '../src/mcp-client.js';
 import { schemaSha256 } from '../src/tool-ledger.js';
@@ -172,28 +172,39 @@ test('the server gets a stripped environment plus its own declared variables, ne
 });
 
 for (const way of ['timeout', 'abort', 'close'] as const) {
-  test(`a hung call ends the whole process group, a helper that ignores SIGTERM included (${way})`, async () => {
+  test(`a hung call ends the whole process group, a helper that ignores SIGTERM included (${way})`, async t => {
     const probe = probes();
+    const callTimeoutMs = way === 'timeout' ? 300 : 30_000;
     const client = createMcpClient(server('hang', { MINO_TEST_MCP_PIDS: probe.pids, MINO_TEST_MCP_LOG: probe.log }), {
-      clientVersion: 'test', callTimeoutMs: way === 'timeout' ? 300 : 30_000, killGraceMs: 200,
+      clientVersion: 'test', callTimeoutMs, killGraceMs: 200,
     });
-    const controller = new AbortController();
-    try {
-      await client.start();
-      const pending = client.call('list_notes', {}, controller.signal);
-      for (let i = 0; i < 200 && !lines(probe.pids).length; i += 1) await new Promise(r => setTimeout(r, 10));
-      const helper = Number(lines(probe.pids)[0]);
+    const deadlines = way === 'timeout' ? holdDeadlines(t, callTimeoutMs) : undefined;
+    const endHungCall = async (nth: number, tool: string, args: unknown) => {
+      const controller = new AbortController();
+      const pending = client.call(tool, args, controller.signal);
+      for (let i = 0; i < 200 && !lines(probe.log).includes(`tools/call ${tool}`); i += 1) await new Promise(r => setTimeout(r, 10));
+      assert(lines(probe.log).includes(`tools/call ${tool}`), `call ${nth} reached the server`);
+      for (let i = 0; i < 200 && lines(probe.pids).length < nth; i += 1) await new Promise(r => setTimeout(r, 10));
+      assert.equal(lines(probe.pids).length, nth, `call ${nth} started its own helper`);
+      const helper = Number(lines(probe.pids)[nth - 1]);
       assert(alive(helper), 'the helper runs while the call hangs');
       if (way === 'abort') controller.abort();
-      if (way === 'close') await client.close();
-      const reply = (await pending).reply;
-      assert.equal(reply.success, false);
+      else if (way === 'close') await client.close();
+      else {
+        assert(deadlines);
+        deadlines.expireFirst(1);
+      }
+      const { kind, reply } = await pending;
+      assert.deepEqual([kind, reply.success], ['unknown', false], 'this server hangs on every call');
+      assert.match(reply.text, { timeout: /pas répondu à temps/, abort: /annulée avec le tour/, close: /Mino s’arrête/ }[way]);
       assert(await gone(helper), 'SIGKILL reached the group after the leader left');
+    };
+    try {
+      await client.start();
+      await endHungCall(1, 'list_notes', {});
       if (way !== 'close') {
-        const again = (await client.call('read_note', { id: 'n1' }, AbortSignal.timeout(300))).reply;
+        await endHungCall(2, 'read_note', { id: 'n1' });
         assert.equal(lines(probe.log).filter(line => line === 'initialize').length, 2, 'the next call starts the server again');
-        assert.equal(again.success, false, 'this server hangs on every call');
-        assert(await gone(Number(lines(probe.pids)[1])));
       }
     } finally {
       await client.close();
@@ -201,14 +212,44 @@ for (const way of ['timeout', 'abort', 'close'] as const) {
   });
 }
 
+function holdDeadlines(t: TestContext, limit: number) {
+  const arm = globalThis.setTimeout;
+  const cancel = globalThis.clearTimeout;
+  const pending = new Map<NodeJS.Timeout, () => void>();
+  t.mock.method(globalThis, 'clearTimeout', (timer: NodeJS.Timeout) => {
+    pending.delete(timer);
+    cancel(timer);
+  });
+  t.mock.method(globalThis, 'setTimeout', (callback: (...args: unknown[]) => void, ms: number, ...args: unknown[]) => {
+    if (ms !== limit) return arm(callback, ms, ...args);
+    const timer = arm(callback, MCP_LIMITS.callTimeoutMs, ...args);
+    pending.set(timer, () => {
+      clearTimeout(timer);
+      callback.apply(timer, args);
+    });
+    return timer;
+  });
+  return {
+    count: () => pending.size,
+    expireFirst(inFlight: number) {
+      assert.equal(pending.size, inFlight, 'each call still has its own deadline');
+      const [first] = pending.values();
+      assert(first);
+      first();
+    },
+  };
+}
+
 for (const way of ['abort', 'timeout'] as const) {
-  test(`stopping one call ends only its own session: a concurrent call on the same server still answers (${way})`, async () => {
+  test(`stopping one call ends only its own session: a concurrent call on the same server still answers (${way})`, async t => {
     const probe = probes();
     const release = probe.log + '.release';
+    const callTimeoutMs = way === 'timeout' ? 800 : 30_000;
     const client = createMcpClient(server('hang-read', { MINO_TEST_MCP_PIDS: probe.pids, MINO_TEST_MCP_LOG: probe.log, MINO_TEST_MCP_RELEASE: release }), {
-      clientVersion: 'test', callTimeoutMs: way === 'timeout' ? 800 : 30_000, killGraceMs: 200,
+      clientVersion: 'test', callTimeoutMs, killGraceMs: 200,
     });
     const controller = new AbortController();
+    const deadlines = way === 'timeout' ? holdDeadlines(t, callTimeoutMs) : undefined;
     try {
       await client.start();
       const stopped = client.call('read_note', { id: 'n1' }, controller.signal);
@@ -219,11 +260,18 @@ for (const way of ['abort', 'timeout'] as const) {
       for (let i = 0; i < 200 && !lines(probe.log).includes('tools/call list_notes'); i += 1) await new Promise(r => setTimeout(r, 10));
       assert(lines(probe.log).includes('tools/call list_notes'), 'call B is in flight while A is stopped');
       if (way === 'abort') controller.abort();
+      else {
+        assert(deadlines);
+        deadlines.expireFirst(2);
+      }
       const first = await stopped;
       assert.deepEqual([first.kind, first.reply.success], ['unknown', false]);
+      assert.match(first.reply.text, way === 'abort' ? /annulée avec le tour/ : /pas répondu à temps/);
       assert(await gone(helper), 'the process group of call A is gone');
+      if (deadlines) assert.equal(deadlines.count(), 1, 'stopping A leaves B with its deadline');
       writeFileSync(release, '');
       const second = await other;
+      if (deadlines) assert.equal(deadlines.count(), 0, 'the answer of B clears the last deadline');
       assert.deepEqual([second.kind, second.reply.success], ['answered', true], 'call B ran on its own session and still answered');
       assert.equal(lines(probe.log).filter(line => line === 'initialize').length, 2, 'each concurrent call had its own server process');
     } finally {

@@ -170,6 +170,8 @@ export type DecisionView = {
   createdAt: string;
 };
 
+export const refusedDecisionReason = (refusal: string | null) => `Décision du responsable refusée : ${refusal ?? ''}`;
+
 export type EvidenceView = {
   childId: string;
   childTitle: string;

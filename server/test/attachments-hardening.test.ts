@@ -83,15 +83,16 @@ test('PDF: raw streams count against the processing budget, reading stops at the
 });
 
 test('DOCX: a part full of tags that never close is read in linear time, and reading stops at the text ceiling', () => {
-  const tags = '<w:t '.repeat(40_000);
+  const tags = '<w:t '.repeat(80_000);
   const file = zip([
     { name: '[Content_Types].xml', data: Buffer.from('<Types/>'), store: true },
     { name: 'word/document.xml', data: Buffer.from(`<w:document><w:body><w:p><w:r><w:t>avant</w:t></w:r></w:p>${tags}`), store: true },
   ]);
-  const started = performance.now();
+  const started = process.threadCpuUsage();
   const found = inspectAttachment(file, DOCX);
-  const elapsed = performance.now() - started;
-  assert.ok(elapsed < 50, `parsed in ${elapsed.toFixed(1)} ms`);
+  const { user, system } = process.threadCpuUsage(started);
+  const spent = (user + system) / 1000;
+  assert.ok(spent < 50, `parsed with ${spent.toFixed(1)} ms of thread CPU time`);
   assert.equal(found.text, '[Section 1]\n[¶1] avant');
 
   const many = Array.from({ length: 2000 }, (_, k) => `<w:p><w:r><w:t>${String(k).padStart(4, '0')} ${'x'.repeat(95)}</w:t></w:r></w:p>`).join('');

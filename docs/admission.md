@@ -152,6 +152,32 @@ Les missions vivent dans `missions.sqlite`. Le registre des missions rapproche l
 
 Rien ne repart seul. Une reprise demande une action de la personne et crée une nouvelle tentative, avec une nouvelle réservation.
 
+### Reprendre une mission dont le résultat est inconnu
+
+Annuler une reprise en file ou la refuser avant son tour laisse le résultat précédent inconnu. La demande suivante reprend le constat du dernier essai qui a pu agir et signale tout changement d’objectif depuis cet essai. Si Codex a reçu puis refusé la demande de tour, Mino indique les deux faits.
+
+Pendant la préparation de cette reprise, le responsable reste en attente. Vous pouvez enregistrer un nouvel objectif sans démarrer de tour. Mino indique alors que le responsable attend un réveil pour cette version. L’historique conserve les questions, les refus et les arrêts de l’ancien objectif. Un résultat inconnu reste prioritaire, même après un arrêt de la mission.
+
+Si le tour du responsable ou le contrôle final se termine sans confirmation, Mino annule les réveils déjà en file. Vous pouvez demander un nouveau réveil. Le responsable reçoit le message de la tentative interrompue et le constat du dossier. Les autres étapes restent bloquées. Vous pouvez reprendre explicitement une étape dont le résultat est lui aussi inconnu. Une étape d’un ancien objectif se reprend uniquement en lecture seule.
+
+Au démarrage, Mino écarte sans permis les suites, étapes et relectures incompatibles avec un résultat inconnu. Pour reprendre une relecture interrompue, vous devez demander une nouvelle relecture. Elle reste en lecture seule. Une demande automatique du responsable ne suffit pas. Mino écarte aussi les demandes en écriture restées en file pour une étape d’un ancien objectif.
+
+### Fermer Mino et retrouver le constat
+
+- Si vous arrêtez la mission pendant le constat initial, la tentative s’arrête avant le départ. Si Mino se ferme ou si le constat ne confirme pas sa fin, la tentative échoue avant le départ. Le permis est libéré. La tentative compte dans le budget, sans consommation manquante. Sans Podman, Git passe par Codex en lecture seule, sans lancer de tour.
+- Si Codex confirme l’arrêt du tour pendant la fermeture, Mino enregistre l’arrêt et règle le permis. Sans confirmation, le résultat reste inconnu au démarrage suivant. Mino ne lance aucun nouveau contrôle pendant la fermeture. Un tour terminé dont la vérification manque reste lui aussi au résultat inconnu.
+- Mino conserve tout résultat de contrôle déjà connu. Au démarrage suivant, il examine le dossier si le constat manque après une interruption, ou après un arrêt ou un échec avec un tour identifié ou un résultat de contrôle. Il refait aussi les constats interrompus, sans relancer le contrôle.
+- Un constat différé décrit le dossier à la réouverture. D’autres personnes ou missions ont pu le modifier entre-temps. Mino n’attribue donc aucun fichier à l’essai. Il applique la même règle à un tour refusé avant exécution et à un contrôle final sans commande exécutée.
+- Si le constat reste inconnu, chaque reprise, relecture ou réveil qui le cite demande une nouvelle lecture, une seule, avant son départ. Les autres constats ne sont pas relus. Si vous arrêtez la mission ou fermez Mino pendant cette lecture, Mino demande son annulation, rend le permis et ne lance pas le tour. Si l’écriture de la nouvelle consigne échoue, Mino arrête la file. Sur le téléphone, une tentative terminée sans constat indique « Constat du dossier indisponible. ».
+
+### Rouvrir un ancien registre
+
+Un changement d’objectif en file dans une ancienne base peut réveiller le responsable après un résultat inconnu. Pour cela, sa version doit exister, être la version actuelle et être plus récente que celle de l’essai interrompu. Mino vérifie aussi que cet essai ne porte aucune demande d’arrêt. Un changement demandé pendant l’essai l’aurait arrêté dans la même écriture. Si vous aviez déjà demandé l’arrêt ou si une révision précédente l’avait provoqué, l’ordre des demandes reste incertain. Mino laisse le réveil bloqué. Vous devez le redemander. La comparaison ne dépend pas de l’horloge.
+
+Si vous restaurez seulement `missions.sqlite`, une tentative peut revenir en file alors que son permis a déjà servi. Mino lui donne un résultat inconnu au démarrage, même si un autre essai restauré était encore en cours. Elle compte dans le budget et ne repart pas. Cette vérification exige que la tentative existe encore dans le registre restauré.
+
+### Vérifier le fil de reprise
+
 Quand la mission ou son responsable a déjà un fil Codex, la reprise demande ce même fil. Si son identifiant enregistré est vide ou ne contient que des espaces, Mino refuse la reprise avant de contacter Codex. À l’ouverture, Codex doit fournir un identifiant non vide. À la reprise, il doit renvoyer exactement l’identifiant demandé.
 
 Si cette vérification échoue, la tentative s’arrête avec `thread_refused` avant `turn/start`. Le fil enregistré reste intact et le permis est libéré. La tentative compte dans la limite de la mission. La personne peut redemander une reprise tant que cette limite le permet. Mino n’ouvre pas un autre fil à la place d’une session disparue.

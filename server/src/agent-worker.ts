@@ -1,7 +1,7 @@
 import { lstatSync } from 'node:fs';
 import { join } from 'node:path';
-import { AGENT_LIMITS, type CheckView, type ObservedView } from './agent-protocol.js';
-import { clip, type AgentEngine, type ExecInput, type ExecOutcome } from './agent-engine.js';
+import { AGENT_LIMITS, type AttemptState, type CheckView, type ObservedView } from './agent-protocol.js';
+import { clip, type AgentEngine, type AgentRunOutcome, type ExecInput, type ExecOutcome } from './agent-engine.js';
 import type { TurnTools } from './engine.js';
 import type { AttemptClaim, Missions } from './missions.js';
 import { observeProject } from './project-guard.js';
@@ -16,7 +16,16 @@ export type AgentWorker = {
 };
 
 const OBSERVE_TIMEOUT_MS = 15_000;
+const NOT_LEFT_ON_CLOSE = 'Mino s’arrête. La tentative n’est pas partie.';
+const NOTHING_ATTRIBUTED = null;
 type Observation = { observed: ObservedView } & ({ kind: 'complete' | 'cancelled' } | { kind: 'unknown'; message: string });
+type CheckEnd = 'done' | 'cancelled' | 'unknown';
+type Checked = { check: CheckView | null; end: CheckEnd; mayHaveChangedFolder: boolean; message?: string };
+
+function mayHaveChangedFolder(state: AttemptState, departed: boolean, outcome: AgentRunOutcome): boolean {
+  if (outcome.kind === 'stopped') return outcome.turnId !== null;
+  return state === 'interrupted' || (departed && (outcome.kind !== 'failed' || outcome.effects));
+}
 
 /** One executor at a time, taken from the global queue. The registry owns state; this loop only drives Codex. */
 export function createAgentWorker(options: {
@@ -35,6 +44,7 @@ export function createAgentWorker(options: {
   const log = options.log ?? (() => {});
   const now = options.now ?? (() => new Date().toISOString());
   let closed = false;
+  let registryWriteFailed = false;
   /** Requests cancellation of observations outside an attempt when Mino closes. */
   const closing = new AbortController();
   let draining: Promise<void> | null = null;
@@ -42,6 +52,7 @@ export function createAgentWorker(options: {
   let active: { claim: AttemptClaim; controller: AbortController } | null = null;
   let runner: Promise<'podman' | 'codex-fallback'> | null = null;
   const linkedWorktrees = new Set<string>();
+  const deferredObservations = new Set<string>();
   /** Removes the containers a crashed run of this installation left, before any command can start one. */
   const swept = sandbox?.sweep().catch(() => 'unknown' as const).then(sweep => log({ event: 'agents.sandbox_swept', sweep }));
 
@@ -61,14 +72,12 @@ export function createAgentWorker(options: {
     return 'podman';
   }
 
-  async function exec(input: ExecInput): Promise<ExecOutcome> {
-    const chosen = await (runner ??= pickRunner());
-    return chosen === 'podman' && sandbox ? sandbox.exec(input) : engine.exec(input);
-  }
-
   /** A linked worktree keeps its git metadata outside the folder Podman mounts, so git runs in Codex there; the parent repository is never mounted. */
   async function gitExec(input: ExecInput): Promise<ExecOutcome> {
-    if (!isLinkedWorktree(input.cwd) || await (runner ??= pickRunner()) !== 'podman') return exec(input);
+    const chosen = await (runner ??= pickRunner());
+    if (input.signal.aborted) return { kind: 'cancelled' };
+    if (chosen !== 'podman' || !sandbox) return engine.exec(input);
+    if (!isLinkedWorktree(input.cwd)) return sandbox.exec(input);
     if (!linkedWorktrees.has(input.cwd)) {
       linkedWorktrees.add(input.cwd);
       log({ event: 'agents.exec_runner', runner: 'codex-fallback', reason: 'linked-git-worktree', cwd: input.cwd });
@@ -82,9 +91,10 @@ export function createAgentWorker(options: {
   };
 
   const guarded = (write: () => void) => {
-    if (closed) return;
+    if (registryWriteFailed) return;
     try { write(); } catch (error) {
       log({ event: 'agents.error', message: error instanceof Error ? error.message : 'unknown' });
+      registryWriteFailed = true;
       closed = true;
       options.onFatal?.();
     }
@@ -103,39 +113,112 @@ export function createAgentWorker(options: {
     return { kind: signal.aborted && outcomes.some(result => result.kind !== 'exited') ? 'cancelled' : 'complete', observed };
   }
 
+  async function projectCheck(claim: AttemptClaim, signal: AbortSignal): Promise<Checked> {
+    const command = claim.checkCommand;
+    if (!command) return { check: null, end: 'done', mayHaveChangedFolder: false };
+    const notStarted: Checked = { check: null, end: 'cancelled', mayHaveChangedFolder: false };
+    if (signal.aborted) return notStarted;
+    const chosen = await (runner ??= pickRunner());
+    if (signal.aborted) return notStarted;
+    const executor = chosen === 'podman' && sandbox ? sandbox : engine;
+    missions.setLive(claim.attemptId, `Contrôle de Mino : ${clip(command.join(' '), 160)}`, '');
+    const result = await executor.exec({ cwd: claim.cwd, argv: command, sandbox: 'workspace-write', signal, timeoutMs: AGENT_LIMITS.checkTimeoutMs });
+    const at = now();
+    if (result.kind === 'exited') {
+      const output = clip(`${result.stdout}${result.stderr ? `\n${result.stderr}` : ''}`, AGENT_LIMITS.eventOutputChars);
+      return { check: { command, exitCode: result.exitCode, output, at, error: null }, end: 'done', mayHaveChangedFolder: true };
+    }
+    if (result.kind === 'cancelled') {
+      if (result.beforeStart) return notStarted;
+      const check = { command, exitCode: null, output: '', at, error: 'Contrôle arrêté avant sa fin.' };
+      return { check, end: 'cancelled', mayHaveChangedFolder: true };
+    }
+    const check = { command, exitCode: null, output: '', at, error: result.message };
+    if (result.kind === 'refused') return { check, end: 'done', mayHaveChangedFolder: false };
+    return {
+      check, end: 'unknown', mayHaveChangedFolder: true,
+      message: `Le contrôle « ${command.join(' ')} » n’a pas confirmé sa fin. ${result.message}`,
+    };
+  }
+
+  async function observeAfterEnd(attemptId: string, path: string, baseline: string[] | null, signal = closing.signal): Promise<void> {
+    const result = await observe(path, baseline, signal);
+    if (result.kind === 'complete') guarded(() => missions.setObserved(attemptId, result.observed));
+    else deferredObservations.add(attemptId);
+  }
+
+  function closeBeforeCheck(claim: AttemptClaim): void {
+    if (claim.kind === 'final') guarded(() => missions.verified(claim, { check: null, observed: null, end: 'cancelled' }));
+  }
+
   /** The project check, then the observation after it: the attempt stays active and stoppable until both are over. */
   async function verify(claim: AttemptClaim, signal: AbortSignal): Promise<void> {
-    let check: CheckView | null = null;
-    let end: 'done' | 'cancelled' | 'unknown' = 'done';
-    let message: string | undefined;
-    if (claim.checkCommand) {
-      missions.setLive(claim.attemptId, `Contrôle de Mino : ${clip(claim.checkCommand.join(' '), 160)}`, '');
-      const result = await exec({ cwd: claim.cwd, argv: claim.checkCommand, sandbox: 'workspace-write', signal, timeoutMs: AGENT_LIMITS.checkTimeoutMs });
-      const at = now();
-      const command = claim.checkCommand;
-      if (result.kind === 'exited') {
-        check = { command, exitCode: result.exitCode, output: clip(`${result.stdout}${result.stderr ? `\n${result.stderr}` : ''}`, AGENT_LIMITS.eventOutputChars), at, error: null };
-      } else if (result.kind === 'cancelled') {
-        end = 'cancelled';
-        check = { command, exitCode: null, output: '', at, error: 'Contrôle arrêté avant sa fin.' };
-      } else if (result.kind === 'unknown') {
-        end = 'unknown';
-        message = `Le contrôle « ${command.join(' ')} » n’a pas confirmé sa fin. ${result.message}`;
-        check = { command, exitCode: null, output: '', at, error: result.message };
-      } else check = { command, exitCode: null, output: '', at, error: result.message };
+    if (closed) return closeBeforeCheck(claim);
+    const checked = await projectCheck(claim, signal);
+    const { check } = checked;
+    guarded(() => missions.recordCheck(claim, check));
+    let { end, message } = checked;
+    if (closed) {
+      if (end !== 'done') guarded(() => missions.verified(claim, { check, observed: null, end, ...(message ? { message } : {}) }));
+      return;
     }
-    if (closed) return;
     missions.setLive(claim.attemptId, 'Mino constate le dossier', '');
-    const baseline = missions.baseline(claim.attemptId);
+    const baseline = claim.kind === 'final' && !checked.mayHaveChangedFolder ? NOTHING_ATTRIBUTED : missions.baseline(claim.attemptId);
     const observation = await observe(claim.cwd, baseline, signal);
+    if (closed && end === 'done' && observation.kind !== 'unknown') {
+      if (observation.kind === 'complete') guarded(() => missions.setObserved(claim.attemptId, observation.observed));
+      return;
+    }
     if (observation.kind === 'unknown') {
       end = 'unknown';
       message = [message, `Le constat du dossier n’a pas confirmé sa fin. ${observation.message}`].filter(Boolean).join(' ');
     } else if (observation.kind === 'cancelled' && end === 'done') end = 'cancelled';
-    guarded(() => missions.verified(claim, { check, observed: observation.observed, end, ...(message ? { message } : {}) }));
-    if (observation.kind !== 'complete' && !closed) {
-      const after = await observe(claim.cwd, baseline, closing.signal);
-      if (after.kind === 'complete') guarded(() => missions.setObserved(claim.attemptId, after.observed));
+    guarded(() => missions.verified(claim, { check, observed: completedObservation(observation), end, ...(message ? { message } : {}) }));
+    if (observation.kind !== 'complete' && !closed) await observeAfterEnd(claim.attemptId, claim.cwd, baseline);
+  }
+
+  async function withQuotedObservations(claim: AttemptClaim, signal: AbortSignal): Promise<AttemptClaim> {
+    const quoted = missions.unobservedQuotes(claim.attemptId);
+    for (const attemptId of quoted) {
+      if (signal.aborted || closed) break;
+      await observeAfterEnd(attemptId, claim.cwd, NOTHING_ATTRIBUTED, signal);
+    }
+    if (quoted.length && !signal.aborted && !closed) guarded(() => { claim = missions.requote(claim); });
+    return claim;
+  }
+
+  function stoppedDuringPreparation(claim: AttemptClaim): boolean {
+    if (registryWriteFailed) return true;
+    if (!closed && !missions.stopRequested(claim.attemptId)) return false;
+    guarded(() => missions.finish(claim, closed && claim.kind !== 'final'
+      ? { kind: 'failed', code: 'admission_refused', message: NOT_LEFT_ON_CLOSE, effects: false }
+      : { kind: 'stopped', threadId: null, turnId: null }));
+    return true;
+  }
+
+  function failureBeforeDeparture(claim: AttemptClaim, before: Observation): Parameters<Missions['finish']>[1] | null {
+    if (before.kind === 'unknown') {
+      return { kind: 'failed', code: 'tools_alive', message: `Le constat initial n’a pas confirmé sa fin. ${before.message}`, effects: false };
+    }
+    if (claim.kind === 'final') return null;
+    if (closed) return { kind: 'failed', code: 'admission_refused', message: NOT_LEFT_ON_CLOSE, effects: false };
+    return missions.stopRequested(claim.attemptId) ? { kind: 'stopped', threadId: null, turnId: null } : null;
+  }
+
+  async function finishClaim(claim: AttemptClaim, controller: AbortController, ran: AgentRunOutcome, departed: boolean): Promise<void> {
+    const outcome: AgentRunOutcome = ran.kind === 'completed' && claim.kind !== 'final' && !departed
+      ? { kind: 'failed', code: 'admission_refused', message: 'L’exécutant a répondu sans prendre son permis de départ.', effects: true } : ran;
+    const unconfirmed = outcome.kind === 'interrupted' || (outcome.kind === 'failed' && departed);
+    if (closed && unconfirmed) return;
+    let state: ReturnType<Missions['finish']> = null;
+    guarded(() => { state = missions.finish(claim, outcome); });
+    log({ event: 'agents.finished', missionId: claim.missionId, attempt: claim.n, outcome: outcome.kind, recorded: state !== null });
+    if (state === 'verifying') {
+      if (missions.stopRequested(claim.attemptId)) controller.abort();
+      await verify(claim, controller.signal);
+    } else if (state !== null && !closed) {
+      const baseline = mayHaveChangedFolder(state, departed, outcome) ? missions.baseline(claim.attemptId) : NOTHING_ATTRIBUTED;
+      await observeAfterEnd(claim.attemptId, claim.cwd, baseline);
     }
   }
 
@@ -144,14 +227,14 @@ export function createAgentWorker(options: {
     active = { claim, controller };
     try {
       log({ event: 'agents.claimed', missionId: claim.missionId, attempt: claim.n, kind: claim.kind });
+      claim = await withQuotedObservations(claim, controller.signal);
+      if (stoppedDuringPreparation(claim)) return;
       const before = await observe(claim.cwd, null, controller.signal);
+      if (before.kind === 'cancelled' && stoppedDuringPreparation(claim)) return;
       guarded(() => missions.setBaseline(claim, before.observed.git && !before.observed.error ? before.observed.status : null));
       if (missions.stopRequested(claim.attemptId)) controller.abort();
       let departed = false;
-      const ran: Parameters<Missions['finish']>[1] = before.kind === 'unknown'
-        ? { kind: 'interrupted', message: `Le constat initial n’a pas confirmé sa fin. ${before.message}` }
-        // Mino's final check of a coordinated mission has no model turn: it goes straight to the check and the observation.
-        : claim.kind === 'final' ? { kind: 'completed', finalText: null, threadId: '', turnId: '' }
+      const ran: Parameters<Missions['finish']>[1] = failureBeforeDeparture(claim, before) ?? (claim.kind === 'final' ? finalCheck(controller.signal)
         : await engine.run({
           cwd: claim.cwd,
           sandbox: claim.sandbox,
@@ -164,7 +247,7 @@ export function createAgentWorker(options: {
           ...withTools(claim),
           signal: controller.signal,
           depart: () => {
-            const departure = closed ? { ok: false as const, reason: 'Mino s’arrête. La tentative n’est pas partie.' } : missions.depart(claim);
+            const departure = closed ? { ok: false as const, reason: NOT_LEFT_ON_CLOSE } : missions.depart(claim);
             departed = departure.ok;
             return departure;
           },
@@ -173,32 +256,19 @@ export function createAgentWorker(options: {
           onEvent: event => guarded(() => missions.recordEvent(claim, event)),
           onActivity: (activity, text) => missions.setLive(claim.attemptId, activity, text),
           onUsage: usage => guarded(() => missions.recordUsage(claim, usage)),
-        }).catch((): Parameters<Missions['finish']>[1] => ({ kind: 'interrupted', message: 'L’exécutant a rencontré une erreur interne. Le résultat est inconnu.' }));
-      const outcome: typeof ran = ran.kind === 'completed' && claim.kind !== 'final' && !departed
-        ? { kind: 'failed', code: 'admission_refused', message: 'L’exécutant a répondu sans prendre son permis de départ.', effects: true } : ran;
-      if (closed && outcome.kind !== 'stopped' && outcome.kind !== 'completed') return;
-      let state: ReturnType<Missions['finish']> = null;
-      guarded(() => { state = missions.finish(claim, outcome); });
-      log({ event: 'agents.finished', missionId: claim.missionId, attempt: claim.n, outcome: outcome.kind, recorded: state !== null });
-      if (state === 'verifying') {
-        if (missions.stopRequested(claim.attemptId)) controller.abort();
-        await verify(claim, controller.signal);
-      } else if (state !== null && !closed) {
-        const observation = await observe(claim.cwd, missions.baseline(claim.attemptId), closing.signal);
-        if (observation.kind === 'complete') guarded(() => missions.setObserved(claim.attemptId, observation.observed));
-      }
+        }).catch((): Parameters<Missions['finish']>[1] => ({ kind: 'interrupted', message: 'L’exécutant a rencontré une erreur interne. Le résultat est inconnu.' })));
+      await finishClaim(claim, controller, ran, departed);
     } finally {
       active = null;
     }
   }
 
   async function drain(): Promise<void> {
-    for (const attemptId of missions.unobserved()) {
+    const due = missions.unobserved().filter(id => !deferredObservations.has(id));
+    for (const attemptId of due) {
+      if (closed) return;
       const path = missions.attemptPath(attemptId);
-      if (path && !closed) {
-        const observation = await observe(path, missions.baseline(attemptId), closing.signal);
-        if (observation.kind === 'complete') guarded(() => missions.setObserved(attemptId, observation.observed));
-      }
+      if (path) await observeAfterEnd(attemptId, path, NOTHING_ATTRIBUTED);
     }
     do {
       again = false;
@@ -236,6 +306,14 @@ export function createAgentWorker(options: {
       log({ event: 'agents.sandbox_closed', sweep: await sandbox.sweep() });
     },
   };
+}
+
+function completedObservation(observation: Observation): ObservedView | null {
+  return observation.kind === 'complete' ? observation.observed : null;
+}
+
+function finalCheck(signal: AbortSignal): Parameters<Missions['finish']>[1] {
+  return signal.aborted ? { kind: 'stopped', threadId: null, turnId: null } : { kind: 'completed', finalText: null, threadId: '', turnId: '' };
 }
 
 function isLinkedWorktree(path: string): boolean {
