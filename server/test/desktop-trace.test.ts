@@ -24,7 +24,7 @@ import { createWorker } from '../src/worker.js';
 import { hand, imageOf, rig } from './fixtures/desktop-rig.js';
 import { mkdtempSync } from './fixtures/temp.js';
 import { mascots } from './fixtures/tools-app.js';
-import { UNDO_V39 } from './fixtures/undo-v39.js';
+import { UNDO_V40 } from './fixtures/undo-v40.js';
 
 const CLICK = { action: 'click', x: 100, y: 50 };
 const SEND = { ...CLICK, target: 'bouton Envoyer', effect: 'send', zone: { x: 400, y: 200, width: 500, height: 300 } };
@@ -725,7 +725,7 @@ test('the local command gives the measures of the last turn, or of the one asked
   assert.deepEqual([unknown.code, /inconnu/.test(unknown.stderr)], [1, true]);
 });
 
-test('a v38 database keeps its gestures and lists them without a duration, and goes back to v38', async t => {
+test('a v39 database keeps its gestures and lists them without a duration, and goes back to v39', async t => {
   const { bot, end, close, path } = turn(t);
   await bot.look();
   await bot.act(CLICK);
@@ -733,7 +733,7 @@ test('a v38 database keeps its gestures and lists them without a duration, and g
   await close();
   const undo = () => {
     const raw = new DatabaseSync(path);
-    raw.exec(`${UNDO_V39} PRAGMA user_version = 38;`);
+    raw.exec(`${UNDO_V40} PRAGMA user_version = 39;`);
     const kept = raw.prepare('SELECT COUNT(*) AS n FROM gesture_receipts').get()?.n;
     raw.close();
     return kept;
@@ -750,7 +750,7 @@ test('a v38 database keeps its gestures and lists them without a duration, and g
   store.close();
   const raw = new DatabaseSync(path);
   t.after(() => raw.close());
-  assert.equal(raw.prepare('PRAGMA user_version').get()?.user_version, 39);
+  assert.equal(raw.prepare('PRAGMA user_version').get()?.user_version, 40);
   const add = (receipt: string | null, action: string | null, outcome: string | null, ms = 1) => raw.prepare(`INSERT INTO desktop_steps(attempt_id, n, receipts, receipt_id, action, outcome, image, ms)
     VALUES (?, 9, 1, ?, ?, ?, 0, ?)`).run(before.attemptId, receipt, action, outcome, ms);
   assert.throws(() => add(null, null, null), /CHECK/, 'a call without a receipt says what it was');

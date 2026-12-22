@@ -449,7 +449,7 @@ npm run measure:desktop --prefix server -- <tour> --data <dossier>
 
 `<tour>` est l'`attemptId` de `desktop-step` dans le journal. `<dossier>` contient `mino.sqlite`. La commande lit la base sans rien y écrire.
 
-**Ce qui est gardé** (version 39 de la base). Le [reçu](#agir-sur-mon-bureau) d'un geste reste la seule source de son action et de son issue. La table `desktop_steps` ajoute la durée, l'attente, l'effet, les appels qui n'ont rien envoyé, et la place de chaque étape parmi les reçus. `attempts` garde la durée du tour, son nombre d'appels et la cause de l'arrêt. Il n'y a que des codes et des durées : jamais une cible, un texte, une touche, une position, un titre de fenêtre ou une image. Supprimer le Bot efface la trace avec le fil.
+**Ce qui est gardé** (version 40 de la base). Le [reçu](#agir-sur-mon-bureau) d'un geste reste la seule source de son action et de son issue. La table `desktop_steps` ajoute la durée, l'attente, l'effet, les appels qui n'ont rien envoyé, et la place de chaque étape parmi les reçus. `attempts` garde la durée du tour, son nombre d'appels et la cause de l'arrêt. Il n'y a que des codes et des durées : jamais une cible, un texte, une touche, une position, un titre de fenêtre ou une image. Supprimer le Bot efface la trace avec le fil.
 
 La page redemande la trace à chaque changement de la vue. Si rien du bureau n'a changé, le serveur répond 304 sans lire la base.
 
@@ -463,7 +463,7 @@ La trace s'écrit après le geste et son image. Elle ne retarde donc aucun geste
 - Une question coupée avant toute réponse, par une panne ou par l'annulation du tour dans le fil, n'est pas comptée. Son temps reste dans la durée du geste.
 - Si l'écriture de la fin du tour échoue aussi, la durée est « incomplète » et la trace ne sait pas dire si une étape manque après la dernière gardée. S'il ne reste aucune étape ni aucun reçu, la ligne n'apparaît pas.
 - Si le serveur s'arrête pendant un tour, les dernières étapes perdues ne sont pas comptées.
-- Un tour d'avant la version 39 montre ses gestes sans durée, et sans les appels qui n'ont rien envoyé.
+- Un tour d'avant la version 40 montre ses gestes sans durée, et sans les appels qui n'ont rien envoyé.
 - La trace ne montre pas les appels mal formés ni ceux qui dépassent les limites du tour.
 
 ## Quels gestes demandent l'accord

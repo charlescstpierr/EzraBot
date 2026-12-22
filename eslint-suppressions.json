@@ -87,7 +87,7 @@
       "count": 2
     },
     "max-len": {
-      "count": 6
+      "count": 5
     },
     "max-lines-per-function": {
       "count": 1
@@ -1135,7 +1135,7 @@
       "count": 1
     },
     "max-len": {
-      "count": 78
+      "count": 77
     },
     "max-lines": {
       "count": 1
