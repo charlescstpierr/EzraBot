@@ -428,7 +428,7 @@ export function Publication({
   blocked: string | null;
 }) {
   const current = currentVersion(work);
-  const { open, reading, next, readOpen, readPrepared } = useReading(
+  const { open, reading, next, readOpen, prepare, readPrepared } = useReading(
     work.proposals,
   );
   const resolved = work.proposals.filter(
@@ -463,13 +463,7 @@ export function Publication({
             run={port.run}
             disabled={blocked !== null}
             title={blocked ?? undefined}
-            make={() => ({
-              type: "publication.propose",
-              requestId: uid(),
-              workId: work.id,
-              versionId: current.id,
-              destination: CARNET_DESTINATION,
-            })}
+            make={() => prepare(work.id, current.id)}
             onAccepted={readPrepared}
           >
             Préparer la publication de la version {current.n}

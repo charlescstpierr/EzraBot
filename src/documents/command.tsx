@@ -118,10 +118,13 @@ export function CommandButton({
   primary?: boolean;
   disabled?: boolean;
   title?: string;
-  onAccepted?: (outcome: Extract<AppOutcome, { kind: "accepted" }>) => void;
+  onAccepted?: (
+    outcome: Extract<AppOutcome, { kind: "accepted" }>,
+    command: Command,
+  ) => void;
 }) {
-  const sender = useSender(run, (_command, outcome) => {
-    if (outcome.kind === "accepted") onAccepted?.(outcome);
+  const sender = useSender(run, (command, outcome) => {
+    if (outcome.kind === "accepted") onAccepted?.(outcome, command);
   });
   return (
     <>
