@@ -41,6 +41,8 @@ export interface ChannelInboundMessage {
   untrusted: true;
 }
 
+export type ChannelOrigin = Omit<ChannelInboundMessage, 'senderName' | 'text' | 'receivedAt' | 'untrusted'>;
+
 export interface ChannelPollResult {
   items: ChannelInboundMessage[];
   nextCursor: string | null;
@@ -98,9 +100,13 @@ function cutIndex(text: string, end: number): number {
   return code >= 0xd800 && code <= 0xdbff ? end - 1 : end;
 }
 
+export function inboundPrefix(text: string, maxChars: number): string {
+  return text.length <= maxChars ? text : text.slice(0, cutIndex(text, maxChars));
+}
+
 export function boundInboundText(text: string, maxChars: number = CHANNEL_LIMITS.maxInboundChars): string {
   if (text.length <= maxChars) return text;
-  return text.slice(0, cutIndex(text, maxChars - TRUNCATION_MARKER.length)) + TRUNCATION_MARKER;
+  return inboundPrefix(text, maxChars - TRUNCATION_MARKER.length) + TRUNCATION_MARKER;
 }
 
 /** Chunks of at most `maxChars` whose concatenation is exactly `text`, cut after a newline, else a space, else anywhere. */

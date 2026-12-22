@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { ChannelConfigError, type ChannelInboundMessage, type ChannelKind, type ChannelReply } from './channel-adapter.js';
+import { ChannelConfigError, type ChannelKind, type ChannelOrigin, type ChannelReply } from './channel-adapter.js';
 import type { ChannelLedger } from './channel-ledger.js';
 import type { DispatchContext } from './store.js';
 
@@ -33,7 +33,7 @@ const WITHHELD_REPLY = 'Réponse retenue : cette personne n’est plus désigné
 const CUT_REPLY = 'Réponse interrompue : cette personne n’est plus désignée pour le contexte personnel. La livraison reste incertaine. '
   + 'Ce qui est déjà parti ne peut pas être repris.';
 
-export function channelEntry(message: ChannelInboundMessage, ledger: Pick<ChannelLedger, 'currentDesignationId'>): {
+export function channelEntry(message: ChannelOrigin, ledger: Pick<ChannelLedger, 'currentDesignationId'>): {
   conversation: NonNullable<DispatchContext['channelConversation']>;
   transport: string;
   canSendNextPart: () => boolean;

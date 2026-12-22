@@ -402,7 +402,7 @@ test('a v29 database gains an empty desktop mode mark on every request, and the 
   store.close();
   const raw = new DatabaseSync(path);
   try {
-    assert.equal(raw.prepare('PRAGMA user_version').get()?.user_version, 36);
+    assert.equal(raw.prepare('PRAGMA user_version').get()?.user_version, 37);
     assert.deepEqual(raw.prepare('SELECT desktop_mode FROM origins').all().map(row => row.desktop_mode), [null]);
     const insert = (entry: string, mark: string) => raw.prepare(`INSERT INTO origins(message_id, bot_id, kind, occurrence, fingerprint, created_at, entry, desktop_mode)
       SELECT id, bot_id, 'human', ?, 'f', created_at, ?, ? FROM messages LIMIT 1`).run(rid(), entry, mark);
@@ -588,7 +588,7 @@ test('a v32 database keeps the dictated and typed marks of the mode and their hi
   assert.deepEqual(marks(), before, 'each mark of the mode is kept');
   const raw = new DatabaseSync(s.path, { readOnly: true });
   try {
-    assert.equal(raw.prepare('PRAGMA user_version').get()?.user_version, 36);
+    assert.equal(raw.prepare('PRAGMA user_version').get()?.user_version, 37);
     assert.deepEqual(raw.prepare('SELECT channel_conversation FROM origins').all().map(row => row.channel_conversation), [null, null]);
   } finally {
     raw.close();
@@ -664,7 +664,7 @@ test('a v31 database gains an empty input mark, and the mark accepts only a huma
   store.close();
   const raw = new DatabaseSync(path);
   try {
-    assert.equal(raw.prepare('PRAGMA user_version').get()?.user_version, 36);
+    assert.equal(raw.prepare('PRAGMA user_version').get()?.user_version, 37);
     assert.deepEqual(raw.prepare('SELECT input FROM origins').all().map(row => row.input), [null]);
     const insert = (kind: string, entry: string, input: string) => raw.prepare(`INSERT INTO origins(message_id, bot_id, kind, occurrence, fingerprint, created_at, entry, input)
       SELECT id, bot_id, ?, ?, 'f', created_at, ?, ? FROM messages LIMIT 1`).run(kind, rid(), entry, input);
