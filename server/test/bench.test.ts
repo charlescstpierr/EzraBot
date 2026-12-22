@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { main } from './bench/cli.js';
 import { loadProduct, mediaWrites, runPlan, fileModificationTimes, type RunOptions } from './bench/run.js';
@@ -48,20 +48,28 @@ test('a complete run gives a content-free trace: closed fields, every trial, its
 
 type Bounds = { least: number; most: number };
 
-async function observedCalibration(slowReads: readonly number[]): Promise<{ calibration: Trace['header']['calibration']; floor: Bounds[]; delayed: Bounds[] }> {
+async function observedCalibration(t: TestContext, slowReads: readonly number[]): Promise<{ calibration: Trace['header']['calibration']; floor: Bounds[]; delayed: Bounds[] }> {
+  const baselineReadMs = 3;
+  const timers = t.mock.method(globalThis, 'setTimeout');
+  const requested: number[][] = [];
   const clocks: bigint[][] = [];
   const observed: RunOptions['product'] = {
     ...product,
     createBrowserSessionRegistry: options => {
       const registry = product.createBrowserSessionRegistry(options);
       const clock: bigint[] = [];
-      const delayed = clocks.push(clock) === 2;
+      const series = clocks.push(clock);
+      if (series > 2) return registry;
+      const delayed = series === 2;
       return {
         ...registry,
         snapshot: async (...args) => {
           const read = clock.length / 2;
+          const firstTimer = timers.mock.callCount();
           clock.push(process.hrtime.bigint());
           const result = await registry.snapshot(...args);
+          if (delayed) requested.push(timers.mock.calls.slice(firstTimer).map(call => Number(call.arguments[1])));
+          await sleep(baselineReadMs);
           if (delayed && slowReads.includes(read)) await sleep(35);
           clock.push(process.hrtime.bigint());
           return result;
@@ -74,6 +82,12 @@ async function observedCalibration(slowReads: readonly number[]): Promise<{ cali
     },
   };
   const { trace } = await traceOf({ product: observed, scenarios: ['chromium.snapshot'], trials: 1 });
+  timers.mock.restore();
+  assert.equal(requested.length, 35, 'all delayed reads, including warm-up');
+  for (const [first, ...remaining] of requested) {
+    assert.equal(first, 20, 'the driver requests exactly the known delay');
+    assert.ok(remaining.every(ms => ms > 0 && ms < 20), 'a timer that woke early waits only for the remainder');
+  }
   const [floor, delayed] = clocks.slice(0, 2).map(clock => {
     assert.equal(clock.length, 2 * 35 + 1, '5 warm-up reads and 30 measured reads, then the close');
     return Array.from({ length: 30 }, (_, at) => {
@@ -94,7 +108,7 @@ test('the calibration records the 95th percentile of its real delay errors, even
   const firstSample = 5;
   const lastSample = 34;
   for (const slowReads of [[lastWarmup, firstSample], [lastWarmup, firstSample, lastSample]]) {
-    const { calibration, floor, delayed } = await observedCalibration(slowReads);
+    const { calibration, floor, delayed } = await observedCalibration(t, slowReads);
     t.diagnostic(`slow reads ${slowReads.join(', ')}: recorded p95 delay error ${(calibration.delayErrorP95Ns / 1e6).toFixed(3)} ms`);
     assert.equal(calibration.knownDelayMs, 20);
     assert.ok(delayed.every(read => read.least >= 20e6), 'every delayed read waited the known 20 ms');
