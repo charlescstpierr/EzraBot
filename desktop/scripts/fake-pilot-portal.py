@@ -161,9 +161,11 @@ class Screen(pilot.VideoStream):
             GLib.idle_add(emit_shortcut, on_restart)
         elif on_restart and on_restart[0] == 'human':
             self.move(int(on_restart[1]), int(on_restart[2]))
-        self.frame_pending = False
-        self.next_frame = 0.0
-        self.request_frame()
+        if not self.enabled:
+            self.next_frame = time.monotonic() + 1 / pilot.MAX_FPS if self.frame_pending else 0.0
+            self.frame_pending = False
+        else:
+            self.request_frame()
 
     def move(self, x, y):
         return self.place((int(round(x)), int(round(y))))
