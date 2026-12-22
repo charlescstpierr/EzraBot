@@ -24,6 +24,7 @@ test('the reader joins a frame header to the image that follows it, across any c
     event({ event: 'consenting' }),
     event({ event: 'started', width: 800, height: 450, logicalWidth: 400, logicalHeight: 225, shortcut: true }),
     event({ event: 'frame', id: 1, image: 'image-fictive-01', width: 800, height: 450, pointer: [3, 4], ageMs: 12 }), frame('F', JPEG),
+    event({ event: 'ready', id: 2 }),
     event({ event: 'done', id: 2, outcome: 'cut', reason: 'human' }),
     event({ event: 'ended', reason: 'human' }),
   ]);
@@ -33,6 +34,7 @@ test('the reader joins a frame header to the image that follows it, across any c
     { event: 'consenting' },
     { event: 'started', width: 800, height: 450, logicalWidth: 400, logicalHeight: 225, shortcut: true },
     { event: 'frame', id: 1, image: 'image-fictive-01', width: 800, height: 450, pointer: { x: 3, y: 4 }, ageMs: 12, jpeg: JPEG },
+    { event: 'ready', id: 2 },
     { event: 'done', id: 2, outcome: 'cut', reason: 'human' },
     { event: 'ended', reason: 'human' },
   ]);

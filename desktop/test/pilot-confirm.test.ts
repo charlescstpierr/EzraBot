@@ -80,8 +80,8 @@ function setup(t: TestContext, start = START) {
       await h.tick(SETTLE_MS);
     },
     /** The person said yes and their mouse rests. */
-    async approved(instance: string) {
-      await h.waiting(instance);
+    async approved(instance: string, patch: Message = {}) {
+      await h.waiting(instance, patch);
       pilot.question.decide('q1', true);
       await flush();
       await h.armed();
@@ -422,6 +422,25 @@ test('an approval is worth the next gesture only, exactly the asked one, for a s
   assert.deepEqual(await h.gesture(instance, other), ['done', 'sent'], 'an ordinary gesture leaves');
   assert.deepEqual(await h.gesture(instance, SEND, 'q1'), ['refused', 'approval'], 'and ends the approval: the screen is no longer the one the person saw');
   assert.deepEqual(h.gestures(), [other]);
+  h.finish();
+});
+
+test('an approval that runs out while the gesture is compared with its image lets nothing leave', async t => {
+  const h = setup(t);
+  const instance = h.open();
+  const gesture = { ...SEND, seen: { image: 'image-fictive-01' } };
+  for (const [wait, op] of [[APPROVAL_MS - 1, 'go'], [APPROVAL_MS, 'drop']] as const) {
+    h.told.length = 0;
+    await h.approved(instance, { gesture });
+    h.hear({ type: PILOT_MESSAGES.gesture, id: 'g1', instance, gesture, approval: 'q1' });
+    const { id } = h.sent.at(-1)!;
+    h.stuck(wait);
+    h.say({ event: 'ready', id });
+    assert.deepEqual(h.sent.at(-1), { op, id });
+    h.say(op === 'go' ? { event: 'done', id, outcome: 'done', reason: 'sent' } : { event: 'done', id, outcome: 'refused', reason: 'stopped' });
+    await h.flush();
+    assert.equal(h.told.at(-1)!.reason, op === 'go' ? 'sent' : 'approval');
+  }
   h.finish();
 });
 

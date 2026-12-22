@@ -7,8 +7,9 @@
  * The one decision taken during a session is the person's answer to `confirm` (pilot-confirm.ts): it goes back on this channel only.
  * docs/desktop.md#agir-sur-mon-bureau
  */
-import { parseGesture, type DesktopPilot, type PilotKind, type PilotSession } from './desktop-pilot';
+import type { DesktopPilot, PilotKind, PilotSession } from './desktop-pilot';
 import { EFFECTS, type ConfirmRequest, type Effect } from './pilot-confirm';
+import { parseGesture } from './pilot-helper';
 
 /** Repeated in server/src/desktop-pilot.ts: the two packages share no module. */
 export const PILOT_MESSAGES = {

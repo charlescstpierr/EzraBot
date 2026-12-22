@@ -280,6 +280,11 @@ function ask<T>(waiting: Map<string, (value: T) => void>, ms: number, timeout: T
 /** The app drops the question, or the approval it became: this server uses neither any more. */
 const withdraw = (link: Link, id: string): void => link.options.channel.send({ type: PILOT_MESSAGES.withdraw, id });
 
+/** An approval ends with the GNOME session it was given in: nothing of its gesture stays in memory. */
+function forgetApproval(link: Link): void {
+  if (link.confirmation.state === 'approved' && link.confirmation.instance !== link.instance) link.confirmation = { state: 'free' };
+}
+
 /** The turn that asks may still act now. */
 function turnLive({ store }: GatewayOptions, claim: Claim, signal?: AbortSignal): boolean {
   return !signal?.aborted && store.browserTurn(claim) && store.attemptRunning(claim.attemptId) && store.holds(claim.attemptId);
@@ -412,6 +417,7 @@ export function createDesktopPilotGateway(options: GatewayOptions): DesktopPilot
     if (state.success) {
       link.kind = state.data.kind;
       link.instance = state.data.instance;
+      forgetApproval(link);
       options.log?.({ event: 'desktop-pilot-session', kind: link.kind, open: link.instance !== null });
       return;
     }
@@ -440,6 +446,7 @@ export function createDesktopPilotGateway(options: GatewayOptions): DesktopPilot
     close() {
       link.closed = true;
       link.instance = null;
+      forgetApproval(link);
       options.channel.off(listener);
       for (const settle of [...link.answers.values()]) settle('link');
       for (const settle of [...link.images.values()]) settle(null);

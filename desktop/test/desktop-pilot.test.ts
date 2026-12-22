@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import {
-  COMMAND_MS, createDesktopPilot, HELPER_START_MS, INDICATOR_READY_MS, parseGesture, pilotEndedMessage, pilotUnsupported, STOP_GRACE_MS,
+  COMMAND_MS, createDesktopPilot, HELPER_START_MS, INDICATOR_READY_MS, pilotEndedMessage, pilotUnsupported, STOP_GRACE_MS,
   type IndicatorEvents, type IndicatorStop, type PilotKind, type PilotSession, type PilotStop,
 } from '../src/desktop-pilot';
 import { createStopAuthority, LEASE_MS, type Clock, type StopAuthority } from '../src/driver-lease';
-import type { PilotCommand, PilotHelperCallbacks, PilotHelperMessage } from '../src/pilot-helper';
+import { parseGesture, type DesktopGesture, type PilotCommand, type PilotHelperCallbacks, type PilotHelperMessage } from '../src/pilot-helper';
 import { holdServerLink, PILOT_MESSAGES, pilotState, servePilotLink, type ServerLink } from '../src/pilot-link';
 
 const IMAGE = 'image-fictive-01';
@@ -21,6 +21,7 @@ type HarnessOptions = {
   unsupported?: PilotStop; spawnThrows?: boolean; indicatorThrows?: boolean; sendFails?: boolean; sendThrows?: boolean; authority?: Authority; clock?: Clock;
   /** Also hears each change, as the app's link to the server does. */
   onChange?: (kind: PilotKind, session: PilotSession | null) => void;
+  keyboardHere?: () => boolean;
 };
 
 function harness(t: TestContext, options: HarnessOptions = {}) {
@@ -64,7 +65,7 @@ function harness(t: TestContext, options: HarnessOptions = {}) {
     onChange: (kind, session) => { seen.kinds.push(kind); seen.sessions.push(session); options.onChange?.(kind, session); },
     onEnded: reason => seen.ended.push(reason),
     onQuestion: () => {},
-    keyboardHere: () => false,
+    keyboardHere: options.keyboardHere ?? (() => false),
     log: event => seen.logs.push(event),
   });
   const h = {
@@ -509,6 +510,66 @@ test('no command leaves past the lease deadline: an answer that comes after 500 
   h.press();
   h.exit();
 });
+
+/** A pilot on a clock the test moves, whose gesture still waits for the comparison with its image. */
+async function comparing(t: TestContext, gesture: DesktopGesture) {
+  const time = { now: 1_000, blocked: 0, focus: false };
+  const clock: Clock = { now: () => time.now, wall: () => time.now };
+  const real = createStopAuthority({ clock });
+  const authority: Authority = {
+    attach: (driver, revoke) => real.attach(driver, revoke), confirm: confirmation => real.confirm(confirmation),
+    answer: (driver, challenge) => { time.now += time.blocked; return real.answer(driver, challenge); },
+  };
+  const h = harness(t, { authority, clock, keyboardHere: () => time.focus });
+  const answer = h.pilot.gesture(h.acting(), gesture);
+  assert.deepEqual(h.seen.sent.map(c => c.op), ['gesture']);
+  return { h, time, authority: real, answer };
+}
+const LOOKED = { ...CLICK, seen: { image: IMAGE } } as const;
+const TYPED = { kind: 'type', text: 'Montréal', seen: { image: IMAGE } } as const;
+
+test('a gesture compared with its image leaves on a last word of the app, and only when nothing changed since', async t => {
+  const { h, answer } = await comparing(t, TYPED);
+  h.send({ event: 'ready', id: 1 });
+  assert.deepEqual(h.seen.sent.at(-1), { op: 'go', id: 1 });
+  h.send({ event: 'done', id: 1, outcome: 'done', reason: 'sent' });
+  assert.deepEqual(await answer, { outcome: 'done', reason: 'sent' });
+  h.send({ event: 'ready', id: 1 });
+  assert.equal(h.pilot.kind(), 'stopping', 'a helper that asks for nothing in flight is broken');
+  h.exit();
+});
+
+for (const [label, change, reason] of [
+  ['a window of EzraBot took the keyboard', time => { time.focus = true; }, 'focus'],
+  ['the lease could not be renewed in time', time => { time.blocked = LEASE_MS; }, 'expired'],
+] as [string, (time: { focus: boolean; blocked: number }) => void, string][]) {
+  test(`${label} during the comparison: the gesture is dropped as ${reason}, and the session goes on`, async t => {
+    const { h, time, answer } = await comparing(t, TYPED);
+    change(time);
+    h.send({ event: 'ready', id: 1 });
+    assert.deepEqual(h.seen.sent.at(-1), { op: 'drop', id: 1 });
+    h.send({ event: 'done', id: 1, outcome: 'refused', reason: 'stopped' });
+    assert.deepEqual(await answer, { outcome: 'refused', reason });
+    assert.equal(h.pilot.kind(), 'acting');
+    h.press();
+    h.exit();
+  });
+}
+
+for (const [label, stop] of [
+  ...(['interrupt', 'takeover', 'quit'] as const).map(kind => [`a ${kind}`, (_h: unknown, authority: StopAuthority) => { authority.stop(kind); }]),
+  ['the Arrêter button', h => h.press()], ['the lost server', h => h.pilot.stop('server-lost')],
+] as [string, (h: ReturnType<typeof harness>, authority: StopAuthority) => void][]) {
+  test(`${label} during the comparison: a helper that was already ready never hears « go »`, async t => {
+    const { h, authority, answer } = await comparing(t, LOOKED);
+    stop(h, authority);
+    h.send({ event: 'ready', id: 1 });
+    h.send({ event: 'done', id: 1, outcome: 'refused', reason: 'stopped' });
+    assert.deepEqual(await answer, { outcome: 'refused', reason: 'stopped' });
+    assert.deepEqual(h.seen.sent.map(c => c.op), ['gesture']);
+    h.exit();
+  });
+}
 
 test('mute reaches no driver: the pilot keeps acting', async t => {
   const authority = createStopAuthority();

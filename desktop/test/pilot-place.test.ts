@@ -9,12 +9,25 @@ import { test } from 'node:test';
 type Verdict = { case: string; scale: number; expected: boolean; leaves: boolean };
 const desktopDir = join(__dirname, '../..');
 
-test('a window moved by one pixel, covered, closed or with another text stops the gesture; a text cursor, the pointer’s tint and a small animation do not', async t => {
+/** What test/pilot-place.py prints, or why it cannot run here. */
+async function measured<T>(...args: string[]): Promise<T[] | string> {
   const tools = await import(pathToFileURL(join(desktopDir, 'scripts/private-desktop.mjs')).href) as { missingTools(options: { pipewire: boolean }): string | null };
   const missing = tools.missingTools({ pipewire: false });
-  if (missing) return t.skip(missing);
-  const lines = execFileSync('/usr/bin/python3', ['-I', join(desktopDir, 'test/pilot-place.py')], { encoding: 'utf8' }).trim().split('\n');
-  const verdicts = lines.map(line => JSON.parse(line) as Verdict);
+  if (missing) return missing;
+  const lines = execFileSync('/usr/bin/python3', ['-I', join(desktopDir, 'test/pilot-place.py'), ...args], { encoding: 'utf8' });
+  return lines.trim().split('\n').map(line => JSON.parse(line) as T);
+}
+
+test('nothing readable may change in the target or the zone, one digit or a text cursor included; around them, a small animation may', async t => {
+  const verdicts = await measured<Verdict>();
+  if (typeof verdicts === 'string') return t.skip(verdicts);
   assert.ok(verdicts.some(v => v.expected) && verdicts.some(v => !v.expected));
   assert.deepEqual(verdicts.filter(v => v.leaves !== v.expected).map(v => `${v.case} (échelle ${v.scale})`), []);
+});
+
+test('a stop that comes during the comparison of a whole 4K screen does not wait for its end, and nothing leaves', async t => {
+  const result = await measured<{ p50: number; said: unknown[] }>('stop', '20');
+  if (typeof result === 'string') return t.skip(result);
+  assert.deepEqual(result[0]!.said, [['done', 'refused', 'stopped'], ['ended', null, 'stopped']]);
+  assert.ok(result[0]!.p50 < 50, `${result[0]!.p50} ms: the whole comparison takes about 70 ms, and more on a busy PC`);
 });

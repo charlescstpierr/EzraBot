@@ -3,6 +3,7 @@
 
   python3 -I pilot-place.py                 one JSON line per case: what changed, and whether the gesture would leave
   python3 -I pilot-place.py time [runs]     milliseconds the comparison takes, per screen size and kind of place
+  python3 -I pilot-place.py stop [runs]     milliseconds a stop waits during the comparison of a whole 4K screen
 
 Each case draws one screen twice, before and after something happens, at the scales 1, 1.5 and 2 of GNOME.
 """
@@ -37,7 +38,7 @@ class Screen:
     def __init__(self, scale, **state):
         self.scale = scale
         self.state = {'files': FILES, 'form': FORM, 'rows': ROWS, 'button': 'Envoyer', 'look': 'on', 'clock': '14:07', 'caret': True, 'cover': None, 'spin': None,
-                      'text': 'Bonjour Léa', 'focus': True, **state}
+                      'text': 'Bonjour Léa', 'focus': True, 'small': None, **state}
         self.image = Image.new('RGB', (round(1920 * scale), round(1080 * scale)), '#2b4a6f')
         self.pen = ImageDraw.Draw(self.image)
         self.draw()
@@ -75,6 +76,8 @@ class Screen:
             fill = {'on': '#3584e4', 'hover': '#3f8ae6', 'off': '#9ac2f2'}[state['look']]
             self.box(x + 360, y + 324, 120, 36, fill, 8)
             self.write(x + 420, y + 342, state['button'], '#ffffff' if state['look'] != 'off' else '#e4effc', 14, 'mm')
+        if state['small']:
+            self.write(SEND[0] - 60, SEND[1], *state['small'], 11, 'rm')
         if state['spin']:
             x, y, size, turn = state['spin']
             s = self.scale
@@ -91,6 +94,10 @@ def moved(place, dx, dy):
     return place[0] + dx, place[1] + dy
 
 
+def small(text, ink):
+    return {'small': (text, ink)}
+
+
 def spin(turn, size, where=(SEND[0] - 150, SEND[1] - 60)):
     return {'spin': (*where, size, turn)}
 
@@ -102,12 +109,13 @@ SWAPPED = [ROWS[1], ROWS[0], *ROWS[2:]]
 # (name, where the gesture looks, the first screen, the second one, whether the gesture leaves)
 CASES = [
     ('rien ne change', SEND_AT, {}, {}, GO),
-    ('curseur clignotant, clic dans le champ', FIELD_AT, {}, {'caret': False}, GO),
+    ('curseur clignotant, clic dans le champ', FIELD_AT, {}, {'caret': False}, STAY),
     ('curseur clignotant, clic sur le bouton', SEND_AT, {}, {'caret': False}, GO),
-    ('curseur clignotant, clavier et zone', ZONE, {}, {'caret': False}, GO),
+    ('curseur clignotant, clavier et zone', ZONE, {}, {'caret': False}, STAY),
     ('curseur clignotant, clavier et écran', WHOLE, {}, {'caret': False}, GO),
-    ('bouton survolé par le pointeur', SEND_AT, {'look': 'hover'}, {}, GO),
-    ('bouton survolé, clavier et zone', ZONE, {'look': 'hover'}, {}, GO),
+    ('bouton survolé par le pointeur', SEND_AT, {'look': 'hover'}, {}, STAY),
+    ('bouton survolé, clavier et zone', ZONE, {'look': 'hover'}, {}, STAY),
+    ('bouton survolé, clavier et écran', WHOLE, {'look': 'hover'}, {}, GO),
     ('animation de 16 px au-dessus', SEND_AT, spin(0, 16), spin(180, 16), GO),
     ('animation de 24 px au-dessus', SEND_AT, spin(0, 24), spin(180, 24), GO),
     ('animation de 24 px, clavier et écran', WHOLE, spin(0, 24), spin(180, 24), GO),
@@ -126,13 +134,18 @@ CASES = [
     ('texte du bouton : Envoyé', SEND_AT, {}, {'button': 'Envoyé'}, STAY),
     ('montant du bouton : un chiffre', SEND_AT, {'button': 'Payer 10 $'}, {'button': 'Payer 90 $'}, STAY),
     ('montant du bouton : un chiffre, clavier et zone', ZONE, {'button': 'Payer 10 $'}, {'button': 'Payer 90 $'}, STAY),
+    *[(f'petit texte {label}, {before} puis {after}, {name}', at, small(before, ink), small(after, ink), STAY)
+      for label, ink in (('noir', '#2e3436'), ('gris', '#9a9996'), ('très pâle', '#deddda'))
+      for before, after in (('13 $', '18 $'), ('10.00 $', '10 00 $'), ('10.00 $', '10,00 $'), ('1 $', '7 $'))
+      for name, at in (('bouton', SEND_AT), ('clavier et zone', ZONE))],
+    ('un chiffre, clavier et écran sans zone', WHOLE, small('13 $', '#2e3436'), small('18 $', '#2e3436'), GO),
     ('bouton désactivé', SEND_AT, {}, {'look': 'off'}, STAY),
     ('bouton désactivé, clavier et zone', ZONE, {}, {'look': 'off'}, STAY),
     ('animation de 16 px sur le bouton', SEND_AT, spin(0, 16, (SEND[0] - 40, SEND[1] - 8)), spin(180, 16, (SEND[0] - 40, SEND[1] - 8)), STAY),
     ('deux lignes échangées', ROW_AT, {}, {'rows': SWAPPED}, STAY),
     ('texte du champ, clavier et zone', ZONE, {}, {'text': 'Bonjour Luc'}, STAY),
     ('texte du champ, clic sur le bouton et zone', SEND_AND_ZONE, {}, {'text': 'Bonjour Luc'}, STAY),
-    ('curseur clignotant, clic sur le bouton et zone', SEND_AND_ZONE, {}, {'caret': False}, GO),
+    ('curseur clignotant, clic sur le bouton et zone', SEND_AND_ZONE, {}, {'caret': False}, STAY),
     ('autre fenêtre active, clavier et écran', WHOLE, {}, {'focus': False}, STAY),
 ]
 
@@ -141,18 +154,18 @@ def place(image, scale, at):
     return pilot.Place(image, scale, *(sides and tuple(round(side * scale) for side in sides) for sides in at))
 
 
-def snapshot(image):
-    """The image as `Capture.snapshot` gives the buffer of GNOME's stream."""
-    return 'BGRX', *image.size, image.size[0] * 4, image.tobytes('raw', 'BGRX'), 0
+def snapshot(there, image):
+    """The rows of this place, as `Capture.snapshot` gives them from the buffer of GNOME's stream."""
+    rows = image.crop((0, there.box[1], image.size[0], there.box[3]))
+    return 'BGRX', *image.size, image.size[0] * 4, rows.tobytes('raw', 'BGRX'), 0, 0
 
 
 def measures(there, image):
-    """What `changed` weighs: the size of the change in the target, and the squares that change in the whole place."""
-    parts = ImageChops.difference(there.before, image.crop(there.box).reduce(there.step)).split()
-    mask = ImageChops.lighter(ImageChops.lighter(parts[0], parts[1]), parts[2]).point([255 * (level > pilot.CONTRAST) for level in range(256)])
-    spot = mask.crop(there.target).getbbox() if there.target else None
-    size = [round((spot[2] - spot[0]) / there.scale, 1), round((spot[3] - spot[1]) / there.scale, 1)] if spot else None
-    return size, sum(mask.reduce(round(pilot.CELL * there.scale)).histogram()[1:])
+    """What `changed` weighs: the largest difference of colour in the target, and the squares that change in the whole place."""
+    difference = ImageChops.difference(there.image.crop(there.box), image.crop(there.box))
+    most = max(high for _, high in difference.crop(there.target).getextrema()) if there.target else None
+    parts = difference.point([255 * (level > pilot.CONTRAST) for level in range(256)] * 3).reduce(round(pilot.CELL * there.scale)).split()
+    return most, sum(ImageChops.lighter(ImageChops.lighter(parts[0], parts[1]), parts[2]).histogram()[1:])
 
 
 @functools.lru_cache(maxsize=None)
@@ -167,13 +180,63 @@ def verdicts():
             image = drawn(scale, json.dumps(after))
             size, squares = measures(there, image)
             box = [round(side / scale) for side in there.box]
-            print(json.dumps({'case': name, 'scale': scale, 'expected': leaves, 'leaves': not there.changed(snapshot(image)), 'target': size, 'squares': squares,
-                              'place': [box[2] - box[0], box[3] - box[1]]}, ensure_ascii=False))
+            print(json.dumps({'case': name, 'scale': scale, 'expected': leaves, 'leaves': not there.changed(snapshot(there, image)),
+                              'target': size, 'squares': squares, 'place': [box[2] - box[0], box[3] - box[1]]}, ensure_ascii=False))
     images = pilot.Images()
     name = images.keep(drawn(1, '{}'))
     for case, age, leaves in (('image récente', pilot.IMAGE_MAX_S, GO), ('image trop vieille', 0, STAY)):
         pilot.IMAGE_MAX_S = age
         print(json.dumps({'case': case, 'scale': 1, 'expected': leaves, 'leaves': images.find(name) is not None}, ensure_ascii=False))
+
+
+class Fake:
+    """GNOME and its stream for one gesture: a screen of 3840 x 2160 that did not change, and a stop that comes once the pilot read it."""
+
+    def __init__(self, image):
+        self.format, self.raw = (0, *image.size), image.tobytes('raw', 'BGRX')
+        self.pilot = self.read_at = self.stopped_at = None
+
+    def get_unique_name(self):
+        return ':0.1'
+
+    def renew(self):
+        return time.monotonic()
+
+    def newer(self, _than, _until):
+        return None if self.stopped_at else time.monotonic()
+
+    def snapshot(self, top, bottom):
+        _, width, height = self.format
+        self.read_at = time.perf_counter()
+        pilot.GLib.idle_add(self.stop, priority=pilot.GLib.PRIORITY_HIGH)
+        return 'BGRX', width, height, width * 4, self.raw[top * width * 4:bottom * width * 4], 0, time.monotonic()
+
+    def stop(self):
+        self.stopped_at = time.perf_counter()
+        self.pilot.end('stopped')
+        return False
+
+    def wake(self):
+        pass
+
+    close = wake
+
+
+def stops(runs):
+    """How long a stop waits when it comes during the comparison of a whole 4K screen, and what the gesture answers."""
+    image = drawn(2, '{}')
+    delays, said = [], []
+    pilot.event = lambda name, **fields: said.append((name, fields.get('outcome'), fields.get('reason')))
+    for _ in range(runs):
+        fake, loop = Fake(image), pilot.GLib.MainLoop()
+        session = fake.pilot = pilot.Pilot(fake, loop)
+        session.started, session.logical, session.capture = True, (3840, 2160), fake
+        session.gesture(1, {'kind': 'keys', 'keys': ['enter'], 'seen': {'image': session.images.keep(image)}})
+        loop.run()
+        delays.append((fake.stopped_at - fake.read_at) * 1000)
+    delays.sort()
+    print(json.dumps({'runs': runs, 'p50': round(delays[runs // 2], 1), 'p95': round(delays[runs * 95 // 100], 1), 'max': round(delays[-1], 1),
+                      'said': sorted(set(said))}))
 
 
 def times(runs):
@@ -190,7 +253,9 @@ def times(runs):
                 start = time.perf_counter()
                 there = place(image, scale, at)
                 found = time.perf_counter()
-                differs = there.changed(('BGRX', *image.size, image.size[0] * 4, ctypes.string_at(raw, len(raw) - 1), 0))
+                stride = image.size[0] * 4
+                rows = ctypes.string_at(ctypes.addressof(raw) + there.box[1] * stride, (there.box[3] - there.box[1]) * stride)
+                differs = there.changed(('BGRX', *image.size, stride, rows, 0, 0))
                 taken['look'].append((time.perf_counter() - found) * 1000)
                 taken['find'].append((found - start) * 1000)
                 if differs:
@@ -204,5 +269,7 @@ def times(runs):
 if __name__ == '__main__':
     if sys.argv[1:2] == ['time']:
         times(int(sys.argv[2]) if len(sys.argv) > 2 else 200)
+    elif sys.argv[1:2] == ['stop']:
+        stops(int(sys.argv[2]) if len(sys.argv) > 2 else 50)
     else:
         verdicts()

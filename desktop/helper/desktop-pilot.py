@@ -9,6 +9,7 @@ and reads its standard output, a stream of messages framed as a 4-byte big-endia
        {"event": "started", "width", "height", "logicalWidth", "logicalHeight", "shortcut"}
        {"event": "frame", "id", "image", "width", "height", "pointer": [x, y] or null, "ageMs"}, always followed by one F;
                                                         "image": the random name a gesture gives back as "seen"
+       {"event": "ready", "id"}                         the place of this gesture still looks like its image: it waits for "go"
        {"event": "done", "id", "outcome": "done" | "refused" | "cut", "reason"}
        {"event": "held", "id", "shortcut"}              the pause started; "shortcut": GNOME accepted the confirm shortcut
        {"event": "confirm", "at"}                       the confirm shortcut during a pause; "at": when its keys went down, as GNOME says
@@ -18,8 +19,8 @@ and reads its standard output, a stream of messages framed as a 4-byte big-endia
        {"event": "ended", "reason"}                     always the last event
   F  one JPEG image of the shared screen
 
-Commands: {"op": "frame", "id"}, {"op": "gesture", "id", "gesture": {...}}, {"op": "hold", "id"}, {"op": "resume", "id"},
-{"op": "stop"}. The end of standard input, SIGTERM, or anything malformed stops the helper.
+Commands: {"op": "frame", "id"}, {"op": "gesture", "id", "gesture": {...}}, {"op": "go", "id"} or {"op": "drop", "id"} after
+"ready", {"op": "hold", "id"}, {"op": "resume", "id"}, {"op": "stop"}. The end of standard input, SIGTERM, or anything malformed stops the helper.
 
 The helper asks the RemoteDesktop portal for a keyboard and a pointer and the ScreenCast portal for one monitor with the
 pointer as metadata (persist_mode=0: no restore token is ever asked for or kept). It reads the PipeWire stream itself,
@@ -35,13 +36,15 @@ session, and no gesture or image leaves. The helper never presses the keys of it
 A gesture may name the image it was decided from: "seen": {"image", "zone"?}, "zone" being {"x", "y", "width", "height"}.
 It then leaves only if the place around its point, with this zone, still looks like that image. A gesture of the keyboard
 has no point: its place is the zone, or the whole screen. Otherwise it is refused as "changed" before any input, the
-pointer included. The pixels of the last images stay in the memory of this process, and go with the session.
+pointer included. The comparison takes time, so EzraBot then checks its right to act again: the gesture leaves on "go", and
+is refused when "go" does not come. The pixels of the last images stay in the memory of this process, and go with the session.
 Nothing is written to disk; text, screen content and window titles are never printed.
 """
 import ctypes
 import io
 import json
 import os
+import re
 import secrets
 import signal
 import struct
@@ -88,9 +91,16 @@ RESUME_POLL_MS = 50
 # yes and the gesture. The time covers the choice of the gesture, the longest question (90 s) and its approval (15 s).
 IMAGES_KEPT = 2
 IMAGE_MAX_S = 180
-# Mutter sends an image after each change, at most 30 per second: it holds a change back for 33 ms, then until its next
-# refresh. After this delay, what changed before the gesture was asked is here.
-FRESH_S = 0.08
+# Mutter sends nothing while the screen stays the same, so silence proves nothing: Capture.renew makes it send a new image.
+# After this delay without one, the pilot asks again.
+RENEW_S = 0.25
+# While its stream restarts, Mutter does not send the pointer. The new image says where the pointer is. When it was made later
+# than this, a hand could have come and gone unseen: the pilot asks again. In ordinary times, a position waits up to 50 ms.
+UNWATCHED_S = 0.1
+# A gesture leaves at most this long after Mutter made the image that shows its place unchanged.
+FRESH_S = 0.5
+# A place that differs is compared again with each new image for this long: one period of GNOME's blinking text cursor.
+BLINK_S = 1.3
 # After a question, EzraBot's widget may still cover the place while it shrinks back.
 UNCOVER_S = 1.5
 BTN = {'left': 0x110, 'right': 0x111}
@@ -98,6 +108,7 @@ VERTICAL, HORIZONTAL = 0, 1
 MAX_TEXT = 200
 MAX_SCROLL = 20
 MAX_KEYS = 4
+IMAGE_NAME = re.compile(r'[A-Za-z0-9_-]{16}')
 KEYSYMS = {
     'ctrl': 0xffe3, 'alt': 0xffe9, 'shift': 0xffe1, 'super': 0xffeb, 'enter': 0xff0d, 'tab': 0xff09, 'escape': 0xff1b,
     'backspace': 0xff08, 'delete': 0xffff, 'up': 0xff52, 'down': 0xff54, 'left': 0xff51, 'right': 0xff53, 'home': 0xff50,
@@ -151,6 +162,11 @@ def keysym(char):
 def person_chord(keys):
     """The keys of the confirm or the stop shortcut, in any order and with any other key: GNOME acts once they are down together."""
     return 'ctrl' in keys and 'alt' in keys and any(isinstance(key, str) and key.lower() in PERSON_KEYS for key in keys)
+
+
+def whole(value, low, high):
+    """An integer from `low` to `high`. JSON's true and false are integers for Python."""
+    return type(value) is int and low <= value <= high
 
 
 def printable(text):
@@ -266,6 +282,11 @@ class Cursor(ctypes.Structure):
                 ('hotspot_x', ctypes.c_int32), ('hotspot_y', ctypes.c_int32), ('bitmap_offset', ctypes.c_uint32)]
 
 
+class Header(ctypes.Structure):
+    """struct spa_meta_header. `pts`: when Mutter began this image, in nanoseconds of CLOCK_MONOTONIC."""
+    _fields_ = [('flags', ctypes.c_uint32), ('offset', ctypes.c_uint32), ('pts', ctypes.c_int64), ('dts_offset', ctypes.c_int64), ('seq', ctypes.c_uint64)]
+
+
 VOID_CB = ctypes.CFUNCTYPE(None, ctypes.c_void_p)
 STATE_CB = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_char_p)
 PARAM_CB = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(Pod))
@@ -292,6 +313,7 @@ def bind_pipewire():
         ('pw_stream_connect', ctypes.c_int, [P, ctypes.c_int, ctypes.c_uint32, ctypes.c_int, ctypes.POINTER(P), ctypes.c_uint32]),
         ('pw_stream_update_params', ctypes.c_int, [P, ctypes.POINTER(P), ctypes.c_uint32]),
         ('pw_stream_dequeue_buffer', ctypes.POINTER(PwBuffer), [P]), ('pw_stream_queue_buffer', ctypes.c_int, [P, ctypes.POINTER(PwBuffer)]),
+        ('pw_stream_set_active', ctypes.c_int, [P, ctypes.c_bool]),
         ('pw_stream_trigger_process', ctypes.c_int, [P]), ('pw_stream_get_node_id', ctypes.c_uint32, [P]),
     ]:
         function = getattr(PW, name)
@@ -381,9 +403,13 @@ class Capture(VideoStream):
 
     def __init__(self, fd, node, on_cursor, on_frame, on_lost):
         self.on_cursor, self.on_frame, self.on_lost = on_cursor, on_frame, on_lost
-        self.lock = threading.Lock()
+        self.lock = threading.Condition()
         self.held = None
         self.held_at = 0.0
+        # When Mutter made the held frame, or 0 when that proves nothing.
+        self.made = 0.0
+        self.renewing = False
+        self.closing = False
         self.streaming = False
         super().__init__('ezrabot-pilote', fd, node, FLAG_AUTOCONNECT | FLAG_MAP_BUFFERS, DIRECTION_INPUT, video_format())
 
@@ -396,14 +422,14 @@ class Capture(VideoStream):
                 (BUFFERS_BUFFERS, pod_choice(CHOICE_RANGE, POD_INT, '<i', [(8,), (3,), (16,)])),
                 (BUFFERS_DATATYPE, pod_choice(CHOICE_FLAGS, POD_INT, '<i', [((1 << DATA_MEMFD) | (1 << DATA_MEMPTR),)])),
             ]),
-            pod_object(OBJ_META, PARAM_META, [(META_TYPE, pod_id(META_HEADER)), (META_SIZE, pod_int(32))]),
+            pod_object(OBJ_META, PARAM_META, [(META_TYPE, pod_id(META_HEADER)), (META_SIZE, pod_int(ctypes.sizeof(Header)))]),
             pod_object(OBJ_META, PARAM_META, [(META_TYPE, pod_id(META_CURSOR)), (META_SIZE, pod_choice(CHOICE_RANGE, POD_INT, '<i', [
                 (cursor_meta_size(64, 64),), (cursor_meta_size(1, 1),), (cursor_meta_size(384, 384),)]))]),
         ]
 
     def state_changed(self, state):
         if state == STREAM_STREAMING:
-            self.streaming = True
+            self.streaming, self.renewing = True, False
         elif state == STREAM_ERROR or (state == STREAM_UNCONNECTED and self.streaming):
             self.on_lost()
 
@@ -420,9 +446,13 @@ class Capture(VideoStream):
                 self.on_cursor(OFF if meta.id == 0 else (meta.x, meta.y))
             data = spa.datas[0] if spa.n_datas else None
             full = data is not None and data.data and data.chunk.contents.size > 0 and self.format is not None
+            header = find_meta(spa, META_HEADER, ctypes.sizeof(Header))
+            made = Header.from_address(header).pts / 1e9 if header else 0.0
             with self.lock:
                 if full:
                     stale, self.held, self.held_at = self.held, buffer, time.monotonic()
+                    self.made = 0.0 if self.renewing or made > self.held_at else made
+                    self.lock.notify_all()
                 else:
                     stale = buffer
                 if stale:
@@ -430,8 +460,33 @@ class Capture(VideoStream):
             if full:
                 self.on_frame()
 
-    def snapshot(self):
-        """(raw mode, width, height, stride, bytes, age in seconds) of the held frame, or None."""
+    def renew(self):
+        """
+        Makes Mutter send a full image, even of a screen that does not change, and returns when it was asked. A stream that
+        starts again redraws the whole screen in Mutter, and the image says when it was made. One that arrives before the
+        stream started again does not count: the pointer is unwatched between the two.
+        """
+        def restart():
+            self.renewing = True
+            asked = time.monotonic()
+            PW.pw_stream_set_active(self.stream, False)
+            PW.pw_stream_set_active(self.stream, True)
+            return asked
+        return self.locked(restart)
+
+    def newer(self, than, until):
+        """When the held frame was made, once it was after `than`. None when no such frame comes before `until`, or at the end."""
+        with self.lock:
+            self.lock.wait_for(lambda: self.closing or self.made > than, max(0.0, until - time.monotonic()))
+            return self.made if self.made > than and not self.closing else None
+
+    def wake(self):
+        with self.lock:
+            self.closing = True
+            self.lock.notify_all()
+
+    def snapshot(self, top=0, bottom=None):
+        """The rows from `top` to `bottom` of the held frame, or None: (raw mode, width, height, stride, bytes, seconds since it came, when made)."""
         def copy():
             with self.lock:
                 if not self.held or not self.format:
@@ -439,13 +494,18 @@ class Capture(VideoStream):
                 data = self.held.contents.buffer.contents.datas[0]
                 chunk = data.chunk.contents
                 fmt, width, height = self.format
-                return RAW_MODES[fmt], width, height, chunk.stride, ctypes.string_at(data.data + chunk.offset, chunk.size), time.monotonic() - self.held_at
+                first, end = top * chunk.stride, min(chunk.size, (height if bottom is None else bottom) * chunk.stride)
+                rows = bytearray(max(0, end - first))
+                # Unlike string_at, memmove lets the other threads run: a whole 4K screen takes several milliseconds.
+                if rows:
+                    ctypes.memmove((ctypes.c_char * len(rows)).from_buffer(rows), data.data + chunk.offset + first, len(rows))
+                return RAW_MODES[fmt], width, height, chunk.stride, rows, time.monotonic() - self.held_at, self.made
         return self.locked(copy)
 
 
 def picture(snapshot, top=0, bottom=None):
-    """The image of a snapshot, or only its rows from `top` to `bottom`: a whole 4K screen takes longer than a click should wait."""
-    mode, width, height, stride, raw, _ = snapshot
+    """The image of a snapshot, or of some of its rows."""
+    mode, width, height, stride, raw = snapshot[:5]
     bottom = height if bottom is None else bottom
     return Image.frombuffer('RGB', (width, bottom - top), memoryview(raw)[top * stride:bottom * stride], 'raw', mode, stride, 1)
 
@@ -458,70 +518,92 @@ def jpeg(image):
 
 # ---- Whether the place a gesture aims at still looks like the image the Bot saw. Sizes are GNOME's logical pixels ----
 
-# A smaller difference of colour, such as the one a pointer makes on a button of GNOME, is no change. Out of 255.
-CONTRAST = 24
+# In the target and in the zone, no colour may differ by more than this, out of 255: less cannot be read.
+TARGET_CONTRAST = 8
 # What a point aims at: this far on each side, and above and below. A row of a list and a button both fit.
 TARGET = (160, 24)
-# The place also goes this far above and below the target.
+# The place also goes this far above and below the target. There, a difference up to CONTRAST is no change, such as the tint of a
+# button under the pointer, and a small animation may change this many squares of CELL pixels: 24 x 24 pixels touch 4 x 4 of them.
 AROUND = 56
-# A blinking text cursor: the most a target may change.
-CARET = (3, 40)
-# Around the target, a small animation may change this many squares of CELL pixels: 24 x 24 pixels touch 4 x 4 of them.
+CONTRAST = 24
 CELL = 8
 MOVING_CELLS = 16
+# The comparison goes by bands of this many squares: Pillow keeps the other threads waiting during each call, a stop included.
+BAND_CELLS = 8
 # A place that would look the same after a move this long proves nothing.
 SHIFT = 3
 
 
-def changed(before, after, target, scale):
-    """Whether two pictures of one place differ by more than a text cursor in `target` and a small animation around it."""
-    mask = ImageChops.difference(before, after).point([255 * (level > CONTRAST) for level in range(256)] * 3)
-    spot = mask.crop(target).getbbox() if target else None
-    if spot and (spot[2] - spot[0] > CARET[0] * scale or spot[3] - spot[1] > CARET[1] * scale):
-        return True
-    red, green, blue = mask.reduce(round(CELL * scale)).split()
-    return sum(ImageChops.lighter(ImageChops.lighter(red, green), blue).histogram()[1:]) > MOVING_CELLS
+def changed(pair, size, target, scale, wanted):
+    """
+    Whether two pictures of one place differ in `target`, or around it by more than a small animation. `pair` gives both pictures
+    of one part. No longer `wanted`, the place counts as changed.
+    """
+    width, height = size
+    cell = round(CELL * scale)
+    moving = 0
+    for top in range(0, height, BAND_CELLS * cell):
+        bottom = min(height, top + BAND_CELLS * cell)
+        if not wanted():
+            return True
+        difference = ImageChops.difference(*pair((0, top, width, bottom)))
+        if target and target[1] < bottom and top < target[3]:
+            aimed = difference.crop((target[0], max(target[1], top) - top, target[2], min(target[3], bottom) - top))
+            if max(most for _, most in aimed.getextrema()) > TARGET_CONTRAST:
+                return True
+        red, green, blue = difference.point([255 * (level > CONTRAST) for level in range(256)] * 3).reduce(cell).split()
+        moving += sum(ImageChops.lighter(ImageChops.lighter(red, green), blue).histogram()[1:])
+        if moving > MOVING_CELLS:
+            return True
+    return False
 
 
 def grown(box, dx, dy, size):
     return max(0, box[0] - dx), max(0, box[1] - dy), min(size[0], box[2] + dx), min(size[1], box[3] + dy)
 
 
-def telling(image, scale):
+def telling(image, box, scale, wanted):
     """Whether this place shows enough for a small move of its window to be seen, in both directions."""
-    width, height = image.size
     shift = round(SHIFT * scale)
-    return (width > shift and height > shift
-            and changed(image.crop((shift, 0, width, height)), image.crop((0, 0, width - shift, height)), None, scale)
-            and changed(image.crop((0, shift, width, height)), image.crop((0, 0, width, height - shift)), None, scale))
+
+    def moves(dx, dy):
+        size = box[2] - box[0] - dx, box[3] - box[1] - dy
+
+        def pair(part):
+            left, top, right, bottom = (side + box[n % 2] for n, side in enumerate(part))
+            return image.crop((left, top, right, bottom)), image.crop((left + dx, top + dy, right + dx, bottom + dy))
+        return min(size) > 0 and changed(pair, size, None, scale, wanted)
+    return moves(shift, 0) and moves(0, shift)
 
 
 class Place:
-    """What one gesture must find on the screen: a part of the image it names. Its `target` hardly may change."""
+    """What one gesture must find on the screen: the part `box` of the image it names. Its `target` may not change."""
 
-    def __init__(self, image, scale, point, zone):
-        # Compared in about GNOME's logical pixels: what a person sees, and four times less to read at the scale 2.
-        self.step = max(1, round(scale))
-        self.scale, self.size = scale / self.step, image.size
-        whole = (0, 0, *self.size)
+    def __init__(self, image, scale, point, zone, wanted=lambda: True):
+        self.image, self.scale, self.wanted = image, scale, wanted
+        whole_screen = (0, 0, *image.size)
         target = zone
         if point:
-            band = grown((*point, *point), round(TARGET[0] * scale), round(TARGET[1] * scale), self.size)
+            band = grown((*point, *point), round(TARGET[0] * scale), round(TARGET[1] * scale), image.size)
             target = (*map(min, band[:2], zone[:2]), *map(max, band[2:], zone[2:])) if zone else band
-        box = grown(target, 0, round(AROUND * scale), self.size) if point else target or whole
+        box = grown(target, 0, round(AROUND * scale), image.size) if point else target or whole_screen
         # A blank place looks like any other blank place: it grows until it shows something, up to the whole screen.
-        while box != whole and not telling(image.crop(box).reduce(self.step), self.scale):
-            box = grown(box, box[2] - box[0], box[3] - box[1], self.size)
-        self.box, self.before = box, image.crop(box).reduce(self.step)
-        # Rounded outwards: the smallest target still covers something.
-        self.target = target and tuple((side - box[n % 2] + (self.step - 1 if n > 1 else 0)) // self.step for n, side in enumerate(target))
+        while box != whole_screen and not telling(image, box, scale, wanted):
+            box = grown(box, box[2] - box[0], box[3] - box[1], image.size)
+        self.box = box
+        self.target = target and tuple(side - box[n % 2] for n, side in enumerate(target))
 
     def changed(self, snapshot):
+        """`snapshot`: the rows of this place on the screen now."""
         left, top, right, bottom = self.box
-        if snapshot[1:3] != self.size:
+        if snapshot[1:3] != self.image.size:
             return True
-        after = picture(snapshot, top, bottom).crop((left, 0, right, bottom - top)).reduce(self.step)
-        return changed(self.before, after, self.target, self.scale)
+
+        def pair(part):
+            across = left + part[0], left + part[2]
+            return (self.image.crop((across[0], top + part[1], across[1], top + part[3])),
+                    picture(snapshot, part[1], part[3]).crop((across[0], 0, across[1], part[3] - part[1])))
+        return changed(pair, (right - left, bottom - top), self.target, self.scale, self.wanted)
 
 
 class Images:
@@ -594,6 +676,8 @@ class Pilot:
         self.rest = None
         self.rest_since = 0.0
         self.images = Images()
+        # The thread that compares the place of the current gesture with its image.
+        self.looker = None
         # A question just ended: the next gesture may wait for the widget to uncover its place.
         self.uncovering = False
 
@@ -930,20 +1014,25 @@ class Pilot:
         if op == 'stop' and len(message) == 1:
             self.end('stopped')
             return
-        if op == 'hold' and isinstance(ident, int) and len(message) == 2:
+        if type(ident) is not int:
+            self.end('protocol')
+            return
+        if op == 'hold' and len(message) == 2:
             self.hold(ident)
             return
-        if op == 'resume' and isinstance(ident, int) and len(message) == 2:
+        if op == 'resume' and len(message) == 2:
             self.resume(ident)
             return
         # EzraBot sends nothing else during a pause. This is the last guard: the watch is off, so nothing may leave.
-        if self.pause is not None and op in ('frame', 'gesture') and isinstance(ident, int):
+        if self.pause is not None and op in ('frame', 'gesture'):
             event('done', id=ident, outcome='refused', reason='busy')
             return
         self.watching()
-        if op == 'frame' and isinstance(ident, int) and len(message) == 2:
+        if op == 'frame' and len(message) == 2:
             self.frame(ident)
-        elif op == 'gesture' and isinstance(ident, int) and len(message) == 3:
+        elif op in ('go', 'drop') and len(message) == 2:
+            self.answered(ident, op == 'go')
+        elif op == 'gesture' and len(message) == 3:
             self.gesture(ident, message.get('gesture'))
         else:
             self.end('protocol')
@@ -968,7 +1057,7 @@ class Pilot:
 
         def point():
             x, y = gesture.get('x'), gesture.get('y')
-            if not (isinstance(x, int) and isinstance(y, int) and 0 <= x < width and 0 <= y < height):
+            if not (whole(x, 0, width - 1) and whole(y, 0, height - 1)):
                 return None
             return [('move', (x, y))]
 
@@ -977,13 +1066,13 @@ class Pilot:
         if kind == 'click' and set(gesture) == {'kind', 'x', 'y', 'button', 'count'}:
             button, count = BTN.get(gesture.get('button')), gesture.get('count')
             moved = point()
-            if moved is None or button is None or count not in (1, 2) or (count == 2 and button != BTN['left']):
+            if moved is None or button is None or not whole(count, 1, 2) or (count == 2 and button != BTN['left']):
                 return None
             return moved + [('button', (button, 1)), ('button', (button, 0))] * count
         if kind == 'scroll' and set(gesture) == {'kind', 'x', 'y', 'dx', 'dy'}:
             dx, dy = gesture.get('dx'), gesture.get('dy')
             moved = point()
-            if moved is None or not all(isinstance(d, int) and abs(d) <= MAX_SCROLL for d in (dx, dy)) or dx == dy == 0:
+            if moved is None or not all(whole(d, -MAX_SCROLL, MAX_SCROLL) for d in (dx, dy)) or dx == dy == 0:
                 return None
             return moved + ([('axis', (VERTICAL, dy))] if dy else []) + ([('axis', (HORIZONTAL, dx))] if dx else [])
         if kind == 'keys' and set(gesture) == {'kind', 'keys'}:
@@ -1002,81 +1091,115 @@ class Pilot:
             return [step for char in text for step in (('key', (keysym(char), 1)), ('key', (keysym(char), 0)))]
         return None
 
-    def place(self, gesture, seen, width, height):
-        """The place `seen` names for this gesture, `changed` when its image is gone, or None when it is malformed."""
-        if not isinstance(seen, dict) or not isinstance(seen.get('image'), str) or not set(seen) <= {'image', 'zone'}:
+    def named(self, seen, width, height):
+        """The (image name, zone or None) that `seen` gives, or None when it is malformed."""
+        if not isinstance(seen, dict) or set(seen) not in ({'image'}, {'image', 'zone'}):
             return None
-        zone = seen.get('zone')
-        if zone is not None:
-            x, y, across, down = (zone[side] for side in ('x', 'y', 'width', 'height'))
-            if not (all(isinstance(side, int) for side in (x, y, across, down)) and 0 <= x < x + across <= width and 0 <= y < y + down <= height):
+        name, zone = seen['image'], None
+        if not isinstance(name, str) or not IMAGE_NAME.fullmatch(name):
+            return None
+        if 'zone' in seen:
+            sides = seen['zone']
+            if not isinstance(sides, dict) or set(sides) != {'x', 'y', 'width', 'height'}:
+                return None
+            x, y, across, down = (sides[side] for side in ('x', 'y', 'width', 'height'))
+            if not (whole(x, 0, width - 1) and whole(y, 0, height - 1) and whole(across, 1, width - x) and whole(down, 1, height - y)):
                 return None
             zone = (x, y, x + across, y + down)
-        image = self.images.find(seen['image'])
-        point = (gesture['x'], gesture['y']) if 'x' in gesture else None
-        return Place(image, width / self.logical[0], point, zone) if image else 'changed'
+        return name, zone
 
     def gesture(self, ident, gesture):
         uncovering, self.uncovering = self.uncovering, False
         if self.current is not None or not self.started:
             event('done', id=ident, outcome='refused', reason='busy' if self.current else 'no_frame')
             return
-        snapshot_size = self.capture.format[1:] if self.capture and self.capture.format else (0, 0)
-        seen = gesture.pop('seen', None) if isinstance(gesture, dict) else None
-        steps = self.steps(gesture, *snapshot_size)
-        place = self.place(gesture, seen, *snapshot_size) if steps and seen is not None else None
-        if steps is None or (seen is not None and place is None):
+        size = self.capture.format[1:] if self.capture and self.capture.format else (0, 0)
+        looks = isinstance(gesture, dict) and 'seen' in gesture
+        named = self.named(gesture.pop('seen'), *size) if looks else None
+        steps = self.steps(gesture, *size)
+        if steps is None or (looks and named is None):
             self.end('protocol')
             return
-        self.current = {'id': ident, 'steps': steps, 'next': 0}
-        if place == 'changed':
-            self.refuse_changed()
-        elif place:
-            self.look(self.current, place, UNCOVER_S if uncovering else 0)
-        else:
+        current = self.current = {'id': ident, 'steps': steps, 'next': 0}
+        if not looks:
             GLib.idle_add(self.step)
+            return
+        name, zone = named
+        image = self.images.find(name)
+        if image is None:
+            self.refuse('changed')
+            return
+        point = (gesture['x'], gesture['y']) if 'x' in gesture else None
+        until = time.monotonic() + (UNCOVER_S if uncovering else BLINK_S)
+        self.looker = threading.Thread(target=self.look, args=(current, image, point, zone, until), daemon=True)
+        self.looker.start()
 
-    def refuse_changed(self):
+    def refuse(self, reason):
+        """Nothing of the current gesture left, and nothing will."""
         ident, self.current = self.current['id'], None
-        event('done', id=ident, outcome='refused', reason='changed')
+        event('done', id=ident, outcome='refused', reason=reason)
 
-    def look(self, current, place, patience):
+    # -- the comparison (its own thread: the loop keeps hearing the stops)
+
+    def look(self, current, image, point, zone, until):
+        made = None
+        try:
+            made = self.unchanged(current, image, point, zone, until)
+        finally:
+            GLib.idle_add(self.looked, current, made)
+
+    def unchanged(self, current, image, point, zone, until):
         """
-        Lets the gesture leave once its place looks like the image it names, within `patience` seconds, or refuses it.
-        No image from Mutter means that nothing changed only if Mutter runs: it answers a call first. FRESH_S later, every
-        change it made before that answer is here. The watch for a hand is on, and a stop still finds nothing sent.
+        When the image that shows the place of this gesture unchanged was made, after the gesture was asked, or None at `until`.
+        A text cursor that blinks, or EzraBot's widget that shrinks back, makes the place differ for a while only.
         """
-        def compare(until):
-            if self.ended or self.current is not current:
-                return False
-            snapshot = self.capture.snapshot()
+        place = Place(image, image.width / self.logical[0], point, zone, lambda: not self.ended and self.current is current)
+        made = self.renewed(until)
+        while made:
+            snapshot = self.capture.snapshot(place.box[1], place.box[3])
             if snapshot and not place.changed(snapshot):
-                # Not in this same call: a stop or a hand that came during the comparison goes first.
-                GLib.idle_add(self.step)
-                return False
-            if time.monotonic() < until:
-                return True
-            self.refuse_changed()
+                return snapshot[6]
+            made = self.capture.newer(made, until)
+        return None
+
+    def renewed(self, until):
+        """When a new image was made, after it was asked, with the pointer unwatched for no longer than UNWATCHED_S. None at `until`."""
+        while not self.ended and time.monotonic() < until:
+            asked = self.capture.renew()
+            made = self.capture.newer(asked, min(until, asked + RENEW_S))
+            if made and made - asked <= UNWATCHED_S:
+                return made
+        return None
+
+    def looked(self, current, made):
+        """Back on the loop. EzraBot checks its right to act once more: the gesture leaves on its "go"."""
+        if self.ended or self.current is not current:
             return False
-
-        def fresh():
-            until = time.monotonic() + patience
-            if compare(until):
-                GLib.timeout_add(RESUME_POLL_MS, compare, until)
+        if made is None:
+            self.refuse('changed')
             return False
+        current['until'] = made + FRESH_S
+        event('ready', id=current['id'])
+        GLib.timeout_add(max(0, round((current['until'] - time.monotonic()) * 1000)), self.unanswered, current)
+        return False
 
-        def answered(_bus, result):
-            if self.ended or self.current is not current:
-                return
-            try:
-                self.bus.call_finish(result)
-            except GLib.Error:
-                self.refuse_changed()
-                return
-            GLib.timeout_add(round(FRESH_S * 1000), fresh)
+    def unanswered(self, current):
+        if self.current is current and 'until' in current:
+            self.refuse('changed')
+        return False
 
-        self.bus.call(MUTTER_SCREENCAST, '/org/gnome/Mutter/ScreenCast', 'org.freedesktop.DBus.Properties', 'Get',
-                      GLib.Variant('(ss)', (MUTTER_SCREENCAST, 'Version')), None, Gio.DBusCallFlags.NONE, CALL_TIMEOUT_MS, None, answered)
+    def answered(self, ident, go):
+        """The first input leaves in this same call. An answer that comes after the refusal of its gesture changes nothing."""
+        current = self.current
+        if current is None or current['id'] != ident or 'until' not in current:
+            return
+        until = current.pop('until')
+        if not go:
+            self.refuse('stopped')
+        elif time.monotonic() > until:
+            self.refuse('changed')
+        elif self.step():
+            GLib.idle_add(self.step)
 
     def notify(self, method, signature, args):
         self.bus.call_sync(DESKTOP, DESKTOP_PATH, REMOTE, method, GLib.Variant(signature, (self.session, {}, *args)), None,
@@ -1147,6 +1270,9 @@ class Pilot:
                 event('done', id=current['id'], outcome='cut' if current['next'] else 'refused', reason='human' if reason == 'human' else 'stopped')
             self.images.clear()
             if self.capture is not None:
+                self.capture.wake()
+                if self.looker is not None:
+                    self.looker.join()
                 self.capture.close()
         finally:
             for path, interface in [*((path, REQUEST) for path in self.requests), (self.session, SESSION), (self.shortcut_session, SESSION)]:

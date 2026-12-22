@@ -128,25 +128,45 @@ geste  { kind, …, seen?: { image, zone?: { x, y, width, height } } }
 
 - **Le nom de l'image** est tiré au hasard à chaque image. Il ne vaut rien dans une autre session. L'auxiliaire garde les pixels des deux dernières images envoyées, car le serveur peut lire une nouvelle image entre l'accord de la personne et le geste. Une image inconnue, ou envoyée il y a plus de 180 s, donne `changed`. Les 180 s couvrent le choix du geste, la plus longue question (90 s) et l'accord (15 s).
 - **L'endroit comparé.** Pour un geste de souris (déplacement, clic, défilement) : 160 pixels de chaque côté du point, et 80 au-dessus et au-dessous. Si cet endroit est presque vide, il s'agrandit jusqu'à montrer assez de détails pour voir une fenêtre bouger de 3 pixels, au plus jusqu'à l'écran entier. Pour un geste de clavier : la `zone` donnée, sinon l'écran entier, compté en carrés de 8 pixels. Un geste de souris peut aussi donner une `zone` : elle s'ajoute à la cible. Une zone hors de l'écran est refusée (`outside`).
-- **Ce qui ne compte pas.** Le pointeur n'est pas dans l'image. Une différence de couleur de 24 sur 255 ou moins ne compte pas, comme la teinte d'un bouton survolé dans GNOME. Dans la cible (la `zone`, et 24 pixels au-dessus et au-dessous du point), seul un curseur de texte peut changer : au plus 3 pixels sur 40. Dans le reste, une petite animation peut changer au plus 16 carrés de 8 pixels, soit 24 pixels sur 24. Dans le doute, le geste est refusé.
-- **Pourquoi l'image comparée est actuelle.** Mutter n'envoie une image que si l'écran change. Son silence veut dire « rien n'a changé » seulement si Mutter tourne. L'auxiliaire attend donc d'abord une réponse de Mutter sur D-Bus, puis 80 ms, puis compare la dernière image reçue. Mutter envoie au plus 30 images par seconde : il peut retenir un changement 33 ms, puis jusqu'au rafraîchissement suivant. Après 80 ms, ce qui a changé avant la réponse est arrivé. Sans réponse de Mutter en 5 s : `changed`.
-- **Ce qui reste possible.** Un changement qui arrive après la dernière image reçue n'est pas vu : pendant la comparaison (environ 2 ms pour un clic en 1920×1080, 28 ms pour l'écran entier), et pendant l'envoi du geste. Si une animation tourne à ce moment, Mutter peut en plus retenir ce changement environ 50 ms. Une saisie est comparée une seule fois, avant la première touche.
+- **Ce qui ne compte pas.** Le pointeur n'est pas dans l'image. Dans la cible (la `zone`, et 24 pixels au-dessus et au-dessous du point), rien de lisible ne peut changer : une différence de couleur de plus de 8 sur 255, sur un seul pixel, refuse le geste. Cela vaut aussi pour un curseur de texte et pour la teinte d'un bouton survolé. Autour de la cible, ou sur l'écran entier pour un geste de clavier sans `zone`, une différence de 24 ou moins ne compte pas, et une petite animation peut changer au plus 16 carrés de 8 pixels, soit 24 pixels sur 24. Dans le doute, le geste est refusé.
+- **Un endroit différent est comparé de nouveau** à chaque nouvelle image, pendant 1,3 s au plus. C'est un peu plus qu'une période du curseur de texte de GNOME (1,2 s) : le geste part quand le curseur est de nouveau comme dans l'image. Un vrai changement est donc refusé après 1,3 s.
+- **Pourquoi l'image comparée est actuelle.** Mutter n'envoie une image que si l'écran change. Son silence ne prouve rien, et une réponse de Mutter sur D-Bus ne dit rien de la vidéo. L'auxiliaire met donc son flux en pause, puis le relance : à la reprise, Mutter redessine tout l'écran et envoie une image complète, même si rien n'a changé. Mutter écrit dans chaque image l'heure à laquelle il la commence. L'auxiliaire compare seulement une image commencée après la demande du geste. Sans cette image, il demande de nouveau toutes les 250 ms, puis répond `changed`.
+- **La main pendant cette pause.** Mutter n'envoie pas la position du pointeur tant que le flux est en pause. La nouvelle image donne cette position : une main qui a bougé est vue avant tout envoi. Si cette image est faite plus de 100 ms après la demande, elle ne compte pas et l'auxiliaire recommence.
+- **La dernière vérification.** La comparaison se fait à côté : pendant ce temps, l'auxiliaire entend tous les arrêts. Quand l'endroit est le même, il le dit à l'application (`ready`) et n'envoie rien. L'application vérifie alors de nouveau l'arrêt, le droit d'agir, l'accord de la personne et le clavier, puis répond `go` ou `drop`. L'auxiliaire envoie la première entrée dès qu'il lit `go`. Sans `go` dans les 500 ms après le début de l'image comparée, le geste est refusé (`changed`).
+- **Ce qui reste possible.** Un changement qui arrive après l'image comparée n'est pas vu : pendant la comparaison, la dernière vérification et l'envoi du geste. La première entrée part au plus 500 ms après cette image, en général bien avant. Une saisie est comparée une seule fois, avant la première touche.
 - **Pendant l'attente**, la veille de la main et tous les arrêts marchent. Le geste finit alors `refused`, sans rien envoyer.
 
-Un geste sans `seen` part comme avant, sans comparaison. C'est permis, car un geste peut ne pas venir d'une image. L'outil « bureau » (#393) doit nommer l'image à chaque geste choisi sur une image. Il doit aussi donner la fenêtre comme `zone` pour un geste sensible.
+Un geste sans `seen` part comme avant, sans comparaison. C'est permis, car un geste peut ne pas venir d'une image. L'outil « bureau » (#393) doit nommer l'image à chaque geste choisi sur une image. Il doit aussi donner la fenêtre comme `zone` pour un geste sensible : sans elle, un chiffre qui change hors de la cible ne refuse pas le geste.
 
-Seuils mesurés sur 279 cas fictifs (`desktop/test/pilot-place.py`), aux échelles 1, 1,5 et 2, avec zéro erreur :
+Seuils mesurés sur 359 cas fictifs (`desktop/test/pilot-place.py`), aux échelles 1, 1,5 et 2, avec zéro erreur :
 
-| Ce qui arrive | Changement dans la cible | Carrés changés | Geste |
+| Ce qui arrive | Plus grande différence dans la cible (sur 255) | Carrés changés | Geste |
 | --- | --- | --- | --- |
-| rien, teinte d'un bouton survolé | 0 | 0 | part |
-| curseur de texte qui clignote | 2,7 × 24 pixels au plus | 4 | part |
-| animation de 16 ou 24 pixels hors de la cible, minute de l'horloge avec le curseur | 0 | 10 au plus | part |
-| un chiffre change dans le bouton ou dans la ligne | 6 × 10 pixels au moins | 2 à 4 | refusé |
-| une autre fenêtre devient active, geste de clavier | sans cible | 42 au moins | refusé |
-| fenêtre déplacée de 1 pixel ou plus, recouverte ou fermée | souvent toute la cible | plus de 50 | refusé |
+| rien | 0 | 0 | part |
+| curseur de texte ou bouton survolé, hors de la cible | 0, ou sans cible | 3 au plus | part |
+| animation de 16 ou 24 pixels hors de la cible, minute de l'horloge avec le curseur | 0, ou sans cible | 10 au plus | part |
+| **un chiffre change, geste de clavier sans `zone`** | sans cible | 1 ou 2 | **part** |
+| teinte d'un bouton survolé, dans la cible | 10 | 0 | refusé |
+| petit texte très pâle dans la cible : un chiffre ou un point | 29 au moins | 1 à 5 | refusé |
+| petit texte gris ou noir dans la cible : un chiffre ou un point | 91 au moins | 1 à 5 | refusé |
+| curseur de texte dans la cible | 227 | 4 | attend, puis part ou refusé |
+| une autre fenêtre devient active, geste de clavier sans `zone` | sans cible | 42 au moins | refusé |
+| fenêtre déplacée de 1 pixel ou plus, recouverte ou fermée | 0 à 227 | 60 au moins | refusé |
 
-Temps ajouté, mesuré avec le faux portail (800×450, 100 gestes de chaque sorte, PC chargé) : un clic prend 88 ms (p50) et 127 ms (p95) avec `seen`, contre 2 ms et 14 ms sans. L'attente de 80 ms en fait presque tout.
+Temps mesurés avec le faux portail et l'écran fictif, PC chargé :
+
+| Mesure | p50 | p95 | Nombre |
+| --- | --- | --- | --- |
+| clic sans `seen` | 4 ms | 8 ms | 150 |
+| clic avec `seen` (800×450) | 26 ms | 43 ms | 150 |
+| touche avec `zone` (800×450) | 19 ms | 44 ms | 150 |
+| de `ready` à la première entrée | 0,7 ms | 2,9 ms | 450 |
+| comparaison seule, clic en 1920×1080 | 1,2 ms | 4,0 ms | 25 |
+| comparaison seule, écran entier en 3840×2160 | 71 ms | 81 ms | 25 |
+| attente d'un arrêt pendant la comparaison d'un écran 3840×2160 | 2,1 ms | 7,5 ms | 40 |
+| clic dans un champ où le curseur clignote (600 ms visible, 600 ms caché) | 40 ms | 616 ms | 129 |
+
+Dans cette dernière mesure, 53 clics sur 129 ont attendu plus de 100 ms, au plus 636 ms. Aucun n'a été refusé.
 
 **Arrêter.** Chacun de ces événements arrête la session tout de suite, sans nouveau geste :
 
@@ -218,8 +238,9 @@ Seul le PC débloque. Les deux routes demandent la session du PC et son en-tête
 - La fenêtre **Le Bot agit** est sur l'écran partagé : elle apparaît dans l'image.
 - Une extension ou un mode de GNOME Shell qui masque l'indicateur de partage passe le contrôle d'arrêt indépendant.
 - La comparaison avec l'image ne reconnaît pas le contenu. Hors de la cible, un petit changement de texte passe comme une petite animation : par exemple un nom d'une lettre différente au-dessus du bouton **Supprimer**. Une `zone` qui contient ce texte le voit.
-- Une page qui change beaucoup la couleur d'un bouton survolé, une infobulle, une vidéo ou un curseur de terminal en forme de bloc dans la cible donnent `changed` même si la fenêtre est la même.
-- La règle des 80 ms vient de la lecture des sources de Mutter 50.1. Elle n'a pas été mesurée dans une vraie session GNOME.
+- Un bouton qui change de teinte sous le pointeur, une infobulle, une vidéo ou une animation dans la cible donnent `changed` même si la fenêtre est la même. Le Bot doit alors lire une nouvelle image.
+- Un curseur de texte qui apparaît peu à peu, ou qui arrête de clignoter, peut ne jamais redevenir comme dans l'image. Le geste est alors refusé, et une nouvelle image est nécessaire.
+- La preuve que l'image est actuelle vient de la lecture des sources de Mutter 50.1 et d'essais sur un vrai PipeWire avec un écran fictif. Elle n'a pas été essayée avec un vrai Mutter ni dans une vraie session GNOME.
 - La détection d'une main suppose que Mutter envoie la position du pointeur à chaque mouvement. Un mouvement de 2 pixels ou moins n'est pas vu.
 - Avec plusieurs écrans, GNOME en partage un seul. Le pilote voit le pointeur quitter l'écran partagé, mais pas ses mouvements sur un autre écran. Si le pointeur est déjà sur un autre écran à la première demande du Bot, une main sur cet écran n'est pas vue tant que le Bot n'a pas ramené le pointeur sur l'écran partagé. Le clavier va alors à la fenêtre active, qui peut être sur l'autre écran.
 
@@ -260,7 +281,7 @@ Chaque délai compte sur l'horloge, pas sur la seule minuterie : une réponse tr
 
 **L'accord.** Il vaut pour ce geste exact, dans cette session GNOME, une seule fois, pendant 15 s. L'application n'envoie pas le geste elle-même. Le serveur peut ainsi lire une nouvelle image entre l'accord et le geste, une seule fois : l'auxiliaire garde deux images. Un autre geste, un second essai, une nouvelle session ou un accord périmé : rien ne part. Le premier essai avec le bon identifiant, le bon tour et la bonne session use l'accord, même si le geste est ensuite refusé. Si personne ne peut plus s'en servir, le serveur le retire de l'application avec `withdraw`. Un geste ordinaire envoyé entre-temps termine aussi l'accord, car l'écran n'est plus celui que la personne a vu.
 
-**Si l'écran a changé pendant la question.** L'accord vaut aussi pour l'image nommée par le geste (`seen`, voir [Agir sur mon bureau](#agir-sur-mon-bureau)). Le geste part seulement si l'endroit visé ressemble encore à cette image. Sinon : aucun geste, raison `changed`, et l'accord est usé. Le widget était devant pendant la question : il peut encore couvrir l'endroit visé juste après la réponse. Pour le premier geste après une question, l'auxiliaire compare donc pendant 1,5 s au plus, et le geste part dès que l'endroit est de nouveau le même. Si le widget reste dessus, le geste est refusé.
+**Si l'écran a changé pendant la question.** L'accord vaut aussi pour l'image nommée par le geste (`seen`, voir [Agir sur mon bureau](#agir-sur-mon-bureau)). Le geste part seulement si l'endroit visé ressemble encore à cette image. Sinon : aucun geste, raison `changed`, et l'accord est usé. Le widget était devant pendant la question : il peut encore couvrir l'endroit visé juste après la réponse. Pour le premier geste après une question, l'auxiliaire compare donc pendant 1,5 s au plus (1,3 s pour les autres), et le geste part dès que l'endroit est de nouveau le même. Si le widget reste dessus, le geste est refusé.
 
 **Gestes au clavier.** Un clic sur le widget lui donne le clavier. Les touches iraient alors dans le widget. Pour une combinaison de touches ou une saisie, **Confirmer** n'apparaît donc pas : la personne confirme avec Ctrl+Alt+O, depuis la fenêtre visée. Si GNOME a refusé ce raccourci, la demande est refusée tout de suite (`no_shortcut`). Si une fenêtre d'EzraBot a le clavier au moment de l'envoi, le geste est refusé (`focus`), comme tout geste au clavier.
 

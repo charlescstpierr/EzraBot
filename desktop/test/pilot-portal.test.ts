@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { createDesktopPilot, type IndicatorEvents, type PilotStop } from '../src/desktop-pilot';
-import { createStopAuthority } from '../src/driver-lease';
+import { createStopAuthority, type StopAuthority } from '../src/driver-lease';
 import { SETTLE_MS } from '../src/pilot-confirm';
 import { createPilotReader, spawnPilotHelper, type DesktopGesture, type PilotHelperMessage } from '../src/pilot-helper';
 import { helperEnvironment, isJpeg } from '../src/share-helper';
@@ -46,6 +46,8 @@ const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 type Pilot = {
   messages: PilotHelperMessage[];
+  /** Whether « go » answers « ready » at once. */
+  agrees: boolean;
   /** Waits for the first message that matches. */
   next<T extends PilotHelperMessage['event']>(event: T, test?: (message: Extract<PilotHelperMessage, { event: T }>) => boolean): Promise<Extract<PilotHelperMessage, { event: T }>>;
   frame(): Promise<Extract<PilotHelperMessage, { event: 'frame' }>>;
@@ -78,6 +80,8 @@ async function run(scenario: string): Promise<Pilot> {
   let endedAt: number | null = null;
   const read = createPilotReader(message => {
     if (message.event === 'ended') endedAt = now();
+    // As EzraBot does when it still may act (desktop-pilot.ts).
+    if (message.event === 'ready' && pilot.agrees) pilot.write(JSON.stringify({ op: 'go', id: message.id }));
     messages.push(message);
     for (const wake of waiters) wake();
   });
@@ -85,7 +89,7 @@ async function run(scenario: string): Promise<Pilot> {
   const exited = new Promise<number | null>(resolve => child.once('close', code => resolve(code)));
   let id = 0;
   const pilot: Pilot = {
-    messages,
+    messages, agrees: true,
     next(event, test = () => true) {
       const find = () => messages.find(m => m.event === event && test(m as never)) as never;
       return new Promise((resolve, reject) => {
@@ -745,6 +749,91 @@ test('an image of no one, of another session, or older than the last two, is no 
   assert.equal(await ended(pilot), 'stopped');
 });
 
+for (const [label, late] of [
+  ['no buffer was free since before the window closed', ['lag 450', 'closed']],
+  ['an image made just before the window closed arrives after the gesture was asked', ['late 300', 'closed']],
+  ['no image comes at all', ['lag 5000', 'closed']],
+] as const) {
+  test(`only the video is late, and GNOME answers its calls: ${label}, and the gesture is refused`, async t => {
+    if (skip) return t.skip(skip);
+    const { pilot, image } = await looking();
+    for (const line of late) {
+      if (line === 'closed') show([DESK]); else desktop!.act(line);
+      await sleep(50);
+    }
+    assert.deepEqual(verdict(await pilot.gesture({ ...SEND, seen: { image } })), REFUSED);
+    assert.deepEqual(notifies(desktop!.calls()), []);
+    pilot.closeInput();
+    assert.equal(await ended(pilot), 'stopped');
+  });
+}
+
+test('a hand that moves while the stream restarts for a new image is seen in this image: the session ends, and nothing leaves', async t => {
+  if (skip) return t.skip(skip);
+  const { pilot, image } = await looking();
+  desktop!.act('lag 80');
+  await sleep(30);
+  const id = pilot.launch({ ...SEND, seen: { image } });
+  desktop!.act('human 10 10');
+  assert.deepEqual(verdict(await pilot.next('done', m => m.id === id)), { outcome: 'refused', reason: 'human' });
+  assert.equal(await ended(pilot), 'human');
+  assert.deepEqual(notifies(desktop!.calls()), []);
+});
+
+test('a text cursor that blinks as GNOME’s does only delays a click in its field, for one period at most', async t => {
+  if (skip) return t.skip(skip);
+  const { pilot } = await looking();
+  let on = true;
+  show([...OPEN, CARET]);
+  await sleep(100);
+  const { image } = await pilot.frame();
+  const blinking = setInterval(() => { on = !on; show(on ? [...OPEN, CARET] : OPEN); }, 600);
+  try {
+    for (const wait of [100, 650]) {
+      await sleep(wait);
+      assert.deepEqual(verdict(await pilot.gesture({ kind: 'click', x: 240, y: 200, button: 'left', count: 1, seen: { image } })), { outcome: 'done', reason: 'sent' });
+    }
+  } finally {
+    clearInterval(blinking);
+  }
+  pilot.closeInput();
+  assert.equal(await ended(pilot), 'stopped');
+});
+
+test('a gesture whose place is unchanged waits for EzraBot’s last word: without it, or after « drop », nothing leaves', async t => {
+  if (skip) return t.skip(skip);
+  const { pilot, image } = await looking();
+  pilot.agrees = false;
+  const silent = pilot.launch({ ...SEND, seen: { image } });
+  await pilot.next('ready', m => m.id === silent);
+  assert.deepEqual(verdict(await pilot.next('done', m => m.id === silent)), REFUSED);
+  pilot.write(JSON.stringify({ op: 'go', id: silent }));
+  const dropped = pilot.launch({ ...SEND, seen: { image } });
+  await pilot.next('ready', m => m.id === dropped);
+  pilot.write(JSON.stringify({ op: 'drop', id: dropped }));
+  assert.equal((await pilot.next('done', m => m.id === dropped)).outcome, 'refused');
+  assert.deepEqual(notifies(desktop!.calls()), [], 'a « go » that comes too late changes nothing');
+  pilot.agrees = true;
+  assert.equal((await pilot.gesture({ ...SEND, seen: { image } })).outcome, 'done');
+  pilot.closeInput();
+  assert.equal(await ended(pilot), 'stopped');
+});
+
+const PLACE = { x: 0, y: 0, width: 100, height: 40 };
+for (const [label, gesture] of [
+  ['seen is null', { ...SEND, seen: null }], ['the zone is null', { ...SEND, seen: { image: 'I', zone: null } }],
+  ['a side is true', { ...SEND, seen: { image: 'I', zone: { ...PLACE, x: true } } }], ['the zone says more', { ...SEND, seen: { image: 'I', zone: { ...PLACE, extra: 1 } } }],
+  ['the name is no image name', { ...SEND, seen: { image: 'a' } }], ['the point is true', { ...SEND, x: true }],
+] as [string, Record<string, unknown>][]) {
+  test(`a gesture the helper does not know exactly (${label}) ends the session, and nothing leaves`, async t => {
+    if (skip) return t.skip(skip);
+    const { pilot, image } = await looking();
+    pilot.write(JSON.stringify({ op: 'gesture', id: 99, gesture }).replace('"I"', JSON.stringify(image)));
+    assert.equal(await ended(pilot), 'protocol');
+    assert.deepEqual(notifies(desktop!.calls()), []);
+  });
+}
+
 test('GNOME stuck since before the gesture: its silence is not taken for a screen that did not change', async t => {
   if (skip) return t.skip(skip);
   const { pilot, image } = await looking();
@@ -773,12 +862,13 @@ for (const [label, stop, reason, end] of [
 }
 
 /** The whole pilot with the real helper, after the Bot's first gesture. The widget is a double: the test answers for it. */
-async function wholePilot() {
+async function wholePilot(keyboardHere = () => false) {
   await desktop!.pilotPortal('accept');
   const seen: { ended: PilotStop | null } = { ended: null };
   let indicator: IndicatorEvents | null = null;
+  const authority = createStopAuthority();
   const pilot = createDesktopPilot({
-    authority: createStopAuthority(), unsupported: () => null, onChange: () => {}, onQuestion: () => {}, keyboardHere: () => false, log: () => {},
+    authority, unsupported: () => null, onChange: () => {}, onQuestion: () => {}, keyboardHere, log: () => {},
     openIndicator: events => { indicator = events; return { acting: () => {}, asking: () => {}, close: () => {} }; },
     spawnHelper: callbacks => spawnPilotHelper({ file: '/usr/bin/python3', args: ['-I', HELPER] }, desktop!.env, callbacks),
     onEnded: reason => { seen.ended = reason; },
@@ -792,7 +882,7 @@ async function wholePilot() {
   const { instance } = pilot.session()!;
   await pilot.gesture(instance, { kind: 'move', x: 600, y: 300 });
   await sleep(150);
-  return { pilot, instance, until, seen };
+  return { pilot, instance, until, seen, authority };
 }
 
 test('the shortcut on a desktop: an activation from before the opening, heard after it, does not confirm; the person’s own press does', async t => {
@@ -877,6 +967,52 @@ for (const [label, uncovered, result] of [
     assert.equal(notifies(desktop!.calls()).length - before, result === REFUSED ? 0 : 3);
     show(OPEN);
     assert.deepEqual(await pilot.gesture(instance, gesture, 'q1'), { outcome: 'refused', reason: 'approval' });
+    await pilot.dispose();
+  });
+}
+
+test('« Payer 13 $ » confirmed, then « Payer 18 $ » on the same button: zero gesture, and the approval is spent', async t => {
+  if (skip) return t.skip(skip);
+  const { pilot, instance, until } = await wholePilot();
+  desktop!.act('price 13');
+  await sleep(200);
+  const seen = await pilot.frame(instance);
+  assert.ok(seen.ok);
+  const gesture: DesktopGesture = { ...SEND, x: 400, y: 200, seen: { image: seen.image, zone: { x: 0, y: 0, width: 800, height: 450 } } };
+  const answer = pilot.confirm(instance, { id: 'q1', gesture, effect: 'pay', summary: 'Payer 13 $' });
+  await until('the question', () => pilot.question.view() !== null);
+  pilot.question.shown('q1');
+  await until('the opening', () => pilot.question.view()?.stage.kind === 'open');
+  pilot.question.decide('q1', true);
+  assert.equal((await answer).outcome, 'approved');
+  desktop!.act('price 18');
+  await sleep(150);
+  const before = notifies(desktop!.calls()).length;
+  assert.deepEqual(await pilot.gesture(instance, gesture, 'q1'), REFUSED);
+  assert.equal(notifies(desktop!.calls()).length, before);
+  assert.deepEqual(await pilot.gesture(instance, gesture, 'q1'), { outcome: 'refused', reason: 'approval' });
+  await pilot.dispose();
+});
+
+for (const [label, change, reason] of [
+  ['a window of EzraBot takes the keyboard', (state: { focus: boolean }) => { state.focus = true; }, 'focus'],
+  ['the person takes the hand back', (_state: { focus: boolean }, authority: StopAuthority) => { authority.stop('takeover'); }, 'stopped'],
+] as const) {
+  test(`${label} while the pilot compares the screen: no key leaves`, async t => {
+    if (skip) return t.skip(skip);
+    const state = { focus: false };
+    const { pilot, instance, authority } = await wholePilot(() => state.focus);
+    show(OPEN);
+    await sleep(150);
+    const seen = await pilot.frame(instance);
+    assert.ok(seen.ok);
+    desktop!.act('freeze 400');
+    await sleep(50);
+    const answer = pilot.gesture(instance, { kind: 'keys', keys: ['enter'], seen: { image: seen.image, zone: { x: 200, y: 190, width: 200, height: 40 } } });
+    await sleep(40);
+    change(state, authority);
+    assert.deepEqual(await answer, { outcome: 'refused', reason });
+    assert.deepEqual(notifies(desktop!.calls()).filter(c => c.call === 'RemoteDesktop.NotifyKeyboardKeysym'), []);
     await pilot.dispose();
   });
 }

@@ -214,6 +214,21 @@ test('an approved gesture keeps the image the person’s question was about; a s
   assert.equal(gestures(s).length, 1);
 });
 
+test('an approval ends with its GNOME session: the server forgets the gesture at once, even if the same session name came back', async t => {
+  const s = setup(t);
+  s.open();
+  const claim = s.claimFor('Envoie');
+  const asking = s.gateway.confirm(claim, { ...ASK, gesture: { ...SEND, seen: { image: IMAGE } } });
+  s.say(YES);
+  const answer = await asking;
+  assert.ok(answer.ok);
+  s.hear({ type: PILOT_MESSAGES.state, kind: 'idle', instance: null });
+  s.open();
+  const reply = await Promise.race([s.gateway.approved(claim, answer.approval), s.flush().then(() => null)]);
+  assert.equal(reply?.state, 'not_sent');
+  assert.equal(gestures(s).length, 0);
+});
+
 test('a gesture the pilot refuses under the stop contract tells the Bot why, in French', async t => {
   const s = setup(t);
   s.open();

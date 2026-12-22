@@ -39,6 +39,8 @@ export type PilotStarted = { width: number; height: number; logicalWidth: number
 export type PilotHelperMessage =
   | { event: 'consenting' }
   | ({ event: 'started' } & PilotStarted)
+  /** The place of this gesture still looks like the image it names. The gesture waits for `go`, for half a second at most. */
+  | { event: 'ready'; id: number }
   | { event: 'done'; id: number; outcome: GestureOutcome; reason: GestureReason }
   | { event: 'frame'; id: number; image: string; width: number; height: number; pointer: Point | null; ageMs: number; jpeg: Buffer }
   /** The pause started: a hand no longer ends the session. `shortcut`: GNOME accepted the confirm shortcut. */
@@ -53,7 +55,8 @@ export type PilotHelperMessage =
   | { event: 'armed'; id: number }
   | { event: 'ended'; reason: PilotEndReason };
 
-export type PilotCommand = { op: 'frame' | 'hold' | 'resume'; id: number } | { op: 'gesture'; id: number; gesture: DesktopGesture };
+/** `go` lets the gesture that is `ready` leave. `drop` refuses it. */
+export type PilotCommand = { op: 'frame' | 'hold' | 'resume' | 'go' | 'drop'; id: number } | { op: 'gesture'; id: number; gesture: DesktopGesture };
 
 export type PilotHelper = {
   /** Writes one command. False once the helper's input is closed. */
@@ -73,6 +76,7 @@ export type PilotHelperCallbacks = {
 const MAX_FRAME = 32 * 1024 * 1024;
 const MAX_SIDE = 16384;
 
+type Fields = Record<string, unknown>;
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const count = (value: unknown, max = Number.MAX_SAFE_INTEGER): value is number =>
   Number.isSafeInteger(value) && (value as number) >= 0 && (value as number) <= max;
@@ -82,7 +86,7 @@ const oneOf = <T extends string>(values: readonly T[], value: unknown): value is
 const isImage = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_-]{16}$/.test(value);
 
 /** The image a gesture names, or null. The same rules hold in the server and in the helper. */
-export function parseSeen(value: unknown): Seen | null {
+function parseSeen(value: unknown): Seen | null {
   if (!isRecord(value) || !isImage(value.image) || Object.keys(value).some(key => key !== 'image' && key !== 'zone')) return null;
   const { image, zone } = value;
   if (zone === undefined) return { image };
@@ -91,10 +95,61 @@ export function parseSeen(value: unknown): Seen | null {
   return count(x, MAX_SIDE) && count(y, MAX_SIDE) && sideOf(width) && sideOf(height) ? { image, zone: { x, y, width, height } } : null;
 }
 
+const MAX_TEXT = 200;
+const MAX_SCROLL = 20;
+const NAMED_KEYS = new Set([
+  'ctrl', 'alt', 'shift', 'super', 'enter', 'tab', 'escape', 'backspace', 'delete', 'up', 'down', 'left', 'right', 'home', 'end', 'pageup',
+  'pagedown', 'space', ...Array.from({ length: 12 }, (_, n) => `f${n + 1}`),
+]);
+// One printable character: no control character, no C1 control.
+const PRINTABLE = /^[^\p{Cc}]$/u;
+const TEXT = /^(?:[^\p{Cc}]|\n)+$/u;
+
+const coordinate = (value: unknown): value is number => count(value, MAX_SIDE - 1);
+const exactly = (record: Record<string, unknown>, keys: string[]) =>
+  Object.keys(record).length === keys.length && keys.every(key => Object.hasOwn(record, key));
+
+const step = (d: unknown): d is number => Number.isSafeInteger(d) && Math.abs(d as number) <= MAX_SCROLL;
+const key = (k: unknown): k is string => typeof k === 'string' && (NAMED_KEYS.has(k) || PRINTABLE.test(k));
+/** One parser per kind. Each also requires exactly its own fields. */
+const GESTURES: Record<DesktopGesture['kind'], { fields: string[]; parse(value: Fields): DesktopGesture | null }> = {
+  move: { fields: ['x', 'y'], parse: ({ x, y }) => (coordinate(x) && coordinate(y) ? { kind: 'move', x, y } : null) },
+  click: {
+    fields: ['x', 'y', 'button', 'count'],
+    parse: ({ x, y, button, count: times }) => {
+      const valid = (button === 'left' && (times === 1 || times === 2)) || (button === 'right' && times === 1);
+      return valid && coordinate(x) && coordinate(y) ? { kind: 'click', x, y, button, count: times } : null;
+    },
+  },
+  scroll: {
+    fields: ['x', 'y', 'dx', 'dy'],
+    parse: ({ x, y, dx, dy }) => (coordinate(x) && coordinate(y) && step(dx) && step(dy) && (dx !== 0 || dy !== 0) ? { kind: 'scroll', x, y, dx, dy } : null),
+  },
+  keys: {
+    fields: ['keys'],
+    parse: ({ keys }) => (Array.isArray(keys) && keys.length >= 1 && keys.length <= 4 && keys.every(key) && new Set(keys).size === keys.length
+      ? { kind: 'keys', keys } : null),
+  },
+  type: {
+    fields: ['text'],
+    parse: ({ text }) => (typeof text === 'string' && TEXT.test(text) && [...text].length <= MAX_TEXT ? { kind: 'type', text } : null),
+  },
+};
+
+/** A gesture from the server, or null. The same rules hold in the server and in the helper. */
+export function parseGesture(value: unknown): DesktopGesture | null {
+  if (!isRecord(value) || typeof value.kind !== 'string' || !Object.hasOwn(GESTURES, value.kind)) return null;
+  const parser = GESTURES[value.kind as DesktopGesture['kind']];
+  const named = Object.hasOwn(value, 'seen');
+  const gesture = exactly(value, ['kind', ...parser.fields, ...(named ? ['seen'] : [])]) ? parser.parse(value) : null;
+  if (!gesture || !named) return gesture;
+  const seen = parseSeen(value.seen);
+  return seen && { ...gesture, seen };
+}
+
 type FrameHeader = Omit<Extract<PilotHelperMessage, { event: 'frame' }>, 'jpeg'>;
 /** A message, or the header of a frame whose image comes next. */
 type Parsed = PilotHelperMessage | FrameHeader;
-type Fields = Record<string, unknown>;
 
 /** One parser per event. Each also requires exactly its own fields. */
 const EVENTS: Record<PilotHelperMessage['event'], { fields: string[]; parse(value: Fields): Parsed | null }> = {
@@ -105,6 +160,7 @@ const EVENTS: Record<PilotHelperMessage['event'], { fields: string[]; parse(valu
       (sideOf(width) && sideOf(height) && sideOf(logicalWidth) && sideOf(logicalHeight) && typeof shortcut === 'boolean'
         ? { event: 'started', width, height, logicalWidth, logicalHeight, shortcut } : null),
   },
+  ready: { fields: ['id'], parse: ({ id }) => (count(id) ? { event: 'ready', id } : null) },
   done: {
     fields: ['id', 'outcome', 'reason'],
     parse: ({ id, outcome, reason }) =>
