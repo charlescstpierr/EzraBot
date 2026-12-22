@@ -123,6 +123,7 @@ class Screen(pilot.VideoStream):
         self.cursor_dirty = True
         self.lock = threading.Lock()
         self.frame_pending = False
+        self.discard_pending_frame = False
         self.next_frame = 0.0
         super().__init__('ezrabot-faux-ecran', None, pilot.ANY_NODE, pilot.FLAG_DRIVER | pilot.FLAG_MAP_BUFFERS, pilot.DIRECTION_OUTPUT,
                          pilot.video_format((WIDTH, HEIGHT)))
@@ -161,11 +162,14 @@ class Screen(pilot.VideoStream):
             GLib.idle_add(emit_shortcut, on_restart)
         elif on_restart and on_restart[0] == 'human':
             self.move(int(on_restart[1]), int(on_restart[2]))
-        if not self.enabled:
-            self.next_frame = time.monotonic() + 1 / pilot.MAX_FPS if self.frame_pending else 0.0
-            self.frame_pending = False
-        else:
+        if self.enabled:
             self.request_frame()
+        elif self.frame_pending:
+            self.frame_pending = False
+            self.discard_pending_frame = True
+            self.next_frame = time.monotonic() + 1 / pilot.MAX_FPS
+        elif not self.discard_pending_frame:
+            self.next_frame = 0.0
 
     def move(self, x, y):
         return self.place((int(round(x)), int(round(y))))
@@ -217,11 +221,17 @@ class Screen(pilot.VideoStream):
                 return
             if not (self.content_dirty or self.cursor_dirty):
                 return
+            self.discard_pending_frame = False
             self.frame_pending = True
         if pilot.PW.pw_stream_trigger_process(self.stream) < 0:
             self.frame_pending = False
 
     def process(self):
+        if self.discard_pending_frame:
+            self.discard_pending_frame = False
+            self.next_frame = 0.0
+            GLib.idle_add(self.locked, self.request_frame)
+            return
         if not self.frame_pending:
             return
         buffer = pilot.PW.pw_stream_dequeue_buffer(self.stream)
