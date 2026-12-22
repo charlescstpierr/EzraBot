@@ -14,7 +14,7 @@ const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 type DesktopEvent = { event: string; [key: string]: unknown };
 
 /** The real desktop application, without a display: Ozone headless, synthetic HOME and PATH. Killed with its server if a test fails. */
-async function launchApp(t: { after(fn: () => void): void }, root: string, port: number, platform = 'headless') {
+async function launchApp(t: { after(fn: () => void): void }, root: string, port: number, platform = 'headless', name = 'first launch') {
   const home = join(root, 'home');
   mkdirSync(home, { recursive: true });
   const cdp = await freePort();
@@ -23,15 +23,25 @@ async function launchApp(t: { after(fn: () => void): void }, root: string, port:
     stdio: ['ignore', 'pipe', 'ignore'],
   });
   const events: DesktopEvent[] = [];
+  const steps: Record<string, unknown>[] = [];
   createInterface({ input: child.stdout! }).on('line', line => {
     try {
       const entry = JSON.parse(line) as DesktopEvent & { source?: string };
-      if (entry.source === 'desktop') events.push(entry);
+      if (entry.source !== 'desktop') return;
+      events.push(entry);
+      const { event, code, signal, clean } = entry;
+      steps.push({ event, code, signal, clean });
     } catch {
       // Chromium writes other lines.
     }
   });
-  const exited = new Promise<number | null>(done => child.once('exit', code => done(code)));
+  const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(done => child.once('exit', (code, signal) => done({ code, signal })));
+  const hasExited = () => child.exitCode !== null || child.signalCode !== null;
+  async function report(): Promise<string> {
+    const deadline = Date.now() + 2_000;
+    while (hasExited() && !child.stdout!.readableEnded && Date.now() < deadline) await sleep(20);
+    return `${name}: ${JSON.stringify({ code: child.exitCode, signal: child.signalCode, steps })}`;
+  }
   t.after(() => {
     child.kill('SIGKILL');
     for (const pid of census(join(root, 'server'))) {
@@ -39,13 +49,16 @@ async function launchApp(t: { after(fn: () => void): void }, root: string, port:
     }
   });
   return {
-    child, events, exited,
-    async waitFor(name: string, ms = 30_000): Promise<DesktopEvent> {
+    events, exited, report,
+    kill(signal: NodeJS.Signals): void {
+      if (child.kill(signal)) steps.push({ sent: signal });
+    },
+    async waitFor(event: string, ms = 30_000): Promise<DesktopEvent> {
       const deadline = Date.now() + ms;
       for (;;) {
-        const found = events.find(entry => entry.event === name);
+        const found = events.find(entry => entry.event === event);
         if (found) return found;
-        if (Date.now() > deadline || child.exitCode !== null) throw new Error(`no ${name} event: ${JSON.stringify(events)}`);
+        if (Date.now() > deadline || hasExited()) throw new Error(`no ${event} event: ${await report()}`);
         await sleep(20);
       }
     },
@@ -61,15 +74,17 @@ async function launchApp(t: { after(fn: () => void): void }, root: string, port:
   };
 }
 
-async function quit(desktop: Awaited<ReturnType<typeof launchApp>>, serverDir: string): Promise<number | null> {
-  desktop.child.kill('SIGTERM');
-  const code = await Promise.race([desktop.exited, sleep(20_000).then(() => 'late' as const)]);
-  if (code === 'late') desktop.child.kill('SIGKILL');
+async function quit(desktop: Awaited<ReturnType<typeof launchApp>>, serverDir: string) {
+  desktop.kill('SIGTERM');
+  const exit = await Promise.race([desktop.exited, sleep(20_000).then(() => 'late' as const)]);
+  if (exit === 'late') desktop.kill('SIGKILL');
   const deadline = Date.now() + 20_000;
   while (census(serverDir).length > 0 && Date.now() < deadline) await sleep(100);
-  assert.deepEqual(census(serverDir), [], 'no server process is left');
-  assert.notEqual(code, 'late', 'Electron exits on SIGTERM');
-  return code === 'late' ? null : code;
+  const left = census(serverDir);
+  const report = await desktop.report();
+  assert.deepEqual(left, [], `no server process is left; ${report}`);
+  assert.notEqual(exit, 'late', `Electron exits on SIGTERM; ${report}`);
+  return exit;
 }
 
 test('a server failure before the window opens is shown in the window once it opens', async t => {
@@ -85,7 +100,7 @@ test('a server failure before the window opens is shown in the window once it op
   const deadline = Date.now() + 20_000;
   while (!(await desktop.titles()).includes('EzraBot — erreur') && Date.now() < deadline) await sleep(100);
   assert.deepEqual(await desktop.titles(), ['EzraBot — erreur']);
-  assert.equal(await quit(desktop, join(root, 'server')), 0);
+  assert.deepEqual(await quit(desktop, join(root, 'server')), { code: 0, signal: null }, await desktop.report());
 });
 
 test('a second launch on the same data starts no server and hands over to the first window; the server keeps its compile cache private', async t => {
@@ -94,11 +109,11 @@ test('a second launch on the same data starts no server and hands over to the fi
   const first = await launchApp(t, root, port);
   const ready = await first.waitFor('backend-ready');
 
-  const second = await launchApp(t, root, port);
-  assert.equal(await second.exited, 0);
+  const second = await launchApp(t, root, port, 'headless', 'second launch');
+  assert.deepEqual(await second.exited, { code: 0, signal: null }, await second.report());
   assert.deepEqual(second.events.map(entry => entry.event), ['second-instance']);
   assert.deepEqual(census(join(root, 'server')), [ready.pid], 'only the first server runs');
-  assert.equal(await quit(first, join(root, 'server')), 0);
+  assert.deepEqual(await quit(first, join(root, 'server')), { code: 0, signal: null }, await first.report());
   const cache = join(root, 'compile-cache');
   assert.equal(statSync(cache).mode & 0o777, 0o700, 'the server leaves its compile cache in a private folder of the data folder');
   assert.ok(readdirSync(cache).length > 0, 'the server wrote its compile cache');
@@ -118,7 +133,7 @@ test('quitting while the server is still starting leaves no process behind', asy
 test('Electron that cannot open its display after the server started leaves no server behind', async t => {
   const root = tempDir(t);
   const desktop = await launchApp(t, root, await freePort(), 'x11');
-  assert.notEqual(await desktop.exited, 0, 'no display: Electron stops');
+  assert.notEqual((await desktop.exited).code, 0, 'no display: Electron stops');
   const deadline = Date.now() + 20_000;
   while (census(join(root, 'server')).length > 0 && Date.now() < deadline) await sleep(100);
   assert.deepEqual(census(join(root, 'server')), []);
