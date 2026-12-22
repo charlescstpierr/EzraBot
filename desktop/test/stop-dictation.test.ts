@@ -4,13 +4,11 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { NOTICES } from '../src/dictation-notices';
-import type { WidgetCommand } from '../src/mode-widget';
 import { sound, type Part } from './dictation-audio';
-import { app, gesturesOf, SEND, until } from './mode-app';
+import { app, gesturesOf, press, SEND, until } from './mode-app';
 
 type App = ReturnType<typeof app>;
 const LISTENS = 'Agit… · Micro ouvert';
-const press = (a: App, command: WidgetCommand, shown?: string) => a.windows.at(-1)!.events.command(command, performance.timeOrigin + performance.now(), shown);
 const hear = (a: App, ...parts: Part[]) => a.mic.feed(sound(parts).blocks);
 /** Waits for what should happen, then lets the assertion say what did. */
 const settles = (check: () => boolean) => until(check).catch(() => undefined);

@@ -95,12 +95,15 @@ export function fakeMic(answer: 'opened' | 'refused' | 'silent' = 'opened') {
     opens: 0, closes: 0, stops: 0, kills: 0, answer, listener: null as ((message: CaptureMessage) => void) | null, onExit: () => {},
     /** False: the helper never confirms a close, as a GStreamer pipeline stuck on its way to NULL. */
     confirms: true,
+    /** False: the helper's marks wait, as behind blocks that EzraBot has not read yet. */
+    marks: true,
   };
   const capture: Capture = {
     open() {
       mic.opens++;
       if (mic.answer !== 'silent') mic.listener?.({ event: mic.answer });
     },
+    mark() { if (mic.marks) mic.listener?.({ event: 'mark' }); },
     close() {
       mic.closes++;
       if (mic.confirms) queueMicrotask(() => mic.listener?.({ event: 'closed', blocks: 0 }));

@@ -27,6 +27,8 @@ export type MicEvents = {
   /** One block, only while the microphone is open: a block that comes after a close is dropped. */
   sound(pcm: Int16Array): void;
   /** A close was asked: no more sound comes from this opening. */
+  /** The answer to `mark`: the blocks captured before it have all come. */
+  marked(): void;
   closing(): void;
   closed(): void;
   failed(reason: MicFailure): void;
@@ -77,6 +79,11 @@ export class Microphone {
     this.opening = opening;
     opening.timers.push(setTimeout(() => { if (this.opening === opening && this.current === 'opening') this.gone('silent'); }, MIC_LIMITS.openMs));
     this.capture?.open();
+  }
+
+  /** Asks for `marked`, at this moment's place among the blocks. */
+  mark(): void {
+    this.capture?.mark();
   }
 
   /** Stops using the microphone at once. `at`: when the close was asked, in `now()` time. */
@@ -131,6 +138,9 @@ export class Microphone {
         this.opening.blocks++;
         this.opening.watchdog?.refresh();
         return this.on.sound(message.pcm);
+      case 'mark':
+        if (this.current === 'open') this.on.marked();
+        return;
       case 'lost': return this.gone('lost');
       case 'refused':
         this.on.failed('refused');

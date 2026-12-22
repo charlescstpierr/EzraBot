@@ -23,12 +23,12 @@ const question = (patch: Partial<QuestionView> = {}): QuestionView => ({
 });
 const dictation = (patch: Partial<DictationView> = {}): DictationView => ({
   listening: false, closing: false, busy: false, pending: false, draft: '', editable: true, sending: false, canDictate: true, canMute: false, canSend: false, canClear: false, notice: '',
-  stopWords: 'off', voiceLost: '',
+  stopWords: 'off', voiceLost: '', idlePeriod: 0,
   ...patch,
 });
 
 const seen = {
-  ready: 0, failed: 0, closed: 0, drafts: [] as string[], commands: [] as WidgetCommand[], pressed: [] as (number | undefined)[], shown: [] as (string | null)[],
+  ready: 0, failed: 0, closed: 0, drafts: [] as string[], commands: [] as WidgetCommand[], idlePeriods: [] as (number | null | undefined)[], pressed: [] as (number | undefined)[], shown: [] as (string | null)[],
   windows: 0, page: null as unknown, strangerHeard: -1, questions: [] as string[], hidden: [] as string[], decisions: [] as [string, boolean][],
 };
 
@@ -131,7 +131,8 @@ async function run(): Promise<void> {
     icon: join(__dirname, '../assets/ezrabot.png'), symbols, face,
     events: {
       ready: () => { seen.ready++; },
-      command: (command, at, shown) => {
+      command: (command, at, shown, idlePeriod) => {
+        seen.idlePeriods.push(idlePeriod);
         seen.commands.push(command);
         seen.pressed.push(at);
         seen.shown.push(shown ?? null);
@@ -181,6 +182,29 @@ async function run(): Promise<void> {
       finish: document.getElementById('mute').getAttribute('aria-label') }))()`);
     await click(contents, 'send-draft');
     await until(() => seen.commands.length > 0, 2000);
+  } else if (scenario === 'dicter') {
+    const idle = (idlePeriod: number | null) => widget.show(state({ view: 'panel', activity: 'idle', dictation: dictation({ idlePeriod }) }));
+    const press = async () => {
+      const { length } = seen.commands;
+      await click(contents, 'dictate');
+      await until(() => seen.commands.length > length, 2000);
+    };
+    idle(null);
+    await sleep(400);
+    await press();
+    idle(1);
+    await press();
+    // The page is busy: it hears of the click and of the next idle period at the same time, long after the click.
+    idle(null);
+    await sleep(100);
+    const [x, y] = await middle(contents, 'dictate');
+    void read(contents, '(() => { const end = performance.now() + 700; while (performance.now() < end); })()');
+    await sleep(50);
+    for (const type of ['mouseDown', 'mouseUp'] as const) contents.sendInputEvent({ type, x, y, button: 'left', clickCount: 1 });
+    idle(2);
+    await until(() => seen.commands.length > 2, 2000);
+    await sleep(400);
+    await press();
   } else if (scenario === 'draft') {
     seen.page = await typeInDraft(contents, widget);
   } else if (scenario === 'stopping' || scenario === 'pilot-quit') {

@@ -18,8 +18,8 @@ export type Reading = {
   kind: 'order' | 'draft';
   /** The pilot's session that an order in this sound stops. */
   session: object | null;
-  /** Asks the engine. What it returns applies the answer, unless the sound was dropped meanwhile. */
-  read(engine: Engine): Promise<() => void>;
+  /** Asks the engine. Each answer goes through `apply`, which does nothing once the sound was dropped. */
+  read(engine: Engine, apply: (answer: () => void) => void): Promise<void>;
 };
 
 type Waiting = Reading & { timer: ReturnType<typeof setTimeout> | undefined };
@@ -72,15 +72,15 @@ export class VoiceReadings {
     this.reading = true;
     for (let next = this.waiting[0]; next; next = this.waiting[0]) {
       const sound = next;
-      const apply = await sound.read(this.engine).catch((error: unknown) => () => {
+      const apply = (answer: () => void) => { if (this.waiting[0] === sound) answer(); };
+      // A sound counts as waiting until its answer is applied: a failure then knows that dictated words are lost.
+      await sound.read(this.engine, apply).catch((error: unknown) => apply(() => {
         this.on.failed(this.engine, error);
         this.late(sound);
-      });
-      if (this.waiting[0] !== sound) continue;
+      }));
       clearTimeout(sound.timer);
-      // The sound counts as waiting until its answer is applied: a failure then knows that dictated words are lost.
-      apply();
-      if (this.waiting[0] === sound) this.waiting.shift();
+      if (this.waiting[0] !== sound) continue;
+      this.waiting.shift();
       this.on.changed();
     }
     this.reading = false;

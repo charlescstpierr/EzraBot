@@ -101,6 +101,27 @@ test('the helper ends with the end of its input: closing EzraBot’s side closes
   assert.deepEqual(messages.filter(message => message.event !== 'block').map(message => message.event), ['idle', 'opened', 'closed', 'ended']);
 });
 
+test('a mark keeps its place among the blocks, even when EzraBot reads nothing for longer than the pipe holds', async t => {
+  const file = join(tempDir(t), 'long.raw');
+  writeFileSync(file, rawBytes(sound([{ silence: 20_000 }]).blocks));
+  const { file: python, args } = captureCommand(desktopDir, file);
+  const child = spawn(python, args, { stdio: ['pipe', 'pipe', 'ignore'] });
+  t.after(() => child.kill('SIGKILL'));
+  const got: string[] = [];
+  const read = createCaptureReader(({ event }) => { got.push(event); });
+  child.stdin.write('{"op":"mark"}\n{"op":"open"}\n');
+  for (let i = 0; i < 1_000 && child.stdout.readableLength === 0; i++) await sleep(10);
+  // Node holds 64 KiB of it and the pipe 64 KiB more: about four seconds of blocks.
+  await sleep(5_500);
+  child.stdin.write('{"op":"mark"}\n');
+  await sleep(100);
+  child.stdout.on('data', (chunk: Buffer) => read(chunk));
+  for (let i = 0; i < 100 && !got.includes('mark'); i++) await sleep(20);
+  const before = got.slice(0, got.indexOf('mark')).filter(event => event === 'block').length;
+  assert.equal(got.filter(event => event === 'mark').length, 1, 'no answer while the microphone is closed');
+  assert.ok(before > 260 && before < 300, `${before} blocks of 20 ms before the mark`);
+});
+
 test('SIGTERM ends the helper even while its output is full: the signal never waits for a write', async t => {
   const file = join(tempDir(t), 'long.raw');
   writeFileSync(file, rawBytes(sound([{ silence: 30_000 }]).blocks));
@@ -178,10 +199,12 @@ test('a block the source gives while it opens never comes before « opened »', 
     '        self.blocks.feed(bytes(helper.BLOCK_BYTES))',
     '        return True',
     '    def close(self): pass',
+    'helper.threading.Thread(target=helper.write_messages, daemon=True).start()',
     'capture = helper.Capture(Early)',
     'capture.open()',
     'capture.blocks.feed(bytes(helper.BLOCK_BYTES))',
     'capture.close()',
+    'helper.QUEUE.join()',
   ].join('\n');
   const output = execFileSync('/usr/bin/python3', ['-I', '-B', '-c', script]);
   const got: CaptureMessage[] = [];

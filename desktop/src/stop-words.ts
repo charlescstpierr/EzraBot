@@ -42,11 +42,16 @@ function isOrder(words: readonly string[], previous: string | undefined): boolea
   return after <= (rest[0] === 'de' || rest[0] === 'd' ? DEED_MAX : REST_MAX);
 }
 
-/** The clauses of a text, each with its punctuation, and whether it is an order. */
-function clausesOf(text: string, before: string): { said: string; order: boolean }[] {
+/** « s'il te plaît » and its like, as a clause of their own: they go with the order. */
+const PLEASE = /^(?:s il (?:te|vous) pla[îi]t|svp)$/u;
+
+/** The clauses of a text, each with its punctuation, and what each one is. A « please » is not what opens or closes a phrase. */
+function clausesOf(text: string, before: string): { said: string; order: boolean; please: boolean }[] {
   const clauses = (text.match(/[^.,;:!?…]+[.,;:!?…]*/gu) ?? []).map(said => ({ said, words: wordsOf(said) })).filter(({ words }) => words.length > 0);
+  const please = clauses.map(({ words }) => PLEASE.test(words.join(' ')));
+  const [first, last] = [please.indexOf(false), please.lastIndexOf(false)];
   return clauses.map(({ said, words }, i) => ({
-    said, order: (i === 0 || i === clauses.length - 1) && isOrder(words, (clauses[i - 1]?.words ?? wordsOf(before)).at(-1)),
+    said, please: please[i] === true, order: (i === first || i === last) && isOrder(words, (clauses[i - 1]?.words ?? wordsOf(before)).at(-1)),
   }));
 }
 
@@ -61,10 +66,5 @@ export function isStopOrder(text: string, before = ''): boolean {
 /** The words around the order: « Bonjour. Arrête. » leaves « Bonjour. ». With no order of its own, the text is the end of one, and goes. */
 export function withoutOrder(text: string, before = ''): string {
   const clauses = clausesOf(text, before);
-  return clauses.some(clause => clause.order) ? clauses.filter(clause => !clause.order).map(clause => clause.said).join('').trim() : '';
-}
-
-/** Whether nothing is left beside an order but the words people say with one: « Arrête, s’il te plaît. » leaves nothing to write. */
-export function goesWithOrder(rest: string): boolean {
-  return others(wordsOf(rest)) === 0;
+  return clauses.some(clause => clause.order) ? clauses.filter(clause => !clause.order && !clause.please).map(clause => clause.said).join('').trim() : '';
 }

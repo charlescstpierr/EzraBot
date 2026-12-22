@@ -29,6 +29,7 @@ export type DraftDrawing = {
   editable: boolean;
   notice: string;
   dictate: boolean;
+  idlePeriod: number | null;
   mute: boolean;
   /** What the button that closes the microphone ends: a dictation, or the listening for a stop. */
   muteEnds: 'dictation' | 'listening';
@@ -45,7 +46,7 @@ export function draftDrawing(view: DictationView, voice: string): DraftDrawing {
     muteEnds: ending ? 'listening' : 'dictation', muteLabel: ending ? 'Couper le micro' : 'Terminer la dictée',
     stopWords: view.stopWords, text: view.draft, editable: view.editable,
     notice: [voice, view.notice].filter(Boolean).join(' '),
-    dictate: view.canDictate, mute: view.canMute, send: view.canSend, clear: view.canClear,
+    dictate: view.canDictate, idlePeriod: view.idlePeriod, mute: view.canMute, send: view.canSend, clear: view.canClear,
   };
 }
 

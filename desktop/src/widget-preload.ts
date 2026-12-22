@@ -15,6 +15,8 @@ const QUESTION_CHANNEL = 'widget:question';
 const DECISION_CHANNEL = 'widget:decision';
 /** The margin around the card, in CSS pixels, that holds its shadow. */
 const MARGIN = 4;
+/** A press this soon after the page learns that the pilot is idle may still be the Bot's last click. */
+const LAST_CLICK_MS = 250;
 const ZOOM = { min: 1, max: 2, step: 0.25 };
 
 const NEXT_VIEW: Record<WidgetView, WidgetView> = { icon: 'bar', bar: 'panel', panel: 'bar' };
@@ -271,6 +273,20 @@ function wireKeys(widget: { question: Question; view(): WidgetView; send(command
   });
 }
 
+/** The pilot's idle period a press was made in: none if it was made before the page knew that period, however late it is heard. */
+function trackIdle(): { learn(period: number | null): void; of(press: Event): number | null } {
+  let known: number | null = null;
+  // On the clock of the page's own events.
+  let since = 0;
+  return {
+    learn(period) {
+      if (period !== known) since = performance.now();
+      known = period;
+    },
+    of: press => (press.timeStamp > since + LAST_CLICK_MS ? known : null),
+  };
+}
+
 document.addEventListener('DOMContentLoaded', () => {
   const byId = (id: string) => document.getElementById(id);
   const root = byId('widget');
@@ -284,6 +300,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   let drawn: WidgetDrawing | null = null;
   let announced = '';
+  const idle = trackIdle();
   const view = () => (root.dataset.view ?? 'bar') as WidgetView;
   /** A view change shows at once, before main answers: the widget answers the hand, not the round trip. */
   const setView = (next: WidgetView) => {
@@ -310,7 +327,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (local) setView(local);
     if (STOPS.includes(command)) showStopping();
     for (const id of HIDDEN_BY[command] ?? []) button(id).hidden = true;
-    ipcRenderer.send(COMMAND_CHANNEL, command, performance.timeOrigin + event.timeStamp, ...(command === 'send-draft' ? [field.value] : []));
+    ipcRenderer.send(COMMAND_CHANNEL, command, performance.timeOrigin + event.timeStamp, command === 'send-draft' ? field.value : null, idle.of(event));
   };
   for (const [id, command] of CLICKS) button(id).addEventListener('click', event => { if (event.isTrusted) send(command(view()), event); });
 
@@ -328,6 +345,7 @@ document.addEventListener('DOMContentLoaded', () => {
   wireKeys({ question, view, send, reportSize });
 
   ipcRenderer.on(STATE_CHANNEL, (_event, next: WidgetDrawing, room: number) => {
+    idle.learn(next.draft.idlePeriod);
     drawn = next;
     screenHeight = room;
     limitHeight();

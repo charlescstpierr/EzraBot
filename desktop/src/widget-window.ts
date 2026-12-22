@@ -264,8 +264,9 @@ function servePage(window: BrowserWindow, live: () => boolean, events: WidgetWin
   };
   const listeners: [string, (event: IpcMainEvent, ...args: unknown[]) => void][] = [
     [READY_CHANNEL, event => { if (fromWidget(event)) events.ready(); }],
-    [COMMAND_CHANNEL, (event, command, at, shown) => {
-      if (fromWidget(event) && isWidgetCommand(command)) events.command(command, pressedNow(at), draftInput(shown, DRAFT_MAX) ?? undefined);
+    [COMMAND_CHANNEL, (event, command, at, shown, idlePeriod) => {
+      if (!fromWidget(event) || !isWidgetCommand(command)) return;
+      events.command(command, pressedNow(at), draftInput(shown, DRAFT_MAX) ?? undefined, typeof idlePeriod === 'number' ? idlePeriod : null);
     }],
     [SIZE_CHANNEL, (event, width, height) => {
       const size = fromWidget(event) ? sizeOf(width, height) : null;

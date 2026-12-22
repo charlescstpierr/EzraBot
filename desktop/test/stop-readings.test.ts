@@ -6,13 +6,11 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { createDictation } from '../src/dictation';
 import { EngineError } from '../src/dictation-engine';
 import { NOTICES } from '../src/dictation-notices';
-import type { WidgetCommand } from '../src/mode-widget';
 import { fakeMic, sound, wordsIn, type Part } from './dictation-audio';
-import { app, gesturesOf, SEND, until } from './mode-app';
+import { app, gesturesOf, press, SEND, until } from './mode-app';
 import stopWords = require('../src/stop-words');
 
 type App = ReturnType<typeof app>;
-const press = (a: App, command: WidgetCommand) => a.windows.at(-1)!.events.command(command, performance.timeOrigin + performance.now());
 const hear = (a: App, ...parts: Part[]) => a.mic.feed(sound(parts).blocks);
 /** The same sound at the pace of a microphone. */
 async function live(a: App, ...parts: Part[]) {
@@ -189,16 +187,46 @@ test('a short word after a noise is dictated whole', async () => {
   a.widget.quit();
 });
 
-test('words and an order heard as one phrase: the Bot stops, and the words stay in the draft at their place', async () => {
-  for (const [heard, draft] of [['Bonjour. Arrête.', 'Merci. Bonjour. Merci.'], ['Arrête, s’il te plaît.', 'Merci. Merci.']] as const) {
+test('blocks captured before « Dicter » that EzraBot reads after it stay out of the draft', async () => {
+  const { a } = await dictating();
+  hear(a, { silence: 6_000 });
+  a.voice.hear = (_asked, pcm) => Promise.resolve(said(pcm));
+  a.mic.mic.marks = false;
+  press(a, 'dictate');
+  hear(a, { word: 'note' }, { silence: 200 });
+  a.mic.mic.listener?.({ event: 'mark' });
+  hear(a, { silence: 100 }, { word: 'merci' }, PAUSE);
+  assert.equal(await drafted(a), 'Merci.');
+  a.widget.quit();
+});
+
+const SPOKEN = { oui: 'Arrête.', merci: 'Merci.', bonjour: 'Bonjour.' } as Record<string, string>;
+const heardIn = (pcm: Int16Array) => wordsIn(pcm).map(word => SPOKEN[word] ?? '').join(' ');
+
+test('words and an order heard as one phrase: the Bot stops, and the words stay in the draft once, at their place', async () => {
+  for (const [name, hearing, draft] of [
+    ['words', (_asked: boolean, text: string) => text, 'Merci. Bonjour. Merci.'],
+    ['heard only when said twice', (asked: boolean, text: string) => (asked && text === 'Bonjour. Arrête.' ? '' : text), 'Merci. Bonjour. Merci.'],
+    ['a politeness', (_asked: boolean, text: string) => text.replace('Bonjour. Arrête.', 'Arrête, s’il vous plaît.'), 'Merci. Merci.'],
+    ['an order the second reading misses', (asked: boolean, text: string) => (asked ? text : text.replace('Arrête.', 'Arette.')), 'Merci. Merci.'],
+  ] as const) {
     const { a } = await dictating();
-    a.voice.hear = (_asked, pcm) => Promise.resolve(wordsIn(pcm).includes('oui') ? heard : 'Merci.');
+    a.voice.hear = (asked, pcm) => Promise.resolve(hearing(asked, heardIn(pcm)));
     hear(a, { word: 'merci' }, { silence: 160 }, WORD, { silence: 80 }, ORDER, { silence: 160 }, { word: 'merci' }, PAUSE);
-    assert.equal(await drafted(a), draft, heard);
+    assert.equal(await drafted(a), draft, name);
     await stopped(a);
-    assert.deepEqual(a.desk.seen.ended, ['interrupt']);
+    assert.deepEqual(a.desk.seen.ended, ['interrupt'], name);
     a.widget.quit();
   }
+});
+
+test('an engine that fails on the end of a sentence loses only that end', async () => {
+  const { a } = await dictating();
+  a.voice.hear = (asked, pcm) => (!asked && wordsIn(pcm).join() === 'merci' ? Promise.reject(new EngineError('stopped')) : Promise.resolve(heardIn(pcm)));
+  hear(a, WORD, { silence: 80 }, ORDER, { silence: 160 }, { word: 'merci' }, PAUSE);
+  assert.equal(await drafted(a), 'Bonjour.');
+  assert.equal(a.drawing().draft.notice, NOTICES.stopped);
+  a.widget.quit();
 });
 
 test('an engine that fails on the last words, once the microphone is closed, says so', async () => {

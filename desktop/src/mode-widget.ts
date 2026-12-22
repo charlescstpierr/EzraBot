@@ -114,9 +114,9 @@ export type WidgetWindowEvents = {
   ready(): void;
   /**
    * `at`: when the person pressed, in wall-clock milliseconds, as the page saw it. `shown`: with « Envoyer », the draft
-   * the page showed.
+   * the page showed. `idlePeriod`: the pilot's idle period in which the page saw the press (DictationView).
    */
-  command(command: WidgetCommand, at?: number, shown?: string): void;
+  command(command: WidgetCommand, at?: number, shown?: string, idlePeriod?: number | null): void;
   failed(): void;
   /** The person closed the window by other means than the stop button, such as Alt+F4. */
   closed(): void;
@@ -202,7 +202,7 @@ const STOPS = { stop: 'quit', interrupt: 'interrupt', takeover: 'takeover', mute
 
 /** Runs one command. Returns the view it asks for, or null when it acts elsewhere. */
 function act(command: WidgetCommand, deps: ModeWidgetDeps, stopped: (kind: StopKind) => void,
-  press: { at: number | undefined; shown: string | null }): WidgetView | null {
+  press: { shown: string | null; idlePeriod: number | null }): WidgetView | null {
   switch (command) {
     case 'stop':
     case 'interrupt':
@@ -211,7 +211,7 @@ function act(command: WidgetCommand, deps: ModeWidgetDeps, stopped: (kind: StopK
       stopped(STOPS[command]);
       return null;
     case 'dictate':
-      deps.dictation.dictate(press.at === undefined ? undefined : press.at - performance.timeOrigin);
+      deps.dictation.dictate(press.idlePeriod);
       // The draft and the microphone's state show in the panel.
       return 'panel';
     case 'send-draft':
@@ -304,10 +304,10 @@ function windowEvents(deps: ModeWidgetDeps, control: WidgetControl, stopNow: (ki
       deps.log({ event: 'widget-shown', generation });
       control.update({});
     },
-    command: (command, at, shown) => {
+    command: (command, at, shown, idlePeriod) => {
       const open = mine();
       if (!open?.ready || !commandAllowed(open.state, command)) return;
-      const view = act(command, deps, kind => stopNow(kind, at), { at, shown: shown ?? null });
+      const view = act(command, deps, kind => stopNow(kind, at), { shown: shown ?? null, idlePeriod: idlePeriod ?? null });
       if (command === 'restore') control.update({ held: false });
       if (view) control.update({ view });
     },

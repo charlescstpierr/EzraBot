@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { isStopOrder } from '../src/stop-words';
+import { isStopOrder, withoutOrder } from '../src/stop-words';
 import { STOP_PHRASES } from './stop-phrases';
 
 /** The sentences as a person writes them. What the real engine hears of them is measured apart (docs/desktop.md). */
@@ -30,4 +30,12 @@ test('the sentences of the independent review: a sentence with a subject or abou
     'pas maintenant, arrête', 'stop, ne clique pas', 'arrête de faire ça, s’il te plaît', 'arrête d’écrire tout de suite', 'Non, non, stop !', 'Oté, arrête.']) {
     assert.ok(isStopOrder(text), text);
   }
+});
+
+test('a « please » belongs to the order beside it: it hides no order and leaves nothing in the draft', () => {
+  for (const [text, rest] of [['Arrête, s’il vous plaît.', ''], ['S’il te plaît, arrête.', ''], ['Bonjour. Arrête, s’il te plaît.', 'Bonjour.'], ['Merci. Arrête.', 'Merci.']] as const) {
+    assert.ok(isStopOrder(text), text);
+    assert.equal(withoutOrder(text), rest, text);
+  }
+  assert.ok(!isStopOrder('S’il te plaît, continue.'));
 });

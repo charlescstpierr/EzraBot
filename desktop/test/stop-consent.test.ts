@@ -3,13 +3,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
-import type { WidgetCommand } from '../src/mode-widget';
 import { sound, type Part } from './dictation-audio';
-import { app, asking, until } from './mode-app';
+import { app, asking, press, until } from './mode-app';
 
 type App = ReturnType<typeof app>;
 const LISTENS = 'Agit… · Micro ouvert';
-const press = (a: App, command: WidgetCommand) => a.windows.at(-1)!.events.command(command, performance.timeOrigin + performance.now());
 const hear = (a: App, ...parts: Part[]) => a.mic.feed(sound(parts).blocks);
 const start = (a: App) => { a.desk.consent(); return a.desk.acting(); };
 const stopped = (a: App) => until(() => a.desk.pilot.kind() === 'idle');
@@ -63,21 +61,21 @@ test('« Dicter » pressed before the pilot starts gives the listening, and an o
   a.widget.quit();
 });
 
-test('a « Dicter » pressed before the end of a session, or with no time, gives no listening when it arrives after it', async () => {
-  const last = (at?: number) => (a: App) => { a.windows.at(-1)!.events.command('dictate', at); };
+test('a « Dicter » the page did not see in this idle period gives no listening, even when it arrives in it', async () => {
   for (const [name, dictate, listens] of [
-    ['during the session', (a: App, during: number) => last(during)(a), false],
-    ['just at its end', (a: App) => last(performance.timeOrigin + performance.now())(a), false],
-    ['without a time', (a: App) => last()(a), false],
-    ['after it', async (a: App) => { await sleep(300); press(a, 'dictate'); }, true],
+    ['pressed during the session', (a: App) => a.windows.at(-1)!.events.command('dictate', undefined, undefined, null), false],
+    ['pressed before the session', (a: App, before: number | null) => a.windows.at(-1)!.events.command('dictate', undefined, undefined, before), false],
+    ['with no period', (a: App) => a.windows.at(-1)!.events.command('dictate'), false],
+    ['pressed after it', (a: App) => press(a, 'dictate'), true],
   ] as const) {
     const a = app();
     await a.enter();
+    const before = a.drawing().draft.idlePeriod;
     start(a);
-    const during = performance.timeOrigin + performance.now();
+    assert.equal(a.drawing().draft.idlePeriod, null);
     press(a, 'stop-pilot');
     await stopped(a);
-    await dictate(a, during);
+    dictate(a, before);
     assert.equal(a.drawing().status, 'Écoute…', name);
     start(a);
     hear(a, NOTHING);

@@ -3,13 +3,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { otherStops, VOICE_STOP_LOST } from '../src/dictation-notices';
-import type { WidgetCommand } from '../src/mode-widget';
 import { sound } from './dictation-audio';
-import { app, asking, gesturesOf, SEND, until } from './mode-app';
+import { app, asking, gesturesOf, press, SEND, until } from './mode-app';
 
 type App = ReturnType<typeof app>;
 const LISTENS = 'Agit… · Micro ouvert';
-const press = (a: App, command: WidgetCommand, shown?: string) => a.windows.at(-1)!.events.command(command, performance.timeOrigin + performance.now(), shown);
 const microphone = (a: App) => a.drawing().details.find(line => line.label === 'Micro')?.value;
 
 /** The person says one phrase, then a pause. The engine reads it as `text`. */

@@ -3,7 +3,7 @@
 
 The Electron main process starts this helper while the person's consent is on and the desktop mode is open. Starting
 it opens nothing: the microphone opens on {"op": "open"}, sent only when the person chose « Dicter », and closes on
-{"op": "close"}. Commands come on standard input, one JSON object per line: open, close, stop. The end of standard
+{"op": "close"}. Commands come on standard input, one JSON object per line: open, mark, close, stop. The end of standard
 input, SIGTERM, the death of EzraBot or anything malformed stops the helper, and the microphone with it. SIGTERM and
 SIGINT end the process at once, without a last event: a signal never waits for a write or a lock.
 
@@ -12,11 +12,15 @@ Standard output is a stream of messages framed as a 4-byte big-endian length, a 
   J  a JSON event:
        {"event": "idle"}                     ready, microphone closed
        {"event": "opened"}                   the microphone is open: the widget shows « Écoute… »
+       {"event": "mark"}                     answers {"op": "mark"} while open: every block captured before it is before it here
        {"event": "closed", "blocks": n}      the microphone is closed; n blocks were sent, none comes after
        {"event": "lost"}                     the microphone went away while open; "closed" follows
        {"event": "refused"}                  the microphone could not open; nothing was captured
        {"event": "ended", "reason"}          the last event, unless a signal ended the helper
   P  one block of sound: 20 ms, 320 samples of 16 kHz mono signed 16-bit little-endian
+
+Messages wait in one queue, written by its own thread: a slow EzraBot never holds the capture, and a mark keeps its place
+among the blocks. If EzraBot reads nothing for QUEUE_MAX messages, the helper ends, and the microphone with it.
 
 Capture runs in GStreamer, in this process: pipewiresrc, then conversion to 16 kHz mono. Closing sets the pipeline to
 NULL, which waits for its streaming thread: once "closed" is written, no sample can follow. Nothing is written to disk.
@@ -28,6 +32,7 @@ file a microphone that sends nothing, and the end of the file a microphone that 
 import ctypes
 import json
 import os
+import queue
 import signal
 import struct
 import sys
@@ -43,17 +48,28 @@ BLOCK_S = BLOCK_SAMPLES / RATE
 MAX_LINE = 1024
 PR_SET_PDEATHSIG = 1
 OUT = sys.stdout.buffer
-WRITE = threading.Lock()
+# Ten seconds of sound.
+QUEUE_MAX = 500
+QUEUE = queue.Queue(QUEUE_MAX)
 
 
 def send(kind, payload):
-    with WRITE:
+    try:
+        QUEUE.put_nowait(struct.pack('>IB', len(payload), kind) + payload)
+    except queue.Full:
+        # EzraBot no longer reads: nothing may keep the microphone open.
+        os._exit(0)
+
+
+def write_messages():
+    while True:
+        message = QUEUE.get()
         try:
-            OUT.write(struct.pack('>IB', len(payload), kind) + payload)
+            OUT.write(message)
             OUT.flush()
         except (OSError, ValueError):
-            # EzraBot no longer reads: nothing may keep the microphone open.
             os._exit(0)
+        QUEUE.task_done()
 
 
 def event(name, **fields):
@@ -83,6 +99,11 @@ class Blocks:
                 send(PCM, data[at:at + BLOCK_BYTES])
                 self.count += 1
             self.rest = data[whole:]
+
+    def mark(self):
+        with self.lock:
+            if self.open:
+                event('mark')
 
     def stop(self):
         """After this returns, feed sends nothing more."""
@@ -254,20 +275,23 @@ def source_factory(argv):
 
 def main():
     watch_parent()
+    threading.Thread(target=write_messages, daemon=True).start()
     factory = source_factory(sys.argv)
     if not callable(factory):
         event('ended', reason=factory or 'protocol')
+        QUEUE.join()
         return
     capture = Capture(factory)
 
     def finish():
         capture.close()
         event('ended', reason='stopped')
+        QUEUE.join()
         os._exit(0)
 
     def signalled(*_):
-        # The handler runs on the main thread, which may hold the write lock, or wait for a lock a blocked write holds:
-        # it writes nothing and takes no lock. The end of the process closes the microphone.
+        # The handler runs on the main thread, which may hold a lock, or wait for the last messages to be read: it writes
+        # nothing and takes no lock. The end of the process closes the microphone.
         os._exit(0)
 
     signal.signal(signal.SIGTERM, signalled)
@@ -282,6 +306,8 @@ def main():
             break
         if op == 'open':
             capture.open()
+        elif op == 'mark':
+            capture.blocks.mark()
         elif op == 'close':
             capture.close()
         else:

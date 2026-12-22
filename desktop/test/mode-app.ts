@@ -7,7 +7,7 @@ import { createDesktopPilot, type IndicatorEvents, type PilotStop } from '../src
 import { BROWSER_DRIVER, type StopMessage } from '../src/desktop-stop';
 import { createDriverLease, type StopAuthority } from '../src/driver-lease';
 import { createModeStops } from '../src/mode-stops';
-import { widgetDrawing, type WidgetState, type WidgetWindowEvents } from '../src/mode-widget';
+import { widgetDrawing, type WidgetCommand, type WidgetState, type WidgetWindowEvents } from '../src/mode-widget';
 import type { PilotCommand, PilotHelperCallbacks } from '../src/pilot-helper';
 import { fakeMic } from './dictation-audio';
 
@@ -230,3 +230,7 @@ export async function asking(a: ReturnType<typeof app>, enter = true) {
   return { instance, answer };
 }
 export const gesturesOf = (a: ReturnType<typeof app>) => a.desk.seen.sent.filter(command => command.op === 'gesture');
+
+/** A press on a widget button, by a person: the page gives back the pilot's idle period it draws. */
+export const press = (a: ReturnType<typeof app>, command: WidgetCommand, shown?: string) =>
+  a.windows.at(-1)!.events.command(command, performance.timeOrigin + performance.now(), shown, a.drawing().draft.idlePeriod);

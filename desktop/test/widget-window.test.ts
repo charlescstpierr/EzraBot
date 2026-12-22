@@ -11,7 +11,7 @@ type Page = {
   stopInside: boolean; details: string[]; focused: string | null;
 };
 type Seen = {
-  ready: number; failed: number; closed: number; drafts: string[]; commands: string[]; pressed: (number | null)[]; shown: (string | null)[]; windows: number;
+  ready: number; failed: number; closed: number; drafts: string[]; commands: string[]; idlePeriods: (number | null)[]; pressed: (number | null)[]; shown: (string | null)[]; windows: number;
   page: unknown; strangerHeard: number; questions: string[]; hidden: string[]; decisions: [string, boolean][];
 };
 
@@ -143,6 +143,11 @@ test('when the person holds the PC, the panel says so and offers to give it back
   assert.ok(!page.buttons.includes('takeover'));
   assert.ok(page.details.includes('Agir : Fermé : vous avez la main'), page.details.join(' | '));
   assert.deepEqual(page.unnamed, []);
+});
+
+test('« Dicter » says in which idle period of the pilot it was pressed, and says none for a press made before the page knew it', async () => {
+  const seen = await widget('dicter');
+  assert.deepEqual([seen.commands, seen.idlePeriods], [Array(4).fill('dictate'), [null, null, null, 2]]);
 });
 
 test('while the microphone listens, the widget says « Écoute… », « Terminer » replaces « Dicter », and a final draft can be sent but not edited', async () => {
