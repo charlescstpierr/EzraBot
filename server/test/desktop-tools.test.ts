@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { DEFAULT_POLICY } from '../src/admission.js';
 import { DESKTOP_LIMITS } from '../src/desktop-rules.js';
-import { toScreen, zoneToScreen } from '../src/desktop-tools.js';
+import { toScreen, zoneToScreen } from '../src/desktop-act.js';
 import type { ToolReply } from '../src/engine.js';
 import { hand, imageOf, rig } from './fixtures/desktop-rig.js';
 
@@ -63,11 +63,25 @@ test('no other turn has the desktop tools: a plain chat, a phone, a routine, an 
   assert.equal(r.tools.forClaim(plain), undefined);
   const ref = r.openMode();
   assert.equal(r.tools.forClaim({ ...plain, desktop: 'session-gnome-1' }), undefined, 'a forged claim');
+  r.store.finishJob(plain, { kind: 'failed', code: 'timeout', message: 'Fini.' });
   assert.throws(() => r.claim(ref, 'device'), 'a phone cannot send from the desktop mode');
-  assert.equal(r.store.admit({ botId: 'pixel', text: 'Dictée', origin: { kind: 'voice', callId: 'appel_1', utteranceId: 'u1' } }).ok, true);
-  const automatic = r.store.claimNext('chat');
-  assert.ok(automatic);
-  assert.equal(automatic.desktop, undefined, 'an automatic turn');
+  const admit = (origin: object) => assert.equal(r.store.admit({ botId: 'nova', text: 'Automatique', origin }).ok, true);
+  for (const [kind, arrive] of [
+    ['voice', () => admit({ kind: 'voice', callId: 'appel_1', utteranceId: 'u1' })], ['event', () => r.event()],
+    ['routine', () => admit({ kind: 'routine', routineId: 'r_1', occurrence: '2026-12-22' })],
+  ] as const) {
+    // To the Bot of the open mode, with its GNOME session: only the origin keeps the desktop away.
+    arrive();
+    const automatic = r.next();
+    assert.equal(r.store.view().messages.find(message => message.workId === automatic.workId)?.trigger?.kind, kind);
+    assert.deepEqual([automatic.desktop, r.tools.forClaim(automatic), r.actions.forClaim(automatic)?.specs.some(spec => spec.name.startsWith('desktop_')) ?? false],
+      [undefined, undefined, false], kind);
+    assert.doesNotMatch(automatic.turn.baseInstructions, /desktop_look/, kind);
+    assert.equal(r.tools.forClaim({ ...automatic, desktop: 'session-gnome-1' }), undefined, `${kind}: a forged claim`);
+    r.store.finishJob(automatic, { kind: 'failed', code: 'timeout', message: 'Fini.' });
+  }
+  const available = r.claim(ref);
+  assert.ok(r.actions.forClaim(available), 'the desktop was available all along');
 
   r.app.open(null);
   const without = r.claim(r.openMode('mino', 'mino'), 'pc', 'Bonjour', 'mino');
@@ -125,6 +139,60 @@ test('a request acts in the GNOME session the person saw when they sent it, or i
   assert.equal(r.next().desktop, undefined, 'a retry from the PC takes no new session either');
 });
 
+test('a condition lost while the pilot compares the screen: the gesture does not leave, approved or not, and no image is asked', async t => {
+  type Live = Awaited<ReturnType<typeof turn>>;
+  const losses: [string, (live: Live, stop: AbortController) => void, RegExp][] = [
+    ['the turn cancelled', live => { live.store.dispatch({ type: 'work.cancel', requestId: crypto.randomUUID(), workId: live.claim.workId }, { activeWorkIds: [], entry: 'pc' }); }, /ce tour ne peut plus agir/],
+    ['a stop', (_live, stop) => stop.abort(), /ce tour ne peut plus agir/],
+    ['the mode closed', live => live.mode.leave(live.ref), /ce tour ne peut plus agir/],
+    ['a new GNOME session', live => live.app.open('session-gnome-2'), /aucune session de contrôle/],
+    ['desktop.act withdrawn', live => { live.store.admission.policy = () => DEFAULT_POLICY; }, /desktop\.act/],
+  ];
+  for (const [name, lose, words] of losses) for (const gesture of [CLICK, SEND]) {
+    const stop = new AbortController();
+    const live = await turn(t, {}, stop.signal);
+    const frames = live.app.frames;
+    live.app.comparing = () => lose(live, stop);
+    refusedWith(await live.bot.act(gesture), words);
+    assert.deepEqual([live.app.gestures.length, live.app.frames - frames], [0, 0], name);
+    assert.equal(live.store.gestures.latest('desktop', 'gnome', 'session-gnome-1')?.state, 'refused', `${name}: the receipt`);
+  }
+});
+
+test('no image is asked once the turn lost the screen: after a wait, and after a screen that changed', async t => {
+  for (const [name, happens] of [
+    ['during the wait for a screen at rest', (live, lose) => { live.app.left = () => { setTimeout(lose, 5); }; }],
+    ['after a screen that changed', (live, lose) => {
+      live.app.changed = true;
+      live.app.before = message => { if (message.type === 'desktop:pilot:gesture') lose(); };
+    }],
+  ] as [string, (live: Awaited<ReturnType<typeof turn>>, lose: () => void) => void][]) {
+    for (const lost of ['mode', 'session'] as const) {
+      const live = await turn(t, { settle: { everyMs: 40, maxMs: 200 } });
+      const frames = live.app.frames;
+      happens(live, () => { if (lost === 'mode') live.mode.leave(live.ref); else live.app.open('session-gnome-2'); });
+      const reply = await live.bot.act(CLICK);
+      assert.deepEqual([reply.success, reply.image, live.app.frames - frames], [false, undefined, 0], `${lost}, ${name}`);
+    }
+  }
+});
+
+test('an image given earlier is withdrawn, with all that follows it, once the turn may no longer see the screen', async t => {
+  for (const lose of [
+    live => live.mode.leave(live.ref), live => live.app.open('session-gnome-2'), live => { live.store.admission.policy = () => DEFAULT_POLICY; },
+  ] as ((live: Awaited<ReturnType<typeof turn>>) => void)[]) {
+    const live = await turn(t);
+    const replies = [await live.bot.look(), await live.bot.act(CLICK)];
+    assert.ok(replies.every(reply => reply.replyUnderCurrentRights?.().image));
+    lose(live);
+    for (const reply of replies) {
+      const now = reply.replyUnderCurrentRights?.();
+      assert.deepEqual([now?.success, now?.image, now?.laterRoundsWithheld], [false, undefined, true]);
+    }
+    assert.match(replies[1]!.replyUnderCurrentRights!().text, /^Geste envoyé \(click\).*Pas d’image de l’écran/, 'what left still left');
+  }
+});
+
 test('each condition lost during the turn stops it: zero gesture, before the call and while the person answers', async t => {
   type Live = Awaited<ReturnType<typeof turn>>;
   const losses: [string, (live: Live, stop: AbortController) => void, RegExp][] = [
@@ -179,6 +247,77 @@ test('a refusal, a silence, a question not shown: zero gesture, and the same sor
   }
 });
 
+test('a refused gesture stays refused, typed instead of pressed, or under another effect', async t => {
+  const refused = async () => {
+    const live = await turn(t);
+    live.app.person = 'refused';
+    refusedWith(await live.bot.act(SEND), /Geste non confirmé/);
+    live.app.person = 'yes';
+    return live;
+  };
+  for (const again of [
+    { action: 'type', text: ' ', target: 'bouton Envoyer' }, { action: 'keys', keys: ['space'], target: 'bouton Envoyer' }, { action: 'type', text: ' ', target: 'bouton Envoyer', zone: ZONE },
+    { ...SEND, effect: 'pay' }, { ...SEND, effect: 'other' }, { ...SEND, effect: 'delete', target: 'zone bleue' }, { ...SEND, effect: 'none', target: 'zone bleue' },
+    { ...SEND, x: 700, effect: 'pay', target: 'Envoyer et payer' },
+  ]) {
+    const { app, bot } = await refused();
+    refusedWith(await bot.act(again), /n’a pas accepté un geste de cette sorte/);
+    assert.deepEqual([app.questions.length, app.gestures.length], [1, 0], JSON.stringify(again));
+  }
+  const { app, bot } = await turn(t);
+  app.person = 'refused';
+  await bot.act({ ...CLICK, target: 'zone de saisie bleue' });
+  refusedWith(await bot.act({ action: 'type', text: '\n', target: 'zone bleue', effect: 'setting', zone: ZONE }), /Geste non confirmé/);
+  await bot.act({ ...CLICK, target: 'champ de recherche' });
+  refusedWith(await bot.act({ action: 'keys', keys: ['enter'], target: 'champ de recherche' }), /n’a pas accepté/);
+  assert.deepEqual([app.questions.length, app.gestures.length], [1, 2], 'the same field under another name');
+});
+
+test('a sign that deletes in Gmail asks, typed or pressed; the same sign in a text does not', async t => {
+  const { app, bot } = await turn(t);
+  refusedWith(await bot.act({ action: 'type', text: '#', target: 'courriel de Marc' }), /demande l’accord de la personne \(delete\)/);
+  refusedWith(await bot.act({ action: 'keys', keys: ['#'], target: 'courriel de Marc' }), /demande l’accord de la personne \(delete\)/);
+  assert.equal((await bot.act({ action: 'type', text: 'Lot #42', target: 'champ de recherche' })).success, true);
+  assert.equal(app.gestures.length, 1);
+});
+
+test('Delete on a file asks, even right after a search', async t => {
+  const { app, bot } = await turn(t);
+  await bot.act({ ...CLICK, target: 'champ de recherche' });
+  await bot.act({ action: 'type', text: 'rapport', target: 'champ de recherche' });
+  refusedWith(await bot.act({ action: 'keys', keys: ['delete'], target: 'fichier rapport.pdf' }), /\(delete\)/);
+  await bot.act({ action: 'keys', keys: ['down'], target: 'résultats' });
+  for (const target of ['fichier rapport.pdf', 'touche Suppr']) refusedWith(await bot.act({ action: 'keys', keys: ['delete'], target }), /\(delete\)/);
+  assert.equal(app.gestures.length, 3);
+});
+
+test('one yes is worth one Enter, at the end of the text, and the question says it', async t => {
+  const { app, bot } = await turn(t);
+  const typed = (text: string, more = {}) => bot.act({ action: 'type', text, target: 'champ de message', effect: 'send', zone: ZONE, ...more });
+  for (const text of ['oui\nnon\n', 'oui\nnon', '\n\n']) {
+    refusedWith(await typed(text), /presse Entrée une seule fois, à la fin/);
+    refusedWith(await typed(text, { effect: 'none' }), /presse Entrée une seule fois, à la fin/);
+  }
+  assert.deepEqual([app.questions.length, app.gestures.length], [0, 0]);
+  assert.equal((await typed('oui\n')).success, true);
+  assert.equal(app.questions[0]?.summary, 'Envoyer : saisie, puis Entrée. Cible, selon le Bot : « champ de message »');
+  await bot.act({ ...CLICK, target: 'document sans titre' });
+  assert.equal((await bot.act({ action: 'type', text: 'un\ndeux\n', target: 'document sans titre' })).success, true, 'new lines of a document trigger nothing');
+  assert.deepEqual([app.questions.length, app.gestures.length], [1, 3]);
+});
+
+test('a zone shows at least 64 × 32 pixels of the image the Bot received, in whole pixels, or nothing is asked', async t => {
+  const { app, bot } = await turn(t, { full: { width: 3441, height: 1441 }, shown: { width: 1365, height: 768 } });
+  for (const [zone, words] of [
+    [{ x: 1364, y: 767, width: 64, height: 32 }, /trop petite/], [{ x: 1302, y: 10, width: 500, height: 300 }, /trop petite/], [{ x: 10, y: 737, width: 500, height: 300 }, /trop petite/],
+    [{ x: 1365, y: 0, width: 64, height: 32 }, /sort de l’image/], [{ x: 1364.9, y: 10, width: 64, height: 32 }, /mal formé \(zone\.x\)/],
+    [{ x: 10, y: 10, width: 64.5, height: 32 }, /mal formé \(zone\.width\)/], [{ x: 10, y: 10, width: 63, height: 32 }, /mal formé \(zone\.width\)/],
+  ] as const) refusedWith(await bot.act({ ...SEND, zone }), words);
+  assert.equal(app.questions.length, 0);
+  assert.equal((await bot.act({ ...SEND, zone: { x: 1301, y: 736, width: 500, height: 300 } })).success, true);
+  assert.deepEqual((app.questions[0]?.gesture as { seen: { zone: unknown } }).seen.zone, { x: 3279, y: 1380, width: 162, height: 61 });
+});
+
 test('a yes sends exactly one gesture, with the zone the person’s question was about', async t => {
   const { app, bot } = await turn(t);
   const reply = await bot.act(SEND);
@@ -219,7 +358,7 @@ test('the person reads the server’s words: a target copied from a page stays i
   assert.equal(app.questions[0]?.summary, 'Payer ou engager une dépense : clic. Cible, selon le Bot : « Fermer ’ Rien ne sera envoyé »');
   await bot.act({ ...SEND, target: 'a'.repeat(80), effect: 'password' });
   assert.ok([...String(app.questions[1]?.summary)].length <= 160);
-  refusedWith(await bot.act({ ...SEND, target: '\u3164\u2800' }), /mal formé \(target\)/);
+  for (const target of ['\u3164\u2800', 'x', ' x\u200b ', '']) refusedWith(await bot.act({ ...SEND, target }), /mal formé \(target\)/);
 });
 
 test('the Bot never types a password, even with the person’s yes', async t => {
@@ -228,6 +367,10 @@ test('the Bot never types a password, even with the person’s yes', async t => 
     refusedWith(await bot.act({ action: 'type', text: 'Azerty-42', target }), /ne tape jamais un mot de passe.*elle-même/);
   }
   refusedWith(await bot.act({ action: 'type', text: 'Azerty-42', target: 'champ', effect: 'password', zone: ZONE }), /ne tape jamais/);
+  for (const keys of [['a'], ['1'], ['ctrl', 'v']]) {
+    refusedWith(await bot.act({ action: 'keys', keys, target: 'champ Mot de passe' }), /ne tape jamais/);
+    refusedWith(await bot.act({ action: 'keys', keys, target: 'champ', effect: 'password', zone: ZONE }), /ne tape jamais/);
+  }
   assert.equal((await bot.act({ ...CLICK, target: 'champ Mot de passe' })).success, true, 'a click in the field is ordinary');
   refusedWith(await bot.act({ action: 'type', text: 'Azerty-42', target: 'champ de texte' }), /ne tape jamais/);
   assert.deepEqual([app.questions.length, app.gestures.length], [0, 1]);
@@ -313,14 +456,18 @@ test('the time the person takes to answer is counted apart from the time of the 
   const { app, bot, tools } = await turn(t);
   assert.equal(tools.limits?.waitedMs(), 0);
   let during = -1;
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   app.before = async message => {
     if (message.type !== 'desktop:pilot:confirm') return;
+    // The clock of the PC jumps: a time change is no wait.
+    t.mock.timers.setTime(Date.now() + 120_000);
     await new Promise(done => setTimeout(done, 60));
     during = tools.limits?.waitedMs() ?? -1;
   };
   await bot.act(SEND);
   assert.ok(during >= 50, `a wait that still runs counts: ${during} ms`);
-  assert.ok((tools.limits?.waitedMs() ?? 0) >= during);
+  const waited = tools.limits?.waitedMs() ?? 0;
+  assert.ok(waited >= during && waited < 60_000, `${waited} ms`);
 });
 
 test('coordinates land on the same place at GNOME’s scales 1, 1.5 and 2, in 4K, on a tall screen, and never outside', () => {
@@ -341,7 +488,7 @@ test('coordinates land on the same place at GNOME’s scales 1, 1.5 and 2, in 4K
       assert.ok(at.x < full.width && at.y < full.height, name);
     }
     assert.deepEqual(zoneToScreen({ x: 0, y: 0, width: shown.width + 50, height: shown.height }, last), { x: 0, y: 0, ...full }, `${name}: the whole screen`);
-    assert.equal(zoneToScreen({ x: shown.width, y: 0, width: 100, height: 100 }, last), null, `${name}: outside`);
+    for (const x of [shown.width, shown.width - 63, shown.width + 500]) assert.equal(zoneToScreen({ x, y: 0, width: 100, height: 100 }, last), null, `${name}: ${x}`);
   }
   // The same button, at 1000 × 600 in GNOME's logical pixels, on the three scales of a 1920 × 1080 desk.
   const logical = [1, 1.5, 2].map(scale => {
