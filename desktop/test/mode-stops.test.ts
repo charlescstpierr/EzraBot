@@ -71,7 +71,7 @@ function fakeServer() {
  * and a fake helper. The helper exits on the turn after it is told to stop, so « Arrêt… » shows before « Fermé ».
  */
 function desktopPilot(authority: StopAuthority, onChange: () => void) {
-  const seen = { sent: [] as PilotCommand[], ended: [] as PilotStop[], indicators: 0, stops: 0 };
+  const seen = { sent: [] as PilotCommand[], ended: [] as PilotStop[], indicators: 0, stops: 0, asking: [] as boolean[] };
   let helper: PilotHelperCallbacks | null = null;
   let indicator: IndicatorEvents | null = null;
   const pilot = createDesktopPilot({
@@ -80,18 +80,26 @@ function desktopPilot(authority: StopAuthority, onChange: () => void) {
     openIndicator: events => {
       seen.indicators++;
       indicator = events;
-      return { acting: () => {}, close: () => {} };
+      return { acting: () => {}, asking: on => { seen.asking.push(on); }, close: () => {} };
     },
     spawnHelper: callbacks => {
       helper = callbacks;
       return {
-        send: command => { seen.sent.push(command); return true; },
+        send: command => {
+          seen.sent.push(command);
+          // The helper pauses and watches again at once: pilot-portal.test.ts shows the real one.
+          if (command.op === 'hold') setImmediate(() => callbacks.onMessage({ event: 'held', id: command.id, shortcut: true }));
+          if (command.op === 'resume') setImmediate(() => callbacks.onMessage({ event: 'armed', id: command.id }));
+          return true;
+        },
         stop: () => { setImmediate(() => callbacks.onExit({ code: 0, protocol: false })); },
         kill: () => {},
       };
     },
     onChange,
     onEnded: reason => seen.ended.push(reason),
+    onQuestion: onChange,
+    keyboardHere: () => false,
     log: () => {},
   });
   return {
@@ -135,12 +143,17 @@ function app() {
       open: (_face, events) => {
         const window = { events, closed: false, shown: [] as WidgetState[] };
         windows.push(window);
-        return { show: state => window.shown.push(state), reveal: () => {}, close: () => { window.closed = true; } };
+        return { show: state => window.shown.push(state), raise: () => {}, reveal: () => {}, close: () => { window.closed = true; } };
       },
       share: { kind: () => 'idle', start: () => {}, stop: () => {} },
       shareAvailable: () => true,
       // Every stop the widget asks of the pilot is counted, even one the pilot would ignore.
-      pilot: { kind: () => desk.pilot.kind(), stop: reason => { desk.seen.stops++; desk.pilot.stop(reason); } },
+      pilot: {
+        kind: () => desk.pilot.kind(), stop: reason => { desk.seen.stops++; desk.pilot.stop(reason); },
+        question: {
+          view: () => desk.pilot.question.view(), shown: id => desk.pilot.question.shown(id), hidden: id => desk.pilot.question.hidden(id), decide: (id, confirm) => desk.pilot.question.decide(id, confirm),
+        },
+      },
       openThread: () => {},
       defer: run => run(),
     },
@@ -384,4 +397,69 @@ test('the red square while the Bot acts stops the pilot through the stop contrac
   assert.deepEqual(a.desk.seen.ended, ['quit']);
   assert.deepEqual(a.server.quits().map(stop => stop.ref), [REF(1)], 'one quit, as for any other end of the mode');
   assert.equal(a.desk.seen.stops, 0, 'the authority stopped the pilot, not a second stop of the widget');
+});
+
+const SEND = { kind: 'click', x: 40, y: 50, button: 'left', count: 1 } as const;
+
+/** The Bot acts and its question is on the widget, past the first second, during which no answer counts. */
+async function asking(a: ReturnType<typeof app>) {
+  await a.enter();
+  a.desk.consent();
+  const instance = a.desk.acting();
+  const answer = a.desk.pilot.confirm(instance, { id: 'q1', gesture: SEND, effect: 'send', summary: 'Envoyer le courriel fictif' });
+  await until(() => a.drawing().question !== null);
+  a.windows.at(-1)!.events.questionShown('q1');
+  await until(() => a.drawing().question?.ready === true);
+  return { instance, answer };
+}
+const gesturesOf = (a: ReturnType<typeof app>) => a.desk.seen.sent.filter(command => command.op === 'gesture');
+
+test('« Confirmer » in the widget lets the asked gesture leave once; the « Le Bot agit » window says that the mouse does not stop the Bot meanwhile', async () => {
+  const a = app();
+  const { instance, answer } = await asking(a);
+  assert.equal(a.desk.seen.asking.at(-1), true);
+  a.windows.at(-1)!.events.decide('q1', true);
+  assert.equal((await answer).outcome, 'approved');
+  assert.equal(a.desk.seen.asking.at(-1), false);
+  assert.equal(a.drawing().question, null);
+  assert.deepEqual(gesturesOf(a), [], 'the approval alone sends nothing: a fresh image comes first');
+  void a.desk.pilot.gesture(instance, SEND, 'q1');
+  assert.deepEqual(gesturesOf(a).map(command => 'gesture' in command && command.gesture), [SEND]);
+  a.widget.quit();
+});
+
+test('every stop of the person answers the question with its reason and lets no gesture leave', async () => {
+  const stops: [string, string, (a: ReturnType<typeof app>) => void][] = [
+    ['the red square', 'quit', a => a.windows.at(-1)!.events.command('stop')],
+    ['« Interrompre la réponse »', 'interrupt', a => { void a.stops.stop('interrupt'); }],
+    ['« Reprendre la main »', 'takeover', a => a.windows.at(-1)!.events.command('takeover')],
+    ['« Arrêter le Bot »', 'user', a => a.windows.at(-1)!.events.command('stop-pilot')],
+    ['the widget closed', 'quit', a => a.windows.at(-1)!.events.closed()],
+    ['the widget crashed', 'quit', a => a.windows.at(-1)!.events.failed()],
+    ['the mode ended', 'quit', a => a.server.end('expired')],
+    ['the screen locked', 'quit', a => a.power.emit('lock-screen')],
+  ];
+  for (const [label, reason, stop] of stops) {
+    const a = app();
+    const { instance, answer } = await asking(a);
+    stop(a);
+    a.windows.at(-1)!.events.decide('q1', true);
+    assert.deepEqual(await answer, { outcome: 'refused', reason }, label);
+    assert.equal((await a.desk.pilot.gesture(instance, SEND, 'q1')).outcome, 'refused', label);
+    assert.deepEqual(gesturesOf(a), [], label);
+    a.widget.quit();
+  }
+});
+
+test('the voice never confirms: « confirmer » dictated during the question is only a draft', async () => {
+  const a = app();
+  const { answer } = await asking(a);
+  a.texts.push('oui, confirmer');
+  a.windows.at(-1)!.events.command('dictate', performance.timeOrigin + performance.now());
+  a.mic.feed(sound([{ silence: 200 }, { word: 'bonjour' }, { word: 'Pixel' }, { silence: 200 }]).blocks);
+  await until(() => a.drawing().draft.text === 'oui, confirmer');
+  assert.equal(a.drawing().question?.ready, true, 'the question still waits');
+  a.windows.at(-1)!.events.decide('q1', false);
+  assert.deepEqual(await answer, { outcome: 'refused', reason: 'refused' });
+  a.widget.quit();
 });

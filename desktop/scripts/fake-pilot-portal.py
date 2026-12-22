@@ -10,12 +10,16 @@ and each click or key changes the colour of the screen, so the next image shows 
 is one JSON line in the log, with `t` from the monotonic clock. Keys and buttons still pressed are logged on each change.
 
 Its standard input takes test actions, one per line: `human X Y` (a person moves the pointer), `leave` (a person moves
-the pointer to another monitor: the metadata says id 0 until the next move), `shortcut` (the stop shortcut), `gnome-stop`
-(GNOME's own stop), `gnome-stop-on-call` (GNOME's own stop while the next input call runs: Closed leaves first, then that
-call fails), `lock`, `portal-crash` (the portal leaves the bus), `respond` (answers a held Start). It prints "ready" once every name is owned. Like the real portal, it closes the sessions of a client that leaves the bus.
+the pointer to another monitor: the metadata says id 0 until the next move), `shortcut` (the stop shortcut), `confirm
+[T]` (the confirm shortcut, which GNOME says was pressed at T: now by default, in milliseconds of the monotonic clock
+cut to 32 bits; again while the keys stay down), `confirm-release` (its keys are up), `gnome-stop` (GNOME's own stop),
+`gnome-stop-on-call` (GNOME's own stop while the next input call runs: Closed leaves first, then that call fails),
+`lock`, `portal-crash` (the portal leaves the bus), `respond` (answers a held Start). It prints "ready" once every name
+is owned. Like the real portal, it closes the sessions of a client that leaves the bus.
 
 Scenarios: accept, slow (each input call answers after 10 ms, so a stop lands in the middle of a gesture), scaled (logical
 size half the image), refuse, cancel, hold, no-control, window-source, two-monitors, no-shortcuts, shortcut-refused,
+stop-shortcut-only (GNOME accepts the stop shortcut and refuses the confirm one),
 no-metadata, no-shell, press-fails (the first key or button press reaches the screen, then its call answers an error, as
 a call that timed out).
 """
@@ -262,7 +266,8 @@ def on_call(_conn, sender, _path, iface, method, params, invocation):
         state['shortcuts'] = path
         invocation.return_value(GLib.Variant('(o)', (request(sender, options, lambda: (0, {'session_handle': GLib.Variant('s', path)})),)))
     elif name == 'GlobalShortcuts.BindShortcuts':
-        bound = [(shortcut, {'trigger_description': GLib.Variant('s', 'Ctrl+Alt+B')}) for shortcut, _ in args[1]]
+        bound = [(shortcut, {'trigger_description': GLib.Variant('s', 'Ctrl+Alt+B')}) for shortcut, _ in args[1] if SCENARIO != 'stop-shortcut-only' or shortcut == 'stop']
+        log(call='bound', args=[shortcut for shortcut, _ in bound])
         answer = (lambda: (1, {})) if SCENARIO == 'shortcut-refused' else (lambda: (0, {'shortcuts': GLib.Variant('a(sa{sv})', bound)}))
         invocation.return_value(GLib.Variant('(o)', (request(sender, options, answer),)))
     elif name == 'RemoteDesktop.CreateSession':
@@ -308,8 +313,12 @@ def release(name):
                   GLib.VariantType('(u)'), Gio.DBusCallFlags.NONE, -1, None)
 
 
+# No read ahead: a second line that came with the first one would wait in a buffer the main loop does not see.
+actions = open(0, 'rb', buffering=0)
+
+
 def action(_fd, _condition):
-    line = sys.stdin.readline()
+    line = actions.readline().decode()
     if not line:
         loop.quit()
         return False
@@ -319,9 +328,10 @@ def action(_fd, _condition):
         screen.move(int(words[1]), int(words[2]))
     elif words == ['leave']:
         screen.place(None)
-    elif words == ['shortcut'] and state['shortcuts']:
-        bus.emit_signal(state['sender'], PATH, 'org.freedesktop.portal.GlobalShortcuts', 'Activated',
-                        GLib.Variant('(osta{sv})', (state['shortcuts'], 'stop', 0, {})))
+    elif words[:1] in (['shortcut'], ['confirm'], ['confirm-release']) and state['shortcuts']:
+        at = int(words[1]) if len(words) > 1 else int(time.monotonic() * 1000) % 2**32
+        bus.emit_signal(state['sender'], PATH, 'org.freedesktop.portal.GlobalShortcuts', 'Deactivated' if words[0] == 'confirm-release' else 'Activated',
+                        GLib.Variant('(osta{sv})', (state['shortcuts'], 'stop' if words[0] == 'shortcut' else 'confirm', at, {})))
     elif words == ['gnome-stop'] and state['session']:
         state['closed'].add(state['session'])
         bus.emit_signal(state['sender'], state['session'], 'org.freedesktop.portal.Session', 'Closed', GLib.Variant('(a{sv})', ({},)))
@@ -351,7 +361,7 @@ for _ in range(100):
     if screen.node() != pilot.ANY_NODE:
         break
     time.sleep(0.05)
-GLib.io_add_watch(sys.stdin.fileno(), GLib.PRIORITY_DEFAULT, GLib.IO_IN | GLib.IO_HUP, action)
+GLib.io_add_watch(actions.fileno(), GLib.PRIORITY_DEFAULT, GLib.IO_IN | GLib.IO_HUP, action)
 print('ready', flush=True)
 loop.run()
 screen.close()

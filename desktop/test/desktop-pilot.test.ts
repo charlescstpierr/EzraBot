@@ -43,7 +43,7 @@ function harness(t: TestContext, options: HarnessOptions = {}) {
       if (options.indicatorThrows) throw new Error('window');
       seen.indicators++;
       indicator = events;
-      return { acting: () => { seen.acting++; }, close: () => { seen.closed++; } };
+      return { acting: () => { seen.acting++; }, asking: () => {}, close: () => { seen.closed++; } };
     },
     spawnHelper: callbacks => {
       if (options.spawnThrows) throw new Error('spawn');
@@ -62,6 +62,8 @@ function harness(t: TestContext, options: HarnessOptions = {}) {
     },
     onChange: (kind, session) => { seen.kinds.push(kind); seen.sessions.push(session); options.onChange?.(kind, session); },
     onEnded: reason => seen.ended.push(reason),
+    onQuestion: () => {},
+    keyboardHere: () => false,
     log: event => seen.logs.push(event),
   });
   const h = {

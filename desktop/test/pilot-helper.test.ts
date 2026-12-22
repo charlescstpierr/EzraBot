@@ -40,6 +40,14 @@ test('the reader joins a frame header to the image that follows it, across any c
   assert.deepEqual(bytes, whole);
 });
 
+test('the reader hears the pause for a question: held, the confirm shortcut with its time, where the mouse is, armed', () => {
+  const said = [{ event: 'held', id: 3, shortcut: false }, { event: 'confirm', at: 4_294_967_295 }, { event: 'keys', up: false }, { event: 'pointer', shared: false }, { event: 'armed', id: 4 }];
+  assert.deepEqual(read(Buffer.concat(said.map(event))), { messages: said, ok: true });
+  for (const wrong of [{ event: 'confirm' }, { event: 'confirm', at: -1 }, { event: 'confirm', at: 1.5 }, { event: 'keys', up: 1 }, { event: 'pointer', shared: 1 }, { event: 'held', id: 3 }]) {
+    assert.equal(read(event(wrong)).ok, false, JSON.stringify(wrong));
+  }
+});
+
 test('the reader stops for good on anything the helper does not say', () => {
   const header = event({ event: 'frame', id: 1, width: 800, height: 450, pointer: null, ageMs: 0 });
   for (const [label, stream] of [
