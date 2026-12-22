@@ -217,7 +217,7 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
     const account = shownAccount(kind);
     const reason = disabledReason(kind);
     const settings = settingsOf(kind);
-    const allowlist = configOf(kind)?.allowlist ?? settings.allowlist ?? { chatIds: [], userIds: [] };
+    const allowlist = configOf(kind)?.allowlist ?? settings.allowlist ?? defaultsOf(kind).allowlist;
     const state: ChannelState = !slot.config ? 'unconfigured' : slot.running ? 'running' : reason ? 'disabled' : slot.failed ? 'error' : 'stopped';
     const personal = account === null ? [] : ledger.designations(kind, account.id).map((id) => maskChannelId('user', id));
     return {
