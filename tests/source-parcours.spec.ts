@@ -6,6 +6,7 @@ import {
 } from "@playwright/test";
 import type { Command } from "../server/src/protocol";
 import type { PcView, ToolsReplyOf } from "../server/src/tools-protocol";
+import { expectFirstVersion } from "./fixtures/first-version";
 
 const TOOLS = "http://127.0.0.1:4398";
 const HEADERS = { origin: TOOLS, "x-mino-csrf": "test-only-token" };
@@ -40,9 +41,7 @@ async function botWithNote(request: APIRequestContext, name: string) {
     text: "Rédige la note synthétique",
     attachments: [],
   });
-  await expect
-    .poll(async () => noteOf(await pcView(request), botId)?.versions.length)
-    .toBe(1);
+  await expectFirstVersion(async () => noteOf(await pcView(request), botId));
   const note = noteOf(await pcView(request), botId);
   await command(request, {
     type: "version.edit",

@@ -6,6 +6,7 @@ import {
   extractArtifacts,
   type FramedArtifact,
 } from "../src/documents/artifacts";
+import { expectFirstVersion } from "./fixtures/first-version";
 
 // The tools server runs the real app and a fake App Server: the bot writes a first note, the API edits it.
 const TOOLS = "http://127.0.0.1:4398";
@@ -70,9 +71,7 @@ async function botWithArtifacts(request: APIRequestContext, name: string) {
     text: "Rédige la note synthétique",
     attachments: [],
   });
-  await expect
-    .poll(async () => noteOf(await pcView(request), botId)?.versions.length)
-    .toBe(1);
+  await expectFirstVersion(async () => noteOf(await pcView(request), botId));
   for (const body of [RICH, DRAWING]) {
     const note = noteOf(await pcView(request), botId);
     await command(request, {

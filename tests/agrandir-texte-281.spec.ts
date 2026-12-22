@@ -5,6 +5,7 @@ import {
   type Browser,
   type Page,
 } from "@playwright/test";
+import { expectFirstVersion } from "./fixtures/first-version";
 
 const TOOLS = "http://127.0.0.1:4396";
 const HEADERS = { origin: TOOLS, "x-mino-csrf": "test-only-token" };
@@ -67,7 +68,7 @@ async function seed(request: APIRequestContext, name: string) {
     (await view()).works.find(
       (w) => w.botId === botId && w.versions.length > 0,
     );
-  await expect.poll(work).toBeTruthy();
+  await expectFirstVersion(work);
   let w = (await work())!;
   await command(request, {
     type: "version.edit",

@@ -17,6 +17,7 @@ import {
   stripInline,
   xmlText,
 } from "../src/documents/ooxml";
+import { expectFirstVersion } from "./fixtures/first-version";
 
 const INSPECT = String.raw`
 import json, sys, zipfile, posixpath, xml.etree.ElementTree as ET
@@ -631,7 +632,7 @@ async function botWithDocument(
     (await pcView(request)).works.find(
       (work) => work.botId === botId && work.versions.length > 0,
     );
-  await expect.poll(async () => (await note())?.versions.length).toBe(1);
+  await expectFirstVersion(note);
   for (const body of bodies) {
     const work = await note();
     await command(request, {
