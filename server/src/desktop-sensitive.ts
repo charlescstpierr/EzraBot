@@ -193,8 +193,9 @@ type Place = { target: string; names: readonly string[]; there: string; line: st
 function placeOf(act: JudgedAct, focus: Focus): Place {
   const target = plain(act.target);
   const elsewhere = namesPlace(act);
-  // The keyboard may still be in the field behind a menu or a toolbar, whatever the Bot calls it.
-  const names = focus.away && elsewhere ? [] : [...focus.names, ...(focus.behind ?? [])].map(plain);
+  // The keyboard may still be in the field behind a menu or a toolbar, unless the Bot writes where it just clicked.
+  const behind = elsewhere && focus.sure && focus.names.some(name => sameName(name, act.target)) ? [] : focus.behind ?? [];
+  const names = focus.away && elsewhere ? [] : [...focus.names, ...behind].map(plain);
   const known = focus.sure ? focus.names.map(plain).join(' ') : '';
   return { target, names, there: elsewhere ? target : known, line: focus.line + (act.text ?? '') };
 }
@@ -273,10 +274,19 @@ const EDITOR = words('document*, editeur*, editor*, paragraph*, corps, body, bro
 
 const PASTE = words('coller, paste');
 /** A click there gives the keyboard to that place, and not back to the one before. */
-const FIELD = words(`champ, champs, field, zone de texte, text box, barre d adresse, address bar, search box, nom, name, identifiant, username, cellule, cell,
-  titre, title, case, checkbox, note, notes, adresse, address, ville, city, telephone, phone`);
-const takesFocus = (target: string): boolean => !has(plain(target), BUTTON) && !has(plain(target), PASTE)
-  && ([FIELD, SEARCH, TERMINAL, PASSWORD, CARD, EDITOR, LETTER_BODY].some(list => has(plain(target), list)) || sends(plain(target)));
+const FIELD = words(`champ, champs, field, zone de texte, text box, barre d adresse, address bar, search box, nom, prenom, name, identifiant, username,
+  utilisateur, cellule, cell, case, checkbox, note, notes, adresse, address, courriel, email, ville, city, code postal, telephone, phone, description`);
+/** What a menu does to the field, and not a field: « Copier l’adresse du lien », « Match case ». */
+const DOES = words('copy, cut, match, select, find, open, save, show, insert, undo, redo, view, new, go, reply, send, delete, clear');
+const does = (place: string): boolean => {
+  const [first = ''] = place.split(' ');
+  return has(first, DOES) || (/(?:er|ir|re)$/.test(first) && first !== 'rechercher');
+};
+export function takesFocus(target: string): boolean {
+  const place = plain(target);
+  if (has(place, BUTTON) || has(place, PASTE) || does(place)) return false;
+  return [FIELD, SEARCH, TERMINAL, PASSWORD, CARD, EDITOR, LETTER_BODY].some(list => has(place, list)) || sends(place);
+}
 
 /** The line the Bot wrote, once these keys went down. */
 function lineAfter(line: string, presses: readonly Press[]): string {
@@ -386,16 +396,18 @@ export function judge(act: JudgedAct, focus: Focus = NOWHERE): Judgement {
   const clicks = act.action === 'click' || act.action === 'double_click';
   const presses = pressesOf(act);
   const pastes = clicks || (presses.length === 1 && presses[0]?.length === 1 && PRESSES.has(presses[0][0] ?? ''));
-  const pasted = pastes && has(place.there || place.target, PASTE) ? onPaste(place) : { forbidden: false, effects: [] };
+  const pasting = has(place.there || place.target, PASTE) || (!clicks && !namesPlace(act) && either(place, PASTE));
+  const pasted = pastes && pasting ? onPaste(place) : { forbidden: false, effects: [] };
   if (clicks) return { forbidden: pasted.forbidden, effects: [...matching(place.target), ...pasted.effects] };
   const writing = presses.some(writes);
   const found = [...pasted.effects, ...presses.flatMap(press => onPress(press, place, presses.length === 1))];
   if (writing && either(place, CARD)) found.push('pay');
   return { forbidden: pasted.forbidden || (writing && either(place, PASSWORD)), effects: [...new Set(found)] };
 }
-/** Whether two targets have the same words, but for « bouton ». */
+/** Whether two targets have the same words, but for what they say they are: « bouton », « case ». */
+const KIND = words('bouton, button, case, checkbox, lien, link, onglet, icone, icon, interrupteur, option, le, la, les, the');
 export const sameName = (a: string, b: string): boolean => {
-  const [first, second] = [a, b].map(name => plain(name).replace(BUTTON, ' ').trim());
+  const [first, second] = [a, b].map(name => plain(name).replace(KIND, ' ').replace(/ +/g, ' ').trim());
   return first !== '' && first === second;
 };
 

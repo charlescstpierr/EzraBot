@@ -293,18 +293,28 @@ test('a refused key stays refused in every form that presses it again', async t 
   }
 });
 
-test('a button refused with a click stays refused with a key, and the other way round', async t => {
-  const target = 'bouton Rendre public';
-  const click = { ...CLICK, target };
-  const space = { action: 'keys', keys: ['space'], target: 'touche espace' };
-  for (const [first, next] of [[click, space], [space, click]]) {
-    const { app, bot } = await turn(t);
-    app.person = 'refused';
-    await bot.act({ action: 'keys', keys: ['tab'], target });
-    refusedWith(await bot.act({ ...first, effect: 'publish', zone: ZONE }), /Geste non confirmé/);
-    refusedWith(await bot.act({ ...next }), /n’a pas accepté/);
-    assert.deepEqual([app.gestures.length, app.questions.length], [1, 1]);
+test('a refused button stays refused, whatever presses it: a click, Enter or Espace', async t => {
+  const target = 'bouton Rendre le fichier public';
+  const presses = [{ ...CLICK, target }, { action: 'keys', keys: ['enter'], target: 'touche Entrée' }, { action: 'keys', keys: ['space'], target: 'touche espace' }];
+  for (const first of presses) {
+    for (const next of presses) {
+      const { app, bot } = await turn(t);
+      app.person = 'refused';
+      await bot.act({ action: 'keys', keys: ['tab'], target });
+      refusedWith(await bot.act({ ...first, effect: 'publish', zone: ZONE }), /Geste non confirmé/);
+      await bot.act({ action: 'keys', keys: ['tab'], target: 'case « Rendre le fichier public »' });
+      refusedWith(await bot.act({ ...next }), /n’a pas accepté/);
+      assert.equal(app.questions.length, 1);
+    }
   }
+});
+
+test('a message refused in a field does not make a click in that field sensitive', async t => {
+  const { app, bot } = await turn(t);
+  app.person = 'refused';
+  await bot.act({ ...CLICK, target: 'champ de message' });
+  refusedWith(await bot.act({ action: 'type', text: 'Salut Léa\n', target: 'champ de message', effect: 'send', zone: ZONE }), /Geste non confirmé/);
+  assert.equal((await bot.act({ ...CLICK, target: 'champ de message' })).success, true);
 });
 
 test('ordinary work of several gestures leaves whole, without one question', async t => {

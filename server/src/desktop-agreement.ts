@@ -1,7 +1,7 @@
 // docs/desktop.md#quels-gestes-demandent-laccord
 import type { ActArgs, Shown } from './desktop-act.js';
 import type { DesktopEffect, DesktopGesture } from './desktop-pilot.js';
-import { focusAfter, judge, NOWHERE, pressesOf, sameName, writesText, type Focus, type JudgedAct, type Judgement } from './desktop-sensitive.js';
+import { focusAfter, judge, NOWHERE, pressesOf, sameName, takesFocus, writesText, type Focus, type JudgedAct, type Judgement } from './desktop-sensitive.js';
 
 /**
  * What one turn remembers of its sensitive gestures, and what the person must agree to before the next one. The Bot's own word, the
@@ -37,17 +37,18 @@ function again(before: readonly string[], next: readonly string[]): boolean {
   return next.some((_, start) => before.every((press, n) => next[start + n] === press));
 }
 const samePlace = (mark: Mark, { focus, at }: Agreement, last: Shown): boolean => near(mark.at, at, last)
-  || mark.names.some(name => focus.names.includes(name));
+  || mark.names.some(name => focus.names.some(now => sameName(name, now)));
 /** Nobody knows where the keys go, then or now: a sign such as « # » is not the same press inside a longer text, for a field. */
 const samePressesNowhere = (before: readonly string[], next: readonly string[]): boolean => again(before, next)
   && (before.length === next.length || before.includes('enter') || before.includes('space'));
-/** A click on a button, and the key that presses it: the same button by its name, the one said now or the one the keyboard is on. */
+/** The click, Enter or Espace that presses a button. */
+const pressesButton = (gesture: DesktopGesture): boolean => (gesture.kind === 'click'
+  ? gesture.button === 'left' : ['enter', 'space'].includes(pressed(gesture).join(' ')));
+/** The same button by its name, the one said now or the one the keyboard is on, whatever presses it. A field is not a button. */
 function sameButton(mark: Mark, args: ActArgs, gesture: DesktopGesture, { focus }: Agreement): boolean {
-  const byKey = [mark.gesture, gesture].map(each => each.kind !== 'click' && pressed(each).some(press => press === 'enter' || press === 'space'));
-  const byClick = [mark.gesture, gesture].map(each => each.kind === 'click' && each.button === 'left');
-  if (!((byKey[0] || byClick[0]) && (byKey[1] || byClick[1]) && (byClick[0] || byClick[1]))) return false;
-  const first = [mark.target, ...(byKey[0] ? mark.names : [])];
-  const next = [args.target, ...(byKey[1] ? focus.names : [])];
+  if (!pressesButton(mark.gesture) || !pressesButton(gesture)) return false;
+  const first = [mark.target, ...(mark.gesture.kind === 'click' ? [] : mark.names)].filter(name => !takesFocus(name));
+  const next = [args.target, ...(gesture.kind === 'click' ? [] : focus.names)];
   return first.some(a => next.some(b => sameName(a, b)));
 }
 /** The same gesture again: a click close to the first one, or the same keys going down in the same field, typed or pressed. */

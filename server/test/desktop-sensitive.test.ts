@@ -182,7 +182,11 @@ test('a menu or a toolbar gives the keyboard back to the field, with its line, w
   assert.equal(last(onto('terminal'), edit, escape, keys('ligne de texte', 'ctrl', 'v')), 'other');
   assert.equal(last(onto('terminal'), text('terminal', 'rm dos'), edit, escape, keys('nom du fichier', 'tab'), keys('touche Entrée', 'enter')), 'other');
   assert.equal(last(onto('champ de recherche'), text('champ de recherche', 'sudo reboot'), edit, escape, keys('champ de recherche', 'enter')), 'other');
-  for (const field of ['Objet', 'Identifiant', 'cellule B4', 'nom du fichier', 'Nom']) {
+  assert.equal(last({ ...onto('terminal') }, { action: 'right_click', target: 'terminal' }, onto('Copier l’adresse du lien'), keys('touche Entrée', 'enter')), 'other');
+  assert.equal(last(onto('champ de message'), onto('Titre 1'), text('zone de texte', ' !\n')), 'send');
+  assert.equal(last(onto('champ de recherche'), text('champ de recherche', 'sudo reboot'), onto('Match case'), keys('champ de recherche', 'enter')), 'other');
+  assert.equal(last(onto('champ mot de passe'), onto('Employeur actuel'), text('Employeur actuel', 'Alice')), null, 'the Bot writes where it just clicked');
+  for (const field of ['Prénom', 'Courriel', 'Objet', 'Identifiant', 'cellule B4', 'nom du fichier', 'Nom']) {
     assert.equal(last(onto('champ mot de passe'), onto('bouton Annuler'), onto(field), text('champ actif', 'Compte rendu')), null, field);
   }
   assert.equal(last(onto('bouton Supprimer'), onto('case Se souvenir de moi'), keys('touche espace', 'space')), null);
@@ -194,6 +198,7 @@ test('« Coller » pressed with Enter pastes too, and a button named like a key 
       assert.equal(last(onto(field), { action: 'right_click', target: field }, keys(label, 'enter')), expected, `${label}, ${field}`);
     }
   }
+  assert.equal(last({ action: 'right_click', target: 'champ mot de passe' }, keys('Coller en texte brut', 'down'), keys('touche Entrée', 'enter')), 'forbidden');
   assert.equal(last(onto('champ Nom'), keys('Supprimer', 'tab'), keys('touche espace', 'space')), 'delete');
   for (const label of ['Suivant', 'Next', 'Retour', 'Back']) assert.notEqual(last(onto('champ mot de passe'), keys(label, 'tab'), keys('touche espace', 'space')), 'forbidden', label);
 });
