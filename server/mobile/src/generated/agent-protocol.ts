@@ -228,6 +228,25 @@ export type MissionDetail = MissionSummary & {
   synthesis: { decisionId: string; summary: string; limits: string; evidence: EvidenceView[]; final: AttemptView | null } | null;
 };
 
+export function mayHaveActed(attempt: Pick<AttemptView, 'state' | 'turnId' | 'startedAt'>): boolean {
+  return attempt.state === 'completed' || attempt.state === 'interrupted'
+    || (attempt.startedAt !== null && attempt.turnId !== null);
+}
+
+export function currentThreadRefusal(m: Pick<MissionDetail, 'status' | 'goalRev' | 'attempts' | 'children'>): string | null {
+  const attempt = m.attempts.at(-1);
+  if (attempt?.state !== 'failed' || attempt.errorCode !== 'thread_refused' || !attempt.errorMessage) return null;
+  if (attempt.goalRev !== m.goalRev || attempt.kind === 'final') return null;
+  const reviewAfterAcceptance = m.status === 'accepted' && attempt.kind === 'review';
+  if (!reviewAfterAcceptance && !['interrupted', 'waiting', 'failed'].includes(m.status)) return null;
+  if (attempt.kind === 'lead') {
+    const lastWork = [...m.attempts].reverse().find(mayHaveActed);
+    if (m.status === 'interrupted' || lastWork?.state !== 'interrupted') return null;
+  }
+  if (m.children.some(child => child.status === 'interrupted')) return null;
+  return `Tentative n° ${attempt.n} — ${attempt.errorMessage}`;
+}
+
 export type AgentEngineStatus = { state: 'idle' | 'starting' | 'ready' | 'unavailable'; message?: string };
 
 export type AgentsView = {

@@ -3,7 +3,7 @@ import { chmodSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import {
-  AGENT_LIMITS, AgentCommandSchema, ATTEMPT_KINDS, ATTEMPT_STATES, DECISION_KINDS, MISSION_MODES, refusedDecisionReason,
+  AGENT_LIMITS, AgentCommandSchema, ATTEMPT_KINDS, ATTEMPT_STATES, DECISION_KINDS, MISSION_MODES, mayHaveActed, refusedDecisionReason,
   type AgentCommand, type AgentEventKind, type AgentEventView, type AgentOutcome, type AgentRefusalCode,
   type AttemptKind, type AttemptState, type AttemptView, type CheckView, type DecisionView, type EvidenceView, type GoalView, type LeadIdentity,
   type MissionDetail, type MissionStatus, type MissionSummary, type ObservedView, type ProjectView, type Usage,
@@ -33,14 +33,10 @@ const ACTIVE_SQL = [...ACTIVE].map(state => `'${state}'`).join(',');
 const RESUMABLE: ReadonlySet<AttemptState> = new Set(['interrupted', 'stopped', 'failed']);
 const LEGACY_CUT_OBSERVATION = `CASE WHEN json_valid(observed)
   THEN json_extract(observed, '$.error') = ? AND json_extract(observed, '$.status') = '[]' END`;
-const STOPPED_AFTER_WORK = "state IN ('stopped','failed') AND (turn_id IS NOT NULL OR check_result IS NOT NULL)";
+const STOPPED_AFTER_WORK = "started_at IS NOT NULL AND state IN ('stopped','failed') AND (turn_id IS NOT NULL OR check_result IS NOT NULL)";
 const MISSING_OBSERVATION = `(observed IS NULL OR ${LEGACY_CUT_OBSERVATION})`;
 
-function mayHaveActed(attempt: Pick<AttemptView, 'state' | 'turnId'>): boolean {
-  return attempt.turnId !== null || attempt.state === 'completed' || attempt.state === 'interrupted';
-}
-
-export function standingAttempt<T extends Pick<AttemptView, 'state' | 'turnId'>>(attempts: readonly T[]): T | undefined {
+export function standingAttempt<T extends Pick<AttemptView, 'state' | 'turnId' | 'startedAt'>>(attempts: readonly T[]): T | undefined {
   const last = attempts.at(-1);
   if (!last || ACTIVE.has(last.state)) return last;
   const acted = attempts.findLast(mayHaveActed);
@@ -143,6 +139,7 @@ const ADDED_COLUMNS = [
   ['attempts', 'check_command', 'TEXT'],
   ['attempts', 'trigger', 'TEXT'],
   ['attempts', 'input', 'TEXT'],
+  ['attempts', 'departure_authorized', 'INTEGER CHECK(departure_authorized IN (0,1))'],
   ['projects', 'lead_bot_id', 'TEXT'],
   ['missions', 'mode', "TEXT NOT NULL DEFAULT 'direct'"],
   ['missions', 'parent_id', 'TEXT'],
@@ -159,6 +156,9 @@ const TREE_BUDGET_ATTEMPT_SQL = "a.kind<>'final' AND (a.started_at IS NOT NULL O
 const REVISION_AFTER_INTERRUPTION = 'rev-apres-interruption:';
 const ALREADY_DEPARTED = 'Cette tentative est peut-être déjà partie : son permis de départ a déjà servi. '
   + 'Le résultat est inconnu : vérifiez les changements observés, puis reprenez explicitement.';
+const THREAD_MISMATCH = 'Mino a refusé la reprise car les fils enregistrés pour cette mission ne concordent pas.';
+const THREAD_LOST = 'Mino a refusé la reprise car il ne peut pas retrouver le fil du tour précédent.';
+const THREAD_REFUSAL = ' Pour cette tentative, aucun tour n’est parti. Vérifiez le dossier avant de créer une nouvelle mission.';
 
 const DEVELOPER_RULES = (path: string, sandbox: AgentSandbox) => [
   'Tu es un exécutant de Mino, sur l’ordinateur de la personne.',
@@ -567,8 +567,8 @@ export function openMissions(options: {
     const next = n(get('SELECT COALESCE(MAX(n), 0) + 1 AS n FROM attempts WHERE mission_id=?', missionId) ?? { n: 1 }, 'n');
     const id = `att_${randomUUID()}`;
     const sandbox = extra.sandbox ?? (kind === 'review' || kind === 'lead' ? 'read-only' : 'workspace-write');
-    run(`INSERT INTO attempts(id, mission_id, n, kind, goal_rev, state, sandbox, model, effort, note, created_at, trigger)
-         VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?)`,
+    run(`INSERT INTO attempts(id, mission_id, n, kind, goal_rev, state, sandbox, model, effort, note, created_at, trigger, departure_authorized)
+         VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, 0)`,
     id, missionId, next, kind, n(mission, 'goal_rev'), sandbox, sn(mission, 'model'), sn(mission, 'effort'), note, now(), extra.trigger ?? null);
     run('UPDATE missions SET updated_at=? WHERE id=?', now(), missionId);
     return id;
@@ -580,17 +580,18 @@ export function openMissions(options: {
     return enqueue(root, 'lead', note, { trigger });
   }
 
-  /**
-   * What this registry can say about a reserved turn after a restart. A turn is bound only after `turn/start` was sent,
-   * so an attempt that ended without one never left. Null: the attempt runs now and settles itself.
-   */
+  function possibleDeparture(row: Row): boolean {
+    return row.turn_id !== null || row.state === 'completed' || row.departure_authorized === 1
+      || (row.state === 'interrupted' && row.departure_authorized === null);
+  }
+
   function departureOf(attemptId: string): Evidence | null {
-    const row = get('SELECT state, turn_id FROM attempts WHERE id=?', attemptId);
+    const row = get('SELECT state, turn_id, departure_authorized FROM attempts WHERE id=?', attemptId);
     if (!row) return 'unknown';
     const state = pick(row, 'state', ATTEMPT_STATES);
-    if (state === 'queued') return 'not_departed';
+    if (state === 'queued') return possibleDeparture(row) ? 'unknown' : 'not_departed';
     if (ACTIVE.has(state)) return null;
-    if (sn(row, 'turn_id') === null && state !== 'completed') return 'not_departed';
+    if (!possibleDeparture(row)) return 'not_departed';
     return state === 'interrupted' ? 'unknown' : 'ended';
   }
 
@@ -684,6 +685,39 @@ export function openMissions(options: {
     if (!own) return null;
     const allowed = queuedBy(attempt) === 'human' && (own.kind === 'review' ? kind === 'review' && s(attempt, 'sandbox') === 'read-only' : kind === 'resume');
     return allowed ? null : `Non démarrée : la tentative n° ${own.n} a un résultat inconnu. Reprenez-la après vérification.`;
+  }
+
+  function mayHaveDeparted(attempt: Row): boolean {
+    if (possibleDeparture(attempt)) return true;
+    const permit = gate.reservationState(CAPABILITY, { kind: 'mission', id: s(attempt, 'id') });
+    if (permit === null) return attempt.state === 'interrupted';
+    return permit !== 'released' && permit !== 'reserved';
+  }
+
+  function unexpectedBeforeStart(attempt: Row): boolean {
+    return attempt.thread_id !== null || attempt.turn_id !== null
+      || (attempt.departure_authorized === 1 && attempt.state !== 'interrupted');
+  }
+
+  function missionThread(mission: Row, attempt: Row): { threadId: string | null } | { refusal: string } {
+    if (unexpectedBeforeStart(attempt)) {
+      return { refusal: THREAD_MISMATCH + THREAD_REFUSAL };
+    }
+    if (attempt.kind === 'review' || attempt.kind === 'final') return { threadId: null };
+    const earlier = all(`SELECT id, state, thread_id, turn_id, departure_authorized, started_at FROM attempts
+      WHERE mission_id=? AND n<? AND kind NOT IN ('review','final')`, s(mission, 'id'), n(attempt, 'n'));
+    if (earlier.some(a => a.started_at === null && unexpectedBeforeStart(a))) {
+      return { refusal: THREAD_MISMATCH + THREAD_REFUSAL };
+    }
+    const stored = new Set([sn(mission, 'thread_id'), ...earlier.map(a => sn(a, 'thread_id'))].filter(id => id !== null));
+    const [threadId = null] = stored;
+    if (stored.size > 1 || threadId?.trim() === '') {
+      return { refusal: THREAD_MISMATCH + THREAD_REFUSAL };
+    }
+    if (threadId === null && earlier.some(mayHaveDeparted)) {
+      return { refusal: THREAD_LOST + THREAD_REFUSAL };
+    }
+    return { threadId };
   }
 
   function blockedDeparture(mission: Row, attempt: Row): string | null {
@@ -1075,11 +1109,22 @@ export function openMissions(options: {
     return !stopWasRequested(unknown.id) && goalRev > unknown.goalRev && namesCurrentGoal(wake, goalRev);
   }
 
+  function recordDeparture(id: string): void {
+    run('UPDATE attempts SET departure_authorized=1 WHERE id=?', id);
+  }
+
+  function permitUsed(id: string): boolean {
+    const permit = gate.reservationState(CAPABILITY, { kind: 'mission', id });
+    return permit === 'started' || permit === 'unknown' || permit === 'settled';
+  }
+
   function interruptAlreadyDepartedAttempts(): number {
-    const departed = all("SELECT id FROM attempts WHERE state='queued' AND kind<>'final'").map(row => s(row, 'id'))
-      .filter(id => ['unknown', 'settled'].includes(gate.settle(CAPABILITY, { kind: 'mission', id }, 'unknown') ?? ''));
+    const departed = all("SELECT id, state, turn_id, thread_id, departure_authorized FROM attempts WHERE state='queued' AND kind<>'final'")
+      .filter(attempt => !unexpectedBeforeStart(attempt))
+      .map(row => s(row, 'id'))
+      .filter(permitUsed);
     if (!departed.length) return 0;
-    run(`UPDATE attempts SET state='interrupted', ended_at=?, error_code='unknown_result', error_message=?
+    run(`UPDATE attempts SET state='interrupted', departure_authorized=1, ended_at=?, error_code='unknown_result', error_message=?
       WHERE id IN (SELECT value FROM json_each(?))`, now(), ALREADY_DEPARTED, JSON.stringify(departed));
     for (const id of departed) stopQueuedLeadWakes(id);
     return departed.length;
@@ -1089,7 +1134,7 @@ export function openMissions(options: {
     let total = 0;
     let unknownAttempts = 0;
     for (const row of rows) {
-      const neverLeft = sn(row, 'turn_id') === null && ['queued', 'stopped', 'failed'].includes(s(row, 'state'));
+      const neverLeft = (row.started_at === null || row.turn_id === null) && ['queued', 'stopped', 'failed'].includes(s(row, 'state'));
       if (s(row, 'kind') === 'final' || neverLeft) continue;
       const usage = json(row, 'usage', usageSchema);
       if (usage) total += usage.total;
@@ -1199,6 +1244,12 @@ export function openMissions(options: {
             refused = true;
             continue;
           }
+          const thread = missionThread(mission, attempt);
+          if ('refusal' in thread) {
+            setState(s(attempt, 'id'), 'failed', { errorCode: 'thread_refused', errorMessage: thread.refusal });
+            refused = true;
+            continue;
+          }
           if (kind !== 'final') {
             const reserved = gate.reserve({
               capability: CAPABILITY,
@@ -1207,6 +1258,7 @@ export function openMissions(options: {
             });
             if (!reserved.ok) {
               if (reserved.code === 'already_departed') {
+                recordDeparture(s(attempt, 'id'));
                 setState(s(attempt, 'id'), 'interrupted', { errorCode: 'unknown_result', errorMessage: ALREADY_DEPARTED });
               } else setState(s(attempt, 'id'), 'failed', { errorCode: 'admission_refused', errorMessage: `Tentative non démarrée : ${reserved.message}` });
               refused = true;
@@ -1216,12 +1268,13 @@ export function openMissions(options: {
           const sandbox = pick(attempt, 'sandbox', ['workspace-write', 'read-only'] as const);
           const checkCommand = sandbox === 'workspace-write' ? json(project, 'check_command', argvSchema) : null;
           const input = inputFor(mission, attempt, project);
-          run("UPDATE attempts SET state='running', started_at=?, generation=?, policy_rev=?, check_command=?, input=? WHERE id=? AND state='queued'",
+          run(`UPDATE attempts SET state='running', departure_authorized=0, started_at=?, generation=?, policy_rev=?, check_command=?, input=?
+            WHERE id=? AND state='queued'`,
             now(), generation, n(project, 'check_rev'), checkCommand ? JSON.stringify(checkCommand) : null, input, s(attempt, 'id'));
           return {
             attemptId: s(attempt, 'id'), missionId: s(mission, 'id'), n: n(attempt, 'n'), kind,
             goalRev: n(attempt, 'goal_rev'), sandbox, cwd: verdict.path,
-            threadId: kind === 'review' || kind === 'final' ? null : sn(mission, 'thread_id'),
+            threadId: thread.threadId,
             model: sn(attempt, 'model'), effort: sn(attempt, 'effort'), checkCommand,
             developerInstructions: kind === 'lead' ? leadRules(leadOf(mission)?.name ?? 'Responsable', verdict.path) : DEVELOPER_RULES(verdict.path, sandbox),
             input: input ?? '', outputSchema: kind === 'lead' ? LEAD_OUTPUT_SCHEMA : null, generation, queuedBy: queuedBy(attempt),
@@ -1248,7 +1301,9 @@ export function openMissions(options: {
       if (!row || !this.owns(claim) || s(row, 'state') !== 'running') {
         return { ok: false, reason: 'Cette tentative a été arrêtée avant son départ.' };
       }
-      return gate.depart(CAPABILITY, { kind: 'mission', id: claim.attemptId, revision: String(n(row, 'goal_rev')) });
+      const departure = gate.depart(CAPABILITY, { kind: 'mission', id: claim.attemptId, revision: String(n(row, 'goal_rev')) });
+      if (departure.ok) recordDeparture(claim.attemptId);
+      return departure;
     },
     setBaseline(claim: AttemptClaim, lines: string[] | null): void {
       if (!this.owns(claim)) return;
@@ -1375,6 +1430,7 @@ export function openMissions(options: {
         const message = 'Mino s’est arrêté pendant cette tentative. '
           + 'Le résultat est inconnu : vérifiez les changements observés, puis reprenez explicitement.';
         for (const row of lost) {
+          if (permitUsed(s(row, 'id'))) recordDeparture(s(row, 'id'));
           run("UPDATE attempts SET state='interrupted', ended_at=?, error_code='unknown_result', error_message=? WHERE id=?", now(), message, s(row, 'id'));
           stopQueuedLeadWakes(s(row, 'id'));
         }

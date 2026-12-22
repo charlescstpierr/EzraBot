@@ -84,6 +84,83 @@ const coordinated = (over: Partial<MissionDetail>): MissionDetail => mission({
   can: { stop: true, resume: true, continue: true, revise: true, review: false, accept: null, budget: true }, ...over,
 });
 
+test('le refus du fil reste lisible à côté du constat inconnu, jusqu’au prochain essai', () => {
+  const reason = 'Les fils enregistrés ne concordent pas. Aucun tour envoyé.';
+  const previous = attempt({ state: 'interrupted', finalText: null, errorMessage: 'Tour non confirmé.' });
+  const refused = attempt({ id: 'att_2', n: 2, kind: 'resume', state: 'failed', errorCode: 'thread_refused', errorMessage: reason, startedAt: null, turnId: null });
+  const direct = mission({ status: 'interrupted', attempts: [previous, refused] });
+  assert.equal(latestWork(direct)?.id, previous.id);
+  assert.ok(minoSays(direct, 'site').includes(reason));
+  const lead = coordinated({ attempts: [{ ...previous, kind: 'lead' }, { ...refused, kind: 'lead' }] });
+  assert.ok(leadSays(lead).includes(reason));
+  assert.ok(minoCoordinationSays(lead).includes(reason));
+  lead.attempts.push(attempt({ kind: 'lead', state: 'completed', n: 3, id: 'att_3' }));
+  assert.ok(!minoCoordinationSays(lead).includes(reason));
+});
+
+test('un refus de Codex complète le constat et le budget sans masquer un arrêt ou une nouvelle étape', () => {
+  const previous = attempt({ state: 'interrupted', finalText: null });
+  const reason = 'Codex a refusé de reprendre le fil.';
+  const refused = attempt({ n: 2, kind: 'resume', state: 'failed', errorCode: 'thread_refused', errorMessage: reason, turnId: null });
+  const direct = mission({ status: 'interrupted', attempts: [previous, refused] });
+  assert.match(minoSays(direct, 'site'), /sans confirmation/);
+  assert.ok(minoSays(direct, 'site').includes(reason));
+  const waiting = 'Tour non confirmé. Budget commun atteint : 2 essais sur 2.';
+  const lead = coordinated({ waiting, attempts: [{ ...previous, kind: 'lead' }, { ...refused, kind: 'lead' }] });
+  for (const explain of [leadSays, minoCoordinationSays]) {
+    assert.ok(explain(lead).includes(waiting));
+    assert.ok(explain(lead).includes(reason));
+    assert.match(explain({ ...lead, status: 'stopped' }), /Arrêt/);
+    assert.ok(!explain({ ...lead, status: 'queued' }).includes(reason));
+  }
+});
+
+test('le refus concerne une seule tentative et disparaît après un changement d’objectif ou l’interruption d’une étape', () => {
+  const reason = 'Codex a refusé le fil. Aucune action n’a été lancée.';
+  const refused = attempt({ n: 2, kind: 'lead', state: 'failed', turnId: null, errorCode: 'thread_refused', errorMessage: reason });
+  const previous = attempt({ kind: 'lead', state: 'interrupted' });
+  const lead = coordinated({ attempts: [previous, refused], waiting: 'Tour non confirmé.' });
+  for (const explain of [leadSays, minoCoordinationSays]) {
+    assert.match(explain(lead), /Tentative n° 2/);
+    assert.ok(!explain({ ...lead, goalRev: 2 }).includes(reason));
+    const step = mission({ status: 'interrupted' });
+    assert.equal(explain({ ...lead, children: [step], waiting: 'Étape à vérifier.' }), 'Étape à vérifier.');
+  }
+  const review = mission({ status: 'failed', attempts: [attempt({}), { ...refused, kind: 'review', n: 2 }] });
+  assert.ok(minoSays(review, 'site').includes(reason));
+  const accepted = minoSays({ ...review, status: 'accepted' }, 'site');
+  assert.match(accepted, /validé/);
+  assert.ok(accepted.includes(reason));
+});
+
+test('un identifiant de tour sur un essai refusé avant le départ ne masque pas le constat inconnu', () => {
+  const previous = attempt({ state: 'interrupted', finalText: null });
+  const refused = attempt({ id: 'att_2', n: 2, kind: 'resume', state: 'failed', startedAt: null, turnId: 'illégitime', errorCode: 'thread_refused' });
+  assert.equal(latestWork(mission({ status: 'interrupted', attempts: [previous, refused] }))?.id, previous.id);
+});
+
+test('le motif courant du responsable ne répète pas le refus et suit la dernière étape', () => {
+  const reason = 'Le fil du responsable a été refusé.';
+  const refused = attempt({ kind: 'lead', state: 'failed', turnId: null, errorCode: 'thread_refused', errorMessage: reason });
+  const lead = coordinated({ attempts: [refused], waiting: 'Le responsable n’a pas rendu de décision. ' + reason });
+  const after = coordinated({ attempts: [refused], children: [mission({ status: 'failed' })], waiting: 'Une étape n’est pas terminée.' });
+  for (const explain of [leadSays, minoCoordinationSays]) {
+    assert.equal(explain(lead), lead.waiting);
+    assert.equal(explain(after), after.waiting);
+  }
+});
+
+test('le refus du contrôle final ne double pas le motif et cède la place à une étape plus récente', () => {
+  const reason = 'Le contrôle en file portait déjà un fil.';
+  const refused = attempt({ kind: 'final', state: 'failed', startedAt: null, turnId: null, errorCode: 'thread_refused', errorMessage: reason });
+  const final = coordinated({ attempts: [refused], waiting: reason });
+  const after = coordinated({ attempts: [refused], children: [mission({ status: 'failed' })], waiting: 'Une étape n’est pas terminée.' });
+  for (const explain of [leadSays, minoCoordinationSays]) {
+    assert.equal(explain(final), final.waiting);
+    assert.equal(explain(after), after.waiting);
+  }
+});
+
 test('a coordinated mission shows its shared budget, its usage and the attempts without usage', () => {
   assert.equal(budgetLine(coordinated({})), `5 / 8 essais · ${(41200).toLocaleString('fr-FR')} jetons (non fournie pour 1 essai)`);
   assert.equal(budgetLine(mission({})), '', 'a direct mission keeps its own counter');

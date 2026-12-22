@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import {
   AGENT_LIMITS,
+  currentThreadRefusal,
   type AgentCommand,
   type AttemptView,
   type EvidenceView,
@@ -370,6 +371,7 @@ function MissionContent({
     if (result) setRefresh((value) => value + 1);
   }
   const mission = response?.mission;
+  const refusal = mission && currentThreadRefusal(mission);
   const locked = command.locked || Boolean(error);
   const running = mission ? RUNNING.includes(mission.status) : false;
   const openMission = (id: string) =>
@@ -396,6 +398,7 @@ function MissionContent({
             project={response.project?.name ?? "Projet indisponible"}
             running={running}
           />
+          {refusal && <p role="alert">{refusal}</p>}
           {mission.waiting && (
             <section className="missions-card">
               <h2>Décision attendue</h2>

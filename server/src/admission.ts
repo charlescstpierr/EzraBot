@@ -241,6 +241,7 @@ export type Admission = {
   depart(capability: string, target: Target): Departure;
   /** Records how the call ended. An unused permit frees its slot; a used one never does. Null when nothing was reserved. */
   settle(capability: string, target: Pick<Target, 'kind' | 'id'>, end: 'ended' | 'unknown'): ReservationState | null;
+  reservationState(capability: string, target: Pick<Target, 'kind' | 'id'>): ReservationState | null;
   /** After a restart, for targets recorded in this database: an unused permit is released, a used one stays unknown. */
   recover(): { released: number; unknown: number };
   /**
@@ -386,6 +387,11 @@ export function createAdmission(
     reserve,
     depart,
     settle,
+    reservationState(capability, target) {
+      const row = get(`SELECT state FROM reservations WHERE capability = ? AND target_kind = ? AND target_id = ?
+        ORDER BY state = 'released' LIMIT 1`, capability, target.kind, target.id);
+      return row ? stateOf(row) : null;
+    },
     recover() {
       return kit.transaction(() => ({
         released: run(`UPDATE reservations SET state = 'released', closed_at = ? WHERE state = 'reserved' AND target_kind <> 'mission'`, now()),
