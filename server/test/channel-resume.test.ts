@@ -377,6 +377,21 @@ for (const kind of KINDS) {
     assert.match(reason ?? '', /Réponse retenue/);
   });
 
+  test(`${kind} : retirer uniquement le jeton conserve la liste et la destination jusqu’au retour du compte`, async (t) => {
+    const platform = await platformOf(t, kind);
+    const server = serverOf(kind, platform);
+    await server.admit();
+    const offline = server.boot();
+    await offline.runtime.removeCredentials(kind);
+    await offline.runtime.startChannel(kind);
+    assert.equal(offline.store.channels.owed(kind).length, 1);
+    await offline.stop();
+    await server.live({ token: 'rotated' }, () => until(() => platform.posts().length === 1, 'livraison après le retour du compte'));
+    await server.live({ token: 'rotated' });
+    assert.deepEqual(platform.posts(), [homePost(kind)]);
+    assert.equal(server.turns.count, 1);
+  });
+
   const list = `EZRABOT_${kind.toUpperCase()}_ALLOWLIST`;
   const otherList = kind === 'telegram' ? 'EZRABOT_SLACK_ALLOWLIST' : 'EZRABOT_TELEGRAM_ALLOWLIST';
   for (const rule of [
