@@ -12,14 +12,14 @@ export type Result = {
 };
 
 /** « Fil », as in the menu: the last Bot spoken to, else Mino, else the Bots page. */
-function home(view: AppView): Route {
+function home(view: AppView, homeBotId: string | undefined): Route {
   const bot =
-    view.bots.find((b) => b.id === view.activeBotId) ??
+    view.bots.find((b) => b.id === homeBotId) ??
     view.bots.find((b) => b.id === "mino");
   return bot ? { page: "chat", botId: bot.id } : { page: "characters" };
 }
 
-const PLACES: { label: string; route: (view: AppView) => Route }[] = [
+const PLACES: { label: string; route: typeof home }[] = [
   { label: "Fil", route: home },
   { label: "À votre tour", route: () => ({ page: "inbox" }) },
   { label: "Missions", route: () => ({ page: "missions" }) },
@@ -46,14 +46,18 @@ function snippet(text: string, terms: string[]): Hit["snippet"] | null {
 }
 
 /** The Bots, by name or role, then the places, whose text holds every term of the query. An empty query lists the places. */
-export function findPlaces(view: AppView, query: string): Result[] {
+export function findPlaces(
+  view: AppView,
+  homeBotId: string | undefined,
+  query: string,
+): Result[] {
   const terms = fold(query).split(/\s+/).filter(Boolean);
   if (!terms.length)
     return PLACES.map((entry) => ({
       key: `page:${entry.label}`,
       label: "",
       snippet: { before: "", match: "", after: entry.label },
-      route: entry.route(view),
+      route: entry.route(view, homeBotId),
     }));
   const results: Result[] = [];
   for (const bot of view.bots) {
@@ -74,7 +78,7 @@ export function findPlaces(view: AppView, query: string): Result[] {
         key: `page:${entry.label}`,
         label: "Rubrique",
         snippet: found,
-        route: entry.route(view),
+        route: entry.route(view, homeBotId),
       });
   }
   return results;

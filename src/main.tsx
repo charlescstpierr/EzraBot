@@ -29,7 +29,7 @@ import {
   SquarePen,
   type LucideIcon,
 } from "lucide-react";
-import type { CommandOf, MessageView } from "../server/src/protocol";
+import type { MessageView } from "../server/src/protocol";
 import type { PcView } from "../server/src/tools-protocol";
 import type { AgentsView, MissionStatus } from "../server/src/agent-protocol";
 import { openDrafts, type KeyValueStorage } from "../server/web/drafts";
@@ -49,7 +49,8 @@ import {
   pruneReplies,
   type LiveReplies,
 } from "../server/web/live-replies";
-import type { CommandRunner, Port, Route } from "./port";
+import type { AppOutcome, CommandRunner, Port, Route } from "./port";
+import { useBotSelection } from "./bot-selection";
 import {
   AgentOutboxProvider,
   AgentRecovery,
@@ -339,8 +340,6 @@ function App() {
     }),
     [],
   );
-  const [selectionPending, setSelectionPending] =
-    useState<CommandOf<"bot.select"> | null>(null);
   /** Replies being written, by work. Each stays until the view shows its attempt ended. */
   const [live, setLive] = useState<LiveReplies>(() => new Map());
   const refresh = useRef<() => void>(() => {});
@@ -434,6 +433,7 @@ function App() {
       },
     };
   }, [applyApp, applyAgents]);
+  const selection = useBotSelection(view, runner, selectionSettled);
   useEffect(() => {
     const watching = route.page === "missions" || route.page === "inbox";
     watchingMissions.current = watching;
@@ -706,7 +706,7 @@ function App() {
     );
     setDialog(null);
     setTouring(false);
-    setSelectionPending(null);
+    selection.forget();
   }, [space, drafts]);
   useEffect(() => {
     if (!view) return;
@@ -800,25 +800,34 @@ function App() {
       if (document.activeElement !== back) menu?.focus();
     };
   }, [open]);
-  async function select(command: CommandOf<"bot.select">) {
-    const result = await runner.app(command);
-    if (result.kind === "unknown") {
-      setError(result.message);
-      setSelectionPending(command);
-    } else {
-      setSelectionPending(null);
-      if (result.kind !== "accepted") {
-        setError(result.message);
-        if (result.kind === "refused" && result.code === "not_found")
-          setRoute({ page: "chat", botId: result.view.activeBotId });
-      } else setError("");
+  function selectionSettled(botId: string, outcome: AppOutcome | null) {
+    if (!outcome || outcome.kind === "accepted") {
+      setError("");
+      return;
     }
+    setError(outcome.message);
+    if (outcome.kind === "refused" && outcome.code === "not_found")
+      setRoute((shown) =>
+        shown.page === "chat" && shown.botId === botId
+          ? { page: "chat", botId: outcome.view.activeBotId }
+          : shown,
+      );
   }
   function go(next: Route) {
     setRoute(next);
     show(null);
-    if (next.page === "chat" && next.botId && next.botId !== view?.activeBotId)
-      void select({ type: "bot.select", requestId: uid(), botId: next.botId });
+    if (next.page === "chat" && next.botId && next.botId !== selection.botId)
+      void selection.select({
+        type: "bot.select",
+        requestId: uid(),
+        botId: next.botId,
+      });
+  }
+  /** A Bot picked in the menu while its selection has no answer sends that same selection again. */
+  function pickBot(botId: string) {
+    go({ page: "chat", botId });
+    if (botId === selection.botId && selection.unanswered)
+      void selection.select(selection.unanswered);
   }
   const latestGo = useRef(go);
   latestGo.current = go;
@@ -857,8 +866,8 @@ function App() {
       (route.page === "chat"
         ? route.botId
         : route.page === "characters"
-          ? (route.botId ?? view.activeBotId)
-          : view.activeBotId),
+          ? (route.botId ?? selection.botId)
+          : selection.botId),
   );
   const actionable = useMemo(
     () => (view ? buildNeedsYou(view, agents).actionableCount : 0),
@@ -877,7 +886,7 @@ function App() {
     dialog && (touring && dialog === "settings" ? "Bienvenue" : PANEL_TITLES[dialog]);
   /** The Bot of the menu and of « Fil »: the one of the thread shown (also beside its page), else the last one spoken to. */
   const menuBot = view?.bots.find(
-    (b) => b.id === (chatRoute ? chatRoute.botId : view.activeBotId),
+    (b) => b.id === (chatRoute ? chatRoute.botId : selection.botId),
   );
   const threadKey = (botId: string) =>
     view ? `mimobot:${view.spaceId}:${botId}:thread` : null;
@@ -953,7 +962,14 @@ function App() {
   function panelBody(shown: Panel) {
     if (shown === "search")
       return (
-        port && <SearchPage port={port} state={search} setState={setSearch} />
+        port && (
+          <SearchPage
+            port={port}
+            homeBotId={selection.botId}
+            state={search}
+            setState={setSearch}
+          />
+        )
       );
     if (shown === "attach")
       return (
@@ -989,7 +1005,10 @@ function App() {
           show(null);
           if (!view) return;
           if (route.page !== "chat")
-            setRoute({ page: "chat", botId: view.activeBotId });
+            setRoute({
+              page: "chat",
+              botId: selection.botId ?? view.activeBotId,
+            });
           requestAnimationFrame(() =>
             document
               .querySelector<HTMLElement>('textarea[aria-label="Message"]')
@@ -1047,7 +1066,7 @@ function App() {
                       key={bot.id}
                       className={current ? "current" : undefined}
                       aria-current={current ? "true" : undefined}
-                      onClick={() => go({ page: "chat", botId: bot.id })}
+                      onClick={() => pickBot(bot.id)}
                     >
                       <Mascot shape={bot.shape} color={bot.color} size={34} />
                       <span>{bot.name}</span>
@@ -1207,10 +1226,13 @@ function App() {
         {(error || offline) && (
           <div className="error" role="alert">
             {error || offline}
-            {selectionPending && (
+            {selection.unanswered && (
               <button
                 className="outline"
-                onClick={() => void select(selectionPending)}
+                onClick={() =>
+                  selection.unanswered &&
+                  void selection.select(selection.unanswered)
+                }
               >
                 Réessayer la sélection
               </button>

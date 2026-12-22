@@ -62,10 +62,13 @@ export type SearchState = { query: string; position: number };
 
 export function SearchPage({
   port,
+  homeBotId,
   state,
   setState,
 }: {
   port: Port;
+  /** The Bot « Fil » opens, as in the menu. */
+  homeBotId: string | undefined;
   state: SearchState;
   setState: (next: SearchState) => void;
 }) {
@@ -74,12 +77,12 @@ export function SearchPage({
   const searching = Boolean(query.trim());
   const hits = useMemo(
     () => [
-      ...findPlaces(port.view, query),
+      ...findPlaces(port.view, homeBotId, query),
       ...searchThread(port.view, query, Number.MAX_SAFE_INTEGER).map((hit) =>
         passage(hit, port.view.bots),
       ),
     ],
-    [port.view, query],
+    [port.view, homeBotId, query],
   );
   const index = hits.length ? Math.min(position, hits.length - 1) : 0;
   function open(at: number) {
