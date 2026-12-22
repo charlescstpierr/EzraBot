@@ -145,6 +145,8 @@ class Screen(pilot.VideoStream):
         """As Mutter does (meta_screen_cast_stream_src_enable): a stream that starts redraws the whole screen."""
         with self.lock:
             self.enabled = state == pilot.STREAM_STREAMING
+            if self.enabled and time.monotonic() < self.lag_until:
+                log(call='restart-held')
             if self.enabled and self.restart_lag:
                 self.lag_until = time.monotonic() + self.restart_lag
                 self.restart_lag = 0.0

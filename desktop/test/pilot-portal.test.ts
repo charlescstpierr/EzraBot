@@ -721,6 +721,7 @@ async function looking() {
 }
 const REFUSED = { outcome: 'refused', reason: 'changed' };
 const delayVideo = (ms: number) => played(desktop!.act(`lag ${ms}`));
+const waitForRestart = () => logged('stream restart with video held', calls => calls.find(c => c.call === 'restart-held'));
 const verdict = ({ outcome, reason }: { outcome: string; reason: string }) => ({ outcome, reason });
 
 for (const [label, screen] of [
@@ -819,6 +820,7 @@ test('a hand that moves while the stream restarts for a new image is seen in thi
   await delayVideo(5000);
   const id = pilot.launch({ ...SEND, seen: { image } });
   desktop!.act('human 10 10');
+  await waitForRestart();
   desktop!.act('lag 0');
   assert.deepEqual(verdict(await pilot.next('done', m => m.id === id)), { outcome: 'refused', reason: 'human' });
   assert.equal(await ended(pilot), 'human');
@@ -830,7 +832,7 @@ test('a hand that comes and goes back while no image arrives: no later image sho
   const { pilot, image } = await looking();
   await delayVideo(5000);
   const id = pilot.launch({ ...SEND, seen: { image } });
-  await sleep(50);
+  await waitForRestart();
   await played(desktop!.act('human 10 10'));
   await sleep(300);
   desktop!.act('human 400 225');
@@ -932,6 +934,7 @@ for (const [label, stop, reason, end] of [
     const { pilot, image } = await looking();
     await delayVideo(5000);
     const id = pilot.launch({ ...SEND, seen: { image } });
+    await waitForRestart();
     stop(pilot);
     assert.deepEqual(verdict(await pilot.next('done', m => m.id === id)), { outcome: 'refused', reason });
     assert.equal(await ended(pilot), end);
