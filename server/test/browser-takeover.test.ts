@@ -547,14 +547,21 @@ function stoppedClock(t: TestContext) {
 
 async function timesOutWhileHeld(fake: ReturnType<typeof slowCdpPodman>, gesture: Promise<SessionResult<unknown>>, advance: (ms: number) => void, budgetMs: number) {
   let outcome = 'waiting';
-  void gesture.then(result => { outcome = code(result); });
-  await Promise.race([fake.holding, gesture]);
+  const settled = gesture.then(result => { outcome = code(result); });
+  await Promise.race([fake.holding, settled]);
   advance(budgetMs - 1);
   await drained();
   assert.equal(outcome, 'waiting');
   advance(1);
   await drained();
   assert.equal(outcome, 'timeout');
+}
+
+async function observeLateReply(fake: ReturnType<typeof slowCdpPodman>, advance: (ms: number) => void) {
+  fake.answer();
+  await drained();
+  advance(50);
+  await drained();
 }
 
 test('an agent gesture whose node check times out never sends the gesture, even once the late reply comes', async t => {
@@ -570,8 +577,7 @@ test('an agent gesture whose node check times out never sends the gesture, even 
     await timesOutWhileHeld(fake, gesture, advance, 50);
     const lease = await registry.requestTakeover('s1', { controllerId: 'alice' });
     assert.ok(lease.ok, 'the person gets the session while the check is still unanswered');
-    fake.answer();
-    await drained();
+    await observeLateReply(fake, advance);
     assert.equal(registry.info('s1')?.mode, 'control', `${action}: the late reply leaves the hand to the person`);
     assert.equal(fake.seen.filter(step => step === 'Accessibility.getPartialAXTree').length, 2);
     assert.deepEqual(fake.seen.filter(step => step === 'gesture' || step.startsWith('Input.')), [], `${action}: nothing follows the late reply`);
@@ -594,8 +600,7 @@ test('an agent gesture whose command times out is recorded uncertain, sent once,
     await timesOutWhileHeld(fake, gesture, advance, 50);
     const lease = await registry.requestTakeover('s1', { controllerId: 'alice' });
     assert.ok(lease.ok);
-    fake.answer();
-    await drained();
+    await observeLateReply(fake, advance);
     assert.equal(registry.info('s1')?.mode, 'control', `${action}: the late reply leaves the hand to the person`);
     const released = await registry.releaseTakeover('s1', { reason: 'release', leaseId: lease.value.leaseId });
     assert.equal(fake.seen.filter(step => step === 'Accessibility.getPartialAXTree').length, 2);
