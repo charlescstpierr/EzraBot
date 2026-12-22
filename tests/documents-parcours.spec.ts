@@ -1003,6 +1003,251 @@ test("une proposition faite dans une autre session attend que la personne l’ou
   await expect(approve).toBeEnabled();
 });
 
+/**
+ * Holds the next command before the service gets it, or its receipt once stored. The delivered view has a title and a
+ * rev of its own: the title on screen proves that the page has handled the receipt, and a repeated poll keeps it.
+ */
+async function holdNext(
+  page: Page,
+  origin: string,
+  held: "command" | "receipt",
+) {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route(
+    "**/api/commands",
+    async (route) => {
+      if (held === "command") await gate;
+      const response = await route.fetch();
+      if (held === "receipt") await gate;
+      const reply = await response.json();
+      const current = await page.request.get(`${origin}/api/view`);
+      const view: StoreView = await current.json();
+      await route.fulfill({
+        json: {
+          ...reply,
+          view: {
+            ...view,
+            rev: view.rev + 1,
+            works: view.works.map((work) => ({
+              ...work,
+              title: "Reçu traité",
+            })),
+          },
+        },
+      });
+    },
+    { times: 1 },
+  );
+  return async () => {
+    release();
+    await expect(page.locator(".ez-doc-head h1")).toHaveText("Reçu traité");
+  };
+}
+
+const publicationReader = (page: Page) => {
+  const panel = page.locator(".ez-doc-panel");
+  const card = panel.locator(".ez-doc-approval");
+  const approve = card.getByRole("button", {
+    name: "Approuver la publication",
+  });
+  return {
+    card,
+    approve,
+    prepare: panel.getByRole("button", {
+      name: "Préparer la publication de la version 1",
+    }),
+    waiting: (n: number) =>
+      card.getByRole("button", { name: `Lire la proposition · version ${n}` }),
+    async readsOpen(proposal: WorkView["proposals"][number] | undefined) {
+      if (!proposal) throw new Error("proposal absent");
+      await expect(card).toHaveAttribute("data-proposal-id", proposal.id);
+      await expect(card.locator("code")).toHaveText([
+        "publish",
+        "carnet",
+        proposal.versionId,
+        proposal.payloadSha256,
+      ]);
+      await expect(approve).toBeEnabled();
+    },
+    async readsClosed(proposalId: string | undefined, decision: string) {
+      await expect(card.getByRole("status")).toHaveText(decision);
+      await expect(card).toHaveAttribute("data-proposal-id", proposalId ?? "");
+      await expect(approve).toHaveCount(0);
+    },
+  };
+};
+
+for (const n of [1, 2])
+  test(`le reçu tardif d’une préparation garde à l’écran la proposition choisie depuis · version ${n}`, async ({
+    page,
+    lab,
+  }) => {
+    const { taskId, workId } = lab.requestDocument(
+      "Prépare un guide d’accueil",
+    );
+    await lab.write("Guide", "Bienvenue.");
+    await lab.open(`?workId=${workId}`);
+    const reader = publicationReader(page);
+    const deliver = await holdNext(page, lab.origin, "receipt");
+    await reader.prepare.click();
+    await expect(reader.waiting(1)).toBeVisible();
+    const prepared = lab.work(workId).proposals[0]?.id;
+    if (n === 2)
+      lab.dispatch({
+        type: "task.edit",
+        taskId,
+        baseVersionId: lab.work(workId).versions[0]?.id,
+        title: "Guide",
+        body: "Bienvenue à tous.",
+      });
+    proposeElsewhere(lab, workId, n);
+    await expect(reader.card).not.toHaveAttribute("data-proposal-id");
+    await expect(reader.waiting(n)).toBeVisible();
+    await reader.waiting(n).click();
+    const chosen = lab.work(workId).proposals.at(-1);
+    expect(chosen).toMatchObject({ versionN: n, state: "open" });
+    expect(chosen?.id).not.toBe(prepared);
+    await reader.readsOpen(chosen);
+
+    await deliver();
+    await reader.readsOpen(chosen);
+    expect(lab.posted.map(({ type }) => type)).toEqual(["publication.propose"]);
+
+    lab.dispatch({ type: "publication.reject", proposalId: chosen?.id });
+    await reader.readsClosed(
+      chosen?.id,
+      "Publication refusée. Rien n’a été publié",
+    );
+  });
+
+test("une proposition choisie puis remplacée par une préparation plus lente garde sa place, sans approbation", async ({
+  page,
+  lab,
+}) => {
+  const { workId } = lab.requestDocument("Prépare un guide d’accueil");
+  await lab.write("Guide", "Bienvenue.");
+  await lab.open(`?workId=${workId}`);
+  const reader = publicationReader(page);
+  const deliver = await holdNext(page, lab.origin, "command");
+  await reader.prepare.click();
+  proposeElsewhere(lab, workId, 1);
+  await reader.waiting(1).click();
+  const chosen = lab.work(workId).proposals[0];
+  await reader.readsOpen(chosen);
+
+  await deliver();
+  await reader.readsClosed(
+    chosen?.id,
+    "Proposition remplacée par une plus récente",
+  );
+  await reader.card
+    .getByRole("button", { name: "Lire la nouvelle proposition · version 1" })
+    .click();
+  await reader.readsOpen(lab.work(workId).proposals.at(-1));
+});
+
+test("sans nouveau choix, le reçu remplace l’ancienne carte par sa propre proposition, même remplacée", async ({
+  page,
+  lab,
+}) => {
+  const { workId } = lab.requestDocument("Prépare un guide d’accueil");
+  await lab.write("Guide", "Bienvenue.");
+  await lab.open(`?workId=${workId}`);
+  const reader = publicationReader(page);
+  await expect(reader.prepare).toBeVisible();
+  proposeElsewhere(lab, workId, 1);
+  await reader.waiting(1).click();
+  const old = lab.work(workId).proposals[0];
+  await reader.readsOpen(old);
+  lab.dispatch({ type: "publication.reject", proposalId: old?.id });
+  await reader.readsClosed(old?.id, "Publication refusée. Rien n’a été publié");
+
+  const deliver = await holdNext(page, lab.origin, "receipt");
+  await reader.prepare.click();
+  await expect.poll(() => lab.work(workId).proposals.length).toBe(2);
+  const prepared = lab.work(workId).proposals[1]?.id;
+  proposeElsewhere(lab, workId, 1);
+  await deliver();
+  await reader.readsClosed(
+    prepared,
+    "Proposition remplacée par une plus récente",
+  );
+  await expect(
+    reader.card.getByRole("button", {
+      name: "Lire la nouvelle proposition · version 1",
+    }),
+  ).toBeVisible();
+});
+
+type Lab = Awaited<ReturnType<typeof openLab>>;
+/** The receipt of the first preparation is held. Another session refuses that proposal, so the person can prepare again. */
+async function refusedBeforeReceipt(page: Page, lab: Lab) {
+  const { workId } = lab.requestDocument("Prépare un guide d’accueil");
+  await lab.write("Guide", "Bienvenue.");
+  await lab.open(`?workId=${workId}`);
+  const reader = publicationReader(page);
+  const deliverFirst = await holdNext(page, lab.origin, "receipt");
+  await reader.prepare.click();
+  await expect(reader.waiting(1)).toBeVisible();
+  lab.dispatch({
+    type: "publication.reject",
+    proposalId: lab.work(workId).proposals[0]?.id,
+  });
+  await expect(reader.prepare).toBeEnabled();
+  return { workId, reader, deliverFirst };
+}
+
+for (const decision of ["lue", "approuvée"])
+  test(`le reçu d’une première préparation ne remplace pas la seconde, déjà ${decision}`, async ({
+    page,
+    lab,
+  }) => {
+    const { workId, reader, deliverFirst } = await refusedBeforeReceipt(
+      page,
+      lab,
+    );
+    await reader.prepare.click();
+    await expect(reader.approve).toBeEnabled();
+    const second = lab.work(workId).proposals[1];
+    await reader.readsOpen(second);
+    if (decision === "lue") {
+      await deliverFirst();
+      await reader.readsOpen(second);
+      return;
+    }
+    await reader.approve.click();
+    await reader.readsClosed(second?.id, "Publication approuvée");
+    await deliverFirst();
+    await reader.readsClosed(second?.id, "Publication approuvée");
+    expect(lab.work(workId).proposals.map(({ state }) => state)).toEqual([
+      "rejected",
+      "approved",
+    ]);
+  });
+
+test("le reçu d’une première préparation n’ouvre rien pendant que la seconde attend le sien", async ({
+  page,
+  lab,
+}) => {
+  const { workId, reader, deliverFirst } = await refusedBeforeReceipt(
+    page,
+    lab,
+  );
+  const deliverSecond = await holdNext(page, lab.origin, "receipt");
+  await reader.prepare.click();
+  await expect(reader.waiting(1)).toBeVisible();
+
+  await deliverFirst();
+  await expect(reader.card).not.toHaveAttribute("data-proposal-id");
+  await expect(reader.approve).toHaveCount(0);
+
+  await deliverSecond();
+  await reader.readsOpen(lab.work(workId).proposals[1]);
+});
+
 test("un document HTML s’ouvre dans un cadre isolé, une version ciblée se lit et le diagnostic distingue absent et zéro", async ({
   page,
   lab,
