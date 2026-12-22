@@ -144,17 +144,16 @@ export async function startMemory(options: Options) {
     assert.equal(response.status, 200, JSON.stringify(body));
     return body.result?.workId ?? '';
   };
-  /** Sends one request and waits for its answer. A work that ends any other way fails the test, with the error of its attempt. */
-  const ask = async (text: string, botId = BOT) => {
-    const workId = await say(text, botId);
-    const done = await until(v => ['done', 'review', 'failed', 'cancelled'].includes(v.works.find(w => w.id === workId)?.state ?? ''), `the work of « ${text} » ends`);
+  const answer = async (workId: string) => {
+    const done = await until(v => ['done', 'review', 'failed', 'cancelled'].includes(v.works.find(w => w.id === workId)?.state ?? ''), `the work ${workId} ends`);
     const work = done.works.find(w => w.id === workId);
     assert(work);
-    assert.equal(work.state, 'done', `« ${text} » got no answer: ${work.attempt?.error ?? 'no error recorded'}`);
+    assert.equal(work.state, 'done', `the work ${workId} got no answer: ${work.attempt?.error ?? 'no error recorded'}`);
     const reply = done.messages.find(m => m.workId === workId && m.role === 'assistant');
     assert(reply, 'the completed request has no reply');
     return { work, reply };
   };
+  const ask = async (text: string, botId = BOT) => answer(await say(text, botId));
   /** Waits until every source of a character has its remote copy read again. */
   const synced = (botId = BOT) => until(v => {
     const scope = scopeOf(v, botId);
@@ -175,7 +174,7 @@ export async function startMemory(options: Options) {
     store.close();
   };
   return {
-    base, dir, path, store, desk, actions, worker, chat, logs, post, view, memoryAsStore, until, scopeOf, memory, accepted, enable, say, ask,
+    base, dir, path, store, desk, actions, worker, chat, logs, post, view, memoryAsStore, until, scopeOf, memory, accepted, enable, say, ask, answer,
     synced, quiet, stop,
     /**
      * The exact text the fake App Server received for the last attempt of this work. The probe keeps one turn only:

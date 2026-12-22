@@ -181,7 +181,7 @@ test('a correction, an exclusion or a forget is checked again before the recall 
     const claim = app.store.claimNext('chat', await app.desk.recall(third));
     assert(claim && claim !== 'replan');
     assert.match(claim.turn.input, /- Déclaration : Allergique aux noix\./);
-    assert.doesNotMatch(claim.turn.input, /arachides|Nantes/, 'the corrected and the excluded versions are in no part of the text');
+    assert.doesNotMatch([claim.turn.baseInstructions, claim.turn.input].join('\n'), /arachides|Nantes/, 'the corrected and the excluded versions are in no part of the text');
 
     app.apply({ type: 'memory.exclude', target: { kind: 'declaration', declarationId: (await declaration('Allergique aux noix.')).declarationId } });
     const started = app.turnsStarted();
@@ -450,7 +450,8 @@ test('a forget suspends at once, an acknowledgement reopens nothing, and a reset
     honcho.intercept = async request => {
       if (request.path.endsWith('/conversation/messages')) await gate;
     };
-    await app.ask('Message en vol pendant l’oubli sur les orchidées.');
+    await app.worker.idle();
+    const queued = app.send('Message en vol pendant l’oubli sur les orchidées.');
     await app.until(() => ingestions(honcho).length === 3, 'the ingestion of the last request is in flight');
 
     const wrong = await app.memory({ type: 'memory.forget', confirmLabel: 'Autre nom' });
@@ -459,15 +460,21 @@ test('a forget suspends at once, an acknowledgement reopens nothing, and a reset
     await app.accepted({ type: 'memory.forget', confirmLabel: LABEL });
     assert.equal(app.scopeOf(await app.view()).state, 'withdrawal_pending');
     assert.equal(honcho.requests.filter(r => r.method === 'DELETE').length, 0, 'the scope is closed before any answer of the provider');
-    const during = await app.ask('Une demande pendant la suspension.');
+    const workId = await app.say('Une demande pendant la suspension.');
+    await app.until(v => v.works.find(w => w.id === workId)?.attempt?.plan?.memory.recall?.state === 'suspended', 'the turn starts without memory');
+    release();
+    const during = await app.answer(workId);
+    const withheld = app.store.diagnostics().attempts.find(a => a.workId === queued.workId);
+    assert.deepEqual([withheld?.state, withheld?.errorCode, withheld?.turnId], ['failed', 'memory_changed', null]);
+    assert.equal(app.turnsStarted(), 2, 'the request forgotten while queued never reached the engine');
     assert.equal(during.work.attempt?.plan?.memory.recall?.state, 'suspended');
     assert.equal(searches(honcho), before, 'a suspended scope sends no search');
     assert.doesNotMatch(app.turn(during.work.id).prompt, /avant l’oubli|en vol/, 'forgotten originals are in neither the recall nor the history');
     assert.match(app.turn(during.work.id).input, /Mémoire de Nova indisponible pour ce tour/);
 
-    release();
     const closed = await app.until(v => app.scopeOf(v).state === 'withdrawal_unverified', 'the withdrawal requests ended');
     assert.equal(app.scopeOf(closed).note, 'purge_unverified');
+    assert.equal(app.logs.filter(entry => entry.action === 'ingest' && entry.ok).length, 3, 'the late ingestion finished without a timeout');
     assert.deepEqual(honcho.requests.filter(r => r.method === 'DELETE').map(r => r.path.replace(oldSpace, 'W')),
       ['/v3/workspaces/W/sessions/declarations', '/v3/workspaces/W/sessions/conversation', '/v3/workspaces/W']);
     assert.equal(honcho.messages(oldSpace).some(m => m.content.startsWith('Message en vol')), true, 'the late ingestion reached the old workspace only');
@@ -730,7 +737,7 @@ test('a recall planned for another call is not used, and a call that could not b
     assert(forced && forced !== 'replan');
     assert.equal(forced.workId, second.workId);
     assert.match(forced.turn.input, /Mémoire de Nova indisponible pour ce tour/);
-    assert.doesNotMatch(forced.turn.input, /musées le matin/);
+    assert.doesNotMatch([forced.turn.baseInstructions, forced.turn.input].join('\n'), /musées le matin/);
     assert.equal((await app.view()).works.find(w => w.id === second.workId)?.attempt?.plan?.memory.recall?.state, 'unavailable');
   } finally {
     await app.stop();

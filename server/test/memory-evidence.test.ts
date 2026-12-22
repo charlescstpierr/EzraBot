@@ -69,13 +69,19 @@ test('a proof is read for one turn only: a turn that never reached the engine ha
   }
 });
 
-test('an empty sample cannot prove that a turn omitted private text', async () => {
+test('a memory check sees the instructions and all text fragments, and refuses an incomplete sample', async () => {
   const app = await startMemory({ honcho: null });
   try {
     const { work } = await app.ask('Demande de contrôle.');
     const file = join(app.dir, 'turn.json');
     const sample = JSON.parse(readFileSync(file, 'utf8'));
-    for (const input of [[], [{ type: 'text', text: ' ' }]]) {
+    const thread = { ...sample.thread, baseInstructions: 'Consigne' };
+    const turn = { ...sample.turn, input: ['Question', 'Suite'].map(text => ({ type: 'text', text })) };
+    writeFileSync(file, JSON.stringify({ ...sample, thread, turn }));
+    assert.equal(app.turn(work.id).prompt, 'Consigne\nQuestion\nSuite');
+    writeFileSync(file, JSON.stringify({ ...sample, thread: { ...thread, baseInstructions: ' ' } }));
+    assert.throws(() => app.turn(work.id), /empty base instructions/);
+    for (const input of [[], [{ type: 'text', text: ' ' }], [{ type: 'unexpected', text: 'Partie inconnue' }]]) {
       writeFileSync(file, JSON.stringify({ ...sample, turn: { ...sample.turn, input } }));
       assert.throws(() => app.turn(work.id), /empty input/);
     }
