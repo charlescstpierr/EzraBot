@@ -397,6 +397,24 @@ async function settledAtDrawnHeight(frame: Locator) {
     .toBe(drawnHeight);
 }
 
+/** Notes the format of the image each frame sent, by window: the image of a closed frame never counts for its replacement. */
+const recordCaptures = () => {
+  const captures = new Map<unknown, unknown>();
+  (window as unknown as { __captures: typeof captures }).__captures = captures;
+  window.addEventListener("message", ({ source, data }) => {
+    if (source && data?.type === "ezrabot:visual-snapshot")
+      captures.set(source, data.format);
+  });
+};
+/** The format of the image sent by the frame shown now, `null` until it sends one. */
+const captureFormat = (frame: Locator) =>
+  frame.evaluate(
+    (el: HTMLIFrameElement) =>
+      (
+        window as unknown as { __captures: Map<unknown, unknown> }
+      ).__captures.get(el.contentWindow) ?? null,
+  );
+
 const HEIGHTS_KEY = "ezrabot.visualHeights";
 
 /** The height this tab remembers for a card in the light theme. */
@@ -777,6 +795,9 @@ test("Agrandir et Télécharger HTML : la fenêtre se ferme à Échap, l’expor
   page,
   lab,
 }, testInfo) => {
+  await page.addInitScript(recordCaptures);
+  const downloads: string[] = [];
+  page.on("download", (file) => downloads.push(file.suggestedFilename()));
   const message = await seedReply(lab, page);
   const diagramCard = card(page, 0);
   await expect(
@@ -831,20 +852,18 @@ test("Agrandir et Télécharger HTML : la fenêtre se ferme à Échap, l’expor
     await file.saveAs(path);
     return { path, html: readFileSync(path, "utf8") };
   };
-  await expect
-    .poll(async () => (await download(0)).html.includes("<svg"))
-    .toBe(true);
   await expect(
     inlineFrame(page, 1).contentFrame().locator("canvas"),
   ).toBeVisible({ timeout: 20_000 });
-  await expect
-    .poll(async () =>
-      (await download(1)).html.includes('<img src="data:image/png;base64,'),
-    )
-    .toBe(true);
-
-  for (const index of [0, 1]) {
+  for (const [index, format] of ["svg", "png"].entries()) {
+    // The button exports the last image the page received: click once this frame has sent its own.
+    await expect
+      .poll(() => captureFormat(inlineFrame(page, index)), { timeout: 20_000 })
+      .toBe(format);
     const { path, html } = await download(index);
+    expect(html).toContain(
+      index === 0 ? "<svg" : '<img src="data:image/png;base64,',
+    );
     expect(html).toContain('<meta http-equiv="Content-Security-Policy"');
     expect(html).toContain("script-src 'none'");
     expect(html.toLowerCase()).not.toContain("<script");
@@ -859,9 +878,21 @@ test("Agrandir et Télécharger HTML : la fenêtre se ferme à Échap, l’expor
     exported.on("request", (request) => requests.push(request.url()));
     const url = pathToFileURL(path).href;
     await exported.goto(url);
-    await expect(
-      exported.locator(index === 0 ? "body svg" : "body figure img"),
-    ).toBeVisible();
+    const image = exported.locator(
+      index === 0 ? "body svg" : "body figure img",
+    );
+    await expect(image).toBeVisible();
+    if (index === 0) {
+      for (const label of ["Demande", "Visuel ?", "Rendu isolé", "Markdown"])
+        await expect(image).toContainText(label);
+    } else {
+      // The same pixels as the chart on screen.
+      const drawn = await inlineFrame(page, 1)
+        .contentFrame()
+        .locator("canvas")
+        .evaluate((el: HTMLCanvasElement) => el.toDataURL("image/png"));
+      expect((await image.getAttribute("src")) === drawn).toBe(true);
+    }
     const inert = await exported.evaluate(() => ({
       scripts: document.scripts.length,
       handlers: [...document.querySelectorAll("*")].some((el) =>
@@ -896,6 +927,10 @@ test("Agrandir et Télécharger HTML : la fenêtre se ferme à Échap, l’expor
     ).toEqual([]);
     await exported.close();
   }
+  expect(downloads).toEqual([
+    "visuel-parcours-d-une-demande-1.html",
+    "visuel-ventes-du-trimestre-2.html",
+  ]);
 });
 
 test("pendant l’écriture, un bloc ouvert reste une bannière, puis le cadre isolé remplace la bannière", async ({
