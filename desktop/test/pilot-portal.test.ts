@@ -675,6 +675,13 @@ const OPEN = [DESK, ...windowAt(200, 100)];
 const WIDGET: Rectangle = [420, 260, 300, 160, '141415'];
 const SEND: DesktopGesture = { kind: 'click', x: 530, y: 317, button: 'left', count: 1 };
 const show = (rectangles: Rectangle[]) => desktop!.act(`scene ${rectangles.map(side => side.join(',')).join(' ')}`);
+/** Shows this, and returns once the fake GNOME has it: on a busy PC, a gesture sent at the same time may be older than the change. */
+async function shown(rectangles: Rectangle[]) {
+  const applied = () => desktop!.calls().filter(entry => (entry as { applied?: string }).applied === 'scene').length;
+  const before = applied();
+  show(rectangles);
+  for (const limit = now() + 10; applied() === before; await sleep(2)) assert.ok(now() < limit, 'the fake GNOME shows the scene');
+}
 
 /** A session whose Bot just read one image of the open window. */
 async function looking() {
@@ -694,8 +701,8 @@ for (const [label, screen] of [
   test(`a window ${label} since the image the gesture names: no input at all leaves, the pointer included, and a new image lets the next one go`, async t => {
     if (skip) return t.skip(skip);
     const { pilot, image } = await looking();
-    // The change and the gesture leave together: an image kept from before the change would let the gesture go.
-    show(screen);
+    // The gesture leaves right after the change: an image kept from before it would let the gesture go.
+    await shown(screen);
     assert.deepEqual(verdict(await pilot.gesture({ ...SEND, seen: { image } })), REFUSED);
     for (const gesture of [{ kind: 'move', x: 530, y: 317 }, { kind: 'scroll', x: 530, y: 317, dx: 0, dy: 3 }, { kind: 'keys', keys: ['enter'] }, { kind: 'type', text: 'Bonjour' }] as DesktopGesture[]) {
       const zone = { x: 200, y: 100, width: 400, height: 250 };
