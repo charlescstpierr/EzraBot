@@ -127,7 +127,9 @@ Slack peut avoir reçu son accusé et Telegram son nouveau curseur alors que le 
 2. Si le travail est en cours, le serveur attend sa fin. Il vérifie encore la présence de la demande et la désignation avant chaque morceau de la réponse. Une suppression ou un retrait ne peut pas rappeler un morceau déjà parti.
 3. Si un envoi a commencé sans confirmation, il reste `unknown`. Le libérer permet de traiter une nouvelle présentation du même message. Cette action seule ne déclenche aucun envoi.
 
-Un canal arrêté depuis le PC ou après une erreur de réception définitive cesse de livrer les réponses. Un canal arrêté depuis le PC attend un démarrage explicite. À chaque démarrage du serveur, la liste autorisée s’applique même si le canal est arrêté ou sans jeton. Réinscrire une personne ou un salon ne rétablit aucune réponse retirée. Une réponse due par un autre compte attend le retour de ce compte. Le PC le signale.
+Un canal arrêté depuis le PC ou après une erreur de réception définitive cesse de livrer les réponses. Un canal arrêté depuis le PC attend un démarrage explicite. Une réponse due par un autre compte attend le retour de ce compte. Le PC le signale.
+
+À chaque démarrage du serveur, la liste autorisée s’applique même si le canal est arrêté ou sans jeton. La liste enregistrée sur le PC prime. À défaut, le serveur applique la liste de l’environnement. Si elle est vide ou absente, il retient toutes les réponses en attente de ce canal. Réinscrire une personne ou un salon ne rétablit aucune réponse retirée.
 
 Limites connues
 

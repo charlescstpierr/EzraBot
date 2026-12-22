@@ -170,6 +170,7 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
   });
   const slots: Record<ChannelKind, Slot> = { telegram: fresh(options.config.telegram), slack: fresh(options.config.slack) };
   const { ledger } = options;
+  const defaultsOf = (kind: ChannelKind): ChannelDefaults => options.config.defaults?.[kind] ?? { allowlist: { chatIds: [], userIds: [] } };
   /** The environment seeds the allowlist; once saved from the PC, the saved list wins. Tokens come from the environment or from the PC's vault. */
   const configOf = (kind: ChannelKind): ChannelConfig | null => {
     const config = slots[kind].config;
@@ -339,8 +340,8 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
   }
 
   function withholdRefused(kind: ChannelKind): void {
-    const allowlist = configOf(kind)?.allowlist ?? settingsOf(kind).allowlist ?? options.config.defaults?.[kind].allowlist;
-    if (!allowlist || ledger.withholdRefused(kind, allowlist) === 0) return;
+    const allowlist = configOf(kind)?.allowlist ?? settingsOf(kind).allowlist ?? defaultsOf(kind).allowlist;
+    if (ledger.withholdRefused(kind, allowlist) === 0) return;
     slots[kind].lastError = WITHHELD;
     options.log?.({ event: 'channel', kind, state: 'withheld', reason: WITHHELD });
   }
@@ -407,7 +408,7 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
     designate: (kind, accountRef, senderIds) => onCard(kind, accountRef, (accountId) => ledger.replaceDesignations(kind, accountId, senderIds)),
     setCredentials: (credentials) => queueCredentialChange(credentials.kind, (slot) => {
       const { kind } = credentials;
-      const base = slot.config ?? options.config.defaults?.[kind] ?? { allowlist: { chatIds: [], userIds: [] } };
+      const base = slot.config ?? defaultsOf(kind);
       const shared = { allowlist: base.allowlist, ...(base.apiBaseUrl ? { apiBaseUrl: base.apiBaseUrl } : {}) };
       slot.config = credentials.kind === 'telegram'
         ? { kind: 'telegram', token: credentials.token, ...shared }

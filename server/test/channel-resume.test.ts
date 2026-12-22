@@ -15,6 +15,7 @@ import { openStore, type Store } from '../src/store.js';
 import { createWorker } from '../src/worker.js';
 import { SLACK_IDENTITY, fakeSlack, fakeTelegram, reply, until } from './fixtures/channel-fakes.js';
 import { mkdtempSync } from './fixtures/temp.js';
+import { UNDO_V37 } from './fixtures/undo-v37.js';
 
 const mascots = loadMascots(new URL('../../assets/mascots.json', import.meta.url));
 const KINDS = ['telegram', 'slack'] as const;
@@ -234,6 +235,24 @@ const homePost = (kind: ChannelKind, text = MODEL_REPLY): Post => ({ room: IDS[k
 
 for (const kind of KINDS) {
   const ids = IDS[kind];
+
+  test(`${kind} : la migration depuis la version 36 conserve la demande sans inventer de destination`, async (t) => {
+    const platform = await platformOf(t, kind);
+    const server = serverOf(kind, platform);
+    await server.admit();
+    raw(server.path, (db) => db.exec(`${UNDO_V37} PRAGMA user_version = 36;`));
+    const migrated = server.boot();
+    assert.equal(workOf(migrated.store)?.state, 'pending');
+    assert.deepEqual(migrated.store.channels.owed(kind), []);
+    await migrated.stop();
+    await server.live();
+    assert.equal(server.turns.count, 1);
+    assert.deepEqual(platform.posts(), []);
+    raw(server.path, (db) => {
+      assert.equal(db.prepare('SELECT count(*) AS n FROM channel_withheld_replies').get()?.n, 0);
+      assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+    });
+  });
 
   for (const moment of ['en file', 'déjà écrite'] as const) {
     test(`${kind} : la réponse ${moment} à l’arrêt part une seule fois dans son fil, malgré une nouvelle clé et deux redémarrages`, async (t) => {
