@@ -71,6 +71,16 @@ CREATE TABLE mission_checks(attempt_id TEXT PRIMARY KEY, mission_id TEXT NOT NUL
 CREATE TRIGGER mission_checks_kept BEFORE DELETE ON mission_checks BEGIN SELECT RAISE(ABORT, 'mission checks are kept'); END;
 `;
 
+/**
+ * Where a mission call works and whether its sandbox may write there. A restored missions registry can lose the whole mission,
+ * and this is then the only trace of its write. NULL in the rows made before these columns. The folder is a digest, never a path.
+ */
+export const MISSION_FOLDER_MIGRATION = `
+ALTER TABLE reservations ADD COLUMN source_folder TEXT;
+ALTER TABLE reservations ADD COLUMN source_writes INTEGER CHECK(source_writes IN (0,1));
+ALTER TABLE mission_checks ADD COLUMN folder TEXT;
+`;
+
 /** One read on a declared MCP server. It shares the ceiling of the service actions. */
 export const MCP_READ = 'mcp.read';
 
@@ -221,7 +231,7 @@ export type Target = { kind: 'chat'; id: string } | { kind: Exclude<TargetKind, 
 export type ReservationRequest = {
   capability: string;
   /** Who asked: the origin of a work, or a lead's decision. Context only, never a right. */
-  source: { kind: SourceKind; id: string; rootId?: string };
+  source: { kind: SourceKind; id: string; rootId?: string; folder?: string; writes?: boolean };
   target: Target;
 };
 
@@ -233,8 +243,13 @@ export type Departure = { ok: true } | { ok: false; reason: string };
 /** What the registry that owns a target can testify about a call after a restart. */
 export type Evidence = 'not_departed' | 'ended' | 'unknown';
 
-/** A mission turn or final check that left. `rootId` is the coordinated mission, or the mission itself; null when it was never recorded. */
-export type MissionDeparture = { attemptId: string; missionId: string; rootId: string | null; kind: 'turn' | 'check'; at: string };
+/**
+ * A mission turn or final check that left. `rootId` is the coordinated mission, or the mission itself.
+ * `rootId`, `folder` and `writes` are null when an earlier version did not record them.
+ */
+export type MissionDeparture = {
+  attemptId: string; missionId: string; rootId: string | null; folder: string | null; writes: boolean | null; kind: 'turn' | 'check'; at: string;
+};
 
 export type BudgetUsage = {
   budget: string;
@@ -264,7 +279,7 @@ export type Admission = {
    */
   reconcileMissions(evidence: (attemptId: string) => Evidence | null): { released: number; settled: number; unknown: number };
   /** Recorded before the final check of a mission starts. The same check never leaves twice. */
-  departCheck(attemptId: string, missionId: string): void;
+  departCheck(attemptId: string, missionId: string, folder: string): void;
   checkDeparted(attemptId: string): boolean;
   missionDepartures(): MissionDeparture[];
   usage(): BudgetUsage[];
@@ -364,9 +379,11 @@ export function createAdmission(
         return denied('spend_exhausted', `Plafond de dépense du jour atteint pour « ${declared.budget} » : ${dollars(daySpend)} dépensés sur ${dollars(BigInt(ceiling.micros))}. Aucun appel n’est parti. Le compteur repart à minuit UTC ; le plafond se règle avec MINO_BUDGETS.`);
       }
       const reservationId = newId('res');
-      run(`INSERT INTO reservations(id, capability, budget, day, source_kind, source_id, source_root_id, target_kind, target_id, target_revision, state,
-          cost_kind, cost_micros, cost_currency, cost_note, reserved_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'reserved', ?, ?, ?, ?, ?)`,
+      run(`INSERT INTO reservations(id, capability, budget, day, source_kind, source_id, source_root_id, source_folder, source_writes,
+          target_kind, target_id, target_revision, state, cost_kind, cost_micros, cost_currency, cost_note, reserved_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'reserved', ?, ?, ?, ?, ?)`,
       reservationId, capability, declared.budget, day, source.kind, source.id, source.rootId ?? null,
+      source.folder ?? null, source.writes === undefined ? null : Number(source.writes),
       target.kind, target.id, revisionOf(target), ...costColumns(cost), now());
       return { ok: true, reservationId };
     });
@@ -429,15 +446,17 @@ export function createAdmission(
         return counts;
       });
     },
-    departCheck(attemptId, missionId) {
-      run('INSERT INTO mission_checks(attempt_id, mission_id, departed_at) VALUES (?, ?, ?)', attemptId, missionId, now());
+    departCheck(attemptId, missionId, folder) {
+      run('INSERT INTO mission_checks(attempt_id, mission_id, folder, departed_at) VALUES (?, ?, ?, ?)', attemptId, missionId, folder, now());
     },
     checkDeparted: attemptId => get('SELECT 1 AS x FROM mission_checks WHERE attempt_id = ?', attemptId) !== undefined,
     missionDepartures() {
-      return all(`SELECT target_id AS attempt_id, source_id AS mission_id, source_root_id AS root_id, 'turn' AS kind, started_at AS at
+      return all(`SELECT target_id AS attempt_id, source_id AS mission_id, source_root_id AS root_id, source_folder AS folder, source_writes AS writes,
+          'turn' AS kind, started_at AS at
           FROM reservations WHERE target_kind = 'mission' AND started_at IS NOT NULL
-        UNION ALL SELECT attempt_id, mission_id, mission_id, 'check', departed_at FROM mission_checks ORDER BY at`).map(row => ({
+        UNION ALL SELECT attempt_id, mission_id, mission_id, folder, 1, 'check', departed_at FROM mission_checks ORDER BY at`).map(row => ({
         attemptId: str(row, 'attempt_id'), missionId: str(row, 'mission_id'), rootId: strOrNull(row, 'root_id'),
+        folder: strOrNull(row, 'folder'), writes: row.writes === null ? null : int(row, 'writes') === 1,
         kind: oneOf(row, 'kind', ['turn', 'check'] as const), at: str(row, 'at'),
       }));
     },
