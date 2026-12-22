@@ -183,9 +183,19 @@ const TokenUsageUpdatedSchema = z.object({
   usage: { last: n.tokenUsage.last, total: n.tokenUsage.total, modelContextWindow: n.tokenUsage.modelContextWindow ?? null },
 }));
 
-const ThreadStartSchema = z.object({ thread: z.object({ id: z.string() }), model: z.unknown().optional() });
-const TurnStartSchema = z.object({ turn: z.object({ id: z.string() }) });
+export const NonBlankCodexIdSchema = z.string().regex(/\S/);
+const ThreadStartSchema = z.object({ thread: z.object({ id: NonBlankCodexIdSchema }), model: z.unknown().optional() });
+export const TurnStartReplySchema = z.object({ turn: z.object({ id: NonBlankCodexIdSchema }) });
 const ThreadScopedSchema = z.object({ threadId: z.string() });
+const TurnScopedSchema = z.object({ turnId: NonBlankCodexIdSchema });
+const namedTurn = (params: unknown): string | null => {
+  const scoped = TurnScopedSchema.safeParse(params);
+  return scoped.success ? scoped.data.turnId : null;
+};
+export const namesOtherTurn = (params: unknown, turnId: string | null): boolean => {
+  const named = namedTurn(params);
+  return named !== null && named !== turnId;
+};
 const ItemEventSchema = z.object({ threadId: z.string(), turnId: z.string(), item: z.object({
   type: z.string(), id: z.string().optional(), text: z.string().optional(), tool: z.string().optional(), namespace: z.string().nullish(),
 }) });
@@ -203,16 +213,21 @@ export function serviceNamespace(description: string, specs: readonly ToolSpec[]
 }
 const AgentDeltaSchema = z.object({ threadId: z.string(), turnId: z.string(), itemId: z.string(), delta: z.string() });
 const AGENT_DELTA = 'item/agentMessage/delta';
-const TurnStartedSchema = z.object({ threadId: z.string(), turn: z.object({ id: z.string() }) });
 const ErrorEventSchema = z.object({ threadId: z.string(), willRetry: z.boolean(), error: z.object({ codexErrorInfo: z.unknown().optional() }) });
+export const EndedTurnStatusSchema = z.enum(['completed', 'interrupted', 'failed']);
 const TurnCompletedSchema = z.object({
   threadId: z.string(),
   turn: z.object({
-    id: z.string(),
-    status: z.string(),
+    id: NonBlankCodexIdSchema,
+    status: EndedTurnStatusSchema,
     error: z.object({ codexErrorInfo: z.unknown().optional() }).nullable().optional(),
   }),
 });
+const EndedTurnSchema = z.object({ turn: z.object({ id: NonBlankCodexIdSchema }) });
+export const endedTurn = (params: unknown): string | null => {
+  const ended = EndedTurnSchema.safeParse(params);
+  return ended.success ? ended.data.turn.id : null;
+};
 
 /** The answer to `item/tool/call`. Codex puts both items in the output of that call, the image as a data URL. */
 export const toolAnswer = ({ text, image, success }: ToolReply) => ({
@@ -351,6 +366,11 @@ class Connection {
 
   notify(method: string, params: unknown): void {
     this.send({ method, params });
+  }
+
+  /** Set once `kill` started: settles when Codex and every process seen under it ended. */
+  get closing(): Promise<Liveness> | null {
+    return this.ending;
   }
 
   /** Ends Codex and every process it started. `gone` only when each process seen under it is confirmed ended. */
@@ -516,6 +536,7 @@ export function createCodexEngine(options: EngineOptions): Engine {
   }
 
   async function ensure(): Promise<{ ok: true; connection: Connection } | { ok: false; code: EngineErrorCode }> {
+    if (connection?.closing) await connection.closing;
     if (connection?.alive) return { ok: true, connection };
     starting ??= start();
     try {
@@ -590,8 +611,11 @@ export function createCodexEngine(options: EngineOptions): Engine {
       let aborting: EngineOutcome | null = null;
       let graceTimer: NodeJS.Timeout | null = null;
       const received = new Map<string, string>();
-      const early: z.infer<typeof AgentDeltaSchema>[] = [];
-      const earlyItems: { method: string; event: z.infer<typeof ItemEventSchema> }[] = [];
+      const early: (() => void)[] = [];
+      const afterTurnStart = (apply: () => void) => {
+        if (turnId === null) early.push(apply);
+        else apply();
+      };
       let resolveTurnKnownOrSettled = () => {};
       const turnKnownOrSettled = new Promise<void>(resolve => { resolveTurnKnownOrSettled = resolve; });
       const toolCalls = new AbortController();
@@ -601,22 +625,26 @@ export function createCodexEngine(options: EngineOptions): Engine {
         received.set(delta.itemId, text);
         onText?.({ threadId, turnId: delta.turnId, itemId: delta.itemId, text, final: false });
       };
+      let earlyEventsReplayed = false;
       const knowTurn = (id: string) => {
-        if (turnId !== null) return;
         turnId = id;
         resolveTurnKnownOrSettled();
-        for (const delta of early.splice(0)) accept(delta);
-        for (const item of earlyItems.splice(0)) acceptItem(item.method, item.event);
+        for (const pending of early.splice(0)) {
+          if (settled) return;
+          pending();
+        }
+        earlyEventsReplayed = true;
       };
 
       const acceptItem = (method: string, event: z.infer<typeof ItemEventSchema>) => {
-        if (event.turnId !== turnId) return;
+        if (aborting || namesOtherTurn(event, turnId)) return;
         const { type, text, id: itemId } = event.item;
         const ownToolCall = type === DYNAMIC_TOOL_ITEM && event.item.tool !== undefined && toolNames.has(event.item.tool) && event.item.namespace === SERVICE_TOOL_NAMESPACE;
         if (!ALLOWED_ITEMS.has(type) && !ownToolCall) {
           stop(engineFailure('tool_blocked'));
           return;
         }
+        if (event.turnId !== turnId) return;
         if (method === 'item/started' && type === 'reasoning') onStage('thinking');
         if (method === 'item/started' && type === 'agentMessage') onStage('writing');
         if (method === 'item/completed' && type === 'agentMessage' && text !== undefined) {
@@ -625,6 +653,22 @@ export function createCodexEngine(options: EngineOptions): Engine {
             received.set(itemId, text);
             onText?.({ threadId, turnId: event.turnId, itemId, text, final: true });
           }
+        }
+      };
+
+      const end = (completed: z.infer<typeof TurnCompletedSchema>['turn']) => {
+        if (aborting) {
+          finish(aborting);
+          return;
+        }
+        if (completed.status === 'completed') {
+          const reply = finalText === null ? null : parseEngineReply(finalText);
+          finish(reply ? { kind: 'succeeded', reply, used, threadId, turnId: completed.id } : engineFailure('invalid_output'));
+        } else if (completed.status === 'interrupted') {
+          finish(signal.aborted ? { kind: 'cancelled' } : engineFailure('turn_failed'));
+        } else {
+          const info = completed.error?.codexErrorInfo;
+          finish(engineFailure(info === undefined || info === null ? lastErrorCode ?? 'turn_failed' : turnErrorCode(info)));
         }
       };
 
@@ -637,10 +681,14 @@ export function createCodexEngine(options: EngineOptions): Engine {
         toolCalls.abort();
         conn.listener = null;
         resolveTurnKnownOrSettled();
-        resolve(outcome);
+        const closing = conn.closing;
+        resolve(closing ? closing.then(() => outcome) : outcome);
       };
+      let interrupted = false;
       const interrupt = () => {
-        if (turnId) conn.request('turn/interrupt', { threadId, turnId }, requestTimeout).catch(() => {});
+        if (!earlyEventsReplayed || settled || interrupted) return;
+        interrupted = true;
+        conn.request('turn/interrupt', { threadId, turnId }, requestTimeout).catch(() => {});
       };
       const stop = (outcome: EngineOutcome) => {
         if (aborting || settled) return;
@@ -657,17 +705,49 @@ export function createCodexEngine(options: EngineOptions): Engine {
 
       const refuse = (request: ServerRequest) => {
         request.refuse();
-        stop(engineFailure('request_refused'));
+        afterTurnStart(() => stop(engineFailure('request_refused')));
       };
       const answerToolCall = async (request: ServerRequest, call: z.infer<typeof ToolCallSchema>, offer: TurnTools) => {
+        afterTurnStart(() => {
+          if (call.turnId !== turnId) refuse(request);
+        });
         await turnKnownOrSettled;
-        if (settled || aborting || call.turnId !== turnId) return refuse(request);
+        if (settled || aborting || call.turnId !== turnId) return request.refuse();
         const asked: ToolCall = { callId: call.callId, tool: call.tool, arguments: call.arguments, ...(seesImages ? { seesImages } : {}) };
         const reply = await offer.call(asked, toolCalls.signal)
           .catch((): ToolReply => ({ success: false, text: 'Action refusée : le service est indisponible. Rien n’a été enregistré.' }));
         // The turn may have stopped while the tool ran: its answer, and its image, go nowhere.
         if (settled || aborting) return refuse(request);
         request.respond(toolAnswer(shownReply(reply, seesImages)));
+      };
+
+      const handle = (method: string, params: unknown) => {
+        if (method === AGENT_DELTA) {
+          const delta = AgentDeltaSchema.safeParse(params);
+          if (delta.success && !aborting) accept(delta.data);
+          return;
+        }
+        if (method === 'model/rerouted') {
+          if (!namesOtherTurn(params, turnId)) stop(engineFailure('rpc_refused', 'Codex a voulu changer de modèle pendant l’appel. Mino l’a arrêté.'));
+          return;
+        }
+        if (method === 'item/started' || method === 'item/completed') {
+          const event = ItemEventSchema.safeParse(params);
+          if (event.success) acceptItem(method, event.data);
+          return;
+        }
+        if (method === 'error') {
+          const event = ErrorEventSchema.safeParse(params);
+          if (event.success && !event.data.willRetry && !namesOtherTurn(params, turnId)) lastErrorCode = turnErrorCode(event.data.error.codexErrorInfo);
+          return;
+        }
+        if (method === 'turn/completed') {
+          const named = endedTurn(params);
+          if (named !== null && named !== turnId) return;
+          const event = TurnCompletedSchema.safeParse(params);
+          if (event.success) end(event.data.turn);
+          else stop(engineFailure('invalid_output'));
+        }
       };
 
       conn.listener = {
@@ -682,59 +762,7 @@ export function createCodexEngine(options: EngineOptions): Engine {
         notification: (method, params) => {
           const scoped = ThreadScopedSchema.safeParse(params);
           if (!scoped.success || scoped.data.threadId !== threadId) return;
-          if (method === AGENT_DELTA) {
-            const delta = AgentDeltaSchema.safeParse(params);
-            if (!delta.success || aborting || settled) return;
-            if (turnId === null) early.push(delta.data);
-            else accept(delta.data);
-            return;
-          }
-          if (method === 'turn/started') {
-            const started = TurnStartedSchema.safeParse(params);
-            if (started.success) knowTurn(started.data.turn.id);
-            return;
-          }
-          if (method === 'model/rerouted') {
-            stop(engineFailure('rpc_refused', 'Codex a voulu changer de modèle pendant l’appel. Mino l’a arrêté.'));
-            return;
-          }
-          if (method === 'item/started' || method === 'item/completed') {
-            const event = ItemEventSchema.safeParse(params);
-            if (!event.success) return;
-            if (turnId === null) earlyItems.push({ method, event: event.data });
-            else acceptItem(method, event.data);
-            return;
-          }
-          if (method === 'error') {
-            const event = ErrorEventSchema.safeParse(params);
-            if (event.success && !event.data.willRetry) lastErrorCode = turnErrorCode(event.data.error.codexErrorInfo);
-            return;
-          }
-          if (method === 'turn/completed') {
-            const event = TurnCompletedSchema.safeParse(params);
-            if (!event.success) {
-              finish(aborting ?? engineFailure('invalid_output'));
-              return;
-            }
-            if (aborting) {
-              finish(aborting);
-              return;
-            }
-            const completed = event.data.turn;
-            if (turnId !== null && completed.id !== turnId) {
-              finish(engineFailure('rpc_refused', 'Codex a terminé un autre tour que celui lancé. Mino n’a rien enregistré.'));
-              return;
-            }
-            if (completed.status === 'completed') {
-              const reply = finalText === null ? null : parseEngineReply(finalText);
-              finish(reply ? { kind: 'succeeded', reply, used, threadId, turnId: completed.id } : engineFailure('invalid_output'));
-            } else if (completed.status === 'interrupted') {
-              finish(signal.aborted ? { kind: 'cancelled' } : engineFailure('turn_failed'));
-            } else {
-              const info = completed.error?.codexErrorInfo;
-              finish(engineFailure(info === undefined || info === null ? lastErrorCode ?? 'turn_failed' : turnErrorCode(info)));
-            }
-          }
+          afterTurnStart(() => handle(method, params));
         },
       };
       signal.addEventListener('abort', onAbort);
@@ -756,13 +784,11 @@ export function createCodexEngine(options: EngineOptions): Engine {
         outputSchema: turn.outputSchema,
       }, requestTimeout).then(result => {
         try {
-          const parsed = TurnStartSchema.safeParse(result);
+          if (settled) return;
+          const parsed = TurnStartReplySchema.safeParse(result);
           if (!parsed.success) {
+            void conn.kill();
             finish(engineFailure('rpc_refused'));
-            return;
-          }
-          if (turnId !== null && turnId !== parsed.data.turn.id) {
-            stop(engineFailure('rpc_refused', 'Codex a annoncé deux tours différents. Mino a arrêté l’appel.'));
             return;
           }
           onTurn(parsed.data.turn.id);
@@ -771,7 +797,8 @@ export function createCodexEngine(options: EngineOptions): Engine {
         } finally {
           releaseUsage();
         }
-      }, () => {
+      }, (error: unknown) => {
+        if (error instanceof RpcError && error.message === 'timeout') void conn.kill();
         finish(aborting ?? engineFailure(conn.alive ? 'rpc_refused' : 'engine_exited'));
         releaseUsage();
       });
@@ -792,8 +819,8 @@ export function createCodexEngine(options: EngineOptions): Engine {
     },
     async close() {
       const conn = connection;
-      connection = null;
       await conn?.kill();
+      if (connection === conn) connection = null;
     },
   };
 }
