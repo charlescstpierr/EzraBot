@@ -127,17 +127,22 @@ test('usage sent after turn/completed still reaches the finished attempt, with n
       assert.equal(before.state, 'succeeded');
       assert.equal(before.usage, null, `${scenario}: the reply is recorded before the late usage arrives`);
       const answers = (view: StoreView) => view.messages.filter(m => m.role === 'assistant' && m.workId === workId);
-      const [reply] = answers(done);
+      const recorded = answers(done);
+      assert.equal(recorded.length, 1);
+      const [reply] = recorded;
       assert(reply);
       assert.equal(reply.text, 'Bonjour depuis le faux moteur.');
       assert.deepEqual([reply.stamp?.threadId, reply.stamp?.turnId], [before.threadId, before.turnId]);
 
       writeFileSync(usageGate, '');
       const usage = await eventually(() => attempt(mino.store.view(), workId)?.usage, `${scenario} late usage`);
-      assert.deepEqual([usage.total.input, usage.total.cachedInput, usage.total.output, usage.total.reasoningOutput, usage.total.total], [2000, 1000, 200, 100, 2200], scenario);
+      assert.deepEqual(usage.total, { input: 2000, cachedInput: 1000, cacheWriteInput: 0, output: 200, reasoningOutput: 100, total: 2200 }, scenario);
+      assert.deepEqual(usage.last, { input: 600, cachedInput: 300, cacheWriteInput: 0, output: 60, reasoningOutput: 30, total: 660 }, scenario);
+      assert.equal(usage.modelContextWindow, 258400, scenario);
       const view = mino.store.view();
+      assert.equal(view.works.find(w => w.id === workId)?.state, 'done', scenario);
       assert.deepEqual(attempt(view, workId), { ...before, usage }, scenario);
-      assert.deepEqual(answers(view), [reply], scenario);
+      assert.deepEqual(answers(view), recorded, scenario);
     } finally {
       const stopped = mino.stop();
       writeFileSync(usageGate, '');

@@ -463,7 +463,7 @@ function startTurn(params: Record<string, unknown>) {
         const timer = setInterval(() => {
           if (!existsSync(usageGate)) return;
           clearInterval(timer);
-          usage(threadId, turnId, 2000);
+          usage(threadId, turnId, 2000, 600);
         }, 10);
         timer.unref();
         return;
