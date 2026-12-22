@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { setImmediate as turn } from "node:timers/promises";
 import { createBrowserAccess } from "../src/browser";
-import { Controller, RemoteError, draftsScope, scope } from "../src/controller";
+import { Controller, RemoteError, draftsScope, scope, type Storage } from "../src/controller";
 import { MobileSnapshotSchema, type Command, type MobileSnapshot } from "../src/generated/mobile-protocol";
 
 const session = {
@@ -38,13 +38,19 @@ function gate() {
   return { open, opened };
 }
 type Reply = "accept" | "refuse" | "lose";
-function phone(locks: LockManager | null = navigator.locks) {
+let phones = 0;
+function browserLocks(): Storage["locks"] {
+  const id = ++phones;
+  return { request: (name, options, run) => navigator.locks.request(`${id}:${name}`, options, run) };
+}
+function phone(locks: Storage["locks"] = browserLocks()) {
   const values = new Map<string, string>();
   const pc = {
     online: true, paired: true, session, view: view(),
     posts: [] as string[], effects: [] as string[],
     reply: async (_id: string): Promise<Reply> => "accept",
     sessionCheck: async () => {},
+    delivery: async () => {},
   };
   const main = scope(session);
   const queue = () => {
@@ -77,7 +83,11 @@ function phone(locks: LockManager | null = navigator.locks) {
       if (!pc.online) throw Error("offline");
       if (!pc.paired || sender.deviceId !== pc.session.deviceId) throw new RemoteError(401, "device_unauthorized", "Association révoquée.");
       if (path === "/m/pair/status") return { state: "active", spaceId: "space", deviceId: pc.session.deviceId, ...code };
-      if (body === undefined) return pc.view;
+      if (body === undefined) {
+        const seen = pc.view;
+        await pc.delivery();
+        return seen;
+      }
       const { requestId }: Command = JSON.parse(body);
       pc.posts.push(body);
       if (pc.posts.length > 12) throw Error("Envois en boucle.");
@@ -273,6 +283,48 @@ test("a refusal that the disk could not keep is not undone in that tab by the wr
   await b.refresh();
   assert.deepEqual(p.sent(), ["refused"]);
   assert.deepEqual(p.queue(), ["refused/refused", "after/queued"]);
+});
+
+test("a tab that could not verify its cache at start drops the commands another tab has settled since", async () => {
+  const p = phone();
+  const a = await p.open();
+  await a.enqueue(say("settled"));
+  const damaged = JSON.parse(p.values.get(p.main) ?? "");
+  damaged.snapshot.purged = "illisible";
+  p.values.set(p.main, JSON.stringify(damaged));
+  p.pc.online = false;
+  const b = p.tab();
+  await b.boot();
+  p.pc.online = true;
+  await p.open();
+  assert.deepEqual(p.sent(), ["settled"]);
+  await b.refresh();
+  await b.enqueue(say("next"));
+  await b.refresh();
+  assert.deepEqual(p.sent(), ["settled", "next"]);
+  assert.deepEqual(p.queue(), []);
+});
+
+test("a late view cannot bring back data another tab has purged, even in a tab that could not verify its cache", { timeout: 5000 }, async () => {
+  const p = phone();
+  await p.open();
+  const damaged = JSON.parse(p.values.get(p.main) ?? "");
+  damaged.snapshot.purged = "illisible";
+  p.values.set(p.main, JSON.stringify(damaged));
+  const b = p.tab();
+  await b.boot();
+  const asked = gate();
+  const release = gate();
+  p.pc.delivery = async () => { asked.open(); await release.opened; };
+  const late = b.refresh();
+  await asked.opened;
+  p.pc.delivery = async () => {};
+  p.pc.view = view(2, { botIds: ["bot"], workIds: [] });
+  await p.open();
+  release.open();
+  await late;
+  assert.deepEqual(JSON.parse(p.values.get(p.main) ?? "").snapshot.purged.botIds, ["bot"]);
+  await assert.rejects(b.enqueue(say("late")));
 });
 
 for (const cause of ["signed out", "revoked"] as const)
