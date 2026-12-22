@@ -128,6 +128,8 @@ function attempt(
     observed: null,
     input: null,
     trigger: null,
+    inspects: null,
+    proposal: null,
     ...extra,
   };
 }
@@ -287,7 +289,11 @@ function root(state: CharlevoixState): MissionDetail {
       review: false,
       accept: state === "resultat" ? final.id : null,
       budget: true,
+      authorize: null,
+      inspect: null,
     },
+    authorizeBlocked: null,
+    inspectWarning: null,
     acceptBlocked: null,
     live: null,
     children,
@@ -368,7 +374,11 @@ function step(id: string, state: CharlevoixState): MissionDetail {
       review: status === "review",
       accept: null,
       budget: false,
+      authorize: null,
+      inspect: null,
     },
+    authorizeBlocked: null,
+    inspectWarning: null,
     acceptBlocked:
       "Les étapes sont validées avec la synthèse de leur mission coordonnée.",
     live:

@@ -65,7 +65,7 @@ import {
   type PreferencesView,
 } from './protocol.js';
 import { canRenderInlineVisuals, type VisualProvenanceVerdict } from './visual-provenance.js';
-import type { ChannelKind } from './channel-adapter.js';
+import type { ChannelKind, ChannelOrigin } from './channel-adapter.js';
 import {
   engineFailure,
   checkMentions,
@@ -93,7 +93,7 @@ import { APPROVAL_POLICY_MIGRATION, BUILTIN_AUDIT_MIGRATION, MCP_AUDIT_MIGRATION
 import { SOURCE_MIGRATION, createSources } from './source.js';
 import { CONNECTION_MIGRATION, createConnections } from './connection.js';
 import { REPLY_REUSE_MIGRATION, REPLY_REUSE_PURGE_ORDER, createReplyReuse } from './reply-reuse.js';
-import { ADMISSION_MIGRATION, DEFAULT_POLICY, chatCapability, createAdmission, docCapability, type Admission, type Departure, type Target } from './admission.js';
+import { ADMISSION_MIGRATION, DEFAULT_POLICY, MISSION_DEPARTURE_MIGRATION, chatCapability, createAdmission, docCapability, type Admission, type Departure, type Target } from './admission.js';
 import { LOCAL_ENGINE_MIGRATION, OPENBOT_PROVIDERS_MIGRATION, RATES, USAGE_LEDGER_MIGRATION, USAGE_PURGE_ORDER, createUsageLedger, type BilledRequest, type PricedEngineKind, type UsageLedger } from './usage-ledger.js';
 import {
   AdmitSchema, ORIGIN_KINDS, REQUEST_ENTRIES, occurrenceOf, type AdmissionPolicy, type AutomaticOrigin, type Origin, type RequestEntry,
@@ -103,7 +103,7 @@ import { createMemoryLedger, type Candidate, type MemoryLedger, type RecallOutco
 import { MEMORY_MIGRATION, MEMORY_PURGE_ORDER } from './memory-schema.js';
 import { ROUTINE_MIGRATION, ROUTINE_PURGE_ORDER, ROUTINE_REPEAT_MIGRATION, createRoutines, type MissionOrigin } from './routines.js';
 import { CHECKIN_MIGRATION, createCheckins } from './checkins.js';
-import { CHANNEL_DESIGNATIONS_TABLE, CHANNEL_MIGRATION, createChannelLedger, type ChannelLedger } from './channel-ledger.js';
+import { CHANNEL_DELIVERIES_MIGRATION, CHANNEL_DESIGNATIONS_TABLE, CHANNEL_MIGRATION, createChannelLedger, type ChannelLedger } from './channel-ledger.js';
 import { EVENT_MIGRATION, EVENT_POLL_MIGRATION, EVENT_READ_TOOLS, EVENT_ROTATION_MIGRATION, EventCommandSchema, createEvents, type PollCommit, type PolledPage, type ReceiveOutcome } from './events.js';
 import type { VerifiedDelivery } from './event-ingress.js';
 import type { DesktopModeTicket, LiveConversation } from './desktop-mode.js';
@@ -166,6 +166,8 @@ export type DispatchContext = {
   /** For `message.send`: the external channel the request arrived through. Recorded on its origin; its reply never renders visuals. */
   channelKind?: ChannelKind;
   channelConversation?: ChannelConversation;
+  /** For `message.send`: kept until the reply is settled. */
+  channelOrigin?: ChannelOrigin;
   /**
    * For `message.send`: the route the request came in through, set by that route and never read from the body. Recorded on
    * its origin. Absent: unknown, and the request never reaches a « Navigateur des Bots » session.
@@ -984,6 +986,8 @@ CREATE TRIGGER works_admitted BEFORE INSERT ON works
   { sql: CHANNEL_ROOMS_MIGRATION },
   { sql: CHANNEL_DESIGNATIONS_MIGRATION },
   { sql: REPLY_REUSE_MIGRATION },
+  { sql: MISSION_DEPARTURE_MIGRATION },
+  { sql: CHANNEL_DELIVERIES_MIGRATION },
 ];
 export const SQLITE_COMPANIONS = ['', '-wal', '-shm', '-journal'] as const;
 export const managedBackupPaths = (path: string): string[] =>
@@ -1014,6 +1018,7 @@ const PURGE_ORDER = [
   ['works', 'id'],
   ['task_events', 'id'],
   ['tasks', 'id'],
+  ['channel_deliveries', 'request_message_id'],
   ['origins', 'message_id'],
   ['messages', 'id', `role = 'user'`],
   ['threads', 'id'],
@@ -1853,6 +1858,7 @@ export function openStore(options: StoreOptions): Store {
     };
     const entry = context.entry === undefined ? {} : { entry: context.entry };
     const { messageId, workId, taskId } = admitWork({ ...content, ...channel, ...entry, origin: { kind: 'human', requestId } });
+    if (context.channelOrigin) channels.owe(messageId, context.channelOrigin);
     return { kind: 'message', messageId, workId, ...(taskId === null ? {} : { taskId }) };
   }
 
@@ -2064,6 +2070,8 @@ export function openStore(options: StoreOptions): Store {
     run('DELETE FROM purge_target');
     target('messages', `SELECT 'messages', id FROM messages WHERE role = 'user' AND bot_id = ?`, botId);
     target('origins', `SELECT 'origins', id FROM purge_target WHERE tbl = 'messages'`);
+    target('channel_deliveries', `SELECT 'channel_deliveries', request_message_id FROM channel_deliveries
+      WHERE request_message_id IN (${targetsOf('origins')})`);
     target('works', `SELECT 'works', id FROM works WHERE request_message_id IN (${targetsOf('messages')})`);
     const related = `${targetsOf('works')} UNION SELECT id FROM works WHERE bot_id = ?`;
     const stopping = context.activeWorkIds.some(workId => get(`SELECT 1 AS x FROM (${related}) WHERE id = ?`, botId, workId));

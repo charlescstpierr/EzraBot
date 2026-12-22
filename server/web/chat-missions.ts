@@ -1,4 +1,7 @@
-import { AGENT_LIMITS, type AgentCommand, type AgentsView, type MissionDetail, type MissionMode, type MissionStatus } from '../src/agent-protocol.js';
+import {
+  AGENT_LIMITS, inspectionLimits, inspectionNotes, inspectionReport, inspectionToRead, continueCommand, resumeCommand,
+  type AgentCommand, type AgentsView, type MissionDetail, type MissionMode, type MissionStatus,
+} from '../src/agent-protocol.js';
 import type { BotView, MessageView } from '../src/protocol.js';
 
 type Body<T> = T extends unknown ? Omit<T, 'requestId'> : never;
@@ -8,7 +11,7 @@ type Draft = { projectId: string; projectChosen: boolean; goal: string; mode: Mi
 type Card = {
   root: HTMLElement; message: MessageView; status: HTMLElement; content: HTMLElement; editor: HTMLElement; error: HTMLElement;
   draft: Draft; busy: boolean; uncertain: boolean; signature: string; mission: MissionDetail | null;
-  editing: 'continue' | 'revise' | null; note: string; revision: string; start: boolean; details: boolean; targetMissionId: string | null; selectedChild: Card | null; pending: { requestId: string; command: Command } | null;
+  editing: 'continue' | 'revise' | null; note: ReturnType<typeof continueCommand> | null; revision: string; start: boolean; details: boolean; targetMissionId: string | null; selectedChild: Card | null; pending: { requestId: string; command: Command } | null;
 };
 const STATUS: Record<MissionStatus, string> = {
   queued: 'Je garde cette mission en attente.', running: 'Je suis le travail en cours.', stopping: 'J’ai demandé l’arrêt. J’attends sa confirmation.',
@@ -131,9 +134,9 @@ export function createChatMissions(context: Context) {
     const form = el('form', 'chat-mission-form');
     const text = el('textarea'); text.rows = 3; text.required = editing === 'revise';
     text.maxLength = editing === 'revise' ? AGENT_LIMITS.goalChars : AGENT_LIMITS.noteChars;
-    text.value = editing === 'revise' ? card.revision : card.note;
+    text.value = editing === 'revise' ? card.revision : card.note?.note ?? '';
     text.setAttribute('aria-label', editing === 'revise' ? 'Nouvel objectif' : 'Précision pour Mino');
-    text.oninput = () => { if (editing === 'revise') card.revision = text.value; else card.note = text.value; };
+    text.oninput = () => { if (editing === 'revise') card.revision = text.value; else card.note = continueCommand(card.mission ?? mission, text.value); };
     form.append(label(editing === 'revise' ? 'Nouvel objectif' : 'Ta précision', text));
     if (editing === 'revise') {
       const start = el('input'); start.type = 'checkbox'; start.checked = card.start;
@@ -142,7 +145,7 @@ export function createChatMissions(context: Context) {
     const submit = el('button', 'projects-button solid', editing === 'revise' ? 'Enregistrer l’objectif' : 'Envoyer la précision'); submit.type = 'submit';
     submit.disabled = card.busy || (editing === 'revise' ? !mission.can.revise : !mission.can.continue);
     form.append(submit, button('Annuler', () => {
-      if (editing === 'revise') card.revision = ''; else card.note = '';
+      if (editing === 'revise') card.revision = ''; else card.note = null;
       card.editing = null; renderEditor(card);
     }, card.busy));
     form.onsubmit = event => {
@@ -150,7 +153,10 @@ export function createChatMissions(context: Context) {
       const current = card.mission;
       if (!current || card.busy || card.uncertain) return;
       if (editing === 'revise' && current.can.revise) void post(card, { type: 'mission.revise', missionId: current.id, goal: card.revision.trim(), start: card.start });
-      if (editing === 'continue' && current.can.continue) void post(card, { type: 'mission.continue', missionId: current.id, note: card.note.trim() });
+      if (editing === 'continue' && current.can.continue) {
+        const draft = card.note ?? continueCommand(current, '');
+        void post(card, { ...draft, note: draft.note.trim() });
+      }
     };
     card.editor.append(form);
   }
@@ -171,7 +177,16 @@ export function createChatMissions(context: Context) {
     const actions = el('div', 'chat-mission-actions');
     const act = (text: string, command: Command) => actions.append(button(text, () => void post(card, command), card.busy || card.uncertain));
     if (m.can.stop) act('Arrêter', { type: 'mission.stop', missionId: m.id });
-    if (m.can.resume) act('Reprendre avec Mino après vérification', { type: 'mission.resume', missionId: m.id });
+    const inspection = inspectionToRead(m);
+    if (inspection) {
+      const report = inspectionReport(inspection) ?? 'Aucun rapport fourni.';
+      content.push(el('p', '', 'Constat en lecture seule :'), ...report.split(/\n{2,}/).map(part => el('p', '', part)),
+        el('p', 'chat-mission-muted', inspectionLimits(inspection)));
+    }
+    content.push(...inspectionNotes(m).map(note => el('p', '', note)));
+    if (m.can.inspect) act(`${inspection ? 'Refaire' : 'Faire'} un constat en lecture seule`, { type: 'mission.inspect', missionId: m.id, unknownId: m.can.inspect });
+    else if (m.can.resume) act('Reprendre avec Mino après vérification', resumeCommand(m));
+    if (m.can.authorize) act(m.mode === 'coordinated' ? 'Autoriser le responsable à reprendre' : 'Autoriser la reprise en écriture', { type: 'mission.authorize', missionId: m.id, inspectionId: m.can.authorize });
     if (m.can.continue) actions.append(button('Préciser à Mino', () => { card.editing = 'continue'; renderEditor(card); }, card.busy || card.uncertain));
     if (m.can.revise && m.status !== 'accepted') actions.append(button('Modifier l’objectif', () => {
       card.editing = 'revise'; card.revision ||= m.goals.at(-1)?.text ?? ''; renderEditor(card);
@@ -201,7 +216,8 @@ export function createChatMissions(context: Context) {
     for (const attempt of m.attempts) {
       const item = el('details'); item.append(el('summary', '', `Essai ${attempt.n} · ${attempt.state}`));
       if (attempt.threadId) item.append(el('p', '', `Fil de l’exécutant : ${attempt.threadId}`));
-      if (attempt.finalText) item.append(el('pre', '', attempt.finalText));
+      const report = attempt.inspects ? inspectionReport(attempt) : attempt.finalText;
+      if (report) item.append(el('pre', '', report));
       if (attempt.errorMessage) item.append(el('p', '', attempt.errorMessage));
       if (attempt.check) item.append(el('pre', '', `Contrôle : ${attempt.check.command.join(' ')}\nCode de sortie : ${attempt.check.exitCode ?? 'inconnu'}\n${attempt.check.output}\n${attempt.check.error ?? ''}`));
       if (attempt.observed) item.append(el('pre', '', `Constaté par Mino dans le dossier\n${attempt.observed.status.join('\n')}\n${attempt.observed.diffStat}\n${attempt.observed.error ?? ''}`));
@@ -230,8 +246,8 @@ export function createChatMissions(context: Context) {
       card.pending = null; card.uncertain = false;
       if (!result.ok) fail(card, result.message ?? 'Je n’ai pas pu appliquer cette action.');
       else {
-        if (recordedCommand.type === 'mission.continue' && card.note.trim() === (recordedCommand.note ?? '')) {
-          card.note = ''; if (card.editing === 'continue') card.editing = null;
+        if (recordedCommand.type === 'mission.continue' && (card.note?.note.trim() ?? '') === (recordedCommand.note ?? '')) {
+          card.note = null; if (card.editing === 'continue') card.editing = null;
         }
         if (recordedCommand.type === 'mission.revise' && card.revision.trim() === recordedCommand.goal) {
           card.revision = ''; if (card.editing === 'revise') card.editing = null;
@@ -327,7 +343,7 @@ export function createChatMissions(context: Context) {
     const content = el('div'); const editor = el('div'); const error = el('p', 'chat-mission-error'); error.setAttribute('role', 'alert'); error.hidden = true;
     const draft: Draft = { projectId: '', projectChosen: false, goal: message.handoff?.goal ?? '', mode: message.handoff?.coordinated ? 'coordinated' : 'direct', leadBotId: '' };
     const state: Card = { root, message, status, content, editor, error, draft, busy: false, uncertain: false, signature: '', mission: null,
-      editing: null, note: '', revision: '', start: false, details: false, targetMissionId, selectedChild: null, pending: null };
+      editing: null, note: null, revision: '', start: false, details: false, targetMissionId, selectedChild: null, pending: null };
     root.append(status, content, editor, error); cards.add(state); observer.observe(root);
     savedCards.set(key, state);
     return state;

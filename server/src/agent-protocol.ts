@@ -72,8 +72,20 @@ export const AgentCommandSchema = z.discriminatedUnion('type', [
     origin: z.strictObject({ messageId: id }).optional(),
   }),
   z.strictObject({ type: z.literal('mission.stop'), requestId, missionId: id }),
-  z.strictObject({ type: z.literal('mission.resume'), requestId, missionId: id }),
-  z.strictObject({ type: z.literal('mission.continue'), requestId, missionId: id, note: z.string().trim().max(AGENT_LIMITS.noteChars) }),
+  /**
+   * Reads only while the latest result is unknown, or for a step of an older goal. `attemptId`: the mission's latest attempt on the
+   * person's screen, refused as `stale` once another followed. Without it, a resume that could write is refused after any inspection.
+   */
+  z.strictObject({ type: z.literal('mission.resume'), requestId, missionId: id, attemptId: id.optional(), treeUsed: z.int().nonnegative().optional() }),
+  /** Inspects the folder in read-only after this unknown result, and never writes: refused as `stale` once that result is no longer the current one. */
+  z.strictObject({ type: z.literal('mission.inspect'), requestId, missionId: id, unknownId: id }),
+  /** The person's accord to write again after reading this inspection. Checked when given and again when the attempt departs. */
+  z.strictObject({ type: z.literal('mission.authorize'), requestId, missionId: id, inspectionId: id }),
+  z.strictObject({
+    type: z.literal('mission.continue'), requestId, missionId: id,
+    attemptId: id.optional(), treeUsed: z.int().nonnegative().optional(),
+    note: z.string().trim().max(AGENT_LIMITS.noteChars)
+  }),
   z.strictObject({ type: z.literal('mission.revise'), requestId, missionId: id, goal: text(AGENT_LIMITS.goalChars), start: z.boolean() }),
   z.strictObject({ type: z.literal('mission.review'), requestId, missionId: id }),
   z.strictObject({ type: z.literal('mission.accept'), requestId, missionId: id, attemptId: id }),
@@ -142,8 +154,12 @@ export type AttemptView = {
   observed: ObservedView | null;
   /** The exact text Mino sent to Codex for this attempt, written when it started; null before, or for Mino's own check. */
   input: string | null;
-  /** The recorded event that woke the lead, for a lead attempt. */
+  /** The recorded event that woke the lead, for a lead attempt. `accord:<id>` for a write the person authorized on that inspection. */
   trigger: string | null;
+  /** For a read-only inspection made after an unknown result: that attempt. The inspection never settles it. */
+  inspects: string | null;
+  /** The decision a lead proposed in an inspection, which Mino did not apply; null when it is not readable, and for any other attempt. */
+  proposal: { kind: DecisionKind; why: string; target: string | null; content: string } | null;
 };
 
 /** `lead`: written by the lead in a decision, whose id is given. */
@@ -211,7 +227,17 @@ export type MissionDetail = MissionSummary & {
   events: AgentEventView[];
   eventsOmitted: number;
   /** Actions the server would admit now, computed by the same rules that check the commands. */
-  can: { stop: boolean; resume: boolean; continue: boolean; revise: boolean; review: boolean; accept: string | null; budget: boolean };
+  can: {
+    stop: boolean; resume: boolean; continue: boolean; revise: boolean; review: boolean; accept: string | null; budget: boolean;
+    /** The completed inspection a write resume can be authorized on now. */
+    authorize: string | null;
+    /** The unknown result to name in `mission.inspect`. While it is set, `mission.resume` only inspects too. */
+    inspect: string | null;
+  };
+  /** Why the latest inspection allows no write now, and what the person can do instead; null when it does or when there is none. */
+  authorizeBlocked: string | null;
+  /** Said before the inspection: after it, the budget could no longer hold a write, even with every grant still possible. */
+  inspectWarning: string | null;
   /** Why the latest finished work cannot be accepted although it answers the current goal, or null. */
   acceptBlocked: string | null;
   live: { attemptId: string; activity: string | null; text: string } | null;
@@ -227,6 +253,65 @@ export type MissionDetail = MissionSummary & {
   /** The lead's applied `finish`, with the evidence the PC checked and Mino's final check of the folder. */
   synthesis: { decisionId: string; summary: string; limits: string; evidence: EvidenceView[]; final: AttemptView | null } | null;
 };
+
+export function mayHaveActed(attempt: Pick<AttemptView, 'state' | 'turnId' | 'startedAt' | 'inspects'>): boolean {
+  if (attempt.inspects) return false;
+  return attempt.state === 'completed' || attempt.state === 'interrupted'
+    || (attempt.startedAt !== null && attempt.turnId !== null);
+}
+
+export const ACCORD = 'accord:';
+export const accordedInspection = (trigger: string | null) => trigger?.startsWith(ACCORD) ? trigger.slice(ACCORD.length) : null;
+
+const displayedAttempt = (m: Pick<MissionDetail, 'id' | 'attempts' | 'tree'>) =>
+  ({ missionId: m.id, attemptId: m.attempts.at(-1)?.id, ...(m.tree ? { treeUsed: m.tree.used } : {}) });
+
+export const resumeCommand = (m: MissionDetail) => ({ type: 'mission.resume' as const, ...displayedAttempt(m) });
+export const continueCommand = (m: MissionDetail, note: string) => ({ type: 'mission.continue' as const, ...displayedAttempt(m), note });
+
+const PROPOSED: Record<DecisionKind, string> = {
+  delegate: 'confier une étape', continue: 'demander une suite', review: 'demander une relecture',
+  ask: 'poser une question', finish: 'présenter la synthèse',
+};
+
+export function inspectionReport({ kind, finalText, proposal }: Pick<AttemptView, 'kind' | 'finalText' | 'proposal'>): string | null {
+  const text = finalText?.trim() || null;
+  if (kind !== 'lead' || !text) return text;
+  if (!proposal) return 'Le responsable n’a pas rendu de décision lisible.';
+  const target = proposal.target ? ` : « ${proposal.target} »` : '';
+  return [proposal.why, `Action proposée, non appliquée : ${PROPOSED[proposal.kind]}${target}.`, proposal.content].filter(Boolean).join('\n\n');
+}
+
+export function inspectionToRead(m: Pick<MissionDetail, 'attempts' | 'can' | 'authorizeBlocked'>): AttemptView | undefined {
+  if (!m.can.authorize && !m.authorizeBlocked) return undefined;
+  const last = m.attempts.at(-1);
+  const inspectionId = accordedInspection(last?.trigger ?? null) ?? last?.id;
+  return m.attempts.find(a => a.id === inspectionId && a.inspects && a.state === 'completed');
+}
+
+export function inspectionLimits({ observed }: Pick<AttemptView, 'observed'>): string {
+  return ['Constat demandé en lecture seule. Mino n’observe que la liste des fichiers modifiés de ce dossier, pas les effets ailleurs.',
+    observed?.error, 'Une reprise en écriture peut refaire une action déjà faite.'].filter(Boolean).join(' ');
+}
+
+export function inspectionNotes(m: Pick<MissionDetail, 'authorizeBlocked' | 'inspectWarning' | 'waiting'>): string[] {
+  const blocked = m.authorizeBlocked && m.authorizeBlocked !== m.waiting ? `Reprise en écriture impossible : ${m.authorizeBlocked}` : null;
+  return [blocked, m.inspectWarning].filter(note => typeof note === 'string');
+}
+
+export function currentThreadRefusal(m: Pick<MissionDetail, 'status' | 'goalRev' | 'attempts' | 'children'>): string | null {
+  const attempt = m.attempts.at(-1);
+  if (attempt?.state !== 'failed' || attempt.errorCode !== 'thread_refused' || !attempt.errorMessage) return null;
+  if (attempt.goalRev !== m.goalRev || attempt.kind === 'final') return null;
+  const reviewAfterAcceptance = m.status === 'accepted' && attempt.kind === 'review';
+  if (!reviewAfterAcceptance && !['interrupted', 'waiting', 'failed'].includes(m.status)) return null;
+  if (attempt.kind === 'lead') {
+    const lastWork = [...m.attempts].reverse().find(mayHaveActed);
+    if (m.status === 'interrupted' || lastWork?.state !== 'interrupted') return null;
+  }
+  if (m.children.some(child => child.status === 'interrupted')) return null;
+  return `Tentative n° ${attempt.n} — ${attempt.errorMessage}`;
+}
 
 export type AgentEngineStatus = { state: 'idle' | 'starting' | 'ready' | 'unavailable'; message?: string };
 

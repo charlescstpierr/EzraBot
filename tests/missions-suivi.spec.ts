@@ -62,6 +62,41 @@ async function serve(
   return ref;
 }
 
+test("un fil contradictoire explique le refus avant les actions de reprise", async ({
+  page,
+}) => {
+  const reason = "Les fils enregistrés ne concordent pas. Aucun tour envoyé.";
+  const ref = await serve(page, "decision", (mission) => {
+    mission.children = mission.children.filter((step) => step.status !== "interrupted");
+    mission.waiting = "Le tour du responsable reste sans résultat confirmé.";
+    mission.attempts.at(-2)!.state = "interrupted";
+    const last = mission.attempts.at(-1)!;
+    last.state = "failed";
+    last.startedAt = null;
+    last.turnId = null;
+    last.errorCode = "thread_refused";
+    last.errorMessage = reason;
+  });
+  await expect(page.getByRole("alert").filter({ hasText: reason })).toBeVisible();
+  await expect(page.getByText("Le tour du responsable reste sans résultat confirmé.")).toBeVisible();
+  expect(ref.commands).toHaveLength(0);
+});
+
+test("le refus précédent du responsable laisse la place au résultat inconnu de l’étape", async ({
+  page,
+}) => {
+  const reason = "Codex a refusé le fil du responsable.";
+  const ref = await serve(page, "decision", (mission) => {
+    const last = mission.attempts.at(-1)!;
+    last.state = "failed";
+    last.errorCode = "thread_refused";
+    last.errorMessage = reason;
+  });
+  await expect(page.getByRole("heading", { name: "Décision attendue" })).toBeVisible();
+  await expect(page.getByRole("alert").filter({ hasText: reason })).toHaveCount(0);
+  expect(ref.commands).toHaveLength(0);
+});
+
 test("les étapes se rangent par version de l’objectif", () => {
   const { current, earlier } = stepsOf(missionOf(ROOT_ID, "decision"));
   expect(current.map((step) => step.id)).toEqual([

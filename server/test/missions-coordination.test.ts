@@ -50,7 +50,7 @@ function registry(b = box(), file = 'missions.sqlite', now?: () => string) {
   const say = (command: Record<string, unknown>, d: CoordinationDeps | null = deps) => missions.dispatch({ requestId: `req-coord-${++n}-xxxx`, ...command }, d);
   const project = say({ type: 'project.add', path: b.project, checkCommand: 'true' });
   assert.ok(project.ok);
-  const claim = () => { const c = missions.claimNext(); assert.ok(c, 'an attempt is queued'); return c; };
+  const claim = () => { const c = missions.claimNext(); assert.ok(c, 'an attempt is queued'); missions.setBaseline(c, observed); return c; };
   /** One turn as the worker records it: thread, turn, final text, then Mino's check and observation. */
   const turn = (c: AttemptClaim, finalText: string | null, thread = `thread-${c.missionId.slice(4, 10)}`) => {
     if (c.kind !== 'final') {
@@ -416,6 +416,7 @@ test('inspecting an old step after a final check explains why the lead must chec
     const missionId = r.coordinated();
     r.turn(r.claim(), decision({ title: 'Plan', goal: 'Prépare le plan.' }));
     const plan = r.claim();
+    r.missions.bindThread(plan, 'plan', 'fake-sol', 'low');
     assert.ok(r.missions.depart(plan).ok);
     r.missions.finish(plan, { kind: 'stopped', threadId: 'plan', turnId: 'essai' });
     assert.ok(r.say({ type: 'mission.revise', missionId, goal: 'Prépare la carte.', start: true }).ok);
@@ -649,7 +650,7 @@ for (const end of ['stopped in the queue', 'refused before its turn'] as const) 
         assert.ok(r.say({ type: 'mission.resume', missionId: stepId }).ok);
         const again = r.claim();
         assert.equal(again.kind, 'resume');
-        assert.equal(again.sandbox, 'workspace-write');
+        assert.equal(again.sandbox, 'read-only', 'after an unknown result, the resume first inspects (#426)');
         assert.match(again.input, /n° 1\) s’est terminée sans confirmation de résultat \(interrupted\)/);
         assert.ok(again.input.includes('CONSTAT_ETAPE'), 'the next request carries what Mino observed after the interruption');
       } finally { r.close(); r.b.cleanup(); }
@@ -657,7 +658,7 @@ for (const end of ['stopped in the queue', 'refused before its turn'] as const) 
   }
 }
 
-test('a step resume that left and ended settles the unknown result: confirmed stop or completed inspection', () => {
+test('a step inspection that left and ended never settles the unknown result; the authorized write that completes does and wakes the lead', () => {
   for (const end of ['stopped', 'completed'] as const) {
     const r = registry();
     try {
@@ -671,10 +672,20 @@ test('a step resume that left and ended settles the unknown result: confirmed st
         r.missions.bindTurn(resume, 'turn-step-2');
         assert.equal(r.missions.finish(resume, { kind: 'stopped', threadId: 'thread-step', turnId: 'turn-step-2' }), 'stopped');
       }
-      assert.equal(r.missions.detail(stepId)?.status, end === 'completed' ? 'review' : 'stopped');
-      assert.equal(missionOrigins(r.missions).find(m => m.missionId === rootId)?.status, end === 'completed' ? 'queued' : 'waiting');
-      if (end === 'completed') assert.equal(r.claim().kind, 'lead', 'the completed inspection wakes the lead');
-      else assert.equal(r.missions.detail(rootId)?.can.resume, true);
+      assert.equal(r.missions.detail(stepId)?.status, 'interrupted', 'a read-only inspection settles nothing (#426)');
+      assert.equal(missionOrigins(r.missions).find(m => m.missionId === rootId)?.status, 'interrupted');
+      assert.equal(r.missions.claimNext(), null, 'the lead is not woken by the inspection');
+      assert.equal(r.missions.detail(rootId)?.can.resume, false);
+      assert.equal(r.missions.detail(stepId)?.can.authorize, end === 'completed' ? resume.attemptId : null);
+      if (end === 'completed') {
+        assert.ok(r.say({ type: 'mission.authorize', missionId: stepId, inspectionId: resume.attemptId }).ok);
+        const write = r.claim();
+        assert.equal(write.sandbox, 'workspace-write');
+        r.turn(write, 'Correction terminée.', 'thread-step');
+        assert.equal(r.missions.detail(stepId)?.status, 'review');
+        assert.equal(missionOrigins(r.missions).find(m => m.missionId === rootId)?.status, 'queued');
+        assert.equal(r.claim().kind, 'lead', 'the completed write wakes the lead');
+      } else assert.equal(r.missions.detail(stepId)?.can.resume, true);
     } finally { r.close(); r.b.cleanup(); }
   }
 });

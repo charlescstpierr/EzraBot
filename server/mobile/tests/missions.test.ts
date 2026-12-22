@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { RemoteError, scope, type Transport } from '../src/controller';
 import { createMissionsClient, missionDrafts } from '../src/missions/client';
 import { backTarget, budgetLine, coordinationActions, decisionOutcome, draftKey, group, latestReview, latestWork, leadSays, lines, minoCoordinationSays, minoSays, missingObservation, plain, unknownLeadTurn } from '../src/missions/present';
+import * as protocol from '../src/generated/agent-protocol';
 import type { AgentEventView, AttemptView, DecisionView, MissionDetail } from '../src/generated/agent-protocol';
 
 const session = { kind: 'cookie' as const, url: 'https://pc.example:4319', spaceId: 'space', deviceId: '9d6ec9ba-f35f-4b3b-b9f1-a0ae9e517004' };
@@ -54,13 +55,13 @@ test('the executor thread shows commands, results and file changes, and a comman
 
 const attempt = (over: Partial<AttemptView>): AttemptView => ({
   id: 'att_1', n: 1, kind: 'start', goalRev: 1, state: 'completed', sandbox: 'workspace-write', threadId: 't', turnId: 'u', model: 'm', effort: null, note: null,
-  createdAt: '', startedAt: '', endedAt: '', errorCode: null, errorMessage: null, finalText: 'ok', usage: null, checkCommand: null, check: null, observed: null, input: null, trigger: null, ...over,
+  createdAt: '', startedAt: '', endedAt: '', errorCode: null, errorMessage: null, finalText: 'ok', usage: null, checkCommand: null, check: null, observed: null, input: null, trigger: null, inspects: null, proposal: null, ...over,
 });
 const mission = (over: Partial<MissionDetail>): MissionDetail => ({
   id: 'msn_1', projectId: 'prj', title: 'T', status: 'review', goalRev: 1, attemptsUsed: 1, maxAttempts: 3, threadId: 't', acceptedAttemptId: null, originMessageId: null, createdAt: '', updatedAt: '',
   goals: [], attempts: [attempt({})], events: [], eventsOmitted: 0, live: null, acceptBlocked: null,
-  can: { stop: false, resume: false, continue: true, revise: true, review: true, accept: null, budget: true },
-  mode: 'direct', parentId: null, lead: null, waiting: null, tree: null,
+  can: { stop: false, resume: false, continue: true, revise: true, review: true, accept: null, budget: true, authorize: null, inspect: null },
+  mode: 'direct', parentId: null, lead: null, waiting: null, tree: null, authorizeBlocked: null, inspectWarning: null,
   children: [], decisions: [], origin: null, parent: null, tokens: { total: 0, unknownAttempts: 0 }, synthesis: null, ...over,
 });
 
@@ -81,7 +82,84 @@ test('executor reports read as plain text', () => {
 const nova = { botId: 'nova', name: 'Nova', shape: 'radish', color: '#ff2b76' };
 const coordinated = (over: Partial<MissionDetail>): MissionDetail => mission({
   mode: 'coordinated', lead: nova, status: 'waiting', tree: { used: 5, max: 8 }, tokens: { total: 41200, unknownAttempts: 1 },
-  can: { stop: true, resume: true, continue: true, revise: true, review: false, accept: null, budget: true }, ...over,
+  can: { stop: true, resume: true, continue: true, revise: true, review: false, accept: null, budget: true, authorize: null, inspect: null }, ...over,
+});
+
+test('le refus du fil reste lisible à côté du constat inconnu, jusqu’au prochain essai', () => {
+  const reason = 'Les fils enregistrés ne concordent pas. Aucun tour envoyé.';
+  const previous = attempt({ state: 'interrupted', finalText: null, errorMessage: 'Tour non confirmé.' });
+  const refused = attempt({ id: 'att_2', n: 2, kind: 'resume', state: 'failed', errorCode: 'thread_refused', errorMessage: reason, startedAt: null, turnId: null });
+  const direct = mission({ status: 'interrupted', attempts: [previous, refused] });
+  assert.equal(latestWork(direct)?.id, previous.id);
+  assert.ok(minoSays(direct, 'site').includes(reason));
+  const lead = coordinated({ attempts: [{ ...previous, kind: 'lead' }, { ...refused, kind: 'lead' }] });
+  assert.ok(leadSays(lead).includes(reason));
+  assert.ok(minoCoordinationSays(lead).includes(reason));
+  lead.attempts.push(attempt({ kind: 'lead', state: 'completed', n: 3, id: 'att_3' }));
+  assert.ok(!minoCoordinationSays(lead).includes(reason));
+});
+
+test('un refus de Codex complète le constat et le budget sans masquer un arrêt ou une nouvelle étape', () => {
+  const previous = attempt({ state: 'interrupted', finalText: null });
+  const reason = 'Codex a refusé de reprendre le fil.';
+  const refused = attempt({ n: 2, kind: 'resume', state: 'failed', errorCode: 'thread_refused', errorMessage: reason, turnId: null });
+  const direct = mission({ status: 'interrupted', attempts: [previous, refused] });
+  assert.match(minoSays(direct, 'site'), /sans confirmation/);
+  assert.ok(minoSays(direct, 'site').includes(reason));
+  const waiting = 'Tour non confirmé. Budget commun atteint : 2 essais sur 2.';
+  const lead = coordinated({ waiting, attempts: [{ ...previous, kind: 'lead' }, { ...refused, kind: 'lead' }] });
+  for (const explain of [leadSays, minoCoordinationSays]) {
+    assert.ok(explain(lead).includes(waiting));
+    assert.ok(explain(lead).includes(reason));
+    assert.match(explain({ ...lead, status: 'stopped' }), /Arrêt/);
+    assert.ok(!explain({ ...lead, status: 'queued' }).includes(reason));
+  }
+});
+
+test('le refus concerne une seule tentative et disparaît après un changement d’objectif ou l’interruption d’une étape', () => {
+  const reason = 'Codex a refusé le fil. Aucune action n’a été lancée.';
+  const refused = attempt({ n: 2, kind: 'lead', state: 'failed', turnId: null, errorCode: 'thread_refused', errorMessage: reason });
+  const previous = attempt({ kind: 'lead', state: 'interrupted' });
+  const lead = coordinated({ attempts: [previous, refused], waiting: 'Tour non confirmé.' });
+  for (const explain of [leadSays, minoCoordinationSays]) {
+    assert.match(explain(lead), /Tentative n° 2/);
+    assert.ok(!explain({ ...lead, goalRev: 2 }).includes(reason));
+    const step = mission({ status: 'interrupted' });
+    assert.equal(explain({ ...lead, children: [step], waiting: 'Étape à vérifier.' }), 'Étape à vérifier.');
+  }
+  const review = mission({ status: 'failed', attempts: [attempt({}), { ...refused, kind: 'review', n: 2 }] });
+  assert.ok(minoSays(review, 'site').includes(reason));
+  const accepted = minoSays({ ...review, status: 'accepted' }, 'site');
+  assert.match(accepted, /validé/);
+  assert.ok(accepted.includes(reason));
+});
+
+test('un identifiant de tour sur un essai refusé avant le départ ne masque pas le constat inconnu', () => {
+  const previous = attempt({ state: 'interrupted', finalText: null });
+  const refused = attempt({ id: 'att_2', n: 2, kind: 'resume', state: 'failed', startedAt: null, turnId: 'illégitime', errorCode: 'thread_refused' });
+  assert.equal(latestWork(mission({ status: 'interrupted', attempts: [previous, refused] }))?.id, previous.id);
+});
+
+test('le motif courant du responsable ne répète pas le refus et suit la dernière étape', () => {
+  const reason = 'Le fil du responsable a été refusé.';
+  const refused = attempt({ kind: 'lead', state: 'failed', turnId: null, errorCode: 'thread_refused', errorMessage: reason });
+  const lead = coordinated({ attempts: [refused], waiting: 'Le responsable n’a pas rendu de décision. ' + reason });
+  const after = coordinated({ attempts: [refused], children: [mission({ status: 'failed' })], waiting: 'Une étape n’est pas terminée.' });
+  for (const explain of [leadSays, minoCoordinationSays]) {
+    assert.equal(explain(lead), lead.waiting);
+    assert.equal(explain(after), after.waiting);
+  }
+});
+
+test('le refus du contrôle final ne double pas le motif et cède la place à une étape plus récente', () => {
+  const reason = 'Le contrôle en file portait déjà un fil.';
+  const refused = attempt({ kind: 'final', state: 'failed', startedAt: null, turnId: null, errorCode: 'thread_refused', errorMessage: reason });
+  const final = coordinated({ attempts: [refused], waiting: reason });
+  const after = coordinated({ attempts: [refused], children: [mission({ status: 'failed' })], waiting: 'Une étape n’est pas terminée.' });
+  for (const explain of [leadSays, minoCoordinationSays]) {
+    assert.equal(explain(final), final.waiting);
+    assert.equal(explain(after), after.waiting);
+  }
 });
 
 test('a coordinated mission shows its shared budget, its usage and the attempts without usage', () => {
@@ -91,11 +169,56 @@ test('a coordinated mission shows its shared budget, its usage and the attempts 
 
 test('the buttons of a coordinated mission follow exactly what the PC admits', () => {
   assert.deepEqual(coordinationActions(coordinated({})).map(a => a.label), ['Arrêter tout', 'Préciser au responsable', 'Réveiller le responsable', 'Modifier l’objectif']);
-  const spent = coordinated({ tree: { used: 8, max: 8 }, can: { stop: false, resume: false, continue: false, revise: true, review: false, accept: null, budget: true } });
+  const spent = coordinated({ tree: { used: 8, max: 8 }, can: { stop: false, resume: false, continue: false, revise: true, review: false, accept: null, budget: true, authorize: null, inspect: null } });
   assert.deepEqual(coordinationActions(spent).map(a => a.id), ['revise', 'budget']);
-  const ready = coordinated({ status: 'review', can: { stop: true, resume: false, continue: false, revise: true, review: false, accept: 'att_final', budget: false } });
+  const ready = coordinated({ status: 'review', can: { stop: true, resume: false, continue: false, revise: true, review: false, accept: 'att_final', budget: false, authorize: null, inspect: null } });
   assert.equal(coordinationActions(ready)[0]?.label, 'Valider la synthèse');
-  assert.deepEqual(coordinationActions(coordinated({ status: 'accepted', can: { stop: false, resume: false, continue: false, revise: true, review: false, accept: null, budget: true } })), []);
+  assert.deepEqual(coordinationActions(coordinated({ status: 'accepted', can: { stop: false, resume: false, continue: false, revise: true, review: false, accept: null, budget: true, authorize: null, inspect: null } })), []);
+});
+
+test('after an unknown result, the phone offers a read-only inspection first, then a distinct accord on the inspection it shows (#426)', () => {
+  const unknown = attempt({ state: 'interrupted', finalText: null });
+  const inspection = attempt({ id: 'att_2', n: 2, kind: 'resume', sandbox: 'read-only', finalText: 'Le rapport est à moitié écrit.', inspects: 'att_1' });
+  assert.equal(latestWork(mission({ status: 'interrupted', attempts: [unknown, inspection] }))?.id, 'att_1', 'an inspection never stands in for the unknown result');
+  assert.equal(unknownLeadTurn({ attempts: [attempt({ kind: 'lead', state: 'interrupted' }), { ...inspection, kind: 'lead' }] })?.id, 'att_1');
+  const can = { stop: false, resume: true, continue: false, revise: true, review: false, accept: null, budget: false, authorize: null, inspect: 'att_1' };
+  assert.deepEqual(coordinationActions(coordinated({ can })).map(a => [a.id, a.label]), [['inspect', 'Demander un constat au responsable'], ['revise', 'Modifier l’objectif']], 'the inspection is never sent as an ordinary resume');
+  assert.deepEqual(coordinationActions(coordinated({ can: { ...can, authorize: 'att_2' } })).map(a => a.id), ['inspect', 'authorize', 'revise']);
+});
+
+test('an inspection reads as its report, a lead’s one as a proposal that was not applied, never as JSON', () => {
+  const { inspectionReport } = protocol;
+  const inspection = attempt({ kind: 'resume', sandbox: 'read-only', finalText: 'Le rapport est à moitié écrit.', inspects: 'att_0' });
+  assert.equal(inspectionReport(inspection), 'Le rapport est à moitié écrit.');
+  assert.equal(inspectionReport({ ...inspection, finalText: ' \n' }), null);
+  const json = JSON.stringify({ kind: 'delegate', why: 'Une étape reste à faire.' });
+  assert.equal(inspectionReport({ ...inspection, finalText: json }), json, 'the report of an executor is never read as a decision');
+  const lead = attempt({ kind: 'lead', sandbox: 'read-only', finalText: json, inspects: 'att_0' });
+  const shown = inspectionReport({ ...lead, proposal: { kind: 'delegate', why: 'Une étape reste à faire.', target: 'Bilan', content: 'Écris le bilan.' } }) ?? '';
+  for (const part of ['Une étape reste à faire.', 'non appliquée', '« Bilan »', 'Écris le bilan.']) assert.ok(shown.includes(part), shown);
+  assert.doesNotMatch(inspectionReport(lead) ?? '', /[{}]/);
+});
+
+test('a resume names the attempt on screen, and only the inspection of the current unknown result is shown', () => {
+  const unknown = attempt({ state: 'interrupted', finalText: null });
+  const read = attempt({ id: 'att_2', n: 2, kind: 'resume', sandbox: 'read-only', finalText: 'Ancien rapport.', inspects: 'att_1' });
+  const accord = attempt({ id: 'att_3', n: 3, kind: 'resume', state: 'interrupted', trigger: 'accord:att_2' });
+  const cancelled = attempt({ id: 'att_4', n: 4, kind: 'resume', sandbox: 'read-only', state: 'stopped', finalText: null, inspects: 'att_3' });
+  const blocked = { status: 'interrupted' as const, authorizeBlocked: 'Le constat n’a pas abouti.' };
+  const shown = (attempts: AttemptView[]) => protocol.inspectionToRead(mission({ ...blocked, attempts }))?.id;
+  assert.equal(shown([unknown, read, accord, cancelled]), undefined);
+  assert.equal(shown([unknown, read, { ...cancelled, inspects: 'att_1' }]), undefined);
+  assert.equal(shown([unknown, read]), 'att_2');
+  assert.equal(shown([unknown, read, { ...accord, state: 'failed' }]), 'att_2', 'an accord refused before it left keeps its inspection on screen');
+  assert.deepEqual(protocol.resumeCommand(mission({ attempts: [unknown, attempt({ id: 'att_9', n: 2, state: 'stopped' })] })),
+    { type: 'mission.resume', missionId: 'msn_1', attemptId: 'att_9' });
+});
+
+test('a lead’s accord that lacks room in the shared budget offers the grant before the budget is spent', () => {
+  const can = { stop: false, resume: true, continue: false, revise: false, review: false, accept: null, budget: true, authorize: null, inspect: 'att_1' };
+  const blocked = coordinated({ can, tree: { used: 7, max: 8 }, authorizeBlocked: 'Budget commun insuffisant.' });
+  assert.deepEqual(coordinationActions(blocked).map(a => a.id), ['inspect', 'budget']);
+  assert.deepEqual(coordinationActions({ ...blocked, authorizeBlocked: null }).map(a => a.id), ['inspect']);
 });
 
 test('the lead says why it waits, and a refused decision says what Mino refused', () => {
