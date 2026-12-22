@@ -863,21 +863,25 @@ for (const [label, line] of [
 test('a text cursor that blinks as GNOME’s does only delays a click in its field, for one period at most', async t => {
   if (skip) return t.skip(skip);
   const { pilot } = await looking();
-  let on = true;
   const withoutCaret = await pilot.frame();
   await played(show([...OPEN, CARET]));
   const { image } = await readUntil(pilot.frame, frame => !frame.jpeg.equals(withoutCaret.jpeg));
-  const blinking = setInterval(() => { on = !on; show(on ? [...OPEN, CARET] : OPEN); }, 600);
-  try {
-    for (const wait of [100, 650]) {
-      await sleep(wait);
-      assert.deepEqual(verdict(await pilot.gesture({ kind: 'click', x: 240, y: 200, button: 'left', count: 1, seen: { image } })), { outcome: 'done', reason: 'sent' });
-    }
-  } finally {
-    clearInterval(blinking);
-  }
+  const click: DesktopGesture = { kind: 'click', x: 240, y: 200, button: 'left', count: 1, seen: { image } };
+  assert.deepEqual(verdict(await pilot.gesture(click)), { outcome: 'done', reason: 'sent' }, 'the text cursor is shown');
+  const sent = notifies(desktop!.calls());
+  assert.equal(sent.length, 3, 'the move, the press and the release');
+  await played(show(OPEN));
+  assert.deepEqual(verdict(await pilot.gesture(click)), REFUSED, 'the text cursor does not come back');
+  assert.deepEqual(notifies(desktop!.calls()), sent);
+  // GNOME's 600 ms start at the image without the text cursor that this click asks for: a click asked late waits as long.
+  await holdUntilRestart('blink 600');
+  assert.deepEqual(verdict(await pilot.gesture(click)), { outcome: 'done', reason: 'sent' }, 'the text cursor comes back');
+  const back = await logged('return of the text cursor', calls => calls.find(c => c.call === 'blink'));
   pilot.closeInput();
   assert.equal(await ended(pilot), 'stopped');
+  const later = notifies(desktop!.calls()).slice(sent.length);
+  assert.deepEqual(later.filter(c => c.t <= back.t), [], 'nothing leaves before the text cursor is back');
+  assert.deepEqual(later.map(c => [c.call, c.args]), sent.map(c => [c.call, c.args]), 'the same click, once');
 });
 
 test('a gesture whose place is unchanged waits for EzraBot’s last word: without it, or after « drop », nothing leaves', async t => {

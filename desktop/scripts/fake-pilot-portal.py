@@ -18,7 +18,8 @@ cut to 32 bits; again while the keys stay down), `confirm-release` (its keys are
 `lock`, `scene X,Y,WIDTH,HEIGHT,RRGGBB…` (what the screen shows from now on, rectangles from back to front; clicks no
 longer change its colour), `price TEXT` (a window with a button « Payer TEXT $ » in small letters at its centre), `freeze MS`
 (Mutter answers and draws nothing for this long), `lag MS` (only the video is late: no buffer is free for this long),
-`hold-until-restart [human X Y | shortcut]` (hold video until the stream restarts, then move or trigger the shortcut if asked),
+`hold-until-restart [human X Y | shortcut | blink MS]` (hold video until the stream restarts, then move or trigger the shortcut if asked;
+`blink`: once the first image after the restart is sent, the last two scenes take turns every MS, each turn logged as `blink`),
 `restart-lag MS` (a delay at the next restart). A restart during `lag MS` is logged as `restart-held`. Other actions include `late MS`
 (only the video is late: the next image is made now and arrives after this long), `old MS` (each image from now on says it was
 made this long ago), `corrupted header|chunk|empty` (each image from now on says there that its pixels are corrupted, or that it has none), `portal-crash` (the portal leaves the
@@ -112,6 +113,8 @@ class Screen(pilot.VideoStream):
         self.cursor = (WIDTH // 2, HEIGHT // 2)
         self.gestures = 0
         self.scene = None
+        self.scene_before = None
+        self.blink_ms = 0
         self.enabled = False
         self.on_restart = None
         self.restart_lag = 0.0
@@ -162,6 +165,8 @@ class Screen(pilot.VideoStream):
             GLib.idle_add(emit_shortcut, on_restart)
         elif on_restart and on_restart[0] == 'human':
             self.move(int(on_restart[1]), int(on_restart[2]))
+        elif on_restart and on_restart[0] == 'blink':
+            self.blink_ms = int(on_restart[1])
         if self.enabled:
             self.request_frame()
         elif self.frame_pending:
@@ -202,8 +207,15 @@ class Screen(pilot.VideoStream):
 
     def draw(self, scene):
         with self.lock:
-            self.scene = scene.tobytes('raw', 'BGRX')
+            self.scene_before, self.scene = self.scene, scene.tobytes('raw', 'BGRX')
             self.content_dirty = True
+
+    def blink(self):
+        with self.lock:
+            self.scene_before, self.scene = self.scene, self.scene_before
+            self.content_dirty = True
+            log(call='blink')
+        return True
 
     def clock(self):
         if self.enabled and not self.frame_pending:
@@ -270,6 +282,9 @@ class Screen(pilot.VideoStream):
         time.sleep(late)
         pilot.PW.pw_stream_queue_buffer(self.stream, buffer)
         self.frame_pending = False
+        if full and self.blink_ms:
+            GLib.timeout_add(self.blink_ms, self.blink)
+            self.blink_ms = 0
 
     def node(self):
         return self.locked(lambda: pilot.PW.pw_stream_get_node_id(self.stream))
