@@ -81,7 +81,8 @@ export async function startMemory(options: Options) {
     ...(options.events ? { events: options.events } : {}),
     ...(options.chatCapacity ? { chatCapacity: options.chatCapacity } : {}),
   });
-  const engineOptions = { command: process.execPath, workDir: dir, clientVersion: 'test', turnTimeoutMs: 5000, requestTimeoutMs: 2000, interruptGraceMs: 300 };
+  // The product's own request timeout: no memory test is about a slow engine, and a shorter one ended their turns on a busy machine.
+  const engineOptions = { command: process.execPath, workDir: dir, clientVersion: 'test', turnTimeoutMs: 5000, interruptGraceMs: 300 };
   const chat = createCodexEngine({ ...engineOptions, args: [fixture, options.scenario ?? 'reply'], ...(options.provider ? { dynamicTools: true as const } : {}) });
   const doc = createCodexEngine({ ...engineOptions, args: [fixture, 'deliverable'] });
   const logs: MemoryEvent[] = [];
@@ -148,12 +149,13 @@ export async function startMemory(options: Options) {
     assert.equal(response.status, 200, JSON.stringify(body));
     return body.result?.workId ?? '';
   };
-  /** Sends one request and waits for the end of its work. */
+  /** Sends one request and waits for its answer. A work that ends any other way fails the test, with the error of its attempt. */
   const ask = async (text: string, botId = BOT) => {
     const workId = await say(text, botId);
     const done = await until(v => ['done', 'review', 'failed', 'cancelled'].includes(v.works.find(w => w.id === workId)?.state ?? ''), `the work of « ${text} » ends`);
     const work = done.works.find(w => w.id === workId);
     assert(work);
+    assert.equal(work.state, 'done', `« ${text} » got no answer: ${work.attempt?.error ?? 'no error recorded'}`);
     return { work, reply: done.messages.find(m => m.workId === workId && m.role === 'assistant') ?? null };
   };
   /** Waits until every source of a character has its remote copy read again. */
@@ -178,9 +180,16 @@ export async function startMemory(options: Options) {
   return {
     base, dir, path, store, desk, actions, worker, chat, logs, post, view, memoryAsStore, until, scopeOf, memory, accepted, enable, say, ask,
     synced, quiet, stop,
-    /** The exact text of the last turn the fake App Server received. */
-    turn(): { base: string; input: string } {
-      const recorded = JSON.parse(readFileSync(probe, 'utf8')) as { thread: { baseInstructions: string }; turn: { input: { text: string }[] } };
+    /**
+     * The exact text the fake App Server received for the last attempt of this work. The probe keeps one turn only:
+     * a missing one, or one left by another attempt, fails the test instead of passing for this turn.
+     */
+    turn(workId: string): { base: string; input: string } {
+      const attempt = store.diagnostics().attempts.filter(a => a.workId === workId).at(-1);
+      assert(attempt?.threadId, `the work ${workId} opened no engine thread: ${attempt?.errorCode ?? 'no error recorded'}`);
+      assert(existsSync(probe), 'the fake App Server received no turn');
+      const recorded = JSON.parse(readFileSync(probe, 'utf8')) as { thread: { baseInstructions: string }; turn: { threadId: string; input: { text: string }[] } };
+      assert.equal(recorded.turn.threadId, attempt.threadId, 'the recorded turn belongs to another attempt');
       return { base: recorded.thread.baseInstructions, input: recorded.turn.input[0]?.text ?? '' };
     },
     /** How many turns the fake App Server was asked to start. */
