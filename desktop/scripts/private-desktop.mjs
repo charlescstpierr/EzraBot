@@ -62,13 +62,24 @@ function nodes(env) {
   }
 }
 
+function runtimeDirectory(windows) {
+  if (!windows) {
+    try {
+      return mkdtempSync('/dev/shm/ezshare-');
+    } catch (error) {
+      if (!['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'EROFS', 'ENOSPC', 'EDQUOT'].includes(error.code)) throw error;
+    }
+  }
+  return mkdtempSync(join(tmpdir(), 'ezshare-'));
+}
+
 /**
  * Starts the private desktop. `env` is the environment the share helper (or Electron) gets: private bus,
  * GNOME Wayland identity, private runtime folder. `portal(scenario)` (re)starts the fake portal.
  */
 export async function startPrivateDesktop({ pipewire, windows = true }) {
-  // A socket path must stay under 108 bytes: the runtime folder is short, in the system temporary folder.
-  const runtime = mkdtempSync(join(tmpdir(), 'ezshare-'));
+  // A socket path must stay under 108 bytes: keep the runtime folder short.
+  const runtime = runtimeDirectory(windows);
   const env = {
     PATH: '/usr/bin:/bin', HOME: join(runtime, 'home'), LANG: 'C.UTF-8', GIO_USE_VFS: 'local',
     XDG_RUNTIME_DIR: runtime, XDG_CONFIG_HOME: join(runtime, 'config'), XDG_STATE_HOME: join(runtime, 'state'),
