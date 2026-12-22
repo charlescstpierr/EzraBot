@@ -32,9 +32,9 @@ const seen = {
   windows: 0, page: null as unknown, strangerHeard: -1, questions: [] as string[], hidden: [] as string[], decisions: [] as [string, boolean][],
 };
 
-async function until(test: () => boolean, ms = 10_000): Promise<void> {
+async function until(test: () => boolean | Promise<boolean>, ms = 10_000): Promise<void> {
   const deadline = Date.now() + ms;
-  while (!test() && Date.now() < deadline) await sleep(20);
+  while (!(await test()) && Date.now() < deadline) await sleep(20);
 }
 
 const read = (contents: WebContents, expression: string) => contents.executeJavaScript(expression) as Promise<unknown>;
@@ -357,10 +357,14 @@ async function run(): Promise<void> {
     await sleep(200);
     const early = seen.decisions.length;
     const focused = await read(contents, 'document.activeElement.id');
+    await read(contents, `globalThis.refuseEvents = [];
+      for (const type of ['pointerdown', 'pointerup']) document.getElementById('refuse').addEventListener(type, () => refuseEvents.push(type));`);
+    const lastClickReachedRefuse = async () => (await read(contents, "refuseEvents.includes('pointerup')")) === true;
     await click(contents, 'confirm');
     await click(contents, 'confirm');
     await click(contents, 'refuse');
-    await until(() => seen.decisions.length > 0, 2000);
+    await until(() => seen.decisions.length > 0 && lastClickReachedRefuse(), 2000);
+    const refuseEvents = await read(contents, 'refuseEvents');
     asking({ kind: 'closed', verdict: 'approved', away: false });
     await sleep(200);
     const closed = await read(contents, PAGE);
@@ -368,7 +372,7 @@ async function run(): Promise<void> {
     const contrast = await read(contents, "getComputedStyle(document.getElementById('question-gesture')).color === getComputedStyle(document.getElementById('question-summary')).color");
     widget.show(state({ view: 'panel', pilot: 'acting' }));
     await sleep(200);
-    return { card, pressed, early, focused, closed, contrast, after: await read(contents, PAGE) };
+    return { card, pressed, early, focused, refuseEvents, closed, contrast, after: await read(contents, PAGE) };
   }
 
   /**
@@ -533,8 +537,18 @@ async function run(): Promise<void> {
   /** The person corrects the dictated name with the keyboard, while main echoes the draft; then Échap and Ctrl+Entrée. */
   async function typeInDraft(contents: WebContents, widget: ReturnType<typeof openWidgetWindow>): Promise<unknown> {
     const value = () => read(contents, "document.getElementById('draft').value");
+    const clickDraft = async (): Promise<boolean> => {
+      await until(async () => (await read(contents, `(() => { const field = document.getElementById('draft'), r = field.getBoundingClientRect();
+        return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === field; })()`)) === true, 2000);
+      await read(contents, "globalThis.draftClicked = false; document.getElementById('draft').addEventListener('click', () => { draftClicked = true; }, { once: true });");
+      await click(contents, 'draft');
+      let focused = false;
+      await until(async () => (focused = (await read(contents, "draftClicked && document.getElementById('draft').matches(':focus')")) === true), 2000);
+      return focused;
+    };
     contents.focus();
-    await click(contents, 'draft');
+    const clicked = [await clickDraft()];
+    if (!clicked[0]) return { clicked };
     await key(contents, 'End', ['control']);
     for (let i = 0; i < 3; i++) await key(contents, 'Backspace');
     for (const char of 'Zoé') {
@@ -548,9 +562,9 @@ async function run(): Promise<void> {
     const afterEcho = await value();
     await key(contents, 'Escape');
     const afterEscape = await read(contents, PAGE);
-    await click(contents, 'draft');
-    await key(contents, 'Return', ['control']);
-    return { typed, afterEcho, afterEscape };
+    clicked.push(await clickDraft());
+    if (clicked[1]) await key(contents, 'Return', ['control']);
+    return { clicked, typed, afterEcho, afterEscape };
   }
 
   function report(): void {

@@ -122,6 +122,8 @@ export function createAgentWorker(options: {
     if (signal.aborted) return notStarted;
     const executor = chosen === 'podman' && sandbox ? sandbox : engine;
     missions.setLive(claim.attemptId, `Contrôle de Mino : ${clip(command.join(' '), 160)}`, '');
+    guarded(() => missions.departCheck(claim));
+    if (registryWriteFailed) return notStarted;
     const result = await executor.exec({ cwd: claim.cwd, argv: command, sandbox: 'workspace-write', signal, timeoutMs: AGENT_LIMITS.checkTimeoutMs });
     const at = now();
     if (result.kind === 'exited') {
@@ -156,7 +158,7 @@ export function createAgentWorker(options: {
     if (closed) return closeBeforeCheck(claim);
     const checked = await projectCheck(claim, signal);
     const { check } = checked;
-    guarded(() => missions.recordCheck(claim, check));
+    guarded(() => missions.recordCheck(claim, check, checked.mayHaveChangedFolder));
     let { end, message } = checked;
     if (closed) {
       if (end !== 'done') guarded(() => missions.verified(claim, { check, observed: null, end, ...(message ? { message } : {}) }));
@@ -231,7 +233,7 @@ export function createAgentWorker(options: {
       if (stoppedDuringPreparation(claim)) return;
       const before = await observe(claim.cwd, null, controller.signal);
       if (before.kind === 'cancelled' && stoppedDuringPreparation(claim)) return;
-      guarded(() => missions.setBaseline(claim, before.observed.git && !before.observed.error ? before.observed.status : null));
+      guarded(() => missions.setBaseline(claim, before.observed));
       if (missions.stopRequested(claim.attemptId)) controller.abort();
       let departed = false;
       const ran: Parameters<Missions['finish']>[1] = failureBeforeDeparture(claim, before) ?? (claim.kind === 'final' ? finalCheck(controller.signal)

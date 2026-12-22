@@ -62,3 +62,18 @@ test('a pending follow-up belongs to the mission across readers and retains a re
   assert.equal(state.begin('a'), true);
   assert.equal(state.get('a').message, '');
 });
+
+test('a draft keeps the question and the shared counter seen while typing across readers', async () => {
+  const { createMissionFollowups } = await import('../src/missions/followup-state');
+  const drafts = createMissionFollowups();
+  const first = { type: 'mission.continue', missionId: 'm', attemptId: 'first', treeUsed: 4, note: 'Oui' } as const;
+  drafts.draftNote(first);
+  drafts.finish('m', 'La question a changé.');
+  assert.deepEqual(drafts.get('m').draft, first);
+  const next = { ...first, attemptId: 'second', treeUsed: 5, note: 'Non' };
+  drafts.draftNote(next);
+  drafts.sentNote('m', 'Oui');
+  assert.deepEqual(drafts.get('m').draft, next);
+  drafts.sentNote('m', 'Non');
+  assert.equal(drafts.get('m').draft, null);
+});

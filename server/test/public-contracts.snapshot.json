@@ -61,14 +61,14 @@
         "AgentsView": "export type AgentsView = { rev: number; projects: ProjectView[]; missions: MissionSummary[]; engine: AgentEngineStatus; queue: string[]; };",
         "AttemptKind": "export type AttemptKind = (typeof ATTEMPT_KINDS)[number];",
         "AttemptState": "export type AttemptState = (typeof ATTEMPT_STATES)[number];",
-        "AttemptView": "export type AttemptView = { id: string; n: number; kind: AttemptKind; goalRev: number; state: AttemptState; sandbox: \"workspace-write\" | \"read-only\"; threadId: string | null; turnId: string | null; model: string | null; effort: string | null; note: string | null; createdAt: string; startedAt: string | null; endedAt: string | null; errorCode: string | null; errorMessage: string | null; finalText: string | null; usage: Usage | null; checkCommand: string[] | null; check: CheckView | null; observed: ObservedView | null; input: string | null; trigger: string | null; };",
+        "AttemptView": "export type AttemptView = { id: string; n: number; kind: AttemptKind; goalRev: number; state: AttemptState; sandbox: \"workspace-write\" | \"read-only\"; threadId: string | null; turnId: string | null; model: string | null; effort: string | null; note: string | null; createdAt: string; startedAt: string | null; endedAt: string | null; errorCode: string | null; errorMessage: string | null; finalText: string | null; usage: Usage | null; checkCommand: string[] | null; check: CheckView | null; observed: ObservedView | null; input: string | null; trigger: string | null; inspects: string | null; proposal: { kind: DecisionKind; why: string; target: string | null; content: string; } | null; };",
         "CheckView": "export type CheckView = { command: string[]; exitCode: number | null; output: string; at: string; error: string | null; };",
         "DecisionKind": "export type DecisionKind = (typeof DECISION_KINDS)[number];",
         "DecisionView": "export type DecisionView = { id: string; n: number; attemptId: string; attemptN: number; goalRev: number; kind: DecisionKind | null; decision: Record<string, unknown> | null; raw: string; outcome: \"applied\" | \"refused\"; refusal: string | null; childId: string | null; createdAt: string; };",
         "EvidenceView": "export type EvidenceView = { childId: string; childTitle: string; attemptId: string; attemptN: number | null; check: CheckView | null; checkCommand: string[] | null; observed: ObservedView | null; };",
         "GoalView": "export type GoalView = { rev: number; text: string; createdAt: string; origin: \"person\" | \"lead\"; decisionId: string | null; };",
         "LeadIdentity": "export type LeadIdentity = { botId: string; name: string; shape: string; color: string; };",
-        "MissionDetail": "export type MissionDetail = MissionSummary & { goals: GoalView[]; attempts: AttemptView[]; events: AgentEventView[]; eventsOmitted: number; can: { stop: boolean; resume: boolean; continue: boolean; revise: boolean; review: boolean; accept: string | null; budget: boolean; }; acceptBlocked: string | null; live: { attemptId: string; activity: string | null; text: string; } | null; children: MissionSummary[]; decisions: DecisionView[]; origin: { messageId: string; text: string; } | null; parent: { id: string; title: string; lead: LeadIdentity | null; decisionN: number | null; current: boolean; } | null; tokens: { total: number; unknownAttempts: number; }; synthesis: { decisionId: string; summary: string; limits: string; evidence: EvidenceView[]; final: AttemptView | null; } | null; };",
+        "MissionDetail": "export type MissionDetail = MissionSummary & { goals: GoalView[]; attempts: AttemptView[]; events: AgentEventView[]; eventsOmitted: number; can: { stop: boolean; resume: boolean; continue: boolean; revise: boolean; review: boolean; accept: string | null; budget: boolean; authorize: string | null; inspect: string | null; }; authorizeBlocked: string | null; inspectWarning: string | null; acceptBlocked: string | null; live: { attemptId: string; activity: string | null; text: string; } | null; children: MissionSummary[]; decisions: DecisionView[]; origin: { messageId: string; text: string; } | null; parent: { id: string; title: string; lead: LeadIdentity | null; decisionN: number | null; current: boolean; } | null; tokens: { total: number; unknownAttempts: number; }; synthesis: { decisionId: string; summary: string; limits: string; evidence: EvidenceView[]; final: AttemptView | null; } | null; };",
         "MissionMode": "export type MissionMode = (typeof MISSION_MODES)[number];",
         "MissionResponse": "export type MissionResponse = { rev: number; mission: MissionDetail; project: ProjectView | null; };",
         "MissionStatus": "export type MissionStatus = (typeof MISSION_STATUSES)[number];",
@@ -78,6 +78,7 @@
         "Usage": "export type Usage = { input: number; cachedInput: number; output: number; reasoningOutput: number; total: number; };"
       },
       "values": {
+        "ACCORD": "accord:",
         "AGENT_LIMITS": {
           "acceptedInDossier": 5,
           "budgetStep": 2,
@@ -141,7 +142,16 @@
           "interrupted",
           "waiting"
         ],
-        "refusedDecisionReason": "[function refusedDecisionReason/1]"
+        "accordedInspection": "[function accordedInspection/1]",
+        "continueCommand": "[function continueCommand/2]",
+        "currentThreadRefusal": "[function currentThreadRefusal/1]",
+        "inspectionLimits": "[function inspectionLimits/1]",
+        "inspectionNotes": "[function inspectionNotes/1]",
+        "inspectionReport": "[function inspectionReport/1]",
+        "inspectionToRead": "[function inspectionToRead/1]",
+        "mayHaveActed": "[function mayHaveActed/1]",
+        "refusedDecisionReason": "[function refusedDecisionReason/1]",
+        "resumeCommand": "[function resumeCommand/1]"
       }
     },
     "approval-policy.ts": {
@@ -15551,6 +15561,10 @@
         {
           "additionalProperties": false,
           "properties": {
+            "attemptId": {
+              "pattern": "^[A-Za-z0-9_-]{1,80}$",
+              "type": "string"
+            },
             "missionId": {
               "pattern": "^[A-Za-z0-9_-]{1,80}$",
               "type": "string"
@@ -15558,6 +15572,11 @@
             "requestId": {
               "pattern": "^[A-Za-z0-9_-]{8,80}$",
               "type": "string"
+            },
+            "treeUsed": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
             },
             "type": {
               "const": "mission.resume",
@@ -15578,6 +15597,66 @@
               "pattern": "^[A-Za-z0-9_-]{1,80}$",
               "type": "string"
             },
+            "requestId": {
+              "pattern": "^[A-Za-z0-9_-]{8,80}$",
+              "type": "string"
+            },
+            "type": {
+              "const": "mission.inspect",
+              "type": "string"
+            },
+            "unknownId": {
+              "pattern": "^[A-Za-z0-9_-]{1,80}$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "missionId",
+            "requestId",
+            "type",
+            "unknownId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "inspectionId": {
+              "pattern": "^[A-Za-z0-9_-]{1,80}$",
+              "type": "string"
+            },
+            "missionId": {
+              "pattern": "^[A-Za-z0-9_-]{1,80}$",
+              "type": "string"
+            },
+            "requestId": {
+              "pattern": "^[A-Za-z0-9_-]{8,80}$",
+              "type": "string"
+            },
+            "type": {
+              "const": "mission.authorize",
+              "type": "string"
+            }
+          },
+          "required": [
+            "inspectionId",
+            "missionId",
+            "requestId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "attemptId": {
+              "pattern": "^[A-Za-z0-9_-]{1,80}$",
+              "type": "string"
+            },
+            "missionId": {
+              "pattern": "^[A-Za-z0-9_-]{1,80}$",
+              "type": "string"
+            },
             "note": {
               "maxLength": 4000,
               "type": "string"
@@ -15585,6 +15664,11 @@
             "requestId": {
               "pattern": "^[A-Za-z0-9_-]{8,80}$",
               "type": "string"
+            },
+            "treeUsed": {
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
             },
             "type": {
               "const": "mission.continue",
@@ -25952,11 +26036,13 @@
         ".mission.attempts[].goalRev": "number",
         ".mission.attempts[].id": "string",
         ".mission.attempts[].input": "null",
+        ".mission.attempts[].inspects": "null",
         ".mission.attempts[].kind": "string",
         ".mission.attempts[].model": "null",
         ".mission.attempts[].n": "number",
         ".mission.attempts[].note": "null",
         ".mission.attempts[].observed": "null",
+        ".mission.attempts[].proposal": "null",
         ".mission.attempts[].sandbox": "string",
         ".mission.attempts[].startedAt": "null",
         ".mission.attempts[].state": "string",
@@ -25964,10 +26050,13 @@
         ".mission.attempts[].trigger": "null",
         ".mission.attempts[].turnId": "null",
         ".mission.attempts[].usage": "null",
+        ".mission.authorizeBlocked": "null",
         ".mission.can": "object",
         ".mission.can.accept": "null",
+        ".mission.can.authorize": "null",
         ".mission.can.budget": "boolean",
         ".mission.can.continue": "boolean",
+        ".mission.can.inspect": "null",
         ".mission.can.resume": "boolean",
         ".mission.can.review": "boolean",
         ".mission.can.revise": "boolean",
@@ -25986,6 +26075,7 @@
         ".mission.goals[].rev": "number",
         ".mission.goals[].text": "string",
         ".mission.id": "string",
+        ".mission.inspectWarning": "null",
         ".mission.lead": "null",
         ".mission.live": "null",
         ".mission.maxAttempts": "number",
@@ -26667,11 +26757,13 @@
         ".mission.attempts[].goalRev": "number",
         ".mission.attempts[].id": "string",
         ".mission.attempts[].input": "null",
+        ".mission.attempts[].inspects": "null",
         ".mission.attempts[].kind": "string",
         ".mission.attempts[].model": "null",
         ".mission.attempts[].n": "number",
         ".mission.attempts[].note": "null",
         ".mission.attempts[].observed": "null",
+        ".mission.attempts[].proposal": "null",
         ".mission.attempts[].sandbox": "string",
         ".mission.attempts[].startedAt": "null",
         ".mission.attempts[].state": "string",
@@ -26679,10 +26771,13 @@
         ".mission.attempts[].trigger": "null",
         ".mission.attempts[].turnId": "null",
         ".mission.attempts[].usage": "null",
+        ".mission.authorizeBlocked": "null",
         ".mission.can": "object",
         ".mission.can.accept": "null",
+        ".mission.can.authorize": "null",
         ".mission.can.budget": "boolean",
         ".mission.can.continue": "boolean",
+        ".mission.can.inspect": "null",
         ".mission.can.resume": "boolean",
         ".mission.can.review": "boolean",
         ".mission.can.revise": "boolean",
@@ -26701,6 +26796,7 @@
         ".mission.goals[].rev": "number",
         ".mission.goals[].text": "string",
         ".mission.id": "string",
+        ".mission.inspectWarning": "null",
         ".mission.lead": "null",
         ".mission.live": "null",
         ".mission.maxAttempts": "number",
