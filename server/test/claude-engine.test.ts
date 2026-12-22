@@ -1,9 +1,12 @@
 import { mkdtempSync } from './fixtures/temp.js';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
+import { setTimeout as wait } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { CLAUDE_FLAGS, createClaudeEngine } from '../src/claude-engine.js';
 import { composeContext } from '../src/context.js';
@@ -124,10 +127,19 @@ test('is_error decides failure even when subtype says success, and the engine th
 
 function gone(pid: number): boolean {
   try {
-    return readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ')[1]?.startsWith('Z') ?? true;
-  } catch {
-    return true;
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+    return stat.slice(stat.lastIndexOf(') ') + 2).startsWith('Z');
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && (error.code === 'ENOENT' || error.code === 'ESRCH')) return true;
+    throw error;
   }
+}
+
+function helperFile(t: TestContext, name: string): string {
+  const file = join(dir, name + '.pid');
+  writeFileSync(file, '', { flag: 'wx' });
+  t.after(() => rmSync(file, { force: true }));
+  return file;
 }
 
 async function waitGone(pid: number): Promise<boolean> {
@@ -135,70 +147,128 @@ async function waitGone(pid: number): Promise<boolean> {
   return false;
 }
 
-test('aborting a stubborn call ends the CLI and every process it started', async () => {
-  const helper = join(dir, 'stubborn.pid');
+test('aborting a stubborn call ends the CLI and every process it started', async t => {
+  const helper = helperFile(t, 'stubborn');
   const controller = new AbortController();
   let pid = 0;
-  const { outcome } = await withProbe('MINO_TEST_CLAUDE_HELPER', helper, () => runOnce('stubborn', {
-    signal: controller.signal,
-    input: { onTurn: () => { void helperPid(helper).then(found => { pid = found; controller.abort(); }); } },
-  }));
+  const { outcome } = await withProbe('MINO_TEST_CLAUDE_HELPER', helper, async () => {
+    const running = runOnce('stubborn', { signal: controller.signal });
+    try {
+      pid = await helperPid(helper);
+    } finally {
+      controller.abort();
+      await running;
+    }
+    return running;
+  });
   assert.equal(outcome.kind, 'cancelled');
   assert.ok(await waitGone(pid), 'no orphan left behind');
 });
 
 async function helperPid(file: string): Promise<number> {
-  for (let i = 0; i < 200; i += 1, await new Promise(resolve => setTimeout(resolve, 10))) {
+  for (let i = 0; i < 200; i += 1, await wait(10)) {
     const pid = existsSync(file) ? Number(readFileSync(file, 'utf8')) : 0;
-    if (pid > 0) return pid;
+    if (Number.isSafeInteger(pid) && pid > 1) {
+      assert.equal(gone(pid), false, 'the announced helper must be alive');
+      return pid;
+    }
   }
   throw new Error('the fake CLI started no helper');
 }
 
-function killLeftover(pid: number): void {
-  try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ }
+for (const when of ['before', 'after'] as const) {
+  test(`an abandoned helper exits cleanly if its file disappears ${when} the PID announcement`, async t => {
+    const file = helperFile(t, 'abandoned-' + when);
+    if (when === 'before') rmSync(file);
+    const child = spawn(process.execPath, [fixture, 'helper', 'orphan'], {
+      env: { ...process.env, MINO_TEST_CLAUDE_HELPER: file }, stdio: 'ignore',
+    });
+    const exit = once(child, 'exit');
+    try {
+      assert.ok(child.pid);
+      if (when === 'after') {
+        assert.equal(await helperPid(file), child.pid);
+        writeFileSync(file, '');
+        rmSync(file);
+      }
+      assert.ok(await waitGone(child.pid));
+      assert.deepEqual(await exit, [0, null]);
+      assert.equal(existsSync(file), false);
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    }
+  });
 }
 
+function holdNextDeadline(t: TestContext, limit: number): () => void {
+  const arm = globalThis.setTimeout;
+  let timer: NodeJS.Timeout | undefined;
+  let released = false;
+  t.mock.method(globalThis, 'setTimeout', (callback: () => void, ms: number) => {
+    assert.equal(ms, limit);
+    timer = arm(() => { if (released) callback(); }, ms);
+    return timer;
+  }, { times: 1 });
+  return () => {
+    assert.ok(timer, 'the engine armed no deadline');
+    released = true;
+    // Restarts a pending timer, and re-arms one that fired while held.
+    timer.refresh();
+  };
+}
+
+const TURN_LIMIT_MS = 300;
+const SIGN_IN_LIMIT_MS = 200;
+const LATE_HELPER_MS = String(TURN_LIMIT_MS + SIGN_IN_LIMIT_MS);
+
 for (const how of ['cancel', 'timeout', 'close'] as const) {
-  test(`a helper that ignores SIGTERM is dead once a ${how} returns, even though the CLI exited on SIGTERM`, async () => {
-    const file = join(dir, `orphan-${how}.pid`);
-    const engine = engineFor('orphan', { turnTimeoutMs: how === 'timeout' ? 300 : 5000 });
+  test(`a helper that ignores SIGTERM is dead once a ${how} returns, even though the CLI exited on SIGTERM`, async t => {
+    const file = helperFile(t, `orphan-${how}`);
+    const limit = how === 'timeout' ? TURN_LIMIT_MS : 5000;
+    const engine = engineFor('orphan', { turnTimeoutMs: limit });
     const controller = new AbortController();
     let pid = 0;
     try {
-      const outcome = await withProbe('MINO_TEST_CLAUDE_HELPER', file, async () => {
+      assert.equal((await engine.catalog()).state, 'ready');
+      const late = how === 'timeout' ? LATE_HELPER_MS : '0';
+      const outcome = await withProbe('MINO_TEST_CLAUDE_HELPER_DELAY_MS', late, () => withProbe('MINO_TEST_CLAUDE_HELPER', file, async () => {
+        const release = holdNextDeadline(t, limit);
         const running = engine.run({ turn, choice: { model: null, effort: null, speed: 'standard' }, signal: controller.signal, depart: () => ({ ok: true }), onStage: () => {}, onThread: () => {}, onTurn: () => {} });
         pid = await helperPid(file);
+        release();
         if (how === 'cancel') controller.abort();
         if (how === 'close') {
           await engine.close();
           assert.ok(gone(pid), 'the helper is dead when close() returns');
         }
         return running;
-      });
+      }));
       assert.ok(gone(pid), 'the helper is dead when run() returns');
       assert.deepEqual(outcome.kind === 'failed' ? outcome.code : outcome.kind, how === 'timeout' ? 'timeout' : 'cancelled');
     } finally {
-      killLeftover(pid);
       await engine.close();
     }
   });
 }
 
-test('a sign-in check whose helper holds the output open settles within its time limit and grace, and the helper dies', { timeout: 5000 }, async () => {
-  const file = join(dir, 'auth-held.pid');
-  const engine = engineFor('auth-held', { statusTimeoutMs: 200 });
+test('a sign-in check whose helper holds the output open settles within its time limit and grace, and the helper dies', { timeout: 5000 }, async t => {
+  const file = helperFile(t, 'auth-held');
+  const engine = engineFor('auth-held', { statusTimeoutMs: SIGN_IN_LIMIT_MS });
   let pid = 0;
   try {
-    const started = Date.now();
-    const status = await withProbe('MINO_TEST_CLAUDE_HELPER', file, () => engine.catalog());
-    const took = Date.now() - started;
-    pid = await helperPid(file);
+    const { status, took } = await withProbe('MINO_TEST_CLAUDE_HELPER_DELAY_MS', LATE_HELPER_MS, () => withProbe('MINO_TEST_CLAUDE_HELPER', file, async () => {
+      const release = holdNextDeadline(t, SIGN_IN_LIMIT_MS);
+      const checking = engine.catalog();
+      pid = await helperPid(file);
+      const started = Date.now();
+      release();
+      const status = await checking;
+      return { status, took: Date.now() - started };
+    }));
     assert.equal(status.state, 'unavailable');
-    assert.ok(took < 200 + 300 + 500, `the check took ${took} ms`);
+    assert.ok(took < SIGN_IN_LIMIT_MS + 300 + 500, `the check took ${took} ms from the start of its time limit`);
     assert.ok(gone(pid), 'the helper is dead when the check settles');
   } finally {
-    killLeftover(pid);
     await engine.close();
   }
 });
