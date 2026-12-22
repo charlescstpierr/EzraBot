@@ -609,17 +609,15 @@ function counting(handler: ChannelInboundHandler) {
   return { onMessage, handled };
 }
 
-function cursorCut(channels: ReturnType<typeof ledger>) {
-  let cut = true;
+function withVolatileCursor(channels: ReturnType<typeof ledger>) {
+  const cursors = new Map<string, string>();
   return {
     ...channels,
-    saveCursor(...args: Parameters<typeof channels.saveCursor>) {
-      if (cut) {
-        cut = false;
-        throw new Error('coupure avant l’écriture du curseur');
-      }
-      channels.saveCursor(...args);
+    cursor: (...[kind, account]: Parameters<typeof channels.cursor>) => cursors.get(`${kind}:${account}`) ?? null,
+    saveCursor(...[kind, account, cursor]: Parameters<typeof channels.saveCursor>) {
+      cursors.set(`${kind}:${account}`, cursor);
     },
+    loseCursor: () => cursors.clear(),
   };
 }
 
@@ -698,11 +696,13 @@ test('Telegram : après un envoi incertain libéré, un autre compte au même nu
   const { store, worker, counter } = threadSetup(keep(openLocalStore(), (opened) => opened.close()));
   keep(worker, (opened) => opened.close());
   const { onMessage, handled } = counting(createThreadReplyHandler({ store, worker }));
-  const runtime = keep(createChannelRuntime({ config: config({ telegram: telegram(tg.url).telegram }), onMessage, ...FAST, ledger: cursorCut(store.channels) }), (opened) => opened.stop());
+  const channels = withVolatileCursor(store.channels);
+  const runtime = keep(createChannelRuntime({ config: config({ telegram: telegram(tg.url).telegram }), onMessage, ...FAST, ledger: channels }), (opened) => opened.stop());
   await runtime.start();
   await until(() => runtime.status()[0]?.unknownOutboxCount === 1 && handled.count === 1, 'envoi incertain');
   release(runtime, 'telegram');
   await runtime.stopChannel('telegram');
+  channels.loseCursor();
   updates.splice(0, updates.length, tgUpdate(940, TG_USER, 'QUESTION_DEUX', ROOM_TWO));
   await runtime.setCredentials({ kind: 'telegram', token: OTHER_TOKEN });
   await runtime.startChannel('telegram');
@@ -727,11 +727,13 @@ test('Telegram : le même numéro rejoué vers un autre salon après libération
   const { store, worker, counter } = threadSetup(keep(openLocalStore(), (opened) => opened.close()));
   keep(worker, (opened) => opened.close());
   const { onMessage, handled } = counting(createThreadReplyHandler({ store, worker }));
-  const runtime = keep(createChannelRuntime({ config: config({ telegram: telegram(tg.url).telegram }), onMessage, ...FAST, ledger: cursorCut(store.channels) }), (opened) => opened.stop());
+  const channels = withVolatileCursor(store.channels);
+  const runtime = keep(createChannelRuntime({ config: config({ telegram: telegram(tg.url).telegram }), onMessage, ...FAST, ledger: channels }), (opened) => opened.stop());
   await runtime.start();
   await until(() => runtime.status()[0]?.unknownOutboxCount === 1 && handled.count === 1, 'envoi incertain');
   release(runtime, 'telegram');
   await runtime.stopChannel('telegram');
+  channels.loseCursor();
   updates.splice(0, updates.length, tgUpdate(940, TG_USER, 'QUESTION_UN', ROOM_TWO));
   await runtime.startChannel('telegram');
   await until(() => handled.count === 2, 'rejeu contradictoire traité');
@@ -880,7 +882,7 @@ const tgFailFirst = () => {
   return (_call: TgCall, res: ServerResponse) => (attempts++ === 0 ? reply(res, 502, { ok: false, description: 'Bad Gateway' }) : reply(res, 200, { ok: true, result: { message_id: 300 + attempts } }));
 };
 
-function lives(path: string, channels: () => ChannelEnvConfig, cut = false) {
+function lives(path: string, channels: () => ChannelEnvConfig, volatileCursor = false) {
   let turns = 0;
   return {
     turns: () => turns,
@@ -888,7 +890,7 @@ function lives(path: string, channels: () => ChannelEnvConfig, cut = false) {
       const store = openStore({ path, mascots: loadMascots(join(root, 'assets/mascots.json')) });
       const { worker, counter } = threadSetup(store);
       const { onMessage, handled } = counting(createThreadReplyHandler({ store, worker }));
-      const runtime = createChannelRuntime({ config: channels(), onMessage, ...FAST, ledger: cut ? cursorCut(store.channels) : store.channels });
+      const runtime = createChannelRuntime({ config: channels(), onMessage, ...FAST, ledger: volatileCursor ? withVolatileCursor(store.channels) : store.channels });
       try {
         await runtime.start();
         await step({ store, runtime, handled });

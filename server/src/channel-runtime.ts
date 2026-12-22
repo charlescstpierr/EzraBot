@@ -177,7 +177,6 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
     return config && saved ? { ...config, allowlist: saved } : config;
   };
   const settingsOf = (kind: ChannelKind) => ledger.settings(kind) ?? { enabled: true, botId: null, allowlist: null };
-  /** One reply at a time per received message: a resumed one waits for the one its channel's last stop cut. */
   const inFlight = new Map<string, Promise<void>>();
   /** Set by `stop()`: from then on no channel starts again. */
   let closing = false;
@@ -247,16 +246,23 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
   function answer(origin: ChannelOrigin, guard: ChannelOutboxGuard, signal: AbortSignal, record: Recorder, act: (reply: ChannelReply) => void | Promise<void>) {
     const key = receiptKey(origin);
     const target = { chatId: origin.chatId, threadKey: origin.threadKey, replyToMessageId: origin.messageId };
-    const reply: ChannelReply = (text, canSendNextPart) => guard.send(target, text, channelReplyKey(origin.updateId), signal, canSendNextPart);
+    const reply: ChannelReply = async (text, canSendNextPart) => {
+      const sent = await guard.send(target, text, channelReplyKey(origin.updateId), signal, canSendNextPart);
+      if (!sent.ok && sent.outcome === 'failed') record(new Error('La réponse n’a pas pu être envoyée. Elle reste lisible sur le PC.'), false);
+      return sent;
+    };
     const work = (inFlight.get(key) ?? Promise.resolve())
       .then(() => act(reply))
-      .then(() => { if (!signal.aborted) ledger.remember(origin); })
+      .then(() => {
+        if (signal.aborted) return;
+        if (ledger.owedRequest(origin)) record(new Error('Réponse en attente. Elle sera reprise au prochain démarrage du canal.'), false);
+        else ledger.remember(origin);
+      })
       .catch((error: unknown) => record(error, false))
       .finally(() => { if (inFlight.get(key) === work) inFlight.delete(key); });
     inFlight.set(key, work);
   }
 
-  /** Resumes the replies this account still owes, then returns what receives its new messages. */
   function serve(adapter: ChannelAdapter, guard: ChannelOutboxGuard, allowlist: ChannelAllowlist, signal: AbortSignal, record: Recorder) {
     const { onMessage } = options;
     const owed = ledger.owed(adapter.kind);
@@ -324,14 +330,16 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
     const running: Running = {
       controller,
       done: done.then(() => undefined, (error: unknown) => record(error, true))
-        .finally(() => { if (slots[kind].running === running) slots[kind].running = null; }),
+        .finally(() => {
+          controller.abort();
+          if (slots[kind].running === running) slots[kind].running = null;
+        }),
     };
     return running;
   }
 
-  /** A withdrawn authorization is final: allowing the sender or the room again revives no reply. */
   function withholdRefused(kind: ChannelKind): void {
-    const allowlist = configOf(kind)?.allowlist ?? settingsOf(kind).allowlist;
+    const allowlist = configOf(kind)?.allowlist ?? settingsOf(kind).allowlist ?? options.config.defaults?.[kind].allowlist;
     if (!allowlist || ledger.withholdRefused(kind, allowlist) === 0) return;
     slots[kind].lastError = WITHHELD;
     options.log?.({ event: 'channel', kind, state: 'withheld', reason: WITHHELD });
@@ -340,7 +348,7 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
   async function startNow(kind: ChannelKind): Promise<ChannelStatus> {
     const slot = slots[kind];
     if (closing || slot.running) return statusOf(kind);
-    const config = disabledReason(kind) === null ? configOf(kind) : null;
+    const config = settingsOf(kind).enabled && disabledReason(kind) === null ? configOf(kind) : null;
     if (config) Object.assign(slot, { failed: false, lastError: null });
     withholdRefused(kind);
     if (!config) return statusOf(kind);
@@ -377,7 +385,7 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
 
   return {
     async start() {
-      await Promise.all(CHANNEL_KINDS.filter((kind) => settingsOf(kind).enabled).map((kind) => serial(kind, () => startNow(kind))));
+      await Promise.all(CHANNEL_KINDS.map((kind) => serial(kind, () => startNow(kind))));
       return CHANNEL_KINDS.map(statusOf);
     },
     async stop() {
@@ -393,9 +401,7 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
       // The reply handler reads the character at each message: only a new allowlist needs a new adapter.
       if (!change.allowlist) return statusOf(kind);
       if (slots[kind].running) await stopNow(kind);
-      if (settingsOf(kind).enabled) return startNow(kind);
-      withholdRefused(kind);
-      return statusOf(kind);
+      return startNow(kind);
     }),
     releaseUnknown: (kind, accountRef) => onCard(kind, accountRef, (accountId) => ledger.releaseUnknown(kind, accountId)),
     designate: (kind, accountRef, senderIds) => onCard(kind, accountRef, (accountId) => ledger.replaceDesignations(kind, accountId, senderIds)),
@@ -406,7 +412,7 @@ export function createChannelRuntime(options: ChannelRuntimeOptions): ChannelRun
       slot.config = credentials.kind === 'telegram'
         ? { kind: 'telegram', token: credentials.token, ...shared }
         : { kind: 'slack', appToken: credentials.appToken, botToken: credentials.botToken, ...(credentials.botUserId ? { botUserId: credentials.botUserId } : {}), ...shared };
-      return settingsOf(kind).enabled ? startNow(kind) : statusOf(kind);
+      return startNow(kind);
     }),
     removeCredentials: (kind) => queueCredentialChange(kind, (slot) => { slot.config = null; return statusOf(kind); }),
   };

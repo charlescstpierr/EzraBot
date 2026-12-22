@@ -71,6 +71,9 @@ CREATE TABLE channel_deliveries(
   conversation TEXT NOT NULL CHECK(conversation IN ('direct', 'room')),
   UNIQUE(adapter, account_id, update_id)
 ) STRICT;
+CREATE TABLE channel_withheld_replies(
+  request_message_id TEXT PRIMARY KEY REFERENCES origins(message_id) ON DELETE CASCADE
+) STRICT;
 `;
 
 type ChannelUpdate = Pick<ChannelInboundMessage, 'adapter' | 'accountId' | 'updateId'>;
@@ -107,6 +110,7 @@ export type ChannelLedger = {
   owedRequest(update: ChannelUpdate): { messageId: string; botId: string; text: string } | null;
   /** Erases the destination: nothing resumes this reply any more. */
   settle(update: ChannelUpdate): void;
+  mayReply(requestMessageId: string): boolean;
   /** Settles the owed replies `allowlist` refuses. Returns how many. */
   withholdRefused(kind: ChannelKind, allowlist: ChannelAllowlist): number;
   /** Every stored reason is redacted against `secrets` first. */
@@ -148,9 +152,18 @@ export function createChannelLedger(kit: Pick<LedgerKit, 'get' | 'all' | 'run' |
   const settle = ({ adapter, accountId, updateId }: ChannelUpdate) => {
     run('DELETE FROM channel_deliveries WHERE adapter = ? AND account_id = ? AND update_id = ?', adapter, accountId, updateId);
   };
-  // A send the previous server never finished may have reached the platform: only an operator may retry it.
-  run(`UPDATE channel_outbox SET state = 'unknown', reason = 'serveur arrêté pendant l’envoi ; une action de l’opérateur est requise', updated_at = ?
-    WHERE state = 'sending'`, now());
+  kit.transaction(() => {
+    run(`UPDATE channel_outbox SET state = 'unknown', reason = 'serveur arrêté pendant l’envoi ; une action de l’opérateur est requise', updated_at = ?
+      WHERE state = 'sending'`, now());
+    for (const row of all('SELECT adapter, account_id, update_id FROM channel_deliveries')) {
+      const adapter = oneOf(row, 'adapter', ['telegram', 'slack']);
+      const accountId = str(row, 'account_id');
+      const updateId = str(row, 'update_id');
+      const started = get(`SELECT 1 FROM channel_outbox WHERE adapter = ? AND account_id = ? AND idempotency_key = ? AND state IN ('sent','unknown')`,
+        adapter, accountId, channelReplyKey(updateId));
+      if (started) settle({ adapter, accountId, updateId });
+    }
+  });
 
   return {
     settings(kind) {
@@ -202,10 +215,21 @@ export function createChannelLedger(kit: Pick<LedgerKit, 'get' | 'all' | 'run' |
       return row ? { messageId: str(row, 'id'), botId: str(row, 'bot_id'), text: str(row, 'text') } : null;
     },
     settle,
+    mayReply(requestMessageId) {
+      return !!get(`SELECT 1 FROM origins WHERE message_id = ?
+        AND NOT EXISTS (SELECT 1 FROM channel_withheld_replies WHERE request_message_id = origins.message_id)`, requestMessageId);
+    },
     withholdRefused(kind, allowlist) {
-      const refused = owed(kind).filter((origin) => !isAllowedChannelSender(allowlist, origin));
-      refused.forEach(settle);
-      return refused.length;
+      return kit.transaction(() => {
+        const refused = owed(kind).filter((origin) => !isAllowedChannelSender(allowlist, origin));
+        for (const origin of refused) {
+          run(`INSERT OR IGNORE INTO channel_withheld_replies(request_message_id)
+            SELECT request_message_id FROM channel_deliveries WHERE adapter = ? AND account_id = ? AND update_id = ?`,
+            kind, origin.accountId, origin.updateId);
+          settle(origin);
+        }
+        return refused.length;
+      });
     },
     outbox(kind, secrets = []) {
       return {

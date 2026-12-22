@@ -145,7 +145,6 @@ function fixedEngine(turns: { count: number }, text: string): Engine {
 type Boot = { token?: Token; allowlist?: string; path?: string; replyTimeoutMs?: number };
 type Life = { store: Store; runtime: ChannelRuntime; work(): Promise<void>; status(): ReturnType<ChannelRuntime['status']>[number]; stop(): Promise<void> };
 
-/** One data space across several server lives. The worker only runs when `work` is called, so a request can wait in the queue. */
 function serverOf(kind: ChannelKind, platform: Platform, text = MODEL_REPLY) {
   const ids = IDS[kind];
   const path = join(mkdtempSync(join(tmpdir(), 'mino-reprise-')), 'mino.sqlite');
@@ -180,7 +179,6 @@ function serverOf(kind: ChannelKind, platform: Platform, text = MODEL_REPLY) {
   const identified = (life: Life) => until(() => life.status().accountRef !== null, 'compte identifié');
   return {
     path, turns, boot, identified,
-    /** A first life that admits the request, sees the platform confirm it, and stops before the turn. */
     async admit(room: string = ids.room, before: (life: Life) => void = () => {}) {
       const life = boot();
       await life.runtime.start();
@@ -193,7 +191,6 @@ function serverOf(kind: ChannelKind, platform: Platform, text = MODEL_REPLY) {
       await life.stop();
       assert.deepEqual([platform.posts().length, turns.count], [0, 0], 'rien n’est encore calculé ni envoyé');
     },
-    /** A later life, long enough for whatever it could still send. */
     async live(options: Boot = {}, step: (life: Life) => Promise<void> = async () => {}) {
       const life = boot(options);
       await life.work();
@@ -324,6 +321,21 @@ for (const kind of KINDS) {
     assert.deepEqual([platform.posts(), server.turns.count], [[], 1]);
   });
 
+  test(`${kind} : la suppression du Bot efface aussi le retrait d’une ancienne réponse`, async (t) => {
+    const platform = await platformOf(t, kind);
+    const server = serverOf(kind, platform);
+    await server.admit();
+    await server.live({ allowlist: `user:${ids.otherUser}` });
+    const withheld = () => raw(server.path, (db) => db.prepare('SELECT count(*) AS n FROM channel_withheld_replies').get()?.n);
+    assert.equal(withheld(), 1);
+    const pc = server.boot();
+    const bot = pc.store.view().bots.find(({ id }) => id === BOT)!;
+    command(pc.store, { type: 'bot.delete', requestId: randomUUID(), botId: BOT, confirmName: bot.name, expected: bot.deletion });
+    await pc.stop();
+    assert.equal(withheld(), 0);
+    assert.deepEqual(platform.posts(), []);
+  });
+
   test(`${kind} : la liste de démarrage retire le droit même si le PC avait arrêté le canal`, async (t) => {
     const platform = await platformOf(t, kind);
     const server = serverOf(kind, platform);
@@ -372,6 +384,8 @@ for (const kind of KINDS) {
     await until(() => platform.listening('first'), 'connexion ouverte');
     platform.ask(ids.room, true);
     await until(() => workOf(first.store) !== undefined && platform.confirmed(), 'demande admise');
+    const expected = kind === 'telegram' ? `[Telegram · ${'a'.repeat(59)}] ${ASKED}` : `[Slack] ${ASKED}`.padEnd(LIMITS.messageChars - 1, 'a');
+    assert.equal(first.store.view().messages.find((message) => message.role === 'user')?.text, expected);
     await first.stop();
     const { lastError } = await server.live();
     assert.deepEqual([lastError, platform.posts(), server.turns.count], [null, [homePost(kind)], 1]);

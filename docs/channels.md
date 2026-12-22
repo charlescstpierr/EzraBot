@@ -17,7 +17,10 @@
 
 La migration 34 ajoute `channel_designations(adapter, account_id, sender_id, designation_id, created_at)` : les personnes désignées depuis le PC, chacune sur le compte vérifié qui reçoit ses messages. `designation_id` est un identifiant opaque, jamais affiché. Une personne gardée dans la liste garde le sien. Une personne ajoutée, même retirée auparavant, en reçoit un nouveau. Elle ajoute aussi `origins.channel_designation` et `threads.channel_private`. La migration crée la table vide. Aucune liste autorisée, aucun nom, aucun premier expéditeur ni aucun ancien réglage ne désigne quelqu’un.
 
-La migration 37 ajoute `channel_deliveries(request_message_id, adapter, account_id, update_id, message_id, chat_id, thread_key, sender_id, conversation)` : la destination de chaque réponse encore due. La ligne est écrite dans la même transaction que la demande. Elle ne contient ni texte, ni nom, ni jeton. Elle est effacée dès que la réponse est partie, incertaine, refusée par la plateforme ou retenue, et avec le Bot supprimé. La migration crée la table vide : une demande reçue avant elle n’a pas de destination gardée.
+La migration 37 crée deux tables vides. Une demande admise avant cette migration ne donne lieu à aucun envoi automatique.
+
+- Le serveur enregistre la destination dans `channel_deliveries` et la demande dans la même transaction. La destination contient les identifiants du compte, du message, de la conversation, du fil et de l’expéditeur. Elle ne contient ni texte, ni nom, ni jeton. Le serveur l’efface après un envoi, un résultat incertain, un refus ou la suppression du Bot.
+- Si la liste autorisée exclut le destinataire d’une réponse en attente, `channel_withheld_replies` garde uniquement l’identifiant local de la demande. Ce retrait reste valable en cas de redélivrance. La suppression de la demande efface aussi cette trace.
 
 `bot_id` référence `bots(id)` avec `ON DELETE SET NULL`. La suppression d'un personnage remet aussi `bot_id` à NULL quand le personnage reste comme témoin. Le canal revient alors au personnage actif.
 
@@ -118,20 +121,20 @@ Dans la conversation privée d’une personne désignée, une proposition de ser
 
 ### Reprise après un arrêt
 
-Slack est acquitté et le curseur Telegram avance avant la fin du tour. Un arrêt pendant ce temps ne perd plus la réponse. À chaque démarrage du canal, après l’identification du compte et avant toute nouvelle réception, le serveur reprend les lignes de `channel_deliveries` de ce compte :
+Slack peut avoir reçu son accusé et Telegram son nouveau curseur alors que le Bot prépare encore la réponse. Au démarrage du canal, le serveur identifie le compte et recherche les réponses dues sur ce compte.
 
-1. Il rejoue la commande d’origine avec la destination gardée. Le store compare la signature du compte, du salon, du fil, de l’expéditeur, du message et de la désignation. La commande ne relance aucun tour.
-2. Il attend la fin du travail si besoin, puis envoie la réponse une fois, par `ChannelOutboxGuard`. Un envoi déjà commencé avant l’arrêt n’est pas refait : il reste `unknown`, sous la même règle de libération.
-3. Si l’origine ou les droits ne correspondent plus, il efface la destination et `lastError` affiche « Réponse retenue ». La réponse reste lisible sur le PC.
+1. Le serveur retrouve la commande déjà admise. Il vérifie le compte, le salon, le fil, l’expéditeur, le message et la désignation. Il ne relance aucun tour. Si l’origine ou les droits ont changé, il efface la destination et affiche « Réponse retenue » sur le PC.
+2. Si le travail est en cours, le serveur attend sa fin. Il vérifie encore la présence de la demande et la désignation avant chaque morceau de la réponse. Une suppression ou un retrait ne peut pas rappeler un morceau déjà parti.
+3. Si un envoi a commencé sans confirmation, il reste `unknown`. Le libérer permet de traiter une nouvelle présentation du même message. Cette action seule ne déclenche aucun envoi.
 
-Un expéditeur ou un salon retiré de la liste autorisée perd ses réponses en attente, même si le canal est arrêté. L’autoriser de nouveau ne les rend pas. Une réponse due par un autre compte attend le retour de ce compte, et `lastError` le signale. Un canal arrêté depuis le PC ne reprend rien avant son prochain démarrage.
+Un canal arrêté depuis le PC ou après une erreur de réception définitive cesse de livrer les réponses. Un canal arrêté depuis le PC attend un démarrage explicite. À chaque démarrage du serveur, la liste autorisée s’applique même si le canal est arrêté ou sans jeton. Réinscrire une personne ou un salon ne rétablit aucune réponse retirée. Une réponse due par un autre compte attend le retour de ce compte. Le PC le signale.
 
-Limites :
+Limites connues
 
-- Une réponse qui dépasse 10 minutes part seulement au prochain démarrage du canal.
-- Un refus de la plateforme pendant le service n’est pas retenté.
-- `lastError` reste en mémoire : un redémarrage efface le signal.
-- Une coupure brutale entre l’acquittement Slack et l’enregistrement de la demande perd encore le message.
+- Après dix minutes d’attente, le serveur garde la destination et signale la réponse en attente. Il pourra la livrer au prochain démarrage du canal ou si la plateforme lui présente de nouveau la demande.
+- Si la plateforme refuse l’envoi, le PC le signale. Le serveur ne réessaie pas automatiquement.
+- Le serveur garde `lastError` en mémoire. Un redémarrage efface ce message.
+- Une coupure entre l’accusé Slack et l’enregistrement de la demande peut encore faire perdre le message.
 
 Les démarrages et arrêts d'un même canal s'exécutent l'un après l'autre, dans l'ordre des appels. Après l'arrêt du serveur, aucun canal ne redémarre.
 
