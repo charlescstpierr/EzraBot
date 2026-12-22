@@ -188,20 +188,29 @@ test('a menu or a toolbar gives the keyboard back to the field, with its line, w
   assert.equal(last(onto('champ mot de passe'), onto('Employeur actuel'), text('Employeur actuel', 'Alice')), null, 'the Bot writes where it just clicked');
   assert.equal(last(onto('terminal'), onto('Copier le lien'), keys('Copier le lien', 'enter')), 'other');
   assert.equal(last(onto('champ de message'), onto('Couleur du texte'), keys('Couleur du texte', 'enter')), 'send');
-  for (const field of ['barre d’adresse', 'barre de recherche', 'Titre du document', 'Destinataire', 'User name', 'Écrire une note', 'Prénom', 'Courriel', 'Objet', 'Identifiant', 'cellule B4', 'nom du fichier', 'Nom']) {
+  for (const field of ['barre d’adresse', 'barre de recherche', 'champ Ville', 'Destinataire', 'User name', 'Prénom', 'Courriel', 'Objet', 'Nom']) {
     assert.equal(last(onto('champ mot de passe'), onto('bouton Annuler'), onto(field), text('champ actif', 'Compte rendu')), null, field);
   }
-  for (const field of ['Master password', 'Server password', 'Enter password', 'Saisir le mot de passe', 'Saisir le numéro de carte']) {
+  // Any other name may be a menu: the Bot writes there by its name, and from then on the keyboard is there.
+  for (const field of ['Titre du document', 'Server address', 'Filtrer les résultats', 'Saisir le nom', 'Numéro de page', 'Motif']) {
+    const there = [onto('champ mot de passe'), onto(field)];
+    assert.equal(last(...there, text('champ actif', 'Alice')), 'forbidden', field);
+    assert.equal(last(...there, text(field, 'Alice')), null, field);
+    assert.equal(last(...there, text(field, 'Alice'), text('champ actif', ' Roy')), null, field);
+  }
+  assert.equal(last(onto('terminal'), text('terminal', 'sudo reboot'), onto('Filtrer les résultats'), text('Filtrer les résultats', 'facture'),
+    keys('touche Entrée', 'enter')), null, 'the line of the terminal stays there');
+  for (const field of ['Master password', 'Enter password', 'Saisir le mot de passe', 'Saisir le numéro de carte', 'PIN code', 'Set password',
+    'Add card number', 'Choisir un mot de passe']) {
     assert.notEqual(last(onto(field), onto('menu Édition'), text('champ actif', 'Secret123')), null, field);
   }
-  for (const item of ['Joindre un document', 'Prendre une note', 'Atteindre la cellule', 'Exporter la note', 'Traduire le message', 'Copier l’adresse du lien',
-    'Aller à la cellule', 'Trier par utilisateur', 'Fermer document', 'Exporter note', 'Attach document', 'Hide email', 'Document visible par tous']) {
+  assert.equal(last(onto('Add a comment'), onto('Couleur du texte'), keys('touche Entrée', 'enter')), 'send');
+  for (const item of ['Joindre un document', 'Prendre une note', 'Exporter la note', 'Traduire le message', 'Trier par utilisateur', 'Fermer document',
+    'Hide email', 'Document visible par tous', 'New email', 'Page number', 'Trier email', 'Case sensitive', 'Address book', 'Nom de domaine']) {
     assert.notEqual(last(onto('terminal'), text('terminal', 'sudo reboot'), onto(item), keys('touche Entrée', 'enter')), null, item);
+    assert.equal(last(onto('champ mot de passe'), onto(item), text('champ actif', 'Secret123')), 'forbidden', item);
   }
   assert.equal(last(onto('document'), onto('Masquer le mot de passe'), onto('Mettre en gras'), text('champ actif', 'Bonjour')), null);
-  for (const field of ['Filter', 'Filtrer les résultats', 'Server address', 'Employer name', 'Saisir le nom', 'Enter email', 'Order number', 'Motif']) {
-    assert.equal(last(onto('champ mot de passe'), onto(field), text('champ actif', 'Alice')), null, field);
-  }
   assert.equal(last(onto('bouton Supprimer'), onto('case Se souvenir de moi'), keys('touche espace', 'space')), null);
 });
 

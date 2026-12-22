@@ -113,7 +113,8 @@ export function agreed(agreement: Agreement, args: ActArgs, gesture: DesktopGest
 export function left(agreement: Agreement, args: ActArgs, gesture: DesktopGesture): void {
   const before = agreement.focus.names;
   agreement.focus = focusAfter(agreement.focus, judged(args, gesture));
-  if (writesLetters(gesture)) agreement.written.push(...agreement.focus.names);
+  // One letter may be a shortcut on a button. A text is written in a field, the one the Bot names.
+  if (gesture.kind === 'type' && gesture.text.trim().length > 1 && namesPlace(args)) agreement.written.push(args.target);
   // Tab went to another place than the one clicked.
   if (gesture.kind === 'keys' && before.length > 0 && !before.some(name => agreement.focus.names.includes(name))) agreement.at = null;
   if (gesture.kind === 'click') agreement.at = { x: gesture.x, y: gesture.y };
