@@ -49,7 +49,9 @@ export function serveDesktopApp(store: Store, log: (event: Record<string, unknow
     if (ticket?.state !== 'live') return;
     const current = worker();
     const works = store.liveWorks(ticket.botId, ticket.threadId);
-    for (const workId of works) store.dispatch({ type: 'work.cancel', requestId: randomUUID(), workId }, { activeWorkIds: current.activeWorkIds, entry: 'pc' });
+    for (const workId of works) {
+      store.dispatch({ type: 'work.cancel', requestId: randomUUID(), workId }, { activeWorkIds: current.activeWorkIds, entry: 'pc', stop: kind });
+    }
     current.sync();
     log({ event: 'desktop-stop', kind, cancelled: works.length });
   };

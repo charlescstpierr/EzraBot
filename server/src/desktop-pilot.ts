@@ -2,6 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { DESKTOP_ACT } from './admission.js';
+import type { DesktopReason } from './desktop-reasons.js';
 import type { ReceiptEnd, ReceiptState } from './gesture-receipts.js';
 import type { Claim, Store } from './store.js';
 
@@ -110,9 +111,12 @@ export type DesktopGestureReply = { ok: boolean; receiptId: string | null; state
 
 /**
  * `approval` is worth one call to `approved`, within `expiresInMs`. A refusal always has a reason: a bounded code for the caller
- * and a French sentence for the Bot. In both cases no gesture left.
+ * and a French sentence for the Bot. In both cases no gesture left. `answered`: the person said yes, and the turn or the session
+ * ended before the approval could serve.
  */
-export type DesktopConfirmation = { ok: true; approval: string; expiresInMs: number; text: string } | { ok: false; reason: string; text: string };
+export type DesktopConfirmation =
+  | { ok: true; approval: string; expiresInMs: number; text: string }
+  | { ok: false; reason: string; text: string; answered?: true };
 
 export type DesktopPilotGateway = {
   /** The GNOME session the person approved, or null. */
@@ -200,7 +204,7 @@ const REFUSED_TEXT: Record<string, string> = {
   approval: 'l’accord de la personne ne vaut pas, ou ne vaut plus, pour ce geste.',
   focus: 'une fenêtre d’EzraBot a le clavier. Le texte n’irait pas dans la fenêtre visée.',
   reserved: 'ces touches confirment un geste ou arrêtent le Bot. Seule la personne les presse.',
-};
+} satisfies Partial<Record<DesktopReason, string>>;
 const STOPPED_BY_PERSON = 'la personne a arrêté le Bot.';
 /** Why a question ended without a yes. The other codes are ends of the session (desktop/src/desktop-pilot.ts). */
 const NOT_CONFIRMED_TEXT: Record<string, string> = {
@@ -215,9 +219,10 @@ const NOT_CONFIRMED_TEXT: Record<string, string> = {
   locked: 'l’écran est verrouillé.',
   timeout: 'l’application PC n’a pas répondu.',
   link: 'l’application PC ne répond plus.',
-  user: STOPPED_BY_PERSON, shortcut: STOPPED_BY_PERSON, interrupt: STOPPED_BY_PERSON, takeover: STOPPED_BY_PERSON, quit: STOPPED_BY_PERSON,
-};
-const notConfirmed = (code: string): DesktopConfirmation => {
+  user: STOPPED_BY_PERSON, shortcut: STOPPED_BY_PERSON, interrupt: STOPPED_BY_PERSON, takeover: STOPPED_BY_PERSON,
+  quit: 'le mode bureau s’est fermé.',
+} satisfies Partial<Record<DesktopReason, string>>;
+const notConfirmed = (code: string): Extract<DesktopConfirmation, { ok: false }> => {
   const reason = REASON.test(code) ? code : 'stopped';
   return { ok: false, reason, text: `Geste non confirmé : ${NOT_CONFIRMED_TEXT[reason] ?? 'le contrôle du bureau s’est arrêté.'} Rien n’a été fait.` };
 };
@@ -232,7 +237,7 @@ function endOf(answer: Answer): End {
       return { state: 'refused', reason, text: `Geste refusé : ${REFUSED_TEXT[reason] ?? 'le bureau ne l’a pas fait.'} Rien n’a été fait.` };
     }
     case 'cut':
-      return { state: 'unknown', reason: 'cut', text: CUT };
+      return { state: 'unknown', reason: answer.reason === 'human' ? 'human' : 'cut', text: CUT };
     case 'unknown':
       return { state: 'unknown', reason: 'helper_exit', text: NO_ANSWER };
   }
@@ -399,7 +404,7 @@ async function askPerson(link: Link, claim: Claim, raw: unknown, signal?: AbortS
   if (said.outcome === 'refused') return end(notConfirmed(said.reason));
   if (link.instance !== instance || !turnLive(link.options, claim, signal)) {
     withdraw(link, id);
-    return end(notConfirmed(link.instance !== instance ? 'no_session' : 'turn_over'));
+    return end({ ...notConfirmed(link.instance !== instance ? 'no_session' : 'turn_over'), answered: true });
   }
   const { expiresInMs } = said;
   link.confirmation = { state: 'approved', approval: id, gesture, instance, attemptId: claim.attemptId, expiresAt: performance.now() + expiresInMs };

@@ -107,6 +107,7 @@ import { CHANNEL_DELIVERIES_MIGRATION, CHANNEL_DESIGNATIONS_TABLE, CHANNEL_MIGRA
 import { EVENT_MIGRATION, EVENT_POLL_MIGRATION, EVENT_READ_TOOLS, EVENT_ROTATION_MIGRATION, EventCommandSchema, createEvents, type PollCommit, type PolledPage, type ReceiveOutcome } from './events.js';
 import type { VerifiedDelivery } from './event-ingress.js';
 import type { DesktopModeTicket, LiveConversation } from './desktop-mode.js';
+import type { StopKind } from './driver-lease.js';
 import { GESTURE_RECEIPTS_MIGRATION, createGestureReceipts, type GestureReceipts } from './gesture-receipts.js';
 import { DESKTOP_TRACE_MIGRATION, DESKTOP_TRACE_PURGE_ORDER, createDesktopTraces, type DesktopTraces } from './desktop-trace.js';
 
@@ -178,6 +179,8 @@ export type DispatchContext = {
   entry?: RequestEntry;
   /** For `message.say` with `desktopMode`: what the server's registry says of that reference for this route. Absent: closed. */
   desktopMode?: DesktopModeTicket;
+  /** For `work.cancel`: the stop of the desktop app that ends this work. Absent: the person cancelled it in a thread. */
+  stop?: StopKind;
 };
 
 export type Store = {
@@ -1680,7 +1683,8 @@ export function openStore(options: StoreOptions): Store {
           if (task.cancelled_at === null) cancelTask(task);
           return { kind: 'work', workId: command.workId, state: workState(requireWork(command.workId)) };
         }
-        run(`UPDATE attempts SET state = 'cancelled', finished_at = ? WHERE work_id = ? AND state = 'running'`, now(), command.workId);
+        run(`UPDATE attempts SET state = 'cancelled', finished_at = ?, stop_cause = ? WHERE work_id = ? AND state = 'running'`,
+          now(), context.stop ?? 'thread', command.workId);
         const reported = tools.cancelReport(command.workId);
         if (reported) return { kind: 'work', workId: command.workId, state: reported };
         setWorkState(work, 'cancelled');
@@ -2919,17 +2923,20 @@ export function openStore(options: StoreOptions): Store {
 
   function observeUsage({ threadId, turnId, usage }: UsageObservation): void {
     const snapshot = JSON.stringify({ ...usage, receivedAt: now() });
-    const updated = run(
+    const updated = all(
       `UPDATE attempts SET usage = ?
        WHERE thread_id = ? AND turn_id = ?
-         AND (usage IS NULL OR json_extract(usage, '$.total.total') <= ?)`,
+         AND (usage IS NULL OR json_extract(usage, '$.total.total') <= ?) RETURNING id`,
       snapshot, threadId, turnId, usage.total.total,
     );
-    if (updated > 0) changed();
+    for (const attempt of updated) desktopTraces.moved(str(attempt, 'id'));
+    if (updated.length > 0) changed();
   }
 
   function recordBilled(claim: Claim, request: BilledRequest): void {
-    if (transaction(() => usageLedger.record(claim.attemptId, request))) changed();
+    if (!transaction(() => usageLedger.record(claim.attemptId, request))) return;
+    desktopTraces.moved(claim.attemptId);
+    changed();
   }
 
   function finishJob(claim: Claim, outcome: EngineOutcome): FinishResult {
@@ -2945,6 +2952,7 @@ export function openStore(options: StoreOptions): Store {
       tools.syncDrafts();
       return finished;
     });
+    desktopTraces.moved(claim.attemptId);
     if (result.kind === 'recorded') changed();
     return result;
   }

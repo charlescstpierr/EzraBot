@@ -6,16 +6,17 @@
 export const DESKTOP_TRACE_PATH = '/api/desktop/trace';
 
 /**
- * `not_asked`: a sensitive gesture without its zone, or of a sort already refused. `not_confirmed`: the person said no, or nothing.
+ * `shown`: an image of the screen was prepared for the model. `forbidden`: the Bot never types a password or a secret code.
+ * `not_asked`: a sensitive gesture whose question the person never had. `not_confirmed`: the person said no, or nothing.
  * `stopped`: the person stopped the Bot during this gesture or its question. `unknown`: no reliable answer, it may have acted.
  */
-export const DESKTOP_OUTCOMES = ['shown', 'done', 'refused', 'not_asked', 'not_confirmed', 'changed', 'stopped', 'unknown'] as const;
+export const DESKTOP_OUTCOMES = ['shown', 'done', 'refused', 'forbidden', 'not_asked', 'not_confirmed', 'changed', 'stopped', 'unknown'] as const;
 export type DesktopOutcome = (typeof DESKTOP_OUTCOMES)[number];
 
 export type DesktopStepView = {
   /** `look`, or a gesture: `click`, `double_click`, `right_click`, `scroll`, `keys`, `type`. */
   action: string;
-  /** What the person was asked about, for a sensitive gesture. */
+  /** What a sensitive gesture would do. */
   effect: string | null;
   outcome: DesktopOutcome;
   /** From the Bot's call to the image that answers it, without the person's time. Null: the server never saw its end. */
@@ -30,11 +31,15 @@ export type DesktopMeasures = {
   waitedMs: number;
   gestures: number;
   done: number;
-  /** Images the model received. */
+  /** Images prepared for the model. This server does not know which ones the engine then sent. */
   images: number;
   questions: number;
-  /** `closed`: the session with GNOME ended before the turn, and this server does not know why. */
+  /** Calls whose trace could not be written, and that left no receipt either. */
+  missing: number;
+  /** `closed`: the turn or its session with GNOME ended early, and no explicit act of the person is known. */
   stop: 'person' | 'closed' | null;
+  /** The code of that stop (desktop-reasons.ts), or null when none is known. */
+  stopCause: string | null;
   /** Nearest rank, on the gestures done whose duration is known. */
   p50Ms: number | null;
   p95Ms: number | null;

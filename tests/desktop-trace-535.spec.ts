@@ -10,14 +10,14 @@ const TURN: DesktopTurnTrace = {
   attemptId: "att_bureau",
   messageId: "m_reponse",
   measures: {
-    totalMs: 74_200, waitedMs: 3_400, gestures: 5, done: 1, images: 4, questions: 1, stop: "person", p50Ms: 640, p95Ms: 640, tokens: null, costUsdMicros: null,
+    totalMs: 74_200, waitedMs: 3_400, gestures: 6, done: 1, images: 4, questions: 1, missing: 0, stop: "person", stopCause: "human", p50Ms: 640, p95Ms: 640, tokens: null, costUsdMicros: null,
   },
   steps: [
     step("look", "shown", 210), step("click", "done", 640), step("type", "refused", 40), step("click", "not_confirmed", 120, { effect: "send", waitedMs: 3_400 }),
-    step("scroll", "changed", 330), step("keys", "unknown", null),
+    step("type", "forbidden", 20, { effect: "password" }), step("scroll", "changed", 330), step("keys", "unknown", null),
   ],
 };
-const SUMMARY = "5 gestes sur le bureau, 1 fait · 1 min 14 s, dont 3,4 s à vous attendre · 1 question · arrêté par vous";
+const SUMMARY = "6 gestes sur le bureau, 1 fait · 1 min 14 s, dont 3,4 s à vous attendre · 1 question · arrêté par vous";
 
 /** A conversation with one plain turn, then one turn on the desktop. Fictional data only. */
 async function withTurns(page: Page, turns: DesktopTurnTrace[], earlier = 0) {
@@ -74,14 +74,15 @@ test("sous la réponse, une ligne résume les gestes du bureau, et le clavier ou
   await line.focus();
   await page.keyboard.press("Enter");
   await expect(list(page).getByRole("listitem")).toHaveText([
-    "Lecture de l’écran · image reçue · 0,2 s",
+    "Lecture de l’écran · image préparée · 0,2 s",
     "Clic · fait · 0,6 s",
     "Saisie de texte · refusé · moins de 0,1 s",
     "Clic · pour envoyer · accord refusé ou sans réponse · 0,1 s · votre réponse : 3,4 s",
+    "Saisie de texte · pour toucher à un mot de passe · interdit au Bot · moins de 0,1 s",
     "Défilement · écran changé, rien fait · 0,3 s",
     "Touches · résultat inconnu · durée incomplète",
   ]);
-  await expect(reply(page)).toContainText("la moitié en 0,6 s au plus (p50), 95 % en 0,6 s au plus (p95) · Images : 4 · Jetons : non fourni · Coût : non fourni");
+  await expect(reply(page)).toContainText("la moitié en 0,6 s au plus (p50), 95 % en 0,6 s au plus (p95) · Images préparées pour le modèle : 4 · Jetons : non fourni · Coût : non fourni");
   await expect(line).toBeFocused();
   await page.keyboard.press("Space");
   await expect(list(page)).toHaveCount(0);
@@ -97,22 +98,56 @@ test("un lecteur d’écran lit la ligne, puis la liste numérotée une fois ouv
     - group:
       - text: ${SUMMARY}
       - list "Gestes du Bot sur le bureau":
-        - listitem: Lecture de l’écran · image reçue · 0,2 s
+        - listitem: Lecture de l’écran · image préparée · 0,2 s
         - listitem: Clic · fait · 0,6 s
       - text: /p50/
   `);
 });
 
 test("une durée que le serveur n’a pas vue finir est dite incomplète, et le coût connu s’affiche", async ({ page }) => {
-  const measures = { ...TURN.measures, totalMs: null, waitedMs: 0, gestures: 1, done: 0, questions: 0, stop: null, p50Ms: null, p95Ms: null, tokens: 12_345, costUsdMicros: 43_200 };
+  const measures = { ...TURN.measures, totalMs: null, waitedMs: 0, gestures: 1, done: 0, questions: 0, stop: null, stopCause: null, p50Ms: null, p95Ms: null, tokens: 12_345, costUsdMicros: 43_200 };
   await withTurns(page, [{ ...TURN, measures, steps: [step("click", "unknown", null)] }]);
   await desktopWindow(page);
   await page.goto("/");
   const line = reply(page).locator("summary", { hasText: "sur le bureau" });
   await expect(line).toHaveText("1 geste sur le bureau, 0 fait · durée incomplète");
   await line.click();
-  await expect(reply(page)).toContainText(/Images\s: 4 · Jetons\s: 12\s345 · Coût\s: 0,0432\s\$/);
+  await expect(reply(page)).toContainText(/Images préparées pour le modèle\s: 4 · Jetons\s: 12\s345 · Coût\s: 0,0432\s\$/);
   await expect(reply(page)).not.toContainText("p50");
+});
+
+test("une étape perdue rend la liste incomplète, et un arrêt sans auteur connu n’est pas dit de la personne", async ({ page }) => {
+  const measures = { ...TURN.measures, waitedMs: 0, gestures: 1, done: 1, questions: 0, missing: 2, stop: "closed" as const, stopCause: "quit" };
+  const none = { ...measures, gestures: 0, done: 0, missing: 1, stop: null, stopCause: null, p50Ms: null, p95Ms: null };
+  await withTurns(page, [{ ...TURN, measures, steps: [step("click", "done", 640)] }, { ...TURN, attemptId: "att_vide", measures: none, steps: [] }]);
+  await desktopWindow(page);
+  await page.goto("/");
+  await expect(reply(page).locator(".ez-desktop-trace summary")).toHaveText([
+    "1 geste sur le bureau, 1 fait · 1 min 14 s · contrôle du bureau arrêté pendant le tour · liste incomplète",
+    "Gestes du bureau non gardés · 1 min 14 s · liste incomplète",
+  ]);
+});
+
+test("à la révision suivante, la page donne la version qu’elle a, et un 304 garde la ligne", async ({ page }) => {
+  await withTurns(page, [TURN]);
+  const known: (string | undefined)[] = [];
+  await page.route("**/api/desktop/trace*", async (route) => {
+    const version = route.request().headers()["if-none-match"];
+    known.push(version);
+    if (version) return route.fulfill({ status: 304, headers: { etag: version } });
+    return route.fulfill({ json: { ok: true, turns: [TURN] }, headers: { etag: '"v1"' } });
+  });
+  await desktopWindow(page);
+  await page.goto("/");
+  const line = reply(page).locator("summary", { hasText: "sur le bureau" });
+  await expect(line).toHaveText(SUMMARY);
+  const before = known.length;
+  const composer = page.getByRole("textbox").last();
+  await composer.fill("Merci");
+  await composer.press("Enter");
+  await expect.poll(() => known.length).toBeGreaterThan(before);
+  expect(known.at(-1)).toBe('"v1"');
+  await expect(line).toHaveText(SUMMARY);
 });
 
 test("un tour sans bureau ne montre rien de nouveau", async ({ page }) => {

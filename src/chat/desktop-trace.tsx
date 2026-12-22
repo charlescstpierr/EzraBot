@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Monitor } from "lucide-react";
 import {
   DESKTOP_TRACE_PATH,
@@ -22,9 +22,10 @@ const EFFECT_WORDS: Record<string, string> = {
   other: "valider une action",
 };
 const OUTCOME_WORDS: Record<DesktopOutcome, string> = {
-  shown: "image reçue",
+  shown: "image préparée",
   done: "fait",
   refused: "refusé",
+  forbidden: "interdit au Bot",
   not_asked: "refusé, question non posée",
   not_confirmed: "accord refusé ou sans réponse",
   changed: "écran changé, rien fait",
@@ -53,15 +54,20 @@ function duration(ms: number): string {
 }
 
 function summaryOf(measures: DesktopMeasures): string {
-  const { gestures, done, totalMs, waitedMs, questions, stop } = measures;
+  const { gestures, done, totalMs, waitedMs, questions, missing, stop } =
+    measures;
+  const none = missing
+    ? "Gestes du bureau non gardés"
+    : "Aucun geste sur le bureau";
   const waited = waitedMs ? `, dont ${duration(waitedMs)} à vous attendre` : "";
   return [
     gestures
       ? `${count(gestures, "geste")} sur le bureau, ${count(done, "fait")}`
-      : "Aucun geste sur le bureau",
+      : none,
     totalMs === null ? "durée incomplète" : `${duration(totalMs)}${waited}`,
     questions && count(questions, "question"),
     stop && STOP_WORDS[stop],
+    missing && "liste incomplète",
   ]
     .filter(Boolean)
     .join(" · ");
@@ -73,7 +79,7 @@ function numbersOf(measures: DesktopMeasures): string {
     p50Ms !== null &&
       p95Ms !== null &&
       `Gestes faits\u00a0: la moitié en ${duration(p50Ms)} au plus (p50), 95\u00a0% en ${duration(p95Ms)} au plus (p95)`,
-    `Images\u00a0: ${images}`,
+    `Images préparées pour le modèle\u00a0: ${images}`,
     `Jetons\u00a0: ${tokens === null ? "non fourni" : NUMBER.format(tokens)}`,
     `Coût\u00a0: ${costUsdMicros === null ? "non fourni" : COST.format(costUsdMicros / 1e6)}`,
   ]
@@ -119,7 +125,8 @@ export function DesktopTrace({ turn }: { turn: DesktopTurnTrace }) {
 
 /**
  * The turns of this conversation that used the desktop, by the message they are shown under. Read again at each revision
- * of the view, only in the desktop app. The same answer keeps the same objects, so that no message renders again for it.
+ * of the view, only in the desktop app. When nothing of the desktop moved, the server answers 304 without reading its database,
+ * and the same objects stay, so that no message renders again.
  */
 export function useDesktopTraces(
   botId: string,
@@ -127,16 +134,24 @@ export function useDesktopTraces(
   rev: number,
 ): ReadonlyMap<string, readonly DesktopTurnTrace[]> {
   const [answer, setAnswer] = useState("");
+  const held = useRef({ url: "", etag: "" });
   useEffect(() => {
     if (!botId || !inDesktopApp()) return;
     const abort = new AbortController();
-    fetch(
-      `${DESKTOP_TRACE_PATH}?${new URLSearchParams({ botId, threadId }).toString()}`,
-      { headers: { "x-mino-csrf": csrfToken() }, signal: abort.signal },
-    )
-      .then((reply) => (reply.ok ? reply.text() : null))
-      .then((body) => {
-        if (body !== null) setAnswer(body);
+    const url = `${DESKTOP_TRACE_PATH}?${new URLSearchParams({ botId, threadId }).toString()}`;
+    const known = held.current.url === url ? held.current.etag : "";
+    fetch(url, {
+      headers: {
+        "x-mino-csrf": csrfToken(),
+        ...(known ? { "if-none-match": known } : {}),
+      },
+      signal: abort.signal,
+    })
+      .then(async (reply) => {
+        if (!reply.ok) return;
+        const body = await reply.text();
+        held.current = { url, etag: reply.headers.get("etag") ?? "" };
+        setAnswer(body);
       })
       .catch(() => {});
     return () => abort.abort();

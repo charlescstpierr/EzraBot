@@ -35,7 +35,7 @@ const turn = wanted ? turns.find(({ attemptId }) => attemptId === wanted) : turn
 if (!turn) fail(wanted ? `Aucun tour « ${wanted} » sur le bureau.` : 'Aucun tour n’a utilisé le bureau.');
 
 const { attemptId, measures, steps } = turn;
-const STOPS = { person: '1', closed: '0 connu, session GNOME fermée pendant le tour' };
+const STOPS = { person: '1', closed: '0 connu, contrôle du bureau arrêté pendant le tour' };
 const ms = value => (value === null ? null : `${value} ms`);
 const LINES = [
   ['Tour', attemptId],
@@ -45,9 +45,11 @@ const LINES = [
   ['Temps par geste, p95', ms(measures.p95Ms) ?? 'non mesuré'],
   ['Gestes', `${measures.gestures}, dont ${measures.done} faits`],
   ['Gestes sans durée complète', steps.filter(step => step.ms === null).length],
-  ['Images', measures.images],
+  ['Étapes non gardées', measures.missing],
+  ['Images préparées pour le modèle', measures.images],
   ['Questions', measures.questions],
   ['Arrêts par la personne', STOPS[measures.stop] ?? '0'],
+  ['Cause de l’arrêt', measures.stopCause ?? (measures.stop ? 'inconnue' : 'aucun arrêt')],
   ['Jetons', measures.tokens ?? 'non fourni'],
   ['Coût (USD)', measures.costUsdMicros === null ? 'non fourni' : measures.costUsdMicros / 1e6],
 ];

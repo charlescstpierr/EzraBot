@@ -432,7 +432,14 @@ export function createHttpServer(options: HttpOptions): Server {
     requireLocalGet(req);
     const place = TraceSchema.safeParse(Object.fromEntries(query));
     if (!place.success) throw new HttpRefusal(422, 'Donnez « botId » et « threadId », la conversation à lire.');
-    return sendJson(res, 200, { ok: true, turns: store.desktopTraces.turns(place.data.botId, place.data.threadId) });
+    const etag = `"${store.desktopTraces.version()}"`;
+    if (matchesEtag(req.headers['if-none-match'], etag)) {
+      res.writeHead(304, { ...SECURITY_HEADERS, etag });
+      res.end();
+      return;
+    }
+    const body = JSON.stringify({ ok: true, turns: store.desktopTraces.turns(place.data.botId, place.data.threadId) });
+    return send(res, 200, 'application/json; charset=utf-8', body, { etag });
   }
 
   /** The « Navigateur des Bots » routes load at their first request, and only on a server that has the sessions. A new registry gets a new handler. */

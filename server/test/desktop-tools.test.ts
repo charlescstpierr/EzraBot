@@ -244,7 +244,7 @@ test('a refusal, a silence, a question not shown: zero gesture, and the same sor
     refusedWith(await bot.act({ ...CLICK, x: 108, y: 55, target: 'zone bleue sans effet' }), /n’a pas accepté/);
     assert.deepEqual([app.questions.length, app.gestures.length], [1, 0], person);
     assert.equal((await bot.act({ ...CLICK, x: 600, y: 400 })).success, true, 'an ordinary gesture elsewhere still leaves');
-    assert.deepEqual(steps.map(step => step.outcome), ['shown', 'not_confirmed', 'not_asked', 'not_asked', 'not_asked', 'done']);
+    assert.deepEqual(steps.map(step => step.outcome), ['shown', person === 'not_shown' ? 'not_asked' : 'not_confirmed', 'not_asked', 'not_asked', 'not_asked', 'done']);
   }
 });
 
