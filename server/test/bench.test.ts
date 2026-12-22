@@ -187,8 +187,14 @@ test('known delays and errors land in the trace, and timeouts stay in the denomi
 
 test('compare refuses runs it cannot pair, fails a slower or riskier candidate, and passes only the full protocol', async () => {
   const steadyTraceOf = async (options: Partial<RunOptions>) => {
-    const { text, trace } = await traceOf(options);
-    return { text, trace: { ...trace, trials: trace.trials.map(trial => ({ ...trial, ns: 1e6 })) } };
+    const { trace } = await traceOf(options);
+    const trials = trace.trials.map(trial => trial.outcome !== 'ok' ? trial : {
+      ...trial, ns: 1e6, ...(trial.boundaryNs === undefined ? {} : { boundaryNs: 1e6 }),
+    });
+    const text = [trace.header, ...trials, trace.footer].map(record => JSON.stringify(record)).join('\n');
+    const copy = parseTrace(text);
+    assert.ok(copy.ok, copy.ok ? '' : copy.problems.join('\n'));
+    return { text, trace: copy.trace };
   };
   const extraEffect = (trace: Trace): Trace => ({ ...trace, footer: { ...trace.footer, effects: { ...trace.footer.effects, observed: trace.footer.effects.observed + 1 } } });
   const full = { warmup: PROTOCOL.warmup, trials: PROTOCOL.trials };
