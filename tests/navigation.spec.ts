@@ -337,6 +337,7 @@ for (const initial of [200, 503]) {
 test("sans navigateur configuré (503), la carte arrête de relire la liste, même quand le Bot change", async ({
   page,
 }) => {
+  await withoutStream(page);
   await page.clock.install();
   let reads = 0;
   await page.route(LIST, (route) => {
@@ -346,7 +347,11 @@ test("sans navigateur configuré (503), la carte arrête de relire la liste, mê
       json: { ok: false, code: "failed", error: "Le navigateur des Bots n’est pas configuré." },
     });
   });
+  const unavailable = page.waitForResponse(
+    (response) => response.url().endsWith("/api/browser-sessions") && response.status() === 503,
+  );
   await page.goto("/");
+  await unavailable;
   const input = page.getByRole("textbox", { name: "Message", exact: true });
   await expect(input).toBeEnabled();
   await expect.poll(() => reads).toBe(1);
@@ -360,6 +365,8 @@ test("sans navigateur configuré (503), la carte arrête de relire la liste, mê
     await expect(input).toHaveAttribute("placeholder", "Message");
   }
   await page.clock.runFor(20_000);
+  // Requests leave the page in order: a list read started by the clock is counted before this one answers.
+  await page.evaluate(() => fetch("/api/view"));
   expect(reads).toBe(1);
   await expect(page.locator(".ez-bss-card")).toHaveCount(0);
 });
