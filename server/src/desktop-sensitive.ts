@@ -139,13 +139,14 @@ const PLAIN_ON_ENTER = words(`nom, noms, name, names, renomm*, renam*, document*
   spreadsheet*, feuille, calculatrice, calculator, dossier*, folder*, fichier*, file, files, lanceur, launcher, application*, app, apps`);
 /** Where the Delete key takes characters out, and not files or messages. */
 const TEXT_ON_DELETE = words(`texte*, text, champ, champs, field, document*, editeur*, editor*, mot, mots, word, words, ligne, lignes, line, lines,
-  cellule*, cell, cells, caractere*, character*, paragraph*, corps, body, titre*, title*, nom, name`);
+  cellule*, cell, cells, caractere*, character*, paragraph*, corps, body, titre*, title*, nom, name, objet, subject`);
 
 /** What the Delete key would throw away, unless the target starts with the text inside or around it: « corps du courriel ». */
 const THINGS = words('fichier*, file, files, dossier*, folder*, documents, courriel*, email*, mail, mails, message*, photo*, image*, icone*, icon*');
 const TEXT_FIRST = words(`champ, zone, corps, texte, mot, mots, ligne, lignes, cellule, caractere, paragraphe, titre, nom, barre, recherch*, search, text, word,
   words, line, lines, cell, body`);
-const FILE_NAME = /\w\.\w/;
+/** The end of a file name, also after a parenthesis: « document (1).pdf ». A version number is not one. */
+const FILE_NAME = /\.(?!\d+\b)\w/;
 /** Whether the keyboard is in a text, as far as this name says. */
 function isText(place: string): boolean {
   if (FILE_NAME.test(place) || !(has(place, TEXT_ON_DELETE) || has(place, SEARCH))) return false;
@@ -159,17 +160,20 @@ const plain = (words: string): string => words.normalize('NFKD').replace(/[\p{M}
 
 /** A target that names the key, or whatever has the focus, and not the place: what the server knows of the focus then says where it goes. */
 const NO_PLACE = words(`touche*, key, keys, clavier, keyboard, barre d espace, space bar, spacebar, presser, press, appuyer, sur, la, le, l, the, un, une,
-  de, du, d, entree, enter, suppr, espace, space, tab, tabulation, barre, bar, shift, maj, ctrl, control, alt, super, echap, escape, fleche, arrow,
+  de, du, d, entree, enter, suppr, espace, space, tab, tabulation, barre, bar, shift, maj, ctrl, control, alt, super, echap, escape, esc, backtab,
+  majuscule, fleche, arrow,
   champ, field, zone, saisie, input, box, bouton, button, element, controle,
   actif, active, activee, focus, focused, courant, courante, current, selectionne, selectionnee, selected, ici, here`);
 /** Names of keys that are also the names of buttons. */
-const KEY_OR_BUTTON = words(`supprimer, delete, retour, return, arriere, inverse, suivant, suivante, precedent, precedente, next, previous, back, premier,
+const KEY_OR_BUTTON = words(`supprimer, delete, retour, return, arriere, inverse*, suivant, suivante, precedent, precedente, next, previous, back, premier,
   premiere, deuxieme, second, seconde, haut, bas, gauche, droite, up, down, left, right`);
-const KEY = words('touche*, key, keys, clavier, keyboard, presser, press, appuyer');
-function namesPlace(named: string): boolean {
+const KEY = words('touche*, key, keys, clavier, keyboard, presser, press, appuyer, tab, tabulation, backtab');
+const HAS_SUCH_NAME = ['delete', 'enter', 'backspace', 'up', 'down', 'left', 'right'];
+/** Whether this names a place. « Supprimer » with the Delete key names the key; with Tab, it names a button. */
+function namesPlace({ target: named, keys = [] }: Pick<JudgedAct, 'target' | 'keys'>): boolean {
   const target = plain(named);
-  const place = has(target, BUTTON) && !has(target, KEY) ? target : target.replace(KEY_OR_BUTTON, ' ');
-  return place.replace(NO_PLACE, ' ').trim() !== '';
+  const theKey = has(target, KEY) || (!has(target, BUTTON) && keys.some(key => HAS_SUCH_NAME.includes(key)));
+  return (theKey ? target.replace(KEY_OR_BUTTON, ' ') : target).replace(NO_PLACE, ' ').trim() !== '';
 }
 
 /** What pressing this target does: every row whose words are there. */
@@ -186,14 +190,13 @@ function matching(target: string): DesktopEffect[] {
  * the known place when the Bot names nothing but the key and the focus did not move. Empty: nobody knows what has the focus.
  */
 type Place = { target: string; names: readonly string[]; there: string; line: string };
-function placeOf(named: string, focus: Focus): Place {
-  const target = plain(named);
-  const elsewhere = namesPlace(named);
-  // A vague target may still be the place behind a menu or a toolbar.
-  const around = elsewhere ? focus.names : [...focus.names, ...(focus.behind ?? [])];
-  const names = focus.away && elsewhere ? [] : around.map(plain);
+function placeOf(act: JudgedAct, focus: Focus): Place {
+  const target = plain(act.target);
+  const elsewhere = namesPlace(act);
+  // The keyboard may still be in the field behind a menu or a toolbar, whatever the Bot calls it.
+  const names = focus.away && elsewhere ? [] : [...focus.names, ...(focus.behind ?? [])].map(plain);
   const known = focus.sure ? focus.names.map(plain).join(' ') : '';
-  return { target, names, there: elsewhere ? target : known, line: focus.line };
+  return { target, names, there: elsewhere ? target : known, line: focus.line + (act.text ?? '') };
 }
 const either = ({ target, names }: Place, list: RegExp): boolean => [target, ...names].some(name => has(name, list));
 const sends = (place: string): boolean => has(place, SENDS_ON_ENTER) && !has(place, LETTER_BODY) && !has(place, SEARCH);
@@ -202,12 +205,12 @@ const command = (line: string): boolean => line.split('\n').some(row => COMMANDS
 const TITLED = [
   /^(?:champ|zone|barre) (?:de |du |d )?(?:recherche|search)\b/, /^(?:recherche|rechercher|search) (?:dans|in)\b/, /^(?:document|corps|body)\b/,
 ];
-/** A verb, or the end of a file name: « Document : supprimer », « document.sh ». The words then count. */
-const VERB = /(?:er|ir|re)$|^(?:delete|send|share|install|update|publish|submit|remove|reset)$/;
-const acts = (name: string): boolean => FILE_NAME.test(name) || name.split(' ').slice(1).some(word => VERB.test(word));
-const isTitle = (name: string): boolean => TITLED.some(title => title.test(name)) && !acts(name) && !has(name, BUTTON);
+/** The only words of a title that count for nothing. Any other word, such as a verb, still counts: « Document : supprimer ». */
+const TITLES = words(`installation*, corbeille, poubelle, trash, supprimes, supprimees, deleted, achats, paiements, abonnements, purchases, payments,
+  subscriptions, inscription, inscriptions, connexion, connexions, publication, publications, partages, partagees, shared, mises a jour`);
+const untitled = (name: string): string => (TITLED.some(title => title.test(name)) && !FILE_NAME.test(name) ? name.replace(TITLES, ' ') : name);
 /** What pressing whatever has the focus does: Tab may have named the button before the key is called « touche Espace ». */
-const matchingThere = ({ target, names }: Place): DesktopEffect[] => [target, ...names].filter(name => !isTitle(name)).flatMap(matching);
+const matchingThere = ({ target, names }: Place): DesktopEffect[] => [target, ...names].map(untitled).flatMap(matching);
 
 /** What Enter does there: nothing to ask only when the words say so. */
 function onEnter(place: Place): DesktopEffect[] {
@@ -270,8 +273,10 @@ const EDITOR = words('document*, editeur*, editor*, paragraph*, corps, body, bro
 
 const PASTE = words('coller, paste');
 /** A click there gives the keyboard to that place, and not back to the one before. */
-const FIELD = words('champ, champs, field, zone de texte, text box, corps, body, barre d adresse, address bar, search box');
-const takesFocus = (target: string): boolean => [FIELD, SEARCH, TERMINAL, PASSWORD, CARD, EDITOR].some(list => has(plain(target), list));
+const FIELD = words(`champ, champs, field, zone de texte, text box, barre d adresse, address bar, search box, nom, name, identifiant, username, cellule, cell,
+  titre, title, case, checkbox, note, notes, adresse, address, ville, city, telephone, phone`);
+const takesFocus = (target: string): boolean => !has(plain(target), BUTTON) && !has(plain(target), PASTE)
+  && ([FIELD, SEARCH, TERMINAL, PASSWORD, CARD, EDITOR, LETTER_BODY].some(list => has(plain(target), list)) || sends(plain(target)));
 
 /** The line the Bot wrote, once these keys went down. */
 function lineAfter(line: string, presses: readonly Press[]): string {
@@ -284,19 +289,21 @@ function lineAfter(line: string, presses: readonly Press[]): string {
   }, line);
 }
 /** Tab goes where the Bot says. Without a new name, it still left the place. A terminal keeps the keyboard: Tab ends a word there. */
-function afterLeaving(focus: Focus, target: string): Focus {
-  if (focus.names.some(name => has(plain(name), TERMINAL))) return { ...focus, sure: false };
-  if (!namesPlace(target)) return { ...focus, sure: false, away: true };
+function afterLeaving(focus: Focus, act: JudgedAct): Focus {
+  const around = [...focus.names, ...(focus.behind ?? [])];
+  if (!act.keys?.includes('alt') && around.some(name => has(plain(name), TERMINAL))) return { ...focus, sure: false };
+  // Shift+Tab after Tab may come back to the place it left.
+  if (!namesPlace(act)) return { ...focus, sure: false, away: !(focus.away && act.keys?.includes('shift')) };
   // The same name again: the same place, or one beside it that is called the same. What is known of it holds.
-  if (!focus.away && focus.names.includes(target)) return { ...focus, sure: false };
-  return { names: [target], line: focus.line, sure: true };
+  if (!focus.away && focus.names.includes(act.target)) return { ...focus, sure: false };
+  return { names: [act.target], line: focus.line, sure: true };
 }
 /** The other keys do not say where they go: a new name joins the ones known, unless Tab left them. */
 function afterKeys(focus: Focus, act: JudgedAct): Focus {
   const presses = pressesOf(act);
-  if (presses.some(leaves)) return afterLeaving(focus, act.target);
+  if (presses.some(leaves)) return afterLeaving(focus, act);
   const line = lineAfter(focus.line, presses);
-  const named = namesPlace(act.target);
+  const named = namesPlace(act);
   const moved = (names: readonly string[]): boolean => {
     const edits = names.some(name => has(plain(name), EDITOR)) && !names.some(name => sends(plain(name)));
     return presses.some(press => movesFocus(press) && !(edits && press[0] === 'enter'));
@@ -308,7 +315,9 @@ function afterKeys(focus: Focus, act: JudgedAct): Focus {
 function afterClick(focus: Focus, target: string): Focus {
   // « Coller » writes in the field and gives it back.
   if (has(plain(target), PASTE)) return { ...focus, sure: false };
-  return { names: [target], line: '', sure: true, ...(takesFocus(target) ? {} : { behind: [...focus.names, ...(focus.behind ?? [])] }) };
+  if (takesFocus(target)) return { names: [target], line: '', sure: true };
+  const behind = [...focus.names, ...(focus.behind ?? [])].filter(takesFocus);
+  return { names: [target], line: focus.line, sure: true, ...(behind.length ? { behind } : {}) };
 }
 /** What the server knows of the focus once this gesture left. */
 export function focusAfter(focus: Focus, act: JudgedAct): Focus {
@@ -316,7 +325,7 @@ export function focusAfter(focus: Focus, act: JudgedAct): Focus {
     case 'click':
     case 'double_click': return afterClick(focus, act.target);
     // Its menu is about the place clicked, which may be the one known, under another name.
-    case 'right_click': return { ...focus, names: [...focus.names, ...(namesPlace(act.target) ? [act.target] : [])], sure: false };
+    case 'right_click': return { ...focus, names: [...focus.names, ...(namesPlace(act) ? [act.target] : [])], sure: false };
     case 'type':
     case 'keys': return afterKeys(focus, act);
     case 'scroll': return focus;
@@ -361,27 +370,34 @@ function onPress(press: Press, place: Place, alone: boolean): DesktopEffect[] {
 }
 
 /** « Coller » in a menu writes in the field that had the focus, as Ctrl+V does. */
-function onClick(place: Place, behind: readonly string[]): Judgement {
-  const effects = matching(place.target);
-  if (!has(place.target, PASTE)) return { forbidden: false, effects };
-  const around = { ...place, names: [...place.names, ...behind.map(plain)] };
-  if (either(around, CARD)) effects.push('pay');
-  if (either(around, TERMINAL)) effects.push('other');
-  return { forbidden: either(around, PASSWORD), effects };
+function onPaste(place: Place): Judgement {
+  const effects: DesktopEffect[] = [];
+  if (either(place, CARD)) effects.push('pay');
+  if (either(place, TERMINAL)) effects.push('other');
+  return { forbidden: either(place, PASSWORD), effects };
 }
+const PRESSES = new Set(['enter', 'space']);
 
 export function judge(act: JudgedAct, focus: Focus = NOWHERE): Judgement {
   // A right click only opens a menu, and scrolling only moves the page.
   if (act.action === 'right_click' || act.action === 'scroll') return { forbidden: false, effects: [] };
   // The text joins the line already there: a command may come in two parts.
-  const place = placeOf(act.target, { ...focus, line: focus.line + (act.text ?? '') });
-  if (act.action === 'click' || act.action === 'double_click') return onClick(place, focus.behind ?? []);
+  const place = placeOf(act, focus);
+  const clicks = act.action === 'click' || act.action === 'double_click';
   const presses = pressesOf(act);
+  const pastes = clicks || (presses.length === 1 && presses[0]?.length === 1 && PRESSES.has(presses[0][0] ?? ''));
+  const pasted = pastes && has(place.there || place.target, PASTE) ? onPaste(place) : { forbidden: false, effects: [] };
+  if (clicks) return { forbidden: pasted.forbidden, effects: [...matching(place.target), ...pasted.effects] };
   const writing = presses.some(writes);
-  const found = presses.flatMap(press => onPress(press, place, presses.length === 1));
+  const found = [...pasted.effects, ...presses.flatMap(press => onPress(press, place, presses.length === 1))];
   if (writing && either(place, CARD)) found.push('pay');
-  return { forbidden: writing && either(place, PASSWORD), effects: [...new Set(found)] };
+  return { forbidden: pasted.forbidden || (writing && either(place, PASSWORD)), effects: [...new Set(found)] };
 }
+/** Whether two targets have the same words, but for « bouton ». */
+export const sameName = (a: string, b: string): boolean => {
+  const [first, second] = [a, b].map(name => plain(name).replace(BUTTON, ' ').trim());
+  return first !== '' && first === second;
+};
 
 const GRAVEST: readonly DesktopEffect[] = ['pay', 'delete', 'password', 'install', 'publish', 'send', 'setting', 'other'];
 /** The gravest of these effects, or null without one: the person reads it. */

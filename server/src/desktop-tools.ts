@@ -145,7 +145,8 @@ function read(turn: Turn, raw: unknown): Asked | ToolReply {
   }
   const { forbidden, effects } = effectsOf(turn.agreement, args, gesture, last);
   if (forbidden) {
-    return refuse('le Bot ne tape jamais un mot de passe ni un code secret. Demande à la personne de le taper elle-même. Un bouton se presse avec un clic.');
+    return refuse('le Bot ne tape jamais un mot de passe ni un code secret. Demande à la personne de le taper elle-même. '
+      + 'Un bouton se presse avec un clic. Pour écrire dans un autre champ, clique d’abord dedans et nomme-le.');
   }
   // One yes is worth one action: the person reads « puis Entrée », never a list of them.
   if (effects.length && gesture.kind === 'type' && gesture.text.slice(0, -1).includes('\n')) {
@@ -166,14 +167,14 @@ async function ask(turn: Turn, { args, gesture, effects }: Asked, effect: Deskto
     return notAsked(`la personne n’a pas accepté un geste de cette sorte (${refused}) dans ce tour. Ne le redemande pas : dis-lui où tu en es.`);
   }
   if (!args.zone) {
-    mark(agreement, gesture, effect);
+    mark(agreement, args, gesture, effect);
     return notAsked(`ce geste demande l’accord de la personne (${effect}). Si sa demande le veut, refais-le avec \`effect\` et la \`zone\` `
       + 'qui montre ce qui va se passer.');
   }
   const answer = await confirmed(turn, { gesture, effect, summary: summaryOf(effect, args) }, signal);
   if (answer.ok) return { approval: answer.approval };
   if (NOT_ASKED.has(answer.reason)) return { outcome: 'not_asked', reply: { success: false, text: answer.text } };
-  mark(agreement, gesture, effect);
+  mark(agreement, args, gesture, effect);
   agreement.refused.add(effect);
   const text = `${answer.text} Aucun geste de cette sorte (${effect}) ne partira dans ce tour. Dis à la personne où tu en es.`;
   return { outcome: 'not_confirmed', reply: { success: false, text } };
@@ -206,7 +207,7 @@ async function act(turn: Turn, raw: unknown, signal: AbortSignal): Promise<ToolR
     return { success: false, text: sent.text };
   }
   step('done');
-  if (answer && last) agreed(turn.agreement, gesture, last);
+  if (answer && last) agreed(turn.agreement, args, gesture, last);
   left(turn.agreement, args, gesture);
   return show(turn, await settled(turn, signal), `Geste envoyé (${gestureAction(gesture)}) : ne le refais pas sans voir qu’il a manqué.`, signal);
 }

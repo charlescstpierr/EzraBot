@@ -1,7 +1,7 @@
 // docs/desktop.md#quels-gestes-demandent-laccord
 import type { ActArgs, Shown } from './desktop-act.js';
 import type { DesktopEffect, DesktopGesture } from './desktop-pilot.js';
-import { focusAfter, judge, NOWHERE, pressesOf, writesText, type Focus, type JudgedAct, type Judgement } from './desktop-sensitive.js';
+import { focusAfter, judge, NOWHERE, pressesOf, sameName, writesText, type Focus, type JudgedAct, type Judgement } from './desktop-sensitive.js';
 
 /**
  * What one turn remembers of its sensitive gestures, and what the person must agree to before the next one. The Bot's own word, the
@@ -9,7 +9,7 @@ import { focusAfter, judge, NOWHERE, pressesOf, writesText, type Focus, type Jud
  */
 type Place = { x: number; y: number } | null;
 /** A gesture that the person or the server's rule made sensitive for the rest of the turn. */
-type Mark = { effect: DesktopEffect; gesture: DesktopGesture; names: readonly string[]; at: Place };
+type Mark = { effect: DesktopEffect; gesture: DesktopGesture; target: string; names: readonly string[]; at: Place };
 export type Agreement = {
   focus: Focus;
   /** Where the last click landed: a new name for the same field does not make it another one. */
@@ -41,6 +41,15 @@ const samePlace = (mark: Mark, { focus, at }: Agreement, last: Shown): boolean =
 /** Nobody knows where the keys go, then or now: a sign such as « # » is not the same press inside a longer text, for a field. */
 const samePressesNowhere = (before: readonly string[], next: readonly string[]): boolean => again(before, next)
   && (before.length === next.length || before.includes('enter') || before.includes('space'));
+/** A click on a button, and the key that presses it: the same button by its name, the one said now or the one the keyboard is on. */
+function sameButton(mark: Mark, args: ActArgs, gesture: DesktopGesture, { focus }: Agreement): boolean {
+  const byKey = [mark.gesture, gesture].map(each => each.kind !== 'click' && pressed(each).some(press => press === 'enter' || press === 'space'));
+  const byClick = [mark.gesture, gesture].map(each => each.kind === 'click' && each.button === 'left');
+  if (!((byKey[0] || byClick[0]) && (byKey[1] || byClick[1]) && (byClick[0] || byClick[1]))) return false;
+  const first = [mark.target, ...(byKey[0] ? mark.names : [])];
+  const next = [args.target, ...(byKey[1] ? focus.names : [])];
+  return first.some(a => next.some(b => sameName(a, b)));
+}
 /** The same gesture again: a click close to the first one, or the same keys going down in the same field, typed or pressed. */
 function same(mark: Mark, gesture: DesktopGesture, agreement: Agreement, last: Shown): boolean {
   const before = mark.gesture;
@@ -59,7 +68,8 @@ const judged = (args: ActArgs, gesture: DesktopGesture): JudgedAct => ({
 export function effectsOf(agreement: Agreement, args: ActArgs, gesture: DesktopGesture, last: Shown): Judgement {
   const act = judged(args, gesture);
   const ruled = judge(act, agreement.focus);
-  const marked = agreement.marks.filter(mark => same(mark, gesture, agreement, last)).map(mark => mark.effect);
+  const marked = agreement.marks
+    .filter(mark => same(mark, gesture, agreement, last) || sameButton(mark, args, gesture, agreement)).map(mark => mark.effect);
   return {
     forbidden: ruled.forbidden || (args.effect === 'password' && writesText(act)),
     effects: [...new Set([...(args.effect === 'none' ? [] : [args.effect]), ...ruled.effects, ...marked])],
@@ -67,20 +77,24 @@ export function effectsOf(agreement: Agreement, args: ActArgs, gesture: DesktopG
 }
 
 /** The person was asked about this effect, or must be. From now on the same gesture has it, whatever the Bot declares. */
-export function mark(agreement: Agreement, gesture: DesktopGesture, effect: DesktopEffect): void {
-  agreement.marks.push({ effect, gesture, names: agreement.focus.names, at: agreement.at });
+export function mark(agreement: Agreement, { target }: ActArgs, gesture: DesktopGesture, effect: DesktopEffect): void {
+  agreement.marks.push({ effect, gesture, target, names: agreement.focus.names, at: agreement.at });
 }
 
 /**
  * The person said yes and the gesture left: the question it still owed is answered. The next one is judged afresh. What the person
  * refused stays in `refused`, and no gesture with such a mark gets here.
  */
-export function agreed(agreement: Agreement, gesture: DesktopGesture, last: Shown): void {
-  agreement.marks = agreement.marks.filter(each => !same(each, gesture, agreement, last));
+export function agreed(agreement: Agreement, args: ActArgs, gesture: DesktopGesture, last: Shown): void {
+  agreement.marks = agreement.marks
+    .filter(each => !same(each, gesture, agreement, last) && !sameButton(each, args, gesture, agreement));
 }
 
 /** The gesture left: the keyboard may now go elsewhere. */
 export function left(agreement: Agreement, args: ActArgs, gesture: DesktopGesture): void {
+  const before = agreement.focus.names;
   agreement.focus = focusAfter(agreement.focus, judged(args, gesture));
+  // Tab went to another place than the one clicked.
+  if (gesture.kind === 'keys' && before.length > 0 && !before.some(name => agreement.focus.names.includes(name))) agreement.at = null;
   if (gesture.kind === 'click') agreement.at = { x: gesture.x, y: gesture.y };
 }

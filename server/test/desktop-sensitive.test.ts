@@ -103,7 +103,7 @@ test('the target named now comes first, and a field the focus may have left take
   assert.equal(focusAfter(search, press('a', 'liste')).sure, true);
   const chat = focusAfter({ names: ['champ de message'], line: 'Salut', sure: true }, press('left', 'texte'));
   assert.deepEqual(judge(press('enter', 'champ de texte'), chat).effects, ['send'], 'it still adds one');
-  assert.deepEqual(focusAfter(chat, { action: 'click', target: 'dossier Vacances' }), { names: ['dossier Vacances'], line: '', sure: true, behind: ['champ de message', 'texte'] });
+  assert.deepEqual(focusAfter(chat, { action: 'click', target: 'dossier Vacances' }), { names: ['dossier Vacances'], line: 'Salut', sure: true, behind: ['champ de message'] });
   assert.deepEqual(focusAfter(NOWHERE, { action: 'scroll', target: 'page' }), NOWHERE);
 });
 
@@ -174,11 +174,36 @@ test('« Coller » in any menu writes in the field behind it', () => {
   assert.equal(last(onto('champ mot de passe'), onto('champ Nom'), onto('Édition'), onto('Coller')), null, 'another field was clicked since');
 });
 
+test('a menu or a toolbar gives the keyboard back to the field, with its line, whatever the Bot calls it next', () => {
+  const edit = onto('Édition');
+  const escape = keys('touche Échap', 'escape');
+  assert.equal(last(onto('champ de message'), onto('bouton Émoji'), onto('émoji sourire'), text('zone de texte', ' !\n')), 'send');
+  assert.equal(last(onto('champ mot de passe'), edit, onto('Tout sélectionner'), text('champ de texte', 'demo')), 'forbidden');
+  assert.equal(last(onto('terminal'), edit, escape, keys('ligne de texte', 'ctrl', 'v')), 'other');
+  assert.equal(last(onto('terminal'), text('terminal', 'rm dos'), edit, escape, keys('nom du fichier', 'tab'), keys('touche Entrée', 'enter')), 'other');
+  assert.equal(last(onto('champ de recherche'), text('champ de recherche', 'sudo reboot'), edit, escape, keys('champ de recherche', 'enter')), 'other');
+  for (const field of ['Objet', 'Identifiant', 'cellule B4', 'nom du fichier', 'Nom']) {
+    assert.equal(last(onto('champ mot de passe'), onto('bouton Annuler'), onto(field), text('champ actif', 'Compte rendu')), null, field);
+  }
+  assert.equal(last(onto('bouton Supprimer'), onto('case Se souvenir de moi'), keys('touche espace', 'space')), null);
+});
+
+test('« Coller » pressed with Enter pastes too, and a button named like a key is a button for Tab', () => {
+  for (const [field, expected] of [['champ mot de passe', 'forbidden'], ['numéro de carte', 'pay'], ['terminal', 'other']] as const) {
+    for (const label of ['Coller en texte brut', 'Paste as plain text']) {
+      assert.equal(last(onto(field), { action: 'right_click', target: field }, keys(label, 'enter')), expected, `${label}, ${field}`);
+    }
+  }
+  assert.equal(last(onto('champ Nom'), keys('Supprimer', 'tab'), keys('touche espace', 'space')), 'delete');
+  for (const label of ['Suivant', 'Next', 'Retour', 'Back']) assert.notEqual(last(onto('champ mot de passe'), keys(label, 'tab'), keys('touche espace', 'space')), 'forbidden', label);
+});
+
 test('Delete throws a file, a folder or an e-mail away, whatever words its name has', () => {
-  for (const thing of ['dossier Documents', 'fichier document.pdf', 'fichier texte.txt', 'courriel « Recherche d’emploi »', 'courriel « Titre du projet »', 'rapport texte.odt']) {
+  for (const thing of ['dossier Documents', 'fichier document.pdf', 'fichier texte.txt', 'courriel « Recherche d’emploi »', 'courriel « Titre du projet »', 'rapport texte.odt',
+    'document (1).pdf', 'texte (copie).txt']) {
     assert.equal(last(onto(thing), keys('touche Suppr', 'delete')), 'delete', thing);
   }
-  for (const place of ['corps du courriel', 'champ Nom du dossier', 'file name field', 'document']) assert.equal(last(onto(place), keys('touche Suppr', 'delete')), null, place);
+  for (const place of ['corps du courriel', 'champ Nom du dossier', 'file name field', 'document', 'document v1.2', 'Objet']) assert.equal(last(onto(place), keys('touche Suppr', 'delete')), null, place);
 });
 
 test('three dots after a word do not hide it', () => {
@@ -187,9 +212,10 @@ test('three dots after a word do not hide it', () => {
 
 test('the title of a document or a search presses nothing; a button that names one still does', () => {
   const enter = (target: string) => last(onto('page'), keys(target, 'tab'), keys('touche Entrée', 'enter'));
-  assert.deepEqual([enter('document Installation'), enter('Rechercher dans les éléments supprimés')], [null, null]);
+  assert.deepEqual([enter('document Installation'), enter('Rechercher dans les éléments supprimés'), enter('document Installation — LibreOffice Writer')], [null, null, null]);
   assert.deepEqual([enter('Supprimer le document'), enter('bouton Recherche et installation'), enter('Rechercher et supprimer')], ['delete', 'install', 'delete']);
-  for (const [target, expected] of [['Rechercher des mises à jour', 'install'], ['Document : supprimer', 'delete'], ['Search & delete', 'delete'], ['document.sh', 'install']] as const) {
+  for (const [target, expected] of [['Rechercher des mises à jour', 'install'], ['Document : supprimer', 'delete'], ['Search & delete', 'delete'], ['document.sh', 'install'],
+    ['document (1).sh', 'install'], ['Document : envoyez', 'send'], ['Document: Discard changes', 'delete']] as const) {
     assert.equal(enter(target), expected, target);
   }
   assert.equal(last(onto('document Installation'), { action: 'click', target: 'document Supprimer' }), 'delete', 'a click is judged on all its words');

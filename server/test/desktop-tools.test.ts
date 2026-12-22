@@ -293,6 +293,20 @@ test('a refused key stays refused in every form that presses it again', async t 
   }
 });
 
+test('a button refused with a click stays refused with a key, and the other way round', async t => {
+  const target = 'bouton Rendre public';
+  const click = { ...CLICK, target };
+  const space = { action: 'keys', keys: ['space'], target: 'touche espace' };
+  for (const [first, next] of [[click, space], [space, click]]) {
+    const { app, bot } = await turn(t);
+    app.person = 'refused';
+    await bot.act({ action: 'keys', keys: ['tab'], target });
+    refusedWith(await bot.act({ ...first, effect: 'publish', zone: ZONE }), /Geste non confirmé/);
+    refusedWith(await bot.act({ ...next }), /n’a pas accepté/);
+    assert.deepEqual([app.gestures.length, app.questions.length], [1, 1]);
+  }
+});
+
 test('ordinary work of several gestures leaves whole, without one question', async t => {
   const click = (target: string) => ({ ...CLICK, target });
   const type = (target: string, text: string) => ({ action: 'type', target, text });
