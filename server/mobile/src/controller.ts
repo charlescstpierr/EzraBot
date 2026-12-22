@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { MemoryCommandSchema } from "./generated/memory-protocol";
 import {
   CommandSchema,
   DeviceSessionSchema,
@@ -38,10 +39,12 @@ const PendingSchema = z.object({
   message: z.string().optional(),
 });
 export type Pending = z.infer<typeof PendingSchema>;
-const contractTypes = new Set<string>(CommandSchema.options.map((option) => option.shape.type.value));
-const StoredCommandSchema = CommandSchema.or(
-  z.looseObject({ type: z.string().refine((type) => !contractTypes.has(type)), requestId: z.string() }),
-);
+const KnownCommand = z.discriminatedUnion("type", [...CommandSchema.options, ...MemoryCommandSchema.options]);
+const contractTypes = new Set<string>(KnownCommand.options.map((option) => option.shape.type.value));
+const StoredCommandSchema = KnownCommand.or(z.looseObject({
+  type: z.string().min(1).refine((type) => !contractTypes.has(type)),
+  requestId: z.string().regex(/^[A-Za-z0-9_-]{8,80}$/),
+}));
 const StoredQueueSchema = PendingSchema.extend({ command: StoredCommandSchema })
   .refine(({ bytes, command }) => {
     const decoded = StoredCommandSchema.safeParse(readJson(bytes));
@@ -362,7 +365,12 @@ function restoreQueue(stored: z.infer<typeof StoredQueueSchema>): Pending[] | nu
   for (const p of stored) {
     const kept = copies.get(p.command.requestId);
     if (kept && kept.bytes !== p.bytes) return null;
-    if (!kept || (p.state === "refused" && kept.state !== "refused")) copies.set(p.command.requestId, p);
+    if (!kept || (p.state === "refused" && kept.state !== "refused")) {
+      copies.set(p.command.requestId, p);
+    } else if (p.state === "refused" && p.message) {
+      if (!kept.message) kept.message = p.message;
+      else if (kept.message !== p.message) kept.message = "Le PC a refusé la commande. Les motifs enregistrés diffèrent.";
+    }
   }
   return [...copies.values()].flatMap((p) => {
     const command = CommandSchema.safeParse(p.command).data;
