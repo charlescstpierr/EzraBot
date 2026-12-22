@@ -4,6 +4,7 @@
   python3 -I pilot-place.py                 one JSON line per case: what changed, and whether the gesture would leave
   python3 -I pilot-place.py time [runs]     milliseconds the comparison takes, per screen size and kind of place
   python3 -I pilot-place.py stop [runs]     milliseconds a stop waits during the comparison of a whole 4K screen
+  python3 -I pilot-place.py limits          what a gesture answers, and when, once its time or the time of its image is over
 
 Each case draws one screen twice, before and after something happens, at the scales 1, 1.5 and 2 of GNOME.
 """
@@ -168,7 +169,7 @@ def measures(there, image):
     return most, sum(ImageChops.lighter(ImageChops.lighter(parts[0], parts[1]), parts[2]).histogram()[1:])
 
 
-@functools.lru_cache(maxsize=None)
+@functools.lru_cache(maxsize=4)
 def drawn(scale, state):
     return Screen(scale, **json.loads(state)).image
 
@@ -239,6 +240,47 @@ def stops(runs):
                       'said': sorted(set(said))}))
 
 
+class Video(Fake):
+    """A screen that plays a video: there is always a newer frame. It looks like the image again after `differs` seconds."""
+
+    def __init__(self, image, wait, differs):
+        super().__init__(image)
+        self.wait, self.same_at = wait, time.monotonic() + differs
+
+    def newer(self, _than, _until):
+        time.sleep(self.wait)
+        return time.monotonic()
+
+    def snapshot(self, top, bottom):
+        _, width, height = self.format
+        raw = self.raw if time.monotonic() >= self.same_at else bytes(len(self.raw))
+        return 'BGRX', width, height, width * 4, raw[top * width * 4:bottom * width * 4], 0, time.monotonic()
+
+
+def limits():
+    """One gesture on a video that shows the place again too late, and one whose image gets too old while it is compared."""
+    image = drawn(1, '{}')
+    for case, wait, differs, age in (('vidéo', 0.01, 2.2, 0), ('image périmée pendant la comparaison', 0.09, 0, pilot.IMAGE_MAX_S - 0.05)):
+        fake, loop, start = Video(image, wait, differs), pilot.GLib.MainLoop(), time.monotonic()
+        session = fake.pilot = pilot.Pilot(fake, loop)
+        sent = []
+        session.notify = lambda method, *_: sent.append(method)
+
+        def said(name, **fields):
+            if name == 'ready':
+                pilot.GLib.idle_add(session.answered, 1, True)
+            elif name == 'done':
+                print(json.dumps({'case': case, 'outcome': fields['outcome'], 'reason': fields['reason'], 'inputs': len(sent),
+                                  'ms': round((time.monotonic() - start) * 1000)}, ensure_ascii=False))
+                loop.quit()
+        pilot.event = said
+        session.started, session.logical, session.capture = True, image.size, fake
+        name = session.images.keep(image)
+        session.images.kept = [(name, time.monotonic() - age, image)]
+        session.gesture(1, {'kind': 'keys', 'keys': ['enter'], 'seen': {'image': name}})
+        loop.run()
+
+
 def times(runs):
     """
     What the pilot does for one gesture, besides its wait. `find`: the place in the image kept, before the wait. `look`: from the
@@ -271,5 +313,7 @@ if __name__ == '__main__':
         times(int(sys.argv[2]) if len(sys.argv) > 2 else 200)
     elif sys.argv[1:2] == ['stop']:
         stops(int(sys.argv[2]) if len(sys.argv) > 2 else 50)
+    elif sys.argv[1:2] == ['limits']:
+        limits()
     else:
         verdicts()

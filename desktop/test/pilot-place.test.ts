@@ -31,3 +31,10 @@ test('a stop that comes during the comparison of a whole 4K screen does not wait
   assert.deepEqual(result[0]!.said, [['done', 'refused', 'stopped'], ['ended', null, 'stopped']]);
   assert.ok(result[0]!.p50 < 50, `${result[0]!.p50} ms: the whole comparison takes about 70 ms, and more on a busy PC`);
 });
+
+test('a gesture is refused in time on a screen that plays a video, and once its image gets too old during the comparison', async t => {
+  const results = await measured<{ case: string; outcome: string; reason: string; inputs: number; ms: number }>('limits');
+  if (typeof results === 'string') return t.skip(results);
+  for (const { outcome, reason, inputs } of results) assert.deepEqual({ outcome, reason, inputs }, { outcome: 'refused', reason: 'changed', inputs: 0 });
+  assert.ok(results[0]!.ms < 2_000, `${results[0]!.ms} ms: the comparisons end after 1.3 s`);
+});

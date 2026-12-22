@@ -539,6 +539,28 @@ test('a gesture compared with its image leaves on a last word of the app, and on
   h.exit();
 });
 
+test('a helper that dies during the comparison sent nothing; after « go », nobody knows', async t => {
+  const before = await comparing(t, LOOKED);
+  before.h.exit();
+  assert.deepEqual(await before.answer, { outcome: 'refused', reason: 'helper_exit' });
+  const after = await comparing(t, LOOKED);
+  after.h.send({ event: 'ready', id: 1 });
+  after.h.exit();
+  assert.deepEqual(await after.answer, { outcome: 'unknown', reason: 'helper_exit' });
+});
+
+test('a helper asks for the last word once: a second « ready » ends the session and never hides that the gesture left', async t => {
+  const { h, time, answer } = await comparing(t, TYPED);
+  h.send({ event: 'ready', id: 1 });
+  time.focus = true;
+  h.send({ event: 'ready', id: 1 });
+  assert.deepEqual(h.seen.sent.map(c => c.op), ['gesture', 'go']);
+  assert.equal(h.pilot.kind(), 'stopping');
+  h.send({ event: 'done', id: 1, outcome: 'done', reason: 'sent' });
+  assert.deepEqual(await answer, { outcome: 'done', reason: 'sent' });
+  h.exit();
+});
+
 for (const [label, change, reason] of [
   ['a window of EzraBot took the keyboard', time => { time.focus = true; }, 'focus'],
   ['the lease could not be renewed in time', time => { time.blocked = LEASE_MS; }, 'expired'],

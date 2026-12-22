@@ -92,10 +92,11 @@ RESUME_POLL_MS = 50
 IMAGES_KEPT = 2
 IMAGE_MAX_S = 180
 # Mutter sends nothing while the screen stays the same, so silence proves nothing: Capture.renew makes it send a new image.
-# After this delay without one, the pilot asks again.
+# After this delay without one, the gesture is refused.
 RENEW_S = 0.25
 # While its stream restarts, Mutter does not send the pointer. The new image says where the pointer is. When it was made later
-# than this, a hand could have come and gone unseen: the pilot asks again. In ordinary times, a position waits up to 50 ms.
+# than this, a hand could have come and gone unseen: the gesture is refused. Asking again would not show that hand either.
+# In ordinary times, a position waits up to 50 ms.
 UNWATCHED_S = 0.1
 # A gesture leaves at most this long after Mutter made the image that shows its place unchanged.
 FRESH_S = 0.5
@@ -282,6 +283,10 @@ class Cursor(ctypes.Structure):
                 ('hotspot_x', ctypes.c_int32), ('hotspot_y', ctypes.c_int32), ('bitmap_offset', ctypes.c_uint32)]
 
 
+# Set on a frame whose pixels are not to be trusted: SPA_CHUNK_FLAG_CORRUPTED and SPA_META_HEADER_FLAG_CORRUPTED.
+CHUNK_CORRUPTED, HEADER_CORRUPTED = 1 << 0, 1 << 1
+
+
 class Header(ctypes.Structure):
     """struct spa_meta_header. `pts`: when Mutter began this image, in nanoseconds of CLOCK_MONOTONIC."""
     _fields_ = [('flags', ctypes.c_uint32), ('offset', ctypes.c_uint32), ('pts', ctypes.c_int64), ('dts_offset', ctypes.c_int64), ('seq', ctypes.c_uint64)]
@@ -445,9 +450,10 @@ class Capture(VideoStream):
                 # id 0: Mutter does not show the pointer on this screen. It is on another monitor.
                 self.on_cursor(OFF if meta.id == 0 else (meta.x, meta.y))
             data = spa.datas[0] if spa.n_datas else None
-            full = data is not None and data.data and data.chunk.contents.size > 0 and self.format is not None
             header = find_meta(spa, META_HEADER, ctypes.sizeof(Header))
-            made = Header.from_address(header).pts / 1e9 if header else 0.0
+            header = Header.from_address(header) if header else None
+            full = self.whole_frame(data, header)
+            made = header.pts / 1e9 if header else 0.0
             with self.lock:
                 if full:
                     stale, self.held, self.held_at = self.held, buffer, time.monotonic()
@@ -459,6 +465,13 @@ class Capture(VideoStream):
                     PW.pw_stream_queue_buffer(self.stream, stale)
             if full:
                 self.on_frame()
+
+    def whole_frame(self, data, header):
+        """Whether a buffer holds every row of the screen, and nothing says that its pixels are corrupted."""
+        if data is None or not data.data or self.format is None or (header and header.flags & HEADER_CORRUPTED):
+            return False
+        chunk, (_, width, height) = data.chunk.contents, self.format
+        return not chunk.flags & CHUNK_CORRUPTED and chunk.stride >= width * 4 and chunk.size >= chunk.stride * (height - 1) + width * 4
 
     def renew(self):
         """
@@ -618,7 +631,8 @@ class Images:
         return name
 
     def find(self, name):
-        return next((image for kept, at, image in self.kept if kept == name and time.monotonic() - at < IMAGE_MAX_S), None)
+        """The image of this name and the time until which it counts, or None."""
+        return next(((image, at + IMAGE_MAX_S) for kept, at, image in self.kept if kept == name and time.monotonic() < at + IMAGE_MAX_S), None)
 
     def clear(self):
         self.kept = []
@@ -1125,12 +1139,13 @@ class Pilot:
             GLib.idle_add(self.step)
             return
         name, zone = named
-        image = self.images.find(name)
-        if image is None:
+        found = self.images.find(name)
+        if found is None:
             self.refuse('changed')
             return
+        image, current['expires'] = found
         point = (gesture['x'], gesture['y']) if 'x' in gesture else None
-        until = time.monotonic() + (UNCOVER_S if uncovering else BLINK_S)
+        until = min(current['expires'], time.monotonic() + (UNCOVER_S if uncovering else BLINK_S))
         self.looker = threading.Thread(target=self.look, args=(current, image, point, zone, until), daemon=True)
         self.looker.start()
 
@@ -1154,22 +1169,20 @@ class Pilot:
         A text cursor that blinks, or EzraBot's widget that shrinks back, makes the place differ for a while only.
         """
         place = Place(image, image.width / self.logical[0], point, zone, lambda: not self.ended and self.current is current)
-        made = self.renewed(until)
-        while made:
+        made = self.renewed()
+        # A video always has a newer frame: only the clock ends the comparisons.
+        while made and time.monotonic() < until:
             snapshot = self.capture.snapshot(place.box[1], place.box[3])
             if snapshot and not place.changed(snapshot):
-                return snapshot[6]
+                return snapshot[6] if time.monotonic() < until else None
             made = self.capture.newer(made, until)
         return None
 
-    def renewed(self, until):
-        """When a new image was made, after it was asked, with the pointer unwatched for no longer than UNWATCHED_S. None at `until`."""
-        while not self.ended and time.monotonic() < until:
-            asked = self.capture.renew()
-            made = self.capture.newer(asked, min(until, asked + RENEW_S))
-            if made and made - asked <= UNWATCHED_S:
-                return made
-        return None
+    def renewed(self):
+        """When a new image was made, after it was asked, or None when it is late or left the pointer unwatched for longer than UNWATCHED_S."""
+        asked = self.capture.renew()
+        made = self.capture.newer(asked, asked + RENEW_S)
+        return made if made and made - asked <= UNWATCHED_S else None
 
     def looked(self, current, made):
         """Back on the loop. EzraBot checks its right to act once more: the gesture leaves on its "go"."""
@@ -1178,7 +1191,7 @@ class Pilot:
         if made is None:
             self.refuse('changed')
             return False
-        current['until'] = made + FRESH_S
+        current['until'] = min(made + FRESH_S, current['expires'])
         event('ready', id=current['id'])
         GLib.timeout_add(max(0, round((current['until'] - time.monotonic()) * 1000)), self.unanswered, current)
         return False

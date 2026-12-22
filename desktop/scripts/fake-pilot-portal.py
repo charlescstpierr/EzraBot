@@ -18,7 +18,8 @@ cut to 32 bits; again while the keys stay down), `confirm-release` (its keys are
 `lock`, `scene X,Y,WIDTH,HEIGHT,RRGGBB…` (what the screen shows from now on, rectangles from back to front; clicks no
 longer change its colour), `price TEXT` (a window with a button « Payer TEXT $ » in small letters at its centre), `freeze MS`
 (Mutter answers and draws nothing for this long), `lag MS` (only the video is late: no buffer is free for this long), `late MS`
-(only the video is late: the next image is made now and arrives after this long), `portal-crash` (the portal leaves the
+(only the video is late: the next image is made now and arrives after this long), `old MS` (each image from now on says it was
+made this long ago), `corrupted header|chunk` (each image from now on says there that its pixels are corrupted), `portal-crash` (the portal leaves the
 bus), `respond` (answers a held Start). It prints "ready" once every name is owned. Like the real portal, it closes the
 sessions of a client that leaves the bus.
 
@@ -112,6 +113,8 @@ class Screen(pilot.VideoStream):
         self.enabled = False
         self.lag_until = 0.0
         self.late = 0.0
+        self.old_ns = 0
+        self.corrupted = None
         self.content_dirty = True
         self.cursor_dirty = True
         self.lock = threading.Lock()
@@ -194,7 +197,9 @@ class Screen(pilot.VideoStream):
             late, self.late = self.late, 0.0
         header = pilot.find_meta(spa, pilot.META_HEADER, ctypes.sizeof(pilot.Header))
         if header:
-            pilot.Header.from_address(header).pts = time.monotonic_ns()
+            pilot.Header.from_address(header).pts = time.monotonic_ns() - self.old_ns
+            pilot.Header.from_address(header).flags = pilot.HEADER_CORRUPTED if self.corrupted == 'header' else 0
+        chunk.flags = pilot.CHUNK_CORRUPTED if self.corrupted == 'chunk' else 0
         if full and data.data and data.maxsize >= WIDTH * HEIGHT * 4:
             colour = struct.pack('<I', 0xff2e7d32 if gestures % 2 == 0 else 0xff1565c0)
             ctypes.memmove(data.data, scene or colour * (WIDTH * HEIGHT), WIDTH * HEIGHT * 4)
@@ -385,6 +390,10 @@ def action(_fd, _condition):
     elif words[:1] == ['late']:
         with screen.lock:
             screen.late, screen.content_dirty = int(words[1]) / 1000, True
+    elif words[:1] == ['old']:
+        screen.old_ns = int(words[1]) * 10**6
+    elif words[:1] == ['corrupted']:
+        screen.corrupted = words[1]
     elif words[:1] == ['freeze']:
         # Mutter answers and draws on one thread: the screen shows what it showed, then the scene drawn meanwhile.
         with screen.lock:

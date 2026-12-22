@@ -780,6 +780,38 @@ test('a hand that moves while the stream restarts for a new image is seen in thi
   assert.deepEqual(notifies(desktop!.calls()), []);
 });
 
+test('a hand that comes and goes back while no image arrives: no later image shows it, so the gesture is refused', async t => {
+  if (skip) return t.skip(skip);
+  const { pilot, image } = await looking();
+  desktop!.act('lag 610');
+  await sleep(30);
+  const id = pilot.launch({ ...SEND, seen: { image } });
+  await sleep(50);
+  desktop!.act('human 10 10');
+  await sleep(300);
+  desktop!.act('human 400 225');
+  assert.deepEqual(verdict(await pilot.next('done', m => m.id === id)), REFUSED);
+  await sleep(400);
+  assert.deepEqual(notifies(desktop!.calls()), []);
+  pilot.closeInput();
+  assert.equal(await ended(pilot), 'stopped');
+});
+
+for (const [label, line] of [
+  ['says it was made before the gesture was asked', 'old 300'], ['says in its header that it is corrupted', 'corrupted header'], ['says in its data that it is corrupted', 'corrupted chunk'],
+] as const) {
+  test(`an image that arrives after the gesture was asked but ${label} proves nothing: the gesture is refused`, async t => {
+    if (skip) return t.skip(skip);
+    const { pilot, image } = await looking();
+    desktop!.act(line);
+    await sleep(30);
+    assert.deepEqual(verdict(await pilot.gesture({ ...SEND, seen: { image } })), REFUSED);
+    assert.deepEqual(notifies(desktop!.calls()), []);
+    pilot.closeInput();
+    assert.equal(await ended(pilot), 'stopped');
+  });
+}
+
 test('a text cursor that blinks as GNOME’s does only delays a click in its field, for one period at most', async t => {
   if (skip) return t.skip(skip);
   const { pilot } = await looking();
@@ -1006,11 +1038,13 @@ for (const [label, change, reason] of [
     await sleep(150);
     const seen = await pilot.frame(instance);
     assert.ok(seen.ok);
-    desktop!.act('freeze 400');
-    await sleep(50);
+    // The place differs until the text cursor goes away: the comparison goes on meanwhile.
+    show([...OPEN, CARET]);
+    await sleep(100);
     const answer = pilot.gesture(instance, { kind: 'keys', keys: ['enter'], seen: { image: seen.image, zone: { x: 200, y: 190, width: 200, height: 40 } } });
     await sleep(40);
     change(state, authority);
+    show(OPEN);
     assert.deepEqual(await answer, { outcome: 'refused', reason });
     assert.deepEqual(notifies(desktop!.calls()).filter(c => c.call === 'RemoteDesktop.NotifyKeyboardKeysym'), []);
     await pilot.dispose();

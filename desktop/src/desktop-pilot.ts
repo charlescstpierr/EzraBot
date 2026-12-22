@@ -140,6 +140,10 @@ type Pending = {
   settle(answer: Answer): void;
   /** Why this gesture may no longer leave, or null. Asked again once the helper compared its place with its image. */
   refusal?: (() => string | null) | undefined;
+  /** The helper asked for the last word. It asks once. */
+  asked?: true;
+  /** « go » may have reached the helper: from here on, only its answer says what left. */
+  gone?: true;
   /** The refusal, once told to the helper: its answer then only says that nothing left. */
   denied?: string;
 };
@@ -193,7 +197,9 @@ function settlePending(current: Active, answer: Answer): void {
   if (!pending) return;
   current.pending = null;
   clearTimeout(current.commandTimer);
-  pending.settle(pending.denied ?? answer);
+  // A helper that died before « go » sent nothing: it waits for this word.
+  const unsent = answer === null && pending.refusal && !pending.gone ? 'helper_exit' : answer;
+  pending.settle(pending.denied ?? unsent);
 }
 
 function finish(owner: Owner, current: Active): void {
@@ -227,9 +233,20 @@ function stopActive(owner: Owner, current: Active, reason: PilotStop): void {
  */
 function release(owner: Owner, current: Active, pending: Pending): void {
   if (!live(owner, current)) return;
+  if (!pending.refusal || pending.asked) {
+    stopActive(owner, current, 'protocol');
+    return;
+  }
+  pending.asked = true;
   const { id } = pending;
-  const refusal = renew(owner) ?? pending.refusal?.() ?? null;
-  if (refusal === null && owner.lease.depart(current.bound, () => current.helper?.send({ op: 'go', id }) === true)) return;
+  const refusal = renew(owner) ?? pending.refusal();
+  if (refusal === null) {
+    owner.lease.depart(current.bound, () => {
+      pending.gone = true;
+      return current.helper?.send({ op: 'go', id }) === true;
+    });
+  }
+  if (pending.gone) return;
   pending.denied = refusal ?? owner.lease.refusal(current.bound) ?? 'stopped';
   current.helper?.send({ op: 'drop', id });
 }
