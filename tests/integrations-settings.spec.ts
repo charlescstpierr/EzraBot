@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { expect, type Locator, type Page } from "@playwright/test";
-import type { ChannelStatus } from "../server/src/channel-protocol";
-import type { IntegrationsConfigView } from "../server/src/integrations-config-protocol";
+import { expect, type Locator, type Page, type Request } from "@playwright/test";
+import { ChannelsReplySchema } from "../server/src/channel-protocol";
+import { IntegrationSaveInputSchema, IntegrationsConfigReplySchema } from "../server/src/integrations-config-protocol";
 import { qaCookie, qaReady, qaServerTest, qaStorageWith } from "./fixtures/pc-login";
 
 // The real compiled store, channel runtime, integrations desk and HTTP server, started by
@@ -63,26 +63,56 @@ async function governance(page: Page, tab: string) {
 async function saveTelegramToken(page: Page): Promise<Locator> {
   const telegram = page.getByRole("article", { name: "Canal Telegram" });
   await telegram.getByLabel("Jeton du bot").fill(TOKEN);
-  const answer = (method: string, path: string) =>
-    page.waitForResponse((response) => response.url() === QA + path && response.request().method() === method);
-  const saved = answer("POST", "/api/integrations/config");
-  const read = answer("GET", "/api/channels");
-  await telegram.getByRole("button", { name: "Enregistrer le jeton" }).click();
+  const isSave = (request: Request) =>
+    request.url() === QA + "/api/integrations/config" && request.method() === "POST";
+  const isRead = (request: Request) =>
+    request.url() === QA + "/api/channels" && request.method() === "GET";
+  // Both requests may have left before click() returns. A read started before the receipt cannot confirm the save.
+  let save: Request | undefined;
+  let firstRead: Request | undefined;
+  const record = (request: Request) => {
+    if (isSave(request)) save ??= request;
+    if (isRead(request) && save?.existingResponse()) firstRead ??= request;
+  };
+  const reply = async (request: Request, step: string): Promise<unknown> => {
+    const response = await request.response();
+    expect(response?.status(), step).toBe(200);
+    return response?.json().catch(() => null);
+  };
+  page.on("request", record);
+  try {
+    await telegram.getByRole("button", { name: "Enregistrer le jeton" }).click();
+    const sent = save ?? (await page.waitForRequest(isSave));
+    let body: unknown;
+    try {
+      body = sent.postDataJSON();
+    } catch {
+      throw Error("Invalid Telegram token command");
+    }
+    const input = IntegrationSaveInputSchema.safeParse(body);
+    expect(
+      input.success && input.data.section === "telegram" && input.data.token === TOKEN,
+      "the form sent the token entered for Telegram",
+    ).toBe(true);
+    const receipt = IntegrationsConfigReplySchema.safeParse(await reply(sent, "Telegram token save"));
+    if (!receipt.success) throw Error("Invalid Telegram token receipt");
+    const { configured, source } = receipt.data.channels.telegram;
+    expect({ configured, source }).toEqual({ configured: true, source: "session" });
 
-  const receipt = await saved;
-  expect(receipt.status()).toBe(200);
-  const { ok, channels: credentials } = (await receipt.json()) as { ok: boolean } & IntegrationsConfigView;
-  const { configured, source } = credentials.telegram;
-  expect({ ok, configured, source }).toEqual({ ok: true, configured: true, source: "session" });
-
-  const status = await read;
-  expect(status.status()).toBe(200);
-  const { channels } = (await status.json()) as { channels: ChannelStatus[] };
-  expect(
-    channels
-      .filter(({ kind }) => kind === "telegram")
-      .map(({ state, configured, running, allowlistCount }) => ({ state, configured, running, allowlistCount })),
-  ).toEqual([{ state: "disabled", configured: true, running: false, allowlistCount: 0 }]);
+    const read = firstRead ?? (await page.waitForRequest(isRead));
+    const status = ChannelsReplySchema.safeParse(await reply(read, "first channel read after save"));
+    if (!status.success) throw Error("Invalid channel status after Telegram token save");
+    const channels = status.data.channels.filter(({ kind }) => kind === "telegram");
+    expect(channels.length).toBe(1);
+    const channel = channels[0]!;
+    expect(channel.state).toBe("disabled");
+    expect(channel.configured).toBe(true);
+    expect(channel.running).toBe(false);
+    expect(channel.allowlistCount).toBe(0);
+    expect(channel.maskedAllowlist.length).toBe(0);
+  } finally {
+    page.off("request", record);
+  }
   await expect(telegram.getByText("Désactivé")).toBeVisible();
   return telegram;
 }
