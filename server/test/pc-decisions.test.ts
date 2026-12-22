@@ -136,7 +136,7 @@ async function start(t: TestContext) {
   const worker = createWorker({ store, engines: { chat: ENGINE, doc: ENGINE } });
   const live = createLiveHub({ rev: store.rev });
   let listener: ((raw: unknown) => void) | null = null;
-  const desktopPilot = createDesktopPilotGateway({ store, channel: { send: () => {}, on: l => { listener = l; }, off: () => { listener = null; } } });
+  const desktopPilot = createDesktopPilotGateway({ turnOpen: () => true, store, channel: { send: () => {}, on: l => { listener = l; }, off: () => { listener = null; } } });
   const saved: unknown[] = [];
   const applied: string[] = [];
   const port = await freePort();

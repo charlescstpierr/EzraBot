@@ -142,6 +142,8 @@ function toolArguments(tool: string, request: string, input: string): Record<str
   return {};
 }
 
+/** With MINO_TEST_TOOL_CALLS, `tool-call` makes these calls one after the other, each once the last one is answered, then replies. */
+const chain = JSON.parse(process.env.MINO_TEST_TOOL_CALLS ?? '[]') as { tool: string; arguments: unknown }[];
 const EARLY_ID = 'outil-précoce';
 const TOOL_SCENARIOS = new Set(['tool-call', 'tool-call-number-id', 'tool-call-early', 'tool-call-twice', 'tool-call-then-fail', 'tool-call-hang',
   'tool-call-owned-namespace', 'tool-call-no-namespace', 'tool-item-foreign-namespace', 'tool-item-no-namespace', 'tool-call-wrong-turn', 'tool-call-wrong-thread', 'tool-call-namespace', 'tool-call-unknown-tool', 'tool-item-foreign', 'tool-then-approval',
@@ -159,6 +161,14 @@ const TOOL_SCENARIOS = new Set(['tool-call', 'tool-call-number-id', 'tool-call-e
  */
 async function toolTurn(threadId: string, turnId: string, input: string, early: Promise<Record<string, unknown>> | null) {
   const registered = threadTools.get(threadId) ?? [];
+  if (scenario === 'tool-call' && chain.length) {
+    for (const [n, call] of chain.entries()) {
+      const params = { threadId, turnId, callId: `call-${n + 1}`, namespace: 'ezrabot_services', ...call };
+      if (isRecord((await ask(`outil-${serverRequestId++}`, 'item/tool/call', params)).error)) return;
+    }
+    agentMessage(threadId, turnId, JSON.stringify({ reply: 'Fait.', deliverable: null }));
+    return complete(threadId, turnId, 'completed');
+  }
   const request = input.split('\n').at(-1) ?? '';
   const tool = scenario === 'tool-call-unknown-tool' ? 'COMPOSIO_MULTI_EXECUTE_TOOL' : scenario === 'tool-call-unoffered' ? 'GITHUB_CREATE_AN_ISSUE' : registered[0] ?? 'AUCUN_OUTIL';
   const params = {

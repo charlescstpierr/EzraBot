@@ -5,6 +5,7 @@ import type { TurnImage } from './context.js';
 import { sighted } from './tool-image.js';
 import { MODEL_ID, type ApiEngineKind, type CatalogModel, type EngineStatus, type ResolvedChoice, type TokenCounts } from './protocol.js';
 import { MAX_READ_TOOL_CALLS_PER_TURN } from './tools-protocol.js';
+import { turnClock } from './turn-limits.js';
 import { RATES, type PricedEngineKind } from './usage-ledger.js';
 
 /**
@@ -840,10 +841,10 @@ export function createApiEngine(options: ApiEngineOptions, now: () => number = D
     const onAbort = () => controller.abort();
     input.signal.addEventListener('abort', onAbort);
     if (input.signal.aborted) controller.abort();
-    const deadline = setTimeout(() => {
+    const stopClock = turnClock(turnTimeout, input.tools?.limits, () => {
       timedOut = true;
       controller.abort();
-    }, turnTimeout);
+    });
     const done = runTurn(input, controller.signal).catch((): EngineOutcome => (
       controller.signal.aborted ? { kind: 'cancelled' } : engineFailure('connection_failed', `Connexion à ${label.name} impossible. ${label.offline}`)));
     const entry = { stop: () => controller.abort(), done };
@@ -853,7 +854,7 @@ export function createApiEngine(options: ApiEngineOptions, now: () => number = D
       if (timedOut && outcome.kind !== 'succeeded') return engineFailure('timeout', `${label.name} n’a pas répondu à temps. L’appel est arrêté.`);
       return outcome;
     } finally {
-      clearTimeout(deadline);
+      stopClock();
       input.signal.removeEventListener('abort', onAbort);
       running.delete(entry);
     }
@@ -890,7 +891,7 @@ export function createApiEngine(options: ApiEngineOptions, now: () => number = D
       const itemId = `${turnId}:${roundNo}`;
       const roundInput: RoundInput = {
         model: used, instructions: turn.baseInstructions, input: turn.input, images: turn.images ?? [], schema: turn.outputSchema,
-        tools: tools?.specs ?? [], noMoreTools: roundNo >= MAX_TOOL_ROUNDS,
+        tools: tools?.specs ?? [], noMoreTools: roundNo >= (tools?.limits?.rounds ?? MAX_TOOL_ROUNDS),
         history: exchanges.flatMap(({ replay, replies }) => [replay, ...provider.results(replies)]),
         onText: text => {
           if (!writing) {

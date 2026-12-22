@@ -44,7 +44,7 @@ async function start(t: TestContext) {
   const sessions = createPcSessions({ port });
   const sent: Record<string, unknown>[] = [];
   let listener: ((raw: unknown) => void) | null = null;
-  const gateway = createDesktopPilotGateway({ store, channel: { send: m => sent.push(m), on: l => { listener = l; }, off: () => { listener = null; } } });
+  const gateway = createDesktopPilotGateway({ store, turnOpen: claim => store.browserTurn(claim), channel: { send: m => sent.push(m), on: l => { listener = l; }, off: () => { listener = null; } } });
   const server: Server = createHttpServer({ store, worker, engine: ENGINE, port, root, csrfToken: CSRF, live, sessions, longPollMs: 10, desktopPilot: gateway });
   await new Promise<void>(r => server.listen(port, '127.0.0.1', r));
   let open = true;

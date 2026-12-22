@@ -6,7 +6,7 @@ import type { ReceiptEnd, ReceiptState } from './gesture-receipts.js';
 import type { Claim, Store } from './store.js';
 
 /**
- * The server's half of the GNOME desktop pilot (#392). A gesture leaves only from a turn of a request typed in the PC chat,
+ * The server's half of the GNOME desktop pilot (#392). A gesture leaves only from a turn of the desktop mode (desktop-tools.ts),
  * while the person has a GNOME session open, with its own right to act (`desktop.act`) and its receipt written `sent` in one
  * synchronous step right before the command goes to the desktop app. The answer ends the receipt; no answer leaves it
  * `unknown`, which locks the work's gestures on the desktop until the person clears it. Nothing is ever sent again.
@@ -71,7 +71,7 @@ export type DesktopGesture = z.infer<typeof DesktopGestureSchema>;
  * disguise it: U+3164 is a letter that shows nothing, U+2800 a sign that shows nothing.
  * No run of spaces could push the words out of view. The same rules hold in desktop/src/pilot-link.ts.
  */
-const readable = (text: string) => /^[^\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800]+$/u.test(text)
+export const readable = (text: string) => /^[^\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800]+$/u.test(text)
   && /[\p{L}\p{N}]/u.test(text) && text === text.trim() && !/\s\s/u.test(text);
 const ConfirmRequestSchema = z.object({
   gesture: DesktopGestureSchema, effect: z.enum(DESKTOP_EFFECTS), summary: z.string().refine(text => readable(text) && [...text].length <= 160),
@@ -103,8 +103,8 @@ export type DesktopFrame =
   }
   | { ok: false; text: string };
 
-/** `not_sent`: nothing reached the desktop app and no right to act was used. */
-export type DesktopGestureReply = { ok: boolean; receiptId: string | null; state: ReceiptState | 'not_sent'; text: string };
+/** `not_sent`: nothing reached the desktop app and no right to act was used. `reason`: the bounded code of the receipt, or null without one. */
+export type DesktopGestureReply = { ok: boolean; receiptId: string | null; state: ReceiptState | 'not_sent'; reason: string | null; text: string };
 
 /**
  * `approval` is worth one call to `approved`, within `expiresInMs`. A refusal always has a reason: a bounded code for the caller
@@ -170,7 +170,9 @@ type Said = z.infer<typeof AnswerSchema> | 'timeout' | 'link';
 type End = { state: ReceiptEnd; reason: string; text: string };
 
 const REASON = /^[a-z_]{1,32}$/;
-const NOT_SENT = (text: string): DesktopGestureReply => ({ ok: false, receiptId: null, state: 'not_sent', text: `Geste refusé : ${text} Rien n’a été fait.` });
+const NOT_SENT = (text: string): DesktopGestureReply => ({
+  ok: false, receiptId: null, state: 'not_sent', reason: null, text: `Geste refusé : ${text} Rien n’a été fait.`,
+});
 const CUT = 'Geste coupé par un arrêt : une partie a pu agir, ce qui était appuyé a été relâché. Ne le relance pas toi-même.';
 const NO_ANSWER = 'Geste sans réponse fiable du bureau. Ne le relance pas toi-même : la personne doit vérifier l’écran.';
 const LOCKED = 'un geste précédent de ce travail sur le bureau n’a pas de réponse fiable. '
@@ -233,7 +235,9 @@ function endOf(answer: Answer): End {
 }
 
 type GatewayOptions = {
-  store: Pick<Store, 'admission' | 'gestures' | 'attemptRunning' | 'holds' | 'browserTurn'>;
+  store: Pick<Store, 'admission' | 'gestures'>;
+  /** The turn runs now and answers a request of the desktop mode that is still open (`desktopTurns`). No other turn sends a gesture. */
+  turnOpen: (claim: Claim) => boolean;
   channel: PilotChannel;
   /** Hears that a desktop receipt was written or ended. */
   onReceipt?: () => void;
@@ -286,9 +290,7 @@ function forgetApproval(link: Link): void {
 }
 
 /** The turn that asks may still act now. */
-function turnLive({ store }: GatewayOptions, claim: Claim, signal?: AbortSignal): boolean {
-  return !signal?.aborted && store.browserTurn(claim) && store.attemptRunning(claim.attemptId) && store.holds(claim.attemptId);
-}
+const turnLive = ({ turnOpen }: GatewayOptions, claim: Claim, signal?: AbortSignal): boolean => !signal?.aborted && turnOpen(claim);
 
 /** `approval`: the question the person said yes to, null for an ordinary gesture. The first gesture that leaves ends the approval, whatever it is. */
 async function sendGesture(link: Link, claim: Claim, raw: unknown, approval: string | null, signal?: AbortSignal): Promise<DesktopGestureReply> {
@@ -323,7 +325,7 @@ async function sendGesture(link: Link, claim: Claim, raw: unknown, approval: str
   store.gestures.end(departure.receiptId, end.state, end.reason);
   link.options.log?.({ event: 'desktop-gesture', action: gestureAction(gesture), state: end.state, reason: end.reason });
   link.options.onReceipt?.();
-  return { ok: end.state === 'unverified', receiptId: departure.receiptId, state: end.state, text: end.text };
+  return { ok: end.state === 'unverified', receiptId: departure.receiptId, state: end.state, reason: end.reason, text: end.text };
 }
 
 /** Why the question may not be asked now, or null. */

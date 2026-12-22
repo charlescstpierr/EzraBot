@@ -36,6 +36,8 @@ function setup(t: TestContext, options: { policy?: AdmissionPolicy; answerMs?: n
   let receipts = 0;
   const gateway = createDesktopPilotGateway({
     store,
+    // desktop-app.test.ts proves which turns the server lets through; here any running turn of the PC may act.
+    turnOpen: claim => store.browserTurn(claim) && store.holds(claim.attemptId),
     channel: { send: message => sent.push(message), on: l => { listener = l; }, off: () => { listener = null; } },
     onReceipt: () => { receipts++; },
     log: event => logs.push(event),
@@ -183,7 +185,7 @@ test('a gesture names the image it was decided from; a screen that changed since
   const first = s.gateway.gesture(claim, gesture);
   assert.deepEqual(s.sent.at(-1)!.gesture, gesture);
   s.answer('refused', 'changed');
-  assert.deepEqual({ ...await first, receiptId: '' }, { ok: false, receiptId: '', state: 'refused',
+  assert.deepEqual({ ...await first, receiptId: '' }, { ok: false, receiptId: '', state: 'refused', reason: 'changed',
     text: 'Geste refusé : l’écran n’est plus celui de l’image qui a servi à choisir ce geste. Regarde une nouvelle image, puis choisis de nouveau. Rien n’a été fait.' });
   const keys = { kind: 'keys', keys: ['enter'], seen: { image: IMAGE } };
   const second = s.gateway.gesture(claim, keys);

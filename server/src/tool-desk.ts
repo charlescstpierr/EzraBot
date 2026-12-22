@@ -6,6 +6,7 @@ import type { BuiltinRead, BuiltinRun, Prepared } from './builtin-reads.js';
 import type { AgentScope, SessionResult } from './browser-session.js';
 import type { Inspection, SessionPrepared, SessionTool } from './browser-session-tools.js';
 import type { DesktopStops } from './desktop-stop.js';
+import type { DesktopTools } from './desktop-tools.js';
 import type { GestureBinding, SessionRun } from './gesture-outcome.js';
 import type { GestureLock } from './gesture-receipts.js';
 import { ProviderError, type Provider, type ProviderErrorCategory } from './tool-provider.js';
@@ -131,6 +132,8 @@ export function createActionDesk(options: {
   keyManager?: ProviderKeyManager;
   /** Read tools of the MCP servers the operator declared. Absent: no MCP tool is ever offered. */
   mcp?: Pick<McpHub, 'tools' | 'call'> | null;
+  /** The tools of a turn of the desktop mode. Absent: such a turn has no tool. */
+  desktop?: Pick<DesktopTools, 'forClaim'>;
   /** Web search and isolated browser reads. Only a slug the approval policy classes as a read is ever offered. */
   reads?: readonly BuiltinRead[];
   /** « Navigateur des Bots » tools for a request typed in the PC chat only: never for a phone, a channel, a routine, an event or a mission. */
@@ -838,7 +841,9 @@ export function createActionDesk(options: {
   }
 
   function turnTools(claim: Claim): TurnTools | undefined {
-    if (claim.lane !== 'chat' || claim.purpose.kind !== 'request' || store.desktopWork(claim.workId)) return undefined;
+    if (claim.lane !== 'chat' || claim.purpose.kind !== 'request') return undefined;
+    // A turn of the desktop mode gets the desktop tools or none: never a service, an MCP server, the web or a browser.
+    if (store.desktopWork(claim.workId)) return options.desktop?.forClaim(claim);
     // An event's text is untrusted data: its turn keeps only the built-in public reads its claim names, never a right or an MCP read.
     // A request whose origin cannot be read gets nothing.
     const origin = ledger.originOf(claim.workId);

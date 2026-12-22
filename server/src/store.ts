@@ -127,6 +127,8 @@ export type Claim = {
   readTools: readonly string[];
   /** `receipt`: the turn only reports the outcome of an approved action and proposes nothing. */
   purpose: { kind: 'request' } | { kind: 'receipt'; executionId: string };
+  /** The GNOME session this turn was told it may act in, frozen as its call starts. Only a turn of the desktop mode has one. */
+  desktop?: string;
 };
 
 export type FinishResult = { kind: 'recorded'; state: WorkState } | { kind: 'stale' };
@@ -230,6 +232,8 @@ export type Store = {
    * PC chat and last ran it from there. Only such a turn reaches a « Navigateur des Bots » session.
    */
   browserTurn(claim: Pick<Claim, 'workId' | 'attemptId' | 'botId' | 'chatThreadId'>): boolean;
+  /** The id of the desktop mode this running turn answers, under the same checks as `browserTurn`. Null for any other turn. */
+  desktopTurn(claim: Pick<Claim, 'workId' | 'attemptId' | 'botId' | 'chatThreadId'>): string | null;
   setStage(claim: Claim, stage: RunStage): void;
   bindThread(claim: Claim, threadId: string): void;
   bindTurn(claim: Claim, turnId: string): void;
@@ -1060,6 +1064,11 @@ export type StoreOptions = {
   chatCapacity?: number;
   /** Names of the read tools the server offers now: MCP reads, `web_search`, `browser_read`. Without it no turn is told of any. */
   readTools?: () => readonly string[];
+  /**
+   * The GNOME session a turn of this desktop mode may see and act in, or null: the mode closed, no session, or no right to act.
+   * Without it no turn is told of the desktop tools.
+   */
+  desktopScreen?: (mode: string) => string | null;
   /** The approved skills block, read again for each chat request. Without it no turn receives a skill. */
   skills?: () => string;
   /**
@@ -2248,12 +2257,24 @@ export function openStore(options: StoreOptions): Store {
   /** The conversation of a request, as stored: NULL for the first conversation of its character. */
   const chatThreadOf = (messageId: string): string | null => strOrNull(get('SELECT chat_thread_id FROM messages WHERE id = ?', messageId) ?? {}, 'chat_thread_id');
   const threadKeyOf = (messageId: string): string => str(get(`SELECT ${THREAD_OF('m')} AS k FROM messages m WHERE m.id = ?`, messageId) ?? {}, 'k');
-  const PC_WORK = `o.kind = 'human' AND o.entry = 'pc' AND w.entry = 'pc' AND o.desktop_mode IS NULL`;
-  /** A work sent from the desktop mode, whatever route retried it since: it never gets a tool. */
+  const FROM_PC = `o.kind = 'human' AND o.entry = 'pc' AND w.entry = 'pc'`;
+  const PC_WORK = `${FROM_PC} AND o.desktop_mode IS NULL`;
+  /** A work sent from the desktop mode, whatever route retried it since: it never gets a tool but those of the desktop (`desktopScreen`). */
   const desktopWork = (workId: string): boolean =>
     get('SELECT 1 AS x FROM works w JOIN origins o ON o.message_id = w.request_message_id WHERE w.id = ? AND o.desktop_mode IS NOT NULL', workId) !== undefined;
   const pcWork = (workId: string): boolean =>
     get(`SELECT 1 AS x FROM works w JOIN origins o ON o.message_id = w.request_message_id WHERE w.id = ? AND ${PC_WORK}`, workId) !== undefined;
+  const markOf = (origin: Row | undefined): string | null => (origin ? strOrNull(origin, 'desktop_mode') : null);
+  /** The desktop mode that sent this work, or null once another route than the PC retried it. */
+  const modeOf = (workId: string): string | null =>
+    markOf(get(`SELECT o.desktop_mode FROM works w JOIN origins o ON o.message_id = w.request_message_id
+      WHERE w.id = ? AND ${FROM_PC}`, workId));
+  /** The origin of the request this live chat turn answers, when it came from the PC. A forged claim finds none. */
+  const pcTurn = (claim: Pick<Claim, 'attemptId' | 'workId' | 'botId' | 'chatThreadId'>): Row | undefined =>
+    get(`SELECT o.desktop_mode FROM attempts a JOIN works w ON w.id = a.work_id JOIN messages m ON m.id = w.request_message_id
+      JOIN origins o ON o.message_id = m.id
+      WHERE a.id = ? AND w.id = ? AND a.state = 'running' AND a.lane = 'chat' AND a.tool_execution_id IS NULL
+        AND w.bot_id = ? AND ${THREAD_OF('m')} = ? AND ${FROM_PC}`, claim.attemptId, claim.workId, claim.botId, claim.chatThreadId);
 
   /** Earlier exchanges of one conversation of `threadBotId`, never of its other conversations. */
   function threadExchanges(threadBotId: string, chatThreadId: string | null, beforeSeq: number): Exchange[] {
@@ -2338,9 +2359,12 @@ export function openStore(options: StoreOptions): Store {
     const fromExternalChannel = strOrNull(get('SELECT channel_kind FROM origins WHERE message_id = ?', prepared.requestMessageId) ?? {}, 'channel_kind') !== null;
     const files = prepared.source.request.files?.map(file => seesImages && IMAGE_MEDIA_TYPES.some(type => type === file.mediaType)
       ? { ...file, data: Buffer.from(blob(get('SELECT bytes FROM uploads WHERE id = ?', file.id) ?? {}, 'bytes')).toString('base64') } : file);
+    const mode = conversationOnly && lane === 'chat' && purpose.kind === 'request' && engines.tools.includes(engine) ? modeOf(prepared.workId) : null;
+    const desktop = mode === null ? null : options.desktopScreen?.(mode) ?? null;
     const source: ContextSource = {
       ...prepared.source,
       conversationOnly,
+      ...(desktop === null ? {} : { desktop: true as const }),
       ...(files ? { request: { ...prepared.source.request, files } } : {}),
       exchanges: prepared.exchanges,
       ...(lane === 'chat' && prepared.source.orchestrator && options.missionContext ? { missions: options.missionContext() } : {}),
@@ -2376,6 +2400,7 @@ export function openStore(options: StoreOptions): Store {
     return {
       lane, workId: prepared.workId, attemptId, n, botId: prepared.botId, threadBotId: prepared.threadBotId,
       chatThreadId: threadKeyOf(prepared.requestMessageId), choice, engine, turn: composed.turn, toolGrants, readTools, purpose,
+      ...(desktop === null ? {} : { desktop }),
     };
   }
 
@@ -3351,11 +3376,11 @@ export function openStore(options: StoreOptions): Store {
     claimNext,
     recordProgress,
     attemptRunning: attemptId => get(`SELECT 1 AS x FROM attempts WHERE id = ? AND state = 'running'`, attemptId) !== undefined,
-    browserTurn: claim => get(`SELECT 1 AS x FROM attempts a JOIN works w ON w.id = a.work_id JOIN messages m ON m.id = w.request_message_id
-      JOIN origins o ON o.message_id = m.id
-      WHERE a.id = ? AND w.id = ? AND a.state = 'running' AND a.lane = 'chat' AND a.tool_execution_id IS NULL
-        AND w.bot_id = ? AND ${THREAD_OF('m')} = ? AND ${PC_WORK}`,
-    claim.attemptId, claim.workId, claim.botId, claim.chatThreadId) !== undefined,
+    browserTurn(claim) {
+      const origin = pcTurn(claim);
+      return origin !== undefined && markOf(origin) === null;
+    },
+    desktopTurn: claim => markOf(pcTurn(claim)),
     setStage,
     bindThread,
     bindTurn,
