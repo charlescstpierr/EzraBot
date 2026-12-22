@@ -300,6 +300,7 @@ test("la simulation what-if d’une lecture en attente ne change rien et montre 
   page,
   request,
 }) => {
+  await grant(request, "nova", "GMAIL_FETCH_EMAILS");
   await command(request, {
     type: "message.send",
     botId: "nova",
@@ -606,6 +607,8 @@ test("un Bot supprimé pendant la saisie d’une règle ne reste pas dans sa por
   page,
   request,
 }) => {
+  await grant(request, "nova", "GMAIL_FETCH_EMAILS");
+  await grant(request, "pixel", "GMAIL_FETCH_EMAILS");
   await command(request, {
     type: "bot.create",
     name: "Éphémère",
