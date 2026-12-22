@@ -46,6 +46,7 @@ const ADAPTERS: Record<string, (args: string[], dir: string) => Subject> = {
 };
 
 function running(pid: number): boolean {
+  assert.ok(Number.isInteger(pid) && pid > 1 && pid <= 0x7fffffff, 'the fake server must report its own process');
   try {
     process.kill(pid, 0);
     return true;
@@ -92,9 +93,9 @@ function createLab(create: (typeof ADAPTERS)[string], { held, lateAnswer = 'ok',
       return closed.then(alive);
     },
     async end() {
-      for (const pid of alive()) process.kill(pid, 'SIGKILL');
-      await Promise.all(calls);
+      letExit();
       await subject.close();
+      await Promise.all(calls);
     },
   };
 }
