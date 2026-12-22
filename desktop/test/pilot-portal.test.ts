@@ -721,7 +721,7 @@ async function looking() {
 }
 const REFUSED = { outcome: 'refused', reason: 'changed' };
 const delayVideo = (ms: number) => played(desktop!.act(`lag ${ms}`));
-const holdUntilRestart = () => played(desktop!.act('hold-until-restart'));
+const holdUntilRestart = (action = '') => played(desktop!.act(`hold-until-restart ${action}`.trim()));
 const verdict = ({ outcome, reason }: { outcome: string; reason: string }) => ({ outcome, reason });
 
 for (const [label, screen] of [
@@ -923,17 +923,18 @@ test('GNOME stuck since before the gesture: its silence is not taken for a scree
   assert.equal(await ended(pilot), 'stopped');
 });
 
-for (const [label, stop, reason, end] of [
-  ['a hand on the mouse', () => { desktop!.act('human 10 10'); desktop!.act('lag 0'); }, 'human', 'human'], ['the stop shortcut', () => desktop!.act('shortcut'), 'stopped', 'shortcut'],
-  ['the Arrêter button', (pilot: Pilot) => pilot.write('{"op":"stop"}'), 'stopped', 'stopped'],
+for (const [label, onRestart, reason, end] of [
+  ['a hand on the mouse as the stream restarts', 'human 10 10', 'human', 'human'],
+  ['the stop shortcut as the stream restarts', 'shortcut', 'stopped', 'shortcut'],
+  ['the Arrêter button right after a gesture request', null, 'stopped', 'stopped'],
 ] as const) {
-  test(`${label} while the pilot still looks at the screen: the gesture is refused as ${reason}, and nothing leaves`, async t => {
+  test(`${label}: the gesture is refused as ${reason}, and nothing leaves`, async t => {
     if (skip) return t.skip(skip);
     const { pilot, image } = await looking();
-    await delayVideo(5000);
-    if (reason === 'human') await holdUntilRestart();
+    if (reason === 'stopped') await delayVideo(5000);
+    if (onRestart) await holdUntilRestart(onRestart);
     const id = pilot.launch({ ...SEND, seen: { image } });
-    stop(pilot);
+    if (!onRestart) pilot.write('{"op":"stop"}');
     assert.deepEqual(verdict(await pilot.next('done', m => m.id === id)), { outcome: 'refused', reason });
     assert.equal(await ended(pilot), end);
     assert.deepEqual(notifies(desktop!.calls()), []);
