@@ -41,6 +41,7 @@ async function fakeTelegram(context) {
     const body = JSON.parse(Buffer.concat(parts).toString() || '{}');
     telegram.calls.push({ method, body });
     const reply = value => res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ok: true, result: value }));
+    if (method === 'getMe') return reply({ id: Number(TOKEN.split(':')[0]), is_bot: true, first_name: 'Évaluation' });
     if (method === 'sendMessage') return reply({ message_id: 9000 + telegram.calls.length });
     if (method !== 'getUpdates') return res.writeHead(404).end();
     const batch = telegram.updates.filter(u => telegram.replay || u.update_id >= (body.offset ?? 0));

@@ -164,8 +164,8 @@ export function MenuContent({ active, bots, current, waiting, firstRef, openBot,
  * The menu lies under the screen. Opening it slides the screen to the right and shrinks it a little, as in Muse;
  * a touch on the pushed screen, Échap on the web or the Android back button closes it, and the focus goes back to ☰.
  */
-export function PushMenu({ open, close, menu, firstRef, returnRef, children }: {
-  open: boolean; close(): void; menu: ReactNode;
+export function PushMenu({ open, covered, close, menu, firstRef, returnRef, children }: {
+  open: boolean; covered: boolean; close(): void; menu: ReactNode;
   firstRef: FocusRef; returnRef: FocusRef; children: ReactNode;
 }) {
   const { width } = useWindowDimensions();
@@ -181,7 +181,7 @@ export function PushMenu({ open, close, menu, firstRef, returnRef, children }: {
     if (Platform.OS === 'web') {
       const node = (ref: FocusRef) => ref.current as unknown as HTMLElement | null;
       const screenNode = node(screen), drawerNode = node(drawer);
-      if (screenNode) screenNode.inert = open;
+      if (screenNode) screenNode.inert = open || covered;
       if (drawerNode) drawerNode.inert = !open;
     }
     const target = open ? firstRef : wasOpen.current ? returnRef : null;
@@ -197,7 +197,7 @@ export function PushMenu({ open, close, menu, firstRef, returnRef, children }: {
       }
     });
     return () => cancelAnimationFrame(frame);
-  }, [open, motion, progress, firstRef, returnRef]);
+  }, [open, covered, motion, progress, firstRef, returnRef]);
   useEffect(() => {
     if (!open) return;
     const back = BackHandler.addEventListener('hardwareBackPress', () => { close(); return true; });
@@ -215,7 +215,7 @@ export function PushMenu({ open, close, menu, firstRef, returnRef, children }: {
         accessibilityElementsHidden={!open} importantForAccessibility={open ? 'auto' : 'no-hide-descendants'}>
         {menu}
       </View>
-      <Animated.View accessibilityElementsHidden={open} importantForAccessibility={open ? 'no-hide-descendants' : 'auto'}
+      <Animated.View accessibilityElementsHidden={open || covered} importantForAccessibility={open || covered ? 'no-hide-descendants' : 'auto'}
         style={[st.screen, {
           borderRadius: progress.interpolate({ inputRange: [0, 1], outputRange: [0, 32] }),
           transform: [

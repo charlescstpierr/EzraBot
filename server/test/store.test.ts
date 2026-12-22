@@ -480,6 +480,7 @@ test('usage is kept per attempt: replays and older snapshots never double count,
     assert.equal(work(store.view(), workId).attempt?.usage, null, 'nothing reported yet');
     store.bindThread(running, 'thread-a');
     store.observeUsage(observed('thread-a', 'turn-a', 100));
+    assert.deepEqual([work(store.view(), workId).attempt?.turnId, work(store.view(), workId).attempt?.usage], [null, null], 'usage before the turn is confirmed binds and counts nothing');
     store.bindTurn(running, 'turn-a');
     store.observeUsage(observed('thread-a', 'turn-a', 300, 200));
     store.observeUsage(observed('thread-a', 'turn-a', 300, 200));
@@ -538,6 +539,10 @@ test('a retry runs on its own thread, so a late snapshot from the first attempt 
     store.observeUsage(observed('thread-1', 'turn-1', 70));
     assert.equal(work(store.view(), workId).attempt?.usage, null, 'the retry has reported nothing');
     store.observeUsage(observed('thread-2', 'turn-2', 80));
+    assert.equal(work(store.view(), workId).attempt?.usage, null, 'usage of a turn the retry has not confirmed counts nothing');
+    store.bindTurn(retry, 'turn-2');
+    store.observeUsage(observed('thread-2', 'turn-2', 80));
+    store.observeUsage(observed('thread-1', 'turn-1', 90));
     assert.equal(work(store.view(), workId).attempt?.usage?.total.total, 80);
   } finally {
     store.close();
@@ -647,7 +652,7 @@ test('v1 migration preserves real links, HMAC replay and immutable history, and 
   assert.equal(store.view().carnet[0]?.threadBotId, 'mino');
   store.close();
   db = new DatabaseSync(path);
-  assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 32);
+  assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 35);
   assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
   const project = (rows: Record<string, unknown>[], like: Record<string, unknown>[]) => rows.map((row, i) => Object.fromEntries(Object.keys(like[i] ?? {}).map(key => [key, row[key]])));
   assert.deepEqual(tables.map((table, i) => project(db.prepare(`SELECT * FROM ${table}`).all(), before[i] ?? [])), before.map(rows => project(rows, rows)));

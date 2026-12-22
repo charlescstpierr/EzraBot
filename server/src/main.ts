@@ -305,7 +305,7 @@ const desk = createActionDesk({
       live.publishRev(store.rev);
     },
   },
-  wake: () => worker.kick(),
+  wake: () => worker.sync(),
 });
 const memoryDesk = (() => {
   if (!honcho) return null;

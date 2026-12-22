@@ -900,13 +900,15 @@ function App() {
   );
   const sideThreads =
     menuBot?.threads.filter((t) => !t.isDefault && t.archivedAt === null) ?? [];
-  /** Shows a thread of a Bot: the chat reads the thread to show from the same key as its own thread picker. */
-  function openThread(botId: string, threadId: string) {
+  function selectThread(botId: string, threadId: string) {
     const key = threadKey(botId);
-    if (!key) return;
+    if (!key) return false;
     storageWrite(key, threadId === botId ? null : threadId);
     setThreadPick((n) => n + 1);
-    go({ page: "chat", botId });
+    return true;
+  }
+  function openThread(botId: string, threadId: string) {
+    if (selectThread(botId, threadId)) go({ page: "chat", botId });
   }
   const threadLock = useRef(false);
   async function newThread(botId: string) {
@@ -927,8 +929,11 @@ function App() {
     if (outcome.result.kind === "thread")
       openThread(botId, outcome.result.threadId);
   }
-  /** Opens the thread of a Bot with the dictation started, as its microphone in the composer would. */
   function talk(botId: string) {
+    const shown = view?.bots
+      .find((b) => b.id === botId)
+      ?.threads.find((t) => t.id === threadShown(botId));
+    if (shown?.room) selectThread(botId, botId);
     go({ page: "chat", botId, dictate: true });
   }
   function openPage(id: string) {

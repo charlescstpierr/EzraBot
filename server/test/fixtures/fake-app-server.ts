@@ -34,6 +34,12 @@ if (scenario === 'mcp-immortal' && procDir && unmasked) {
   writeFileSync(join(procDir, '4194999', 'stat'), `4194999 (mcp) S ${process.pid} ${Array<string>(17).fill('0').join(' ')} 12345 0 0\n`);
 }
 
+const slowExit = process.env.MINO_TEST_SLOW_EXIT;
+if (slowExit) {
+  appendFileSync(slowExit, `${process.pid}\n`);
+  process.on('SIGTERM', () => setTimeout(() => process.exit(0), 200));
+}
+
 const envProbe = process.env.MINO_TEST_ENV_PROBE;
 if (envProbe) writeFileSync(envProbe, JSON.stringify(Object.keys(process.env).filter(name => /composio|honcho|web_search|brave|tavily|^(?:OPENAI|ANTHROPIC|GEMINI)_API_KEY$|^MINO_(?:OPENAI|ANTHROPIC|GEMINI)_BASE_URL$/i.test(name))));
 
@@ -56,6 +62,7 @@ const answers = new Map<string | number, { count: number; settle: (answer: Recor
 const fragileReports = new Set<string>();
 const unsubscribed = new Set<string>();
 const NO_ANSWER = Symbol('no answer');
+let lastTurnStartId: unknown = null;
 
 /** What the default model takes as input, such as `["text","image"]`. Unset, it says nothing, like an older Codex. */
 const modalities = process.env.MINO_TEST_MODALITIES;
@@ -116,6 +123,91 @@ const STREAMED = JSON.stringify({ reply: 'Plan prêt 🌱.', deliverable: { titl
 
 const REPLY = JSON.stringify({ reply: 'Bonjour depuis le faux moteur.', deliverable: null });
 
+const STALE_TURN = 'turn-stale';
+const MAIL = { to: 'personne@exemple.invalid', subject: 'Bonjour', body: 'Texte synthétique du faux moteur.' };
+
+function emitStaleTurnBeforeReply(threadId: string, ends: boolean) {
+  notify('turn/started', { threadId, turn: { id: STALE_TURN, status: 'inProgress', items: [] } });
+  agentMessage(threadId, STALE_TURN, JSON.stringify({ reply: 'RÉPONSE_PÉRIMÉE', deliverable: null }));
+  usage(threadId, STALE_TURN, 9000);
+  if (ends) notify('turn/completed', { threadId, turn: { id: STALE_TURN, status: 'completed', error: null, items: [] } });
+}
+
+const foreignError = (threadId: string) =>
+  notify('error', { threadId, turnId: STALE_TURN, willRetry: false, error: { message: 'raw upstream text', codexErrorInfo: 'usageLimitExceeded' } });
+const reroute = (threadId: string, turnId?: string) =>
+  notify('model/rerouted', { threadId, ...(turnId === undefined ? {} : { turnId }), fromModel: 'fake-sol', toModel: 'fake-other', reason: 'highRiskCyberActivity' });
+
+function replyBeforeStandardTurn(threadId: string, turnId: string): { turn: { id: string; status: string; items: [] } } | null {
+  const answer = (id: string) => ({ turn: { id, status: 'inProgress', items: [] as [] } });
+  switch (scenario) {
+    case 'after-end':
+      agentMessage(threadId, turnId, JSON.stringify({ reply: 'AVANT_FIN', deliverable: null }));
+      complete(threadId, turnId, 'completed');
+      agentMessage(threadId, turnId, JSON.stringify({ reply: 'APRES_FIN', deliverable: null }));
+      foreignError(threadId);
+      usage(threadId, turnId, 800);
+      return answer(turnId);
+    case 'malformed-end-early':
+      agentMessage(threadId, turnId, REPLY);
+      notify('turn/completed', { threadId, turn: { id: turnId } });
+      return answer(turnId);
+    case 'malformed-end-then-text':
+      agentMessage(threadId, turnId, REPLY);
+      notify('turn/completed', { threadId, turn: { id: turnId } });
+      agentMessage(threadId, turnId, JSON.stringify({ reply: 'APRES_FIN_ILLISIBLE', deliverable: null }));
+      return answer(turnId);
+    case 'malformed-end-early-usage':
+      agentMessage(threadId, turnId, REPLY);
+      usage(threadId, turnId, 700);
+      notify('turn/completed', { threadId, turn: { id: turnId } });
+      return answer(turnId);
+    case 'blocked-then-malformed-end':
+      notify('item/started', { threadId, turnId, item: { type: 'commandExecution', id: 'c1', command: 'ls' } });
+      notify('turn/completed', { threadId, turn: { id: turnId } });
+      return answer(turnId);
+    case 'reroute-then-malformed-end':
+      reroute(threadId, turnId);
+      notify('turn/completed', { threadId, turn: { id: turnId } });
+      return answer(turnId);
+    case 'blocked-then-end':
+      notify('item/started', { threadId, turnId, item: { type: 'commandExecution', id: 'c1', command: 'ls' } });
+      complete(threadId, turnId, 'completed');
+      return answer(turnId);
+    case 'blank-end-then-end':
+      agentMessage(threadId, turnId, REPLY);
+      notify('turn/completed', { threadId, turn: { id: '   ' } });
+      complete(threadId, turnId, 'completed');
+      return answer(turnId);
+    case 'malformed-end-after-end':
+      agentMessage(threadId, turnId, REPLY);
+      complete(threadId, turnId, 'completed');
+      notify('turn/completed', { threadId, turn: { id: turnId } });
+      return answer(turnId);
+    case 'malformed-foreign-end-early':
+      notify('turn/completed', { threadId, turn: { id: STALE_TURN } });
+      return null;
+    case 'blocked-then-text':
+      notify('item/started', { threadId, turnId, item: { type: 'commandExecution', id: 'c1', command: 'ls' } });
+      agentMessage(threadId, turnId, REPLY);
+      return answer(turnId);
+    case 'blank-turn-usage':
+      usage(threadId, '  ', 9000);
+      return answer('  ');
+    case 'foreign-error':
+      foreignError(threadId);
+      return null;
+    case 'foreign-reroute':
+      reroute(threadId, STALE_TURN);
+      return null;
+    case 'foreign-end-deaf':
+      emitStaleTurnBeforeReply(threadId, true);
+      return null;
+    default:
+      return null;
+  }
+}
+
 /** With MINO_TEST_TOOL_ANSWERS, each tool answer is appended to that file with its call id, as Mino sent it. */
 const answersProbe = process.env.MINO_TEST_TOOL_ANSWERS;
 
@@ -149,6 +241,7 @@ const TOOL_SCENARIOS = new Set(['tool-call', 'tool-call-number-id', 'tool-call-e
   'tool-call-owned-namespace', 'tool-call-no-namespace', 'tool-item-foreign-namespace', 'tool-item-no-namespace', 'tool-call-wrong-turn', 'tool-call-wrong-thread', 'tool-call-namespace', 'tool-call-unknown-tool', 'tool-item-foreign', 'tool-then-approval',
   /** Calls a service tool even though Mino registered none on this thread. */
   'tool-call-unoffered',
+  'stale-tool-call', 'stale-tool-call-with-end', 'tool-call-with-end',
   /**
    * Calls, one after the other in the same turn, the tools the request names after « appels : », then quotes every answer.
    * « puis échoue » before them ends the turn failed instead, and « puis attends » leaves it running.
@@ -270,6 +363,19 @@ function startTurn(params: Record<string, unknown>) {
     : null;
   if (scenario === 'usage-before-wrong-turn') usage(threadId, 'turn-elsewhere', 9000);
   if (scenario === 'early-item') agentMessage(threadId, turnId, REPLY);
+  if (scenario.startsWith('stale-')) emitStaleTurnBeforeReply(threadId, scenario === 'stale-turn' || scenario === 'stale-turn-refused');
+  if (scenario === 'stale-tool-call' || scenario === 'stale-tool-call-with-end' || scenario === 'tool-call-with-end')
+    void ask('tool', 'item/tool/call', { threadId, turnId: scenario === 'tool-call-with-end' ? turnId : STALE_TURN, callId: 'call-stale', namespace: 'ezrabot_services', tool: threadTools.get(threadId)?.[0], arguments: MAIL });
+  if (scenario === 'stale-turn-refused') throw new Error('turn refused');
+  const decided = replyBeforeStandardTurn(threadId, turnId);
+  if (decided) return decided;
+  if (scenario === 'early-end' || scenario === 'blank-turn' || scenario === 'stale-tool-call-with-end' || scenario === 'tool-call-with-end') {
+    const answered = scenario === 'blank-turn' ? '  ' : turnId;
+    notify('turn/started', { threadId, turn: { id: answered, status: 'inProgress', items: [] } });
+    agentMessage(threadId, answered, REPLY);
+    complete(threadId, answered, 'completed');
+    return { turn: { id: answered, status: 'inProgress', items: [] } };
+  }
   setTimeout(() => {
     notify('turn/started', { threadId, turn: { id: turnId, status: 'inProgress', items: [] } });
     if (TOOL_SCENARIOS.has(scenario)) {
@@ -285,6 +391,24 @@ function startTurn(params: Record<string, unknown>) {
         agentMessage(threadId, 'turn-elsewhere', JSON.stringify({ reply: 'WRONG_TURN_ACCEPTED', deliverable: { title: 'Foreign', body: 'OTHER_TURN_BODY' } }));
         notify('item/completed', { threadId, item: { type: 'agentMessage', id: 'missing-turn', text: 'MISSING_TURN' } });
         return complete(threadId, turnId, 'completed');
+      case 'foreign-error':
+        foreignError(threadId);
+        return complete(threadId, turnId, 'failed');
+      case 'foreign-reroute':
+        reroute(threadId, STALE_TURN);
+        agentMessage(threadId, turnId, REPLY);
+        return complete(threadId, turnId, 'completed');
+      case 'reroute-own':
+        return reroute(threadId, turnId);
+      case 'reroute-unscoped':
+        return reroute(threadId);
+      case 'malformed-foreign-end-midturn':
+        notify('turn/completed', { threadId, turn: { id: STALE_TURN } });
+        agentMessage(threadId, turnId, REPLY);
+        return complete(threadId, turnId, 'completed');
+      case 'malformed-foreign-end-early':
+      case 'stale-turn':
+      case 'blank-thread':
       case 'reply':
         agentMessage(threadId, turnId, JSON.stringify({ reply: 'Bonjour depuis le faux moteur.', deliverable: null }));
         return complete(threadId, turnId, 'completed');
@@ -352,6 +476,26 @@ function startTurn(params: Record<string, unknown>) {
         }, 10);
         return;
       }
+      case 'reroute-blank':
+        return reroute(threadId, '  ');
+      case 'blank-turn-item':
+        notify('item/started', { threadId, turnId: '  ', item: { type: 'commandExecution', id: 'c1', command: 'ls' } });
+        agentMessage(threadId, turnId, REPLY);
+        return complete(threadId, turnId, 'completed');
+      case 'malformed-end-midturn':
+      case 'end-in-progress':
+      case 'end-unknown-status': {
+        agentMessage(threadId, turnId, REPLY);
+        const status = { 'malformed-end-midturn': {}, 'end-in-progress': { status: 'inProgress' }, 'end-unknown-status': { status: 'paused' } }[scenario];
+        notify('turn/completed', { threadId, turn: { id: turnId, ...status } });
+        return;
+      }
+      case 'end-in-progress-on-interrupt':
+      case 'malformed-end-on-interrupt':
+      case 'malformed-foreign-end-on-interrupt':
+      case 'stale-turn-hang':
+      case 'foreign-end-deaf':
+      case 'foreign-end-on-interrupt':
       case 'hang':
       case 'slow':
         return;
@@ -404,6 +548,7 @@ function handle(method: string, params: Record<string, unknown>): unknown {
       const threadId = `thread-${Date.now()}-${serverRequestId++}`;
       threadTools.set(threadId, functions.map((tool: unknown) => isRecord(tool) ? String(tool.name) : ''));
       if (scenario === 'no-model') return { thread: { id: threadId } };
+      if (scenario === 'blank-thread') return { thread: { id: '  ' }, model: params.model, modelProvider: 'openai', serviceTier: null };
       return { thread: { id: threadId }, model: scenario === 'model-swap' ? 'fake-other' : params.model, modelProvider: 'openai', serviceTier: null };
     }
     case 'thread/unsubscribe': {
@@ -421,11 +566,55 @@ function handle(method: string, params: Record<string, unknown>): unknown {
       if (scenario === 'usage-then-refuse' || scenario === 'usage-then-exit') usage(String(params.threadId), 'turn-unanswered', 400);
       if (scenario === 'usage-then-exit') process.exit(3);
       if (scenario === 'reject-turn' || scenario === 'usage-then-refuse') throw new Error('turn refused');
+      if (scenario === 'usage-then-silent') {
+        usage(String(params.threadId), 'turn-unanswered', 400);
+        return NO_ANSWER;
+      }
+      if (scenario === 'approval-after-end' || scenario === 'approval-after-foreign-end') {
+        const threadId = String(params.threadId);
+        const turnId = 'turn-current';
+        const rpcId = lastTurnStartId;
+        agentMessage(threadId, turnId, REPLY);
+        complete(threadId, scenario === 'approval-after-end' ? turnId : STALE_TURN, 'completed');
+        void ask('approval', 'item/commandExecution/requestApproval', { threadId, turnId }).then(reply => {
+          if (!isRecord(reply.error) || reply.error.code !== -32000) throw new Error('expected an immediate refusal');
+          if (scenario === 'approval-after-foreign-end') complete(threadId, turnId, 'completed');
+          send({ id: rpcId, result: { turn: { id: turnId } } });
+        });
+        return NO_ANSWER;
+      }
+      if (scenario === 'late-turn-answer') {
+        const threadId = String(params.threadId);
+        const held = lastTurnStartId;
+        setInterval(() => {}, 1000);
+        process.on('SIGTERM', () => {
+          send({ id: held, result: { turn: { id: 'turn-late', status: 'inProgress', items: [] } } });
+          agentMessage(threadId, 'turn-late', REPLY);
+          complete(threadId, 'turn-late', 'completed');
+          setTimeout(() => process.exit(0), 100);
+        });
+        return NO_ANSWER;
+      }
+      if (scenario === 'turn-start-silent') {
+        if (process.env.MINO_TEST_PID_PROBE) writeFileSync(process.env.MINO_TEST_PID_PROBE, String(process.pid));
+        return NO_ANSWER;
+      }
       const sandbox = isRecord(params.sandboxPolicy) ? params.sandboxPolicy : {};
       if (sandbox.type !== 'readOnly' || sandbox.networkAccess !== false || !isRecord(params.outputSchema)) throw new Error('unsafe turn');
       return startTurn(params);
     }
     case 'turn/interrupt': {
+      if (process.env.MINO_TEST_INTERRUPT_PROBE) appendFileSync(process.env.MINO_TEST_INTERRUPT_PROBE, `${String(params.turnId)}\n`);
+      if (scenario === 'foreign-end-on-interrupt') notify('turn/completed', { threadId: String(params.threadId), turn: { id: STALE_TURN, status: 'completed', error: null, items: [] } });
+      if (scenario === 'foreign-end-deaf' || scenario === 'foreign-end-on-interrupt') return {};
+      if (scenario === 'end-in-progress-on-interrupt') {
+        notify('turn/completed', { threadId: String(params.threadId), turn: { id: String(params.turnId), status: 'inProgress', error: null, items: [] } });
+        return {};
+      }
+      if (scenario === 'malformed-end-on-interrupt' || scenario === 'malformed-foreign-end-on-interrupt') {
+        notify('turn/completed', { threadId: String(params.threadId), turn: { id: scenario === 'malformed-end-on-interrupt' ? String(params.turnId) : STALE_TURN } });
+        return {};
+      }
       const turn = activeTurn;
       if (turn) {
         setTimeout(() => {
@@ -446,12 +635,15 @@ createInterface({ input: process.stdin }).on('line', line => {
   if (typeof message.method !== 'string') {
     const waiting = typeof message.id === 'string' || typeof message.id === 'number' ? answers.get(message.id) : undefined;
     if (waiting) {
+      if (process.env.MINO_TEST_INTERRUPT_PROBE && isRecord(message.error) && message.error.code === -32000)
+        appendFileSync(process.env.MINO_TEST_INTERRUPT_PROBE, 'refused\n');
       waiting.count += 1;
       waiting.settle(message);
     }
     return;
   }
   if (message.id === undefined) return;
+  if (message.method === 'turn/start') lastTurnStartId = message.id;
   if (process.env.MINO_TEST_RPC_PROBE) appendFileSync(process.env.MINO_TEST_RPC_PROBE, message.method + '\n');
   try {
     const result = handle(message.method, isRecord(message.params) ? message.params : {});

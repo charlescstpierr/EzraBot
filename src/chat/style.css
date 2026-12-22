@@ -57,6 +57,24 @@
   box-sizing: border-box;
   background: var(--ez-background);
 }
+.ez-chat-room {
+  margin: 0;
+  padding: 12px 16px;
+  border: 1px solid var(--ez-border);
+  border-radius: 18px;
+  color: var(--ez-muted-foreground);
+  font-size: var(--ez-text-footnote);
+  line-height: var(--ez-leading-snug);
+}
+.ez-chat-room button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ez-foreground);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
 .ez-chat-composer {
   display: flex;
   align-items: flex-end;

@@ -178,8 +178,8 @@ const plus = (at: string, minutes: number) => new Date(Date.parse(at) + minutes 
 const digest = (values: readonly string[]) => createHash('sha256').update(JSON.stringify(values)).digest('hex').slice(0, 32);
 /** The conversation of a request: its own, or the first one of its character. */
 const THREAD_OF = (message: string) => `COALESCE(${message}.chat_thread_id, ${message}.bot_id)`;
-/** A message the person sent: typed or dictated, never an import, a routine, an event or a check-in. */
-const PERSON = `o.kind IN ('human','voice') AND o.occurrence NOT LIKE 'legacy:%'`;
+const PERSONAL_REQUEST = `o.kind IN ('human','voice') AND (o.channel_kind IS NULL OR o.channel_conversation = 'direct')`;
+const PERSON = `${PERSONAL_REQUEST} AND o.occurrence NOT LIKE 'legacy:%'`;
 
 /** The interval after this many checks without a fact since the last publication. */
 export function checkinInterval(silentStreak: number): number {
@@ -221,7 +221,7 @@ export function createCheckins(kit: Pick<LedgerKit, 'get' | 'all' | 'run' | 'tra
   function scope(): { asked: string[]; automatic: string[] } {
     const asked = all(`SELECT w.id, w.request_message_id FROM works w JOIN messages m ON m.id = w.request_message_id
       JOIN origins o ON o.message_id = m.id JOIN bots b ON b.id = w.bot_id AND b.deleted_at IS NULL
-      WHERE m.bot_id = '${MINO}' AND o.kind IN ('human','voice') ORDER BY w.rowid`)
+      WHERE m.bot_id = '${MINO}' AND ${PERSONAL_REQUEST} ORDER BY w.rowid`)
       .filter(row => deps.allowed(str(row, 'request_message_id')) && !deps.retired(str(row, 'id'))).map(row => str(row, 'id'));
     const automatic = all(`SELECT w.id FROM works w JOIN origins o ON o.message_id = w.request_message_id
       JOIN bots b ON b.id = w.bot_id AND b.deleted_at IS NULL WHERE o.kind IN ('routine','event') ORDER BY w.rowid`).map(row => str(row, 'id'));
