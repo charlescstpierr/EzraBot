@@ -1,8 +1,10 @@
 import { expect, test } from "@playwright/test";
 import { expectFirstVersion } from "./fixtures/first-version";
 
-function slowView(createdAt?: number) {
-  let now = 0;
+const origin = new Date(0).toISOString();
+
+function slowView(createdAt?: number, startedAt = 0) {
+  let now = startedAt;
   const reads: number[] = [];
   const clock = {
     now: () => now,
@@ -12,7 +14,7 @@ function slowView(createdAt?: number) {
     reads.push(now);
     now += 240;
     if (createdAt === undefined || now < createdAt) return;
-    return { versions: [{ createdAt: new Date(createdAt).toISOString() }] };
+    return { createdAt: origin, versions: [{ createdAt: new Date(createdAt).toISOString() }] };
   };
   return { reads, check: () => expectFirstVersion(read, clock) };
 }
@@ -51,7 +53,7 @@ test("une vue prise avant la création ne suffit pas, même si elle arrive aprè
     if (timeout < 640) throw new Error("Lecture interrompue");
     now += 640;
     const versions = start >= 4999 ? [{ createdAt: new Date(4999).toISOString() }] : [];
-    return { versions };
+    return { createdAt: origin, versions };
   };
   await expectFirstVersion(read, {
     now: () => now,
@@ -82,6 +84,18 @@ test("une lecture lente de la note absente reste bornée", async () => {
 
 test("le contrôle refuse deux versions même si la première est à temps", async () => {
   const version = { createdAt: new Date(0).toISOString() };
-  await expect(expectFirstVersion(async () => ({ versions: [version, version] })))
+  await expect(expectFirstVersion(async () => ({ createdAt: origin, versions: [version, version] })))
     .rejects.toThrow(/première version du Bot/);
+});
+
+test("une réponse tardive à la commande ne repousse pas la date de création admise", async () => {
+  await expect(slowView(5200, 800).check()).rejects.toThrow(/créée/);
+});
+
+test("la version ne peut pas précéder la commande qui la demande", async () => {
+  await expect(slowView(-1).check()).rejects.toThrow(/créée/);
+});
+
+test("la création à cinq secondes exactement est admise", async () => {
+  await slowView(5000).check();
 });
