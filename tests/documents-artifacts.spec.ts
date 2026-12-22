@@ -6,6 +6,7 @@ import {
   extractArtifacts,
   type FramedArtifact,
 } from "../src/documents/artifacts";
+import { expectFirstVersion } from "./fixtures/first-version";
 
 // The tools server runs the real app and a fake App Server: the bot writes a first note, the API edits it.
 const TOOLS = "http://127.0.0.1:4398";
@@ -38,8 +39,8 @@ const RICH = [
 ].join("\n\n");
 const DRAWING = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect id="seul" width="10" height="10" fill="#c33"/></svg>`;
 
-const pcView = async (request: APIRequestContext): Promise<PcView> =>
-  (await request.get(`${TOOLS}/api/view`)).json();
+const pcView = async (request: APIRequestContext, timeout?: number): Promise<PcView> =>
+  (await request.get(`${TOOLS}/api/view`, { timeout })).json();
 
 async function command(request: APIRequestContext, data: object) {
   const response = await request.post(`${TOOLS}/api/commands`, {
@@ -49,9 +50,6 @@ async function command(request: APIRequestContext, data: object) {
   expect(response.status(), await response.text()).toBe(200);
   return response.json();
 }
-
-const noteOf = (view: PcView, botId: string) =>
-  view.works.find((work) => work.botId === botId && work.versions.length > 0);
 
 /** Version 1 from the bot, version 2 with four artifacts, version 3 a lone SVG drawing. */
 async function botWithArtifacts(request: APIRequestContext, name: string) {
@@ -64,17 +62,19 @@ async function botWithArtifacts(request: APIRequestContext, name: string) {
     color: shape?.color,
   });
   const botId: string = created.result.botId;
-  await command(request, {
+  const sent = await command(request, {
     type: "message.send",
     botId,
     text: "Rédige la note synthétique",
     attachments: [],
   });
-  await expect
-    .poll(async () => noteOf(await pcView(request), botId)?.versions.length)
-    .toBe(1);
+  const readNote = async (timeout?: number) =>
+    (await pcView(request, timeout)).works.find(
+      (work) => work.botId === botId && work.id === sent.result.workId,
+    );
+  await expectFirstVersion(readNote);
   for (const body of [RICH, DRAWING]) {
-    const note = noteOf(await pcView(request), botId);
+    const note = await readNote();
     await command(request, {
       type: "version.edit",
       workId: note?.id,
@@ -83,7 +83,7 @@ async function botWithArtifacts(request: APIRequestContext, name: string) {
       body,
     });
   }
-  const versions = noteOf(await pcView(request), botId)?.versions ?? [];
+  const versions = (await readNote())?.versions ?? [];
   expect(versions.map((version) => version.body).slice(1)).toEqual([
     RICH,
     DRAWING,

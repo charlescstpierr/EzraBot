@@ -5,6 +5,7 @@ import {
   type Browser,
   type Page,
 } from "@playwright/test";
+import { expectFirstVersion } from "./fixtures/first-version";
 
 const TOOLS = "http://127.0.0.1:4396";
 const HEADERS = { origin: TOOLS, "x-mino-csrf": "test-only-token" };
@@ -32,7 +33,8 @@ async function command(request: APIRequestContext, data: object) {
 type Work = {
   id: string;
   botId: string;
-  versions: { id: string }[];
+  createdAt: string;
+  versions: { id: string; createdAt: string }[];
   proposals: {
     id: string;
     action: string;
@@ -43,8 +45,8 @@ type Work = {
 };
 
 async function seed(request: APIRequestContext, name: string) {
-  const view = async () =>
-    (await request.get(`${TOOLS}/api/view`)).json() as Promise<{
+  const view = async (timeout?: number) =>
+    (await request.get(`${TOOLS}/api/view`, { timeout })).json() as Promise<{
       bots: { shape: string; color: string }[];
       works: Work[];
     }>;
@@ -57,18 +59,17 @@ async function seed(request: APIRequestContext, name: string) {
     color,
   });
   const botId: string = created.result.botId;
-  await command(request, {
+  const sent = await command(request, {
     type: "message.send",
     botId,
     text: "Rédige la note synthétique de Charlevoix",
     attachments: [],
   });
-  const work = async () =>
-    (await view()).works.find(
-      (w) => w.botId === botId && w.versions.length > 0,
+  const work = async (timeout?: number) =>
+    (await view(timeout)).works.find(
+      (w) => w.botId === botId && w.id === sent.result.workId,
     );
-  await expect.poll(work).toBeTruthy();
-  let w = (await work())!;
+  let w = await expectFirstVersion(work);
   await command(request, {
     type: "version.edit",
     workId: w.id,
