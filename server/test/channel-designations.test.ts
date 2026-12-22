@@ -353,7 +353,7 @@ test('après la migration 34, personne n’est désigné : une ancienne demande 
   assert.ok(space.store.view().messages.some(m => m.text.includes(MARK.queued) && m.threadId === BOT), 'the old request stays where it was');
   await space.close();
   const db = new DatabaseSync(path, { readOnly: true });
-  assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 38);
+  assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 39);
   db.close();
 });
 

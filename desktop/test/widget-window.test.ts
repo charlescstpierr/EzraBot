@@ -5,6 +5,9 @@ import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { runtime } from './support';
+import type { PilotKind } from '../src/desktop-pilot';
+import type { DictationView } from '../src/dictation';
+import { widgetDetails } from '../src/widget-drawing';
 
 type Page = {
   view: string; name: string; status: string; reply: string; live: string; buttons: string[]; unnamed: string[];
@@ -42,6 +45,16 @@ test('the widget shows the Bot, the thread, what it does, and a named stop; a sc
     'Observer : Fermé', 'Guider : Fermé', 'Agir : Fermé', 'Fenêtre : Aucune fenêtre partagée', 'Micro : Coupé',
     'Envois : Vos messages vont à Mino quand vous les envoyez. Aucune image ni aucun son ne part.',
   ]);
+});
+
+test('while the pilot runs, the panel says that the screen goes to the model; without it, that no image leaves', () => {
+  const sent = (pilot: PilotKind) => widgetDetails({
+    botName: 'Mino', share: 'idle', held: false, pilot, dictation: { listening: false, closing: false } as DictationView,
+  }).find(line => line.label === 'Envois')?.value ?? '';
+  assert.match(sent('idle'), /Aucune image ni aucun son ne part\./);
+  assert.match(sent('stopping'), /Aucune image ni aucun son ne part\./);
+  assert.match(sent('consenting'), /Si vous acceptez dans GNOME, Mino enverra des images de votre écran à son modèle/);
+  assert.match(sent('acting'), /Pour vous répondre, Mino envoie des images de votre écran à son modèle\. Aucun son ne part\./);
 });
 
 test('reduced to an icon while a window is shared, the widget keeps both stops in view', async () => {

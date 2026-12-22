@@ -1,7 +1,10 @@
-import { mkdirSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   expect,
-  test,
+  test as base,
   type APIRequestContext,
   type Page,
 } from "@playwright/test";
@@ -14,6 +17,21 @@ const TOOLS = "http://127.0.0.1:4398";
 const HEADERS = { origin: TOOLS, "x-mino-csrf": "test-only-token" };
 const EVIDENCE = "test-results/voice-dictation";
 const FAST_REPLY = "Bonjour depuis le faux moteur.";
+
+type HeldReply = { mark: string; release(): void };
+const test = base.extend<{ held: HeldReply }>({
+  held: async ({}, use) => {
+    const id = randomUUID();
+    const holdFile = join(tmpdir(), `mino-qa-hold-${id}`);
+    const release = () => rmSync(holdFile, { force: true });
+    writeFileSync(holdFile, "", { flag: "wx" });
+    try {
+      await use({ mark: `tenue ${id}`, release });
+    } finally {
+      release();
+    }
+  },
+});
 
 type Voice = {
   starts: number;
@@ -186,6 +204,35 @@ const dictate = (page: Page) =>
 const stopDictation = (page: Page) =>
   page.getByRole("button", { name: "Arrêter la dictée", exact: true });
 
+async function sendDictatedMessage(page: Page, text: string): Promise<Receipt> {
+  const [response] = await Promise.all([
+    page.waitForResponse(
+      (r) =>
+        r.url() === `${TOOLS}/api/commands` &&
+        r.request().method() === "POST" &&
+        r.request().postDataJSON()?.type === "message.say",
+    ),
+    page.getByRole("button", { name: "Envoyer le message" }).click(),
+  ]);
+  expect(response.status()).toBe(200);
+  const { requestId, botId, text: sent } = response.request().postDataJSON();
+  expect(sent).toBe(text);
+  const { result } = await response.json();
+  expect(result.workId).toBeTruthy();
+  expect(result.messageId).toBeTruthy();
+  return {
+    requestId,
+    botId,
+    text,
+    messageId: result.messageId,
+    workId: result.workId,
+  };
+}
+
+async function workState(request: APIRequestContext, workId?: string) {
+  return (await pcView(request)).works.find((w) => w.id === workId)?.state;
+}
+
 /** Records the commands the page posts, untouched. */
 function commands(page: Page) {
   const posted: { url: string; body: Record<string, unknown> }[] = [];
@@ -232,6 +279,7 @@ test.beforeAll(() => mkdirSync(EVIDENCE, { recursive: true }));
 test("le micro s’ouvre seulement au clic, nomme le fournisseur du navigateur, la dictée est relue avant l’envoi, et l’arrêter n’arrête pas la réponse en cours", async ({
   page,
   request,
+  held,
 }) => {
   await fakeRecognizer(page);
   const posted = commands(page);
@@ -284,19 +332,28 @@ test("le micro s’ouvre seulement au clic, nomme le fournisseur du navigateur, 
   );
   expect(posted.filter((p) => p.body.type !== "bot.select")).toEqual([]);
 
-  const reviewed = `réponse lente pour ${name}, relue`;
+  const reviewed = `réponse lente pour ${name}, relue, ${held.mark}`;
   await message(page).fill(reviewed);
-  await page.getByRole("button", { name: "Envoyer le message" }).click();
+  const accepted = await sendDictatedMessage(page, reviewed);
   await expect(message(page)).toHaveValue("");
   const live = page.locator(".ez-chat-live");
   await expect(live).toBeVisible();
+  await expect(live).toContainText("Phrase 1 écrite pas à pas.");
 
   await dictate(page).click();
   await hear(page, "une suite à relire plus tard", true);
   await stopDictation(page).click();
   await expect(message(page)).toHaveValue("une suite à relire plus tard");
+  await expect(dictate(page)).toBeVisible();
+  expect(await voiceOf(page)).toMatchObject({ stops: 2, live: false });
   await expect(live).toHaveAttribute("aria-busy", "true");
+  await expect(live).toContainText("Phrase 1 écrite pas à pas.");
+  await expect.poll(async () => (await receipts(page)).length).toBe(1);
+  const [receipt] = await receipts(page);
+  expect(receipt).toEqual(accepted);
+  expect(await workState(request, receipt?.workId)).toBe("running");
   await page.screenshot({ path: `${EVIDENCE}/3-arret-pendant-reponse.png` });
+  held.release();
 
   const reply = page
     .locator(".ez-chat-assistant:not(.ez-chat-live)")
@@ -307,12 +364,9 @@ test("le micro s’ouvre seulement au clic, nomme le fournisseur du navigateur, 
   expect(sent.map((p) => [p.body.type, p.body.text])).toEqual([
     ["message.say", reviewed],
   ]);
-  const [receipt] = await receipts(page);
+  expect(await receipts(page)).toEqual([receipt]);
   expect(receipt?.requestId).toBe(sent[0]?.body.requestId);
-  const work = (await pcView(request)).works.find(
-    (w) => w.id === receipt?.workId,
-  );
-  expect(work?.state).toBe("done");
+  expect(await workState(request, receipt?.workId)).toBe("done");
   await expect(message(page)).toHaveValue("une suite à relire plus tard");
   expect((await voiceOf(page)).starts).toBe(2);
   await page.screenshot({ path: `${EVIDENCE}/4-apres.png` });
@@ -321,45 +375,52 @@ test("le micro s’ouvre seulement au clic, nomme le fournisseur du navigateur, 
 test("deux demandes dictées dans deux fils finissent hors ordre et chacune garde son reçu durable, même après rechargement", async ({
   page,
   request,
+  held,
 }) => {
   await fakeRecognizer(page);
+  const posted = commands(page);
   const stamp = Date.now().toString(36);
   const [first, second] = [`Lent ${stamp}`, `Vif ${stamp}`];
   await character(request, first);
   await character(request, second);
   await page.goto(TOOLS);
 
-  const slowText = `réponse lente pour ${first}`;
+  const slowText = `réponse lente pour ${first}, ${held.mark}`;
   const fastText = `Bonjour ${second}, dicté`;
   await openThread(page, first);
   await dictate(page).click();
   await hear(page, slowText, true);
   await stopDictation(page).click();
-  await page.getByRole("button", { name: "Envoyer le message" }).click();
+  const sentSlow = await sendDictatedMessage(page, slowText);
   await expect(message(page)).toHaveValue("");
+  const live = page.locator(".ez-chat-live");
+  await expect(live).toBeVisible();
+  await expect(live).toContainText("Phrase 1 écrite pas à pas.");
 
   await openThread(page, second);
   await dictate(page).click();
   await hear(page, fastText, true);
   await stopDictation(page).click();
-  await page.getByRole("button", { name: "Envoyer le message" }).click();
+  const sentFast = await sendDictatedMessage(page, fastText);
   await expect(
     page.locator(".ez-chat-assistant").filter({ hasText: FAST_REPLY }),
   ).toBeVisible();
 
+  await expect.poll(async () => (await receipts(page)).length).toBe(2);
   const book = await receipts(page);
   const slow = book.find((r) => r.text === slowText);
   const fast = book.find((r) => r.text === fastText);
   expect(slow && fast).toBeTruthy();
+  expect(slow).toEqual(sentSlow);
+  expect(fast).toEqual(sentFast);
   expect(slow?.requestId).not.toBe(fast?.requestId);
   expect(slow?.workId).not.toBe(fast?.workId);
 
+  await expect.poll(() => workState(request, fast?.workId)).toBe("done");
+  expect(await workState(request, slow?.workId)).toBe("running");
+  held.release();
   await expect
-    .poll(
-      async () =>
-        (await pcView(request)).works.find((w) => w.id === slow?.workId)?.state,
-      { timeout: 15_000 },
-    )
+    .poll(() => workState(request, slow?.workId), { timeout: 15_000 })
     .toBe("done");
   const view = await pcView(request);
   const replyOf = (workId?: string) =>
@@ -385,11 +446,9 @@ test("deux demandes dictées dans deux fils finissent hors ordre et chacune gard
 
   await page.reload();
   await expect(message(page)).toBeEnabled();
-  expect(
-    (await receipts(page)).filter((r) =>
-      [slow?.requestId, fast?.requestId].includes(r.requestId),
-    ),
-  ).toEqual(expect.arrayContaining([slow, fast]));
+  const restored = await receipts(page);
+  expect(restored).toHaveLength(2);
+  expect(restored).toEqual(expect.arrayContaining([slow, fast]));
   await openThread(page, first);
   await expect(
     page
@@ -398,6 +457,13 @@ test("deux demandes dictées dans deux fils finissent hors ordre et chacune gard
   ).toBeVisible();
   await expect(page.getByText("Un envoi attend sa confirmation")).toHaveCount(
     0,
+  );
+  const sent = posted.filter((p) => p.body.type !== "bot.select");
+  expect(sent.map((p) => [p.body.type, p.body.text, p.body.requestId])).toEqual(
+    [
+      ["message.say", slowText, slow?.requestId],
+      ["message.say", fastText, fast?.requestId],
+    ],
   );
   await page.screenshot({ path: `${EVIDENCE}/5-hors-ordre.png` });
 });

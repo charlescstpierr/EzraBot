@@ -519,7 +519,7 @@ test('late turn notifications cannot release an ambiguous run before its connect
 });
 
 async function runAlone(scenario: string, options: { stopOnTurn?: true; stopAtDepart?: true; lingerMs?: number; tools?: TurnTools } = {}) {
-  const h = harness(scenario, sandbox(), 'missions.sqlite', 300, { turnTimeoutMs: 3000, ...(options.tools ? { dynamicTools: true } : {}) });
+  const h = harness(scenario, sandbox(), 'missions.sqlite', undefined, { turnTimeoutMs: 3000, ...(options.tools ? { dynamicTools: true } : {}) });
   const seen = { turns: [] as string[], events: [] as string[], usage: [] as number[], activities: [] as string[] };
   const controller = new AbortController();
   try {

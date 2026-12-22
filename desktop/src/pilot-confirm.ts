@@ -17,7 +17,7 @@ import type { DesktopGesture } from './pilot-helper';
 
 /** What the gesture would do, as the server names it (server/src/desktop-pilot.ts). The person reads the label. */
 export const EFFECTS = {
-  send: 'Envoyer', publish: 'Publier', pay: 'Payer ou acheter', delete: 'Supprimer', install: 'Installer', password: 'Saisir un mot de passe',
+  send: 'Envoyer', publish: 'Publier', pay: 'Payer ou acheter', delete: 'Supprimer', install: 'Installer', password: 'Toucher à un mot de passe',
   setting: 'Changer un réglage', other: 'Action sensible',
 } as const;
 export type Effect = keyof typeof EFFECTS;

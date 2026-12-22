@@ -1,13 +1,15 @@
 /**
  * The pilot's half of the private IPC channel with the server. The server asks for a gesture once it holds the right to act
- * and wrote the receipt `sent`; this side runs it on the current GNOME session only and answers with what happened. The
- * server also asks for the newest image of the screen, which goes back once, in memory, never to a file or a log. This side
+ * and wrote the receipt `sent`; this side runs it on the current GNOME session only and answers with what happened. Right before
+ * the first input, it asks the server for a last word (`ready`, then `leave`).
+ *
+ * The server also asks for the newest image of the screen, which goes back once, in memory, never to a file or a log. This side
  * tells the server, unasked, the pilot's state and which session is open. The server refuses a gesture before reserving anything
  * when none is, and refuses the person's decisions on the PC while the state is not `idle`: a click may then be the Bot's.
  * The one decision taken during a session is the person's answer to `confirm` (pilot-confirm.ts): it goes back on this channel only.
  * docs/desktop.md#agir-sur-mon-bureau
  */
-import type { DesktopPilot, PilotKind, PilotSession } from './desktop-pilot';
+import type { DesktopPilot, LastWord, PilotKind, PilotSession } from './desktop-pilot';
 import { EFFECTS, type ConfirmRequest, type Effect } from './pilot-confirm';
 import { parseGesture } from './pilot-helper';
 
@@ -15,6 +17,7 @@ import { parseGesture } from './pilot-helper';
 export const PILOT_MESSAGES = {
   gesture: 'desktop:pilot:gesture', result: 'desktop:pilot:result', frame: 'desktop:pilot:frame', image: 'desktop:pilot:image', state: 'desktop:pilot:state',
   confirm: 'desktop:pilot:confirm', withdraw: 'desktop:pilot:withdraw', answer: 'desktop:pilot:answer',
+  ready: 'desktop:pilot:ready', leave: 'desktop:pilot:leave',
 } as const;
 
 export type PilotLink = {
@@ -65,7 +68,15 @@ async function serveFrame(pilot: DesktopPilot, link: PilotLink, id: string, inst
   });
 }
 
-async function serveGesture(pilot: DesktopPilot, link: PilotLink, id: string, message: Message, log: (event: Message) => void): Promise<void> {
+type Served = { pilot: DesktopPilot; link: PilotLink; log: (event: Message) => void; words: Map<string, (word: string | null) => void> };
+
+const REASON = /^[a-z_]{1,32}$/;
+/** The server's last word on gesture `id`. Only null lets it leave; a word this side cannot read is none. */
+function heardWord({ words }: Served, id: string, refusal: unknown): void {
+  if (refusal === null || (typeof refusal === 'string' && REASON.test(refusal))) words.get(id)?.(refusal);
+}
+
+async function serveGesture({ pilot, link, log, words }: Served, id: string, message: Message): Promise<void> {
   const { instance, gesture, approval } = message;
   const parsed = parseGesture(gesture);
   const approved = approval === undefined || (typeof approval === 'string' && ID.test(approval));
@@ -74,7 +85,12 @@ async function serveGesture(pilot: DesktopPilot, link: PilotLink, id: string, me
     link.send({ type: PILOT_MESSAGES.result, id, outcome: 'refused', reason: 'invalid' });
     return;
   }
-  const result = await pilot.gesture(instance, parsed, approval);
+  const lastWord: LastWord = () => new Promise(resolve => {
+    words.set(id, resolve);
+    link.send({ type: PILOT_MESSAGES.ready, id });
+  });
+  const result = await pilot.gesture(instance, parsed, approval, lastWord);
+  words.delete(id);
   log({ event: 'pilot-gesture', kind: parsed.kind, outcome: result.outcome, reason: result.reason });
   link.send({ type: PILOT_MESSAGES.result, id, ...result });
 }
@@ -89,13 +105,15 @@ async function serveConfirm(pilot: DesktopPilot, link: PilotLink, id: string, me
 
 /** Serves the server's gestures, questions and image requests on `link` until the returned function detaches it. */
 export function servePilotLink(pilot: DesktopPilot, link: PilotLink, log: (event: Message) => void): () => void {
+  const served: Served = { pilot, link, log, words: new Map() };
   const listener = (raw: unknown) => {
     if (typeof raw !== 'object' || raw === null) return;
     const message = raw as Message;
     const { type, id } = message;
     if (typeof id !== 'string' || !ID.test(id)) return;
     if (type === PILOT_MESSAGES.frame) void serveFrame(pilot, link, id, message.instance);
-    else if (type === PILOT_MESSAGES.gesture) void serveGesture(pilot, link, id, message, log);
+    else if (type === PILOT_MESSAGES.gesture) void serveGesture(served, id, message);
+    else if (type === PILOT_MESSAGES.leave) heardWord(served, id, message.refusal);
     else if (type === PILOT_MESSAGES.confirm) void serveConfirm(pilot, link, id, message);
     else if (type === PILOT_MESSAGES.withdraw) pilot.withdraw(id);
   };

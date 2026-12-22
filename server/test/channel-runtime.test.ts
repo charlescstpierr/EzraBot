@@ -141,6 +141,66 @@ test('la configuration se lit dans l’environnement et la liste vide garde le c
   await tg.close();
 });
 
+test('un canal arrêté montre la liste autorisée qui s’appliquerait, avec ou sans jeton', async (t) => {
+  const given = 'chat:-1005550001,user:31415926';
+  const fromEnv = ['chat:-1••••01', 'user:31••••26'];
+  const cases = [
+    { name: 'liste de l’environnement', env: given, saved: null, shown: fromEnv },
+    { name: 'liste du PC', env: given, saved: { chatIds: [], userIds: ['27182818'] }, shown: ['user:27••••18'] },
+    { name: 'liste du PC vide', env: given, saved: { chatIds: [], userIds: [] }, shown: [] },
+    { name: 'aucune liste', env: '', saved: null, shown: [] },
+  ];
+  const credentials = {
+    telegram: { kind: 'telegram', token: TG_TOKEN },
+    slack: { kind: 'slack', appToken: APP_TOKEN, botToken: BOT_TOKEN },
+  } as const;
+  for (const kind of ['telegram', 'slack'] as const) {
+    for (const { name, env, saved, shown } of cases) {
+      await t.test(`${kind} : ${name}`, async () => {
+        const runtime = createChannelRuntime({
+          config: takeChannelConfig({
+            [`EZRABOT_${kind.toUpperCase()}_ALLOWLIST`]: env,
+            [`EZRABOT_${kind.toUpperCase()}_API_BASE`]: 'http://127.0.0.1:9',
+            EZRABOT_CHANNELS_INSECURE_LOOPBACK_FOR_TEST: '1',
+          }),
+          onMessage: () => assert.fail('aucun message attendu'), ...FAST, ledger: ledger(),
+        });
+        await runtime.stopChannel(kind);
+        if (saved) await runtime.configure(kind, { allowlist: saved });
+        const card = () => runtime.status().find((status) => status.kind === kind);
+        const before = card();
+        await runtime.setCredentials(credentials[kind]);
+        const withToken = card();
+        await runtime.removeCredentials(kind);
+        const removed = card();
+        for (const [step, status] of Object.entries({ before, withToken, removed })) {
+          assert.deepEqual([status?.allowlistCount, status?.maskedAllowlist], [shown.length, shown], step);
+          assert.equal(status?.running, false, step);
+          assert.doesNotMatch(JSON.stringify(status), /1005550001|31415926|27182818|secret/, step);
+        }
+        assert.deepEqual([before, removed].map((status) => [status?.configured, status?.state, status?.accountRef, status?.personalCount, status?.unknownOutboxCount]),
+          [[false, 'unconfigured', null, 0, 0], [false, 'unconfigured', null, 0, 0]]);
+        assert.equal(withToken?.configured, true);
+        await runtime.stop();
+      });
+    }
+    await t.test(`${kind} : liste fournie avec le canal sans defaults`, async () => {
+      const channel = { ...credentials[kind], allowlist: parseChannelAllowlist(given), apiBaseUrl: 'http://127.0.0.1:9' };
+      const runtime = createChannelRuntime({
+        config: config({ [kind]: channel }), ledger: ledger(), onMessage: () => assert.fail('aucun message attendu'),
+      });
+      await runtime.stopChannel(kind);
+      const removed = await runtime.removeCredentials(kind);
+      const restored = await runtime.setCredentials(credentials[kind]);
+      assert.equal(removed.configured, false);
+      assert.equal(removed.allowlistCount, 2);
+      assert.deepEqual(removed.maskedAllowlist, fromEnv);
+      assert.deepEqual(restored.maskedAllowlist, fromEnv);
+      await runtime.stop();
+    });
+  }
+});
+
 test('Telegram : un message autorisé entre dans le fil, la réponse repart une fois, un inconnu est ignoré', async () => {
   const tg = await fakeTelegram({ updates: [tgUpdate(5, TG_STRANGER, 'je ne suis pas autorisé'), tgUpdate(6, TG_USER, 'bonjour EzraBot')] });
   const store = openLocalStore();

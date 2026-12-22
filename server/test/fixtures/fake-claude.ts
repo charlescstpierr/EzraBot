@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { existsSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
 
 // Test-only stand-in for the `claude` CLI, driven by a scenario name.
 // Mino spawns it as `node fake-claude.js <scenario> -p --output-format stream-json …` or `… <scenario> auth status --json`.
@@ -169,6 +169,14 @@ async function mcpTurn(model: string): Promise<void> {
   emit({ type: 'assistant', message: { content: [{ type: 'tool_use', name: tool, input: FAKE_TOOL_ARGUMENTS }] } });
   // The real CLI calls a tool only after a model round trip: let Mino read the stream first.
   await pause(20);
+  const chain = JSON.parse(process.env.MINO_TEST_TOOL_CALLS ?? '[]') as { tool: string; arguments: unknown }[];
+  if (chain.length) {
+    for (const { tool, arguments: args } of chain) {
+      const answer = await client.rpc('tools/call', { name: tool, arguments: args }).catch(() => null);
+      if (process.env.MINO_TEST_TOOL_ANSWERS) appendFileSync(process.env.MINO_TEST_TOOL_ANSWERS, JSON.stringify(answer?.result) + '\n');
+    }
+    return answerWith({ reply: 'Fait.', deliverable: null }, model);
+  }
   const called = await client.rpc('tools/call', { name: scenario === 'mcp-unoffered' ? 'not_offered' : listed[0]?.name, arguments: FAKE_TOOL_ARGUMENTS })
     .catch(() => null);
   if (process.env.MINO_TEST_TOOL_ANSWERS) writeFileSync(process.env.MINO_TEST_TOOL_ANSWERS, JSON.stringify(called?.result));

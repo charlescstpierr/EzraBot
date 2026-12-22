@@ -131,6 +131,8 @@ export type Claim = {
   readTools: readonly string[];
   /** `receipt`: the turn only reports the outcome of an approved action and proposes nothing. */
   purpose: { kind: 'request' } | { kind: 'receipt'; executionId: string };
+  /** The GNOME session this turn was told it may act in, frozen as its call starts. Only a turn of the desktop mode has one. */
+  desktop?: string;
 };
 
 export type FinishResult = { kind: 'recorded'; state: WorkState } | { kind: 'stale' };
@@ -248,6 +250,8 @@ export type Store = {
    * PC chat and last ran it from there. Only such a turn reaches a « Navigateur des Bots » session.
    */
   browserTurn(claim: Pick<Claim, 'workId' | 'attemptId' | 'botId' | 'chatThreadId'>): boolean;
+  /** The id of the desktop mode this running turn answers, under the same checks as `browserTurn`. Null for any other turn. */
+  desktopTurn(claim: Pick<Claim, 'workId' | 'attemptId' | 'botId' | 'chatThreadId'>): string | null;
   setStage(claim: Claim, stage: RunStage): void;
   bindThread(claim: Claim, threadId: string): void;
   bindTurn(claim: Claim, turnId: string): void;
@@ -661,6 +665,14 @@ CREATE TRIGGER origins_channel_designation BEFORE INSERT ON origins
   BEGIN SELECT RAISE(ABORT, 'a private channel request keeps its designation'); END;
 `;
 
+/**
+ * The GNOME session open when the person sent a request from the desktop mode. Set once at admission and kept through every retry: the
+ * request acts in the session the person saw, or in none. NULL without one, and for every request made before this version.
+ */
+const DESKTOP_SESSION_MIGRATION = `
+ALTER TABLE origins ADD COLUMN desktop_session TEXT CHECK(desktop_session IS NULL OR (desktop_mode IS NOT NULL AND desktop_session <> ''));
+`;
+
 /** Migration backups Mino writes next to the database. Each holds the whole space at that time. */
 const MANAGED_BACKUPS = ['.pre-v2'] as const;
 
@@ -989,6 +1001,7 @@ CREATE TRIGGER works_admitted BEFORE INSERT ON works
   { sql: REPLY_REUSE_MIGRATION },
   { sql: MISSION_DEPARTURE_MIGRATION },
   { sql: CHANNEL_DELIVERIES_MIGRATION },
+  { sql: DESKTOP_SESSION_MIGRATION },
   { sql: MISSION_FOLDER_MIGRATION },
 ];
 export const SQLITE_COMPANIONS = ['', '-wal', '-shm', '-journal'] as const;
@@ -1110,6 +1123,11 @@ export type StoreOptions = {
   chatCapacity?: number;
   /** Names of the read tools the server offers now: MCP reads, `web_search`, `browser_read`. Without it no turn is told of any. */
   readTools?: () => readonly string[];
+  /**
+   * The GNOME session a turn of this desktop mode may see and act in now, or null: the mode closed, no session, or no right to act.
+   * Read when the person sends a request and when its call starts. Without it no turn is told of the desktop tools.
+   */
+  desktopScreen?: (mode: string) => string | null;
   /** The approved skills block, read again for each chat request. Without it no turn receives a skill. */
   skills?: () => string;
   /**
@@ -1970,10 +1988,10 @@ export function openStore(options: StoreOptions): Store {
     let conversation: 'direct' | 'room' | null = null;
     if (channelKind !== undefined) conversation = direct ? 'direct' : 'room';
     run(`INSERT INTO origins(message_id, bot_id, kind, occurrence, fingerprint, created_at, channel_kind, entry, desktop_mode, input, channel_conversation,
-        channel_designation)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        channel_designation, desktop_session)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       messageId, request.botId, origin.kind, occurrence, print, at, channelKind ?? null, entry ?? null, desktopMode ?? null, input ?? null, conversation,
-      designation);
+      designation, desktopMode === undefined ? null : options.desktopScreen?.(desktopMode) ?? null);
     const personal = channelKind === undefined || conversation === 'direct';
     if (origin.kind === 'human' && personal) memory.observe({ id: messageId, threadBotId: request.botId });
     for (const file of request.attachments) {
@@ -2347,12 +2365,20 @@ export function openStore(options: StoreOptions): Store {
   /** The conversation of a request, as stored: NULL for the first conversation of its character. */
   const chatThreadOf = (messageId: string): string | null => strOrNull(get('SELECT chat_thread_id FROM messages WHERE id = ?', messageId) ?? {}, 'chat_thread_id');
   const threadKeyOf = (messageId: string): string => str(get(`SELECT ${THREAD_OF('m')} AS k FROM messages m WHERE m.id = ?`, messageId) ?? {}, 'k');
-  const PC_WORK = `o.kind = 'human' AND o.entry = 'pc' AND w.entry = 'pc' AND o.desktop_mode IS NULL`;
-  /** A work sent from the desktop mode, whatever route retried it since: it never gets a tool. */
+  const FROM_PC = `o.kind = 'human' AND o.entry = 'pc' AND w.entry = 'pc'`;
+  const PC_WORK = `${FROM_PC} AND o.desktop_mode IS NULL`;
+  /** A work sent from the desktop mode, whatever route retried it since: it never gets a tool but those of the desktop (`desktopScreen`). */
   const desktopWork = (workId: string): boolean =>
     get('SELECT 1 AS x FROM works w JOIN origins o ON o.message_id = w.request_message_id WHERE w.id = ? AND o.desktop_mode IS NOT NULL', workId) !== undefined;
   const pcWork = (workId: string): boolean =>
     get(`SELECT 1 AS x FROM works w JOIN origins o ON o.message_id = w.request_message_id WHERE w.id = ? AND ${PC_WORK}`, workId) !== undefined;
+  const markOf = (origin: Row | undefined): string | null => (origin ? strOrNull(origin, 'desktop_mode') : null);
+  /** The origin of the request this live chat turn answers, when it came from the PC. A forged claim finds none. */
+  const pcTurn = (claim: Pick<Claim, 'attemptId' | 'workId' | 'botId' | 'chatThreadId'>): Row | undefined =>
+    get(`SELECT o.desktop_mode FROM attempts a JOIN works w ON w.id = a.work_id JOIN messages m ON m.id = w.request_message_id
+      JOIN origins o ON o.message_id = m.id
+      WHERE a.id = ? AND w.id = ? AND a.state = 'running' AND a.lane = 'chat' AND a.tool_execution_id IS NULL
+        AND w.bot_id = ? AND ${THREAD_OF('m')} = ? AND ${FROM_PC}`, claim.attemptId, claim.workId, claim.botId, claim.chatThreadId);
 
   function channelAccess(messageId: string) {
     const row = get(`SELECT d.designation_id FROM origins o LEFT JOIN channel_designations d
@@ -2453,6 +2479,25 @@ export function openStore(options: StoreOptions): Store {
     };
   }
 
+  /** Only a known cloud provider's API receives image bytes; a local CLI, a local server or a gateway gets their description. */
+  function filesFor(engine: EngineKind, files: Prepared['source']['request']['files']) {
+    const seesImages = engine !== 'local' && engine !== 'compatible' && API_ENGINE_KINDS.some(kind => kind === engine);
+    return files?.map(file => seesImages && IMAGE_MEDIA_TYPES.some(type => type === file.mediaType)
+      ? { ...file, data: Buffer.from(blob(get('SELECT bytes FROM uploads WHERE id = ?', file.id) ?? {}, 'bytes')).toString('base64') } : file);
+  }
+
+  /**
+   * The GNOME session this work may use now, or null: the one open when the person sent it, as long as it is still open for the same
+   * desktop mode. Null too once another route than the PC retried the work.
+   */
+  function screenFor(workId: string): string | null {
+    const origin = get(`SELECT o.desktop_mode, o.desktop_session FROM works w JOIN origins o ON o.message_id = w.request_message_id
+      WHERE w.id = ? AND ${FROM_PC}`, workId);
+    const mode = markOf(origin);
+    const session = origin ? strOrNull(origin, 'desktop_session') : null;
+    return mode !== null && session !== null && options.desktopScreen?.(mode) === session ? session : null;
+  }
+
   function startAttempt(lane: Lane, given: Prepared, frozen: {
     step: TaskStep; taskRevision: number; baseVersionId: string | null; eventsThrough: number; handoffId: string | null; continued: boolean;
   } | null, purpose: Claim['purpose'] = { kind: 'request' }): Claim {
@@ -2478,18 +2523,18 @@ export function openStore(options: StoreOptions): Store {
       : [...offered];
     // Procedures the person approved: text for a chat request only, never a right, and never for an event or a check-in.
     const skills = lane === 'chat' && purpose.kind === 'request' && !fromEvent && !fromRoom ? options.skills?.() ?? '' : '';
-    // Only a known cloud provider's API receives image bytes; a local CLI, a local server or a gateway gets their description.
-    const seesImages = engine !== 'local' && engine !== 'compatible' && API_ENGINE_KINDS.some(kind => kind === engine);
     // Only human or dictated turns receive the profile name; automatic triggers never do, and the photo never reaches a model.
     const automaticTrigger = trigger === 'routine' || trigger === 'event' || trigger === 'checkin';
     const profileName = automaticTrigger || fromRoom ? null : profileView().name;
     const fromExternalChannel = strOrNull(get('SELECT channel_kind FROM origins WHERE message_id = ?', prepared.requestMessageId) ?? {}, 'channel_kind') !== null;
-    const files = prepared.source.request.files?.map(file => seesImages && IMAGE_MEDIA_TYPES.some(type => type === file.mediaType)
-      ? { ...file, data: Buffer.from(blob(get('SELECT bytes FROM uploads WHERE id = ?', file.id) ?? {}, 'bytes')).toString('base64') } : file);
+    const files = filesFor(engine, prepared.source.request.files);
+    // Only what the person asks from this PC may reach the screen: never a room, and never a message of a channel.
+    const fromHere = lane === 'chat' && purpose.kind === 'request' && access.kind === 'local';
+    const desktop = fromHere && conversationOnly && engines.tools.includes(engine) ? screenFor(prepared.workId) : null;
     const missions = lane === 'chat' && prepared.source.orchestrator && options.missionContext ? missionsToShow(options.missionContext()) : null;
     const source: ContextSource = {
       ...prepared.source,
-      conversationOnly,
+      conversationOnly, ...(desktop === null ? {} : { desktop: true as const }),
       ...(files ? { request: { ...prepared.source.request, files } } : {}),
       exchanges: prepared.exchanges,
       ...(missions ? { missions: missions.shown } : {}),
@@ -2530,6 +2575,7 @@ export function openStore(options: StoreOptions): Store {
       ...(access.kind === 'personal' ? { channelDesignationId: access.id } : {}),
       lane, workId: prepared.workId, attemptId, n, botId: prepared.botId, threadBotId: prepared.threadBotId,
       chatThreadId: threadKeyOf(prepared.requestMessageId), choice, engine, turn: composed.turn, toolGrants, readTools, purpose,
+      ...(desktop === null ? {} : { desktop }),
     };
   }
 
@@ -3549,11 +3595,11 @@ export function openStore(options: StoreOptions): Store {
     claimNext,
     recordProgress,
     attemptRunning: attemptId => get(`SELECT 1 AS x FROM attempts WHERE id = ? AND state = 'running'`, attemptId) !== undefined,
-    browserTurn: claim => get(`SELECT 1 AS x FROM attempts a JOIN works w ON w.id = a.work_id JOIN messages m ON m.id = w.request_message_id
-      JOIN origins o ON o.message_id = m.id
-      WHERE a.id = ? AND w.id = ? AND a.state = 'running' AND a.lane = 'chat' AND a.tool_execution_id IS NULL
-        AND w.bot_id = ? AND ${THREAD_OF('m')} = ? AND ${PC_WORK}`,
-    claim.attemptId, claim.workId, claim.botId, claim.chatThreadId) !== undefined,
+    browserTurn(claim) {
+      const origin = pcTurn(claim);
+      return origin !== undefined && markOf(origin) === null;
+    },
+    desktopTurn: claim => markOf(pcTurn(claim)),
     setStage,
     bindThread,
     bindTurn,

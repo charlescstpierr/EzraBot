@@ -16,6 +16,7 @@ import {
 } from './domain.js';
 import type { Engine, RunInput } from './engine.js';
 import { sighted } from './tool-image.js';
+import { turnClock } from './turn-limits.js';
 
 /**
  * Chat turns on the official `claude` CLI, one process per turn. No built-in tool, no settings file, no slash command
@@ -297,7 +298,8 @@ export function createClaudeEngine(options: ClaudeEngineOptions): Engine {
       '--json-schema', JSON.stringify(turn.outputSchema),
       ...(server ? ['--mcp-config', server.config, '--allowedTools', `mcp__${TURN_SERVER}`] : []),
     ];
-    const env = server ? { ...childEnv(process.env), [TOKEN_VARIABLE]: server.token, MCP_TOOL_TIMEOUT: String(turnTimeout) } : childEnv(process.env);
+    const toolTimeout = String(tools?.limits?.ms ?? turnTimeout);
+    const env = server ? { ...childEnv(process.env), [TOKEN_VARIABLE]: server.token, MCP_TOOL_TIMEOUT: toolTimeout } : childEnv(process.env);
     let child: ChildProcess;
     try {
       child = spawn(options.command, args, { cwd: options.workDir, env, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
@@ -337,7 +339,7 @@ export function createClaudeEngine(options: ClaudeEngineOptions): Engine {
     const finish = (outcome: EngineOutcome) => {
       if (settled) return;
       settled = true;
-      clearTimeout(deadline);
+      stopClock();
       signal.removeEventListener('abort', onAbort);
       resolveDone(outcome);
     };
@@ -348,7 +350,7 @@ export function createClaudeEngine(options: ClaudeEngineOptions): Engine {
       group.stop();
     };
     const onAbort = () => stop({ kind: 'cancelled' });
-    const deadline = setTimeout(() => stop(failure('timeout')), turnTimeout);
+    const stopClock = turnClock(turnTimeout, input.tools?.limits, () => stop(failure('timeout')));
 
     const openBlock = (index: number, type: string, name: string | undefined) => {
       if (type === 'thinking' || type === 'redacted_thinking') {

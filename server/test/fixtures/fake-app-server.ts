@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { createInterface } from 'node:readline';
 
@@ -238,6 +239,8 @@ function toolArguments(tool: string, request: string, input: string): Record<str
   return {};
 }
 
+/** With MINO_TEST_TOOL_CALLS, `tool-call` makes these calls one after the other, each once the last one is answered, then replies. */
+const chain = JSON.parse(process.env.MINO_TEST_TOOL_CALLS ?? '[]') as { tool: string; arguments: unknown }[];
 const EARLY_ID = 'outil-précoce';
 const TOOL_SCENARIOS = new Set(['tool-call', 'tool-call-number-id', 'tool-call-early', 'tool-call-twice', 'tool-call-then-fail', 'tool-call-hang',
   'tool-call-owned-namespace', 'tool-call-no-namespace', 'tool-item-foreign-namespace', 'tool-item-no-namespace', 'tool-call-wrong-turn', 'tool-call-wrong-thread', 'tool-call-namespace', 'tool-call-unknown-tool', 'tool-item-foreign', 'tool-then-approval',
@@ -256,6 +259,14 @@ const TOOL_SCENARIOS = new Set(['tool-call', 'tool-call-number-id', 'tool-call-e
  */
 async function toolTurn(threadId: string, turnId: string, input: string, early: Promise<Record<string, unknown>> | null) {
   const registered = threadTools.get(threadId) ?? [];
+  if (scenario === 'tool-call' && chain.length) {
+    for (const [n, call] of chain.entries()) {
+      const params = { threadId, turnId, callId: `call-${n + 1}`, namespace: 'ezrabot_services', ...call };
+      if (isRecord((await ask(`outil-${serverRequestId++}`, 'item/tool/call', params)).error)) return;
+    }
+    agentMessage(threadId, turnId, JSON.stringify({ reply: 'Fait.', deliverable: null }));
+    return complete(threadId, turnId, 'completed');
+  }
   const request = input.split('\n').at(-1) ?? '';
   const tool = scenario === 'tool-call-unknown-tool' ? 'COMPOSIO_MULTI_EXECUTE_TOOL' : scenario === 'tool-call-unoffered' ? 'GITHUB_CREATE_AN_ISSUE' : registered[0] ?? 'AUCUN_OUTIL';
   const params = {
@@ -318,6 +329,9 @@ async function loopTurn(threadId: string, turnId: string, input: string) {
   complete(threadId, turnId, 'completed');
 }
 
+const HELD_REPLY_SUFFIX = / tenue (?<holdId>[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/;
+const HELD_REPLY_TIMEOUT_MS = 30_000;
+
 const namedService = (asked: string): string | null => /\b(gmail|slack|notion|agenda)\b/i.exec(asked)?.[1] ?? null;
 
 function plainTurn(threadId: string, turnId: string, input: string, offered: boolean) {
@@ -331,7 +345,15 @@ function plainTurn(threadId: string, turnId: string, input: string, offered: boo
   const asked = input.split('\n').at(-1) ?? '';
   if (!state && asked.includes('réponse lente')) {
     const reply = `Réponse lente à « ${asked} ». ` + Array.from({ length: 8 }, (_, i) => `Phrase ${i + 1} écrite pas à pas.`).join(' ');
-    return streamed(threadId, turnId, JSON.stringify({ reply, deliverable: null }), 16, 200, () => complete(threadId, turnId, 'completed'));
+    const id = HELD_REPLY_SUFFIX.exec(asked)?.groups?.holdId;
+    const holdFile = id && join(tmpdir(), `mino-qa-hold-${id}`);
+    if (holdFile) {
+      setTimeout(() => {
+        if (activeTurn?.turnId === turnId) complete(threadId, turnId, 'failed', { message: 'reply never released', codexErrorInfo: 'other' });
+      }, HELD_REPLY_TIMEOUT_MS).unref();
+    }
+    const mayEnd = holdFile ? () => !existsSync(holdFile) : undefined;
+    return streamed(threadId, turnId, JSON.stringify({ reply, deliverable: null }), 16, 200, () => complete(threadId, turnId, 'completed'), mayEnd);
   }
   const service = offered && !state ? namedService(asked) : null;
   agentMessage(threadId, turnId, state

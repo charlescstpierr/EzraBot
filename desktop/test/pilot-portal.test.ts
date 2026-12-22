@@ -8,7 +8,8 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { createDesktopPilot, type IndicatorEvents, type PilotStop } from '../src/desktop-pilot';
+import { createDesktopPilot, type IndicatorEvents, type LastWord } from '../src/desktop-pilot';
+import type { PilotStop } from '../src/pilot-stop';
 import { createStopAuthority, type StopAuthority } from '../src/driver-lease';
 import { SETTLE_MS } from '../src/pilot-confirm';
 import { createPilotReader, spawnPilotHelper, type DesktopGesture, type PilotHelperMessage } from '../src/pilot-helper';
@@ -944,17 +945,19 @@ for (const [label, onRestart, reason, end] of [
 }
 
 /** The whole pilot with the real helper, after the Bot's first gesture. The widget is a double: the test answers for it. */
-async function wholePilot(keyboardHere = () => false) {
+async function wholePilot(keyboardHere = () => false, lastWord: LastWord = async () => null) {
   await desktop!.pilotPortal('accept');
   const seen: { ended: PilotStop | null } = { ended: null };
   let indicator: IndicatorEvents | null = null;
   const authority = createStopAuthority();
-  const pilot = createDesktopPilot({
+  const real = createDesktopPilot({
     authority, unsupported: () => null, onChange: () => {}, onQuestion: () => {}, keyboardHere, log: () => {},
     openIndicator: events => { indicator = events; return { acting: () => {}, asking: () => {}, close: () => {} }; },
     spawnHelper: callbacks => spawnPilotHelper({ file: '/usr/bin/python3', args: ['-I', HELPER] }, desktop!.env, callbacks),
     onEnded: reason => { seen.ended = reason; },
   });
+  /** The server lets every gesture leave, unless the test says otherwise: its own tests are in server/test/desktop-pilot.test.ts. */
+  const pilot: typeof real = { ...real, gesture: (named, gesture, approval) => real.gesture(named, gesture, approval, lastWord) };
   const until = async (what: string, test: () => boolean) => {
     for (const limit = now() + 10; !test(); await sleep(20)) assert.ok(now() < limit, what);
   };
@@ -1081,13 +1084,14 @@ test('« Payer 13 $ » confirmed, then « Payer 18 $ » on the same button: zero
 });
 
 for (const [label, change, reason] of [
-  ['a window of EzraBot takes the keyboard', (state: { focus: boolean }) => { state.focus = true; }, 'focus'],
-  ['the person takes the hand back', (_state: { focus: boolean }, authority: StopAuthority) => { authority.stop('takeover'); }, 'stopped'],
+  ['a window of EzraBot takes the keyboard', (state: { focus: boolean; word: string | null }) => { state.focus = true; }, 'focus'],
+  ['the person takes the hand back', (_state: { focus: boolean; word: string | null }, authority: StopAuthority) => { authority.stop('takeover'); }, 'stopped'],
+  ['the server ends the turn', (state: { focus: boolean; word: string | null }) => { state.word = 'turn_over'; }, 'turn_over'],
 ] as const) {
   test(`${label} while the pilot compares the screen: no key leaves`, async t => {
     if (skip) return t.skip(skip);
-    const state = { focus: false };
-    const { pilot, instance, authority, seeing } = await wholePilot(() => state.focus);
+    const state = { focus: false, word: null as string | null };
+    const { pilot, instance, authority, seeing } = await wholePilot(() => state.focus, async () => state.word);
     const seen = await seeing(() => show(OPEN));
     // The place differs until the text cursor goes away: the comparison goes on meanwhile.
     await played(show([...OPEN, CARET]));

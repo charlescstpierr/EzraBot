@@ -15,6 +15,7 @@ import { openMissions, type AttemptClaim, type CoordinationDeps, type Missions }
 import { openStore } from '../src/store.js';
 import { UNDO_V36 } from './fixtures/undo-v36.js';
 import { UNDO_V38 } from './fixtures/undo-v38.js';
+import { UNDO_V39 } from './fixtures/undo-v39.js';
 
 const mascots = loadMascots(new URL('../../assets/mascots.json', import.meta.url));
 const OBSERVED: ObservedView = { git: true, head: null, status: [], diffStat: '', at: '2026-12-21T00:00:00.000Z', error: null, changedDuringAttempt: [] };
@@ -597,26 +598,28 @@ function altered(path: string, sql: string): void {
   try { db.exec(sql); } finally { db.close(); }
 }
 
-test('a lost departure of an earlier version, which names no folder, ends every inspection made before it once', async () => {
-  const box = sandbox();
-  const { missionId, inspectionId } = await cutThenInspected(box);
-  const restore = backupOf(box);
-  const path = folder(box, 'autre');
-  reopened(box, missions => direct(missions, done(missions, { type: 'project.add', path, checkCommand: '' }), 'Écris B.'));
-  await play(box, [{ says: 'Fait.', writes: 'écrit ailleurs' }]);
-  restore();
-  altered(box.chatDb, `${UNDO_V38} PRAGMA user_version = 37;`);
-  altered(box.missionsDb, 'DROP TABLE lost_writes; ALTER TABLE projects DROP COLUMN lost_write_rev;');
-  await onlyANewInspectionAuthorizes(box, missionId, inspectionId);
-});
+for (const [version, undo] of [[37, UNDO_V38], [38, UNDO_V39]] as const) {
+  test(`a lost v${version} departure names no folder and ends each earlier inspection once`, async () => {
+    const box = sandbox();
+    const { missionId, inspectionId } = await cutThenInspected(box);
+    const restore = backupOf(box);
+    const path = folder(box, 'autre');
+    reopened(box, missions => direct(missions, done(missions, { type: 'project.add', path, checkCommand: '' }), 'Écris B.'));
+    await play(box, [{ says: 'Fait.', writes: 'écrit ailleurs' }]);
+    restore();
+    altered(box.chatDb, `${undo} PRAGMA user_version = ${version};`);
+    altered(box.missionsDb, 'DROP TABLE lost_writes; ALTER TABLE projects DROP COLUMN lost_write_rev;');
+    await onlyANewInspectionAuthorizes(box, missionId, inspectionId);
+  });
 
-test('an upgraded registry that lost nothing keeps the inspection made before the upgrade', async () => {
-  const box = sandbox();
-  const { projectId, missionId, inspectionId } = await cutThenInspected(box);
-  reopened(box, missions => coordinated(missions, projectId));
-  await play(box, [{ says: decision({ kind: 'ask', question: 'Quelle page ?' }) }]);
-  altered(box.chatDb, `${UNDO_V38} PRAGMA user_version = 37;`);
-  altered(box.missionsDb, 'DROP TABLE lost_writes; ALTER TABLE projects DROP COLUMN lost_write_rev;');
-  reopened(box, missions => done(missions, authorize(missionId, inspectionId)));
-  assert.deepEqual(await play(box, [{ says: 'Repris.', writes: 'repris par A' }]), ['workspace-write']);
-});
+  test(`an upgrade from v${version} that lost nothing keeps the inspection made before the upgrade`, async () => {
+    const box = sandbox();
+    const { projectId, missionId, inspectionId } = await cutThenInspected(box);
+    reopened(box, missions => coordinated(missions, projectId));
+    await play(box, [{ says: decision({ kind: 'ask', question: 'Quelle page ?' }) }]);
+    altered(box.chatDb, `${undo} PRAGMA user_version = ${version};`);
+    altered(box.missionsDb, 'DROP TABLE lost_writes; ALTER TABLE projects DROP COLUMN lost_write_rev;');
+    reopened(box, missions => done(missions, authorize(missionId, inspectionId)));
+    assert.deepEqual(await play(box, [{ says: 'Repris.', writes: 'repris par A' }]), ['workspace-write']);
+  });
+}

@@ -57,7 +57,8 @@ kbd { font: inherit; font-weight: 600; color: var(--text); }
 <div class="heading"><h1 id="title">Agir sur mon bureau</h1><p class="status" id="status">En attente de votre accord dans GNOME</p></div>
 <button id="stop" type="button"><svg viewBox="0 0 10 10" aria-hidden="true"><rect width="10" height="10" rx="2" fill="currentColor"/></svg>
 Arrêter</button></header>
-<main><p id="consent">Dans la fenêtre de GNOME, choisissez un écran et autorisez le contrôle. Sans votre accord, le Bot ne fait aucun geste.</p>
+<main><p id="consent">Dans la fenêtre de GNOME, choisissez un écran et autorisez le contrôle. Sans votre accord, le Bot ne fait aucun geste.
+Pour vous répondre, il envoie des images de cet écran à son modèle, avec tout ce qu’elles montrent.</p>
 <p id="move" hidden>Bougez la souris pour reprendre la main : le Bot s’arrête aussitôt.</p>
 <p id="asking" hidden>Le Bot attend votre réponse dans le widget et ne fait aucun geste. Pendant ce temps, votre souris n’arrête pas le Bot.</p>
 <p id="shortcut" hidden><kbd>Ctrl+Alt+B</kbd> arrête aussi le Bot, dans toutes les applications.</p>
