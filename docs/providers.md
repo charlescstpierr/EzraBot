@@ -298,7 +298,7 @@ Le résultat, l’appel suivant et la fermeture n’attendent pas la réponse au
 - Mino traite encore les compteurs d’usage qui lui parviennent après le tour. Si App Server produit de nouveaux compteurs après le désabonnement, il peut ne plus les envoyer à Mino.
 - Si le processus s’arrête, il libère les fils qu’il gardait en mémoire.
 
-Fermer un moteur Codex (chat, documents ou missions) termine aussi un App Server en cours de démarrage. Chaque fermeture attend la fin de ce processus. Un appel qui attend encore Codex, ou qui arrive pendant la fermeture, échoue et ne relance rien. Un appel fait après peut relancer Codex.
+Fermer un moteur Codex (chat, documents ou missions) termine aussi un App Server en cours de démarrage. Chaque fermeture attend la fin de ce processus. Un appel qui attend l’ouverture de la connexion ou qui arrive pendant la fermeture échoue sans relancer Codex. Un tour déjà transmis peut encore aboutir. Après la fermeture, un nouvel appel peut relancer Codex.
 
 ## Budgets
 
