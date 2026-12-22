@@ -515,13 +515,15 @@ for (const adapter of ['telegram', 'slack'] as const) {
     let fullReply: string | undefined;
     const handleWithServerTimeout = createThreadReplyHandler({ store: space.store, worker: space.worker, botFor: () => BOT });
     const status = () => runtime.current?.status().find(row => row.kind === adapter);
-    const errorsAfterWithdrawal = new Set<string>();
+    let interruption: string | undefined;
+    const observeInterruption = () => {
+      const error = status()?.lastError;
+      if (posts === 1 && error?.startsWith('Réponse interrompue')) interruption = error;
+      return interruption !== undefined;
+    };
     runtime.current = createChannelRuntime({
       config: platform.config, ledger: space.store.channels, ...FAST,
-      log: () => {
-        const error = status()?.lastError;
-        if (posts === 1 && error) errorsAfterWithdrawal.add(error);
-      },
+      log: observeInterruption,
       onMessage: async (message, send, signal) => {
         try {
           await handleWithServerTimeout(message, send, signal);
@@ -544,9 +546,14 @@ for (const adapter of ['telegram', 'slack'] as const) {
       assert.equal(posts, 1, 'no part leaves after the withdrawal');
       assert.deepEqual(platform.deliveries().map(delivery => personalIn(delivery.text)), [[]]);
       assert.deepEqual(personalIn(fullReply).sort(), [...PERSONAL].sort(), 'the parts held back carry the personal context');
-      await until(() => status()?.lastError != null, 'erreur visible');
-      assert.match([...errorsAfterWithdrawal, status()?.lastError].join('\n'), /Réponse interrompue/);
-      assert.equal(status()?.unknownOutboxCount, 1, 'the cut reply stays uncertain and is never sent again on its own');
+      await until(observeInterruption, 'interruption visible après le retrait');
+      const afterWithdrawal = status();
+      assert.equal(afterWithdrawal?.state, 'running');
+      if (afterWithdrawal.lastError !== interruption) {
+        assert.equal(adapter, 'telegram');
+        assert.match(afterWithdrawal.lastError ?? '', /^getUpdates : erreur réseau/);
+      }
+      assert.equal(afterWithdrawal.unknownOutboxCount, 1, 'the cut reply stays uncertain and is never sent again on its own');
     } finally {
       stopListening();
       await runtime.current.stop();
