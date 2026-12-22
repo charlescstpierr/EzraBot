@@ -412,39 +412,36 @@ test('a blank turn id never proves that a model change, a forbidden item or an e
   assert.equal(failureCode(await runOnce('blank-end-then-end')), 'invalid_output');
 });
 
-const LAUNCH_TIMEOUT_MS = 30_000;
+const REQUEST_TIMEOUT_MS = 30_000;
 const TURN_START_TIMEOUT_MS = 300;
 
-/**
- * Runs one call on an engine whose requests all wait `LAUNCH_TIMEOUT_MS`, so a slow launch of Codex changes no result.
- * For `turn-start-silent`, the `turn/start` sent as `depart` returns really expires after `TURN_START_TIMEOUT_MS`.
- * Any other silence outlives the turn and gives `timeout`, so it never passes for a blank id or a refusal.
- */
 async function assertTurnStartFails(t: TestContext, engine: Engine, scenario: string): Promise<void> {
-  const silent = scenario === 'turn-start-silent';
-  let departed = false;
+  let startDeadlines = 0;
   let expired = false;
   const depart = () => {
-    departed = true;
-    if (silent) {
-      const arm = globalThis.setTimeout;
-      const shortened = t.mock.method(globalThis, 'setTimeout', (callback: () => void, ms: number) =>
-        ms === LAUNCH_TIMEOUT_MS ? arm(() => { expired = true; callback(); }, TURN_START_TIMEOUT_MS) : arm(callback, ms));
-      queueMicrotask(() => shortened.mock.restore());
-    }
+    const arm = globalThis.setTimeout;
+    const startTimer = t.mock.method(globalThis, 'setTimeout', (callback: (...args: unknown[]) => void, ms: number, ...args: unknown[]) => {
+      if (ms !== REQUEST_TIMEOUT_MS) return arm(callback, ms, ...args);
+      startDeadlines += 1;
+      return arm(function (this: NodeJS.Timeout) {
+        expired = true;
+        callback.apply(this, args);
+      }, TURN_START_TIMEOUT_MS);
+    });
+    queueMicrotask(() => startTimer.mock.restore());
     return { ok: true } as const;
   };
   const outcome = await engine.run({ turn, choice: defaultChoice, signal: new AbortController().signal, depart, onStage: () => {}, onThread: () => {}, onTurn: () => {} });
   assert.equal(failureCode(outcome), 'rpc_refused', scenario);
-  assert.equal(departed, true, `${scenario}: the call reached turn/start`);
-  assert.equal(expired, silent, `${scenario}: only the silent start reaches its deadline`);
+  assert.equal(startDeadlines, 1, `${scenario}: one deadline for turn/start`);
+  assert.equal(expired, scenario === 'turn-start-silent', `${scenario}: only the silent start reaches its deadline`);
 }
 
 test('a call that closes the connection of an unknown turn returns only once Codex ended, and close() does not return before either', async t => {
   for (const scenario of ['turn-start-silent', 'blank-turn']) {
     const pids = join(mkdtempSync(join(tmpdir(), 'mino-exit-')), 'pids');
     process.env.MINO_TEST_SLOW_EXIT = pids;
-    const engine = engineFor(scenario, { requestTimeoutMs: LAUNCH_TIMEOUT_MS });
+    const engine = engineFor(scenario, { requestTimeoutMs: REQUEST_TIMEOUT_MS });
     let closed = false;
     try {
       await assertTurnStartFails(t, engine, scenario);
@@ -544,7 +541,7 @@ test('a turn/start with no answer or no usable turn id closes its connection, so
     const pid = join(dir, 'pid');
     process.env.MINO_TEST_RPC_PROBE = rpc;
     process.env.MINO_TEST_PID_PROBE = pid;
-    const engine = engineFor(scenario, { requestTimeoutMs: LAUNCH_TIMEOUT_MS });
+    const engine = engineFor(scenario, { requestTimeoutMs: REQUEST_TIMEOUT_MS });
     try {
       await assertTurnStartFails(t, engine, scenario);
       assert.equal((await engine.catalog()).state, 'ready', scenario);
