@@ -204,10 +204,13 @@ test('a menu or a toolbar gives the keyboard back to the field, with its line, w
     assert.equal(last(...there, keys(field, 'ctrl', 'a'), keys(field, 'backspace'), text(field, 'prod')), null, field);
     assert.equal(last(...there, keys(field, 'end'), text(field, 'prod')), null, field);
     assert.equal(last(...there, keys(field, 'ctrl', 'v')), null, field);
-    assert.equal(last(...there, { action: 'right_click', target: field }, onto('Coller')), null, field);
     assert.equal(last(...there, keys('touche Échap', 'escape'), text(field, 'prod')), 'forbidden', `${field}: the keyboard may have left`);
   }
-  for (const vague of ['zone de saisie', 'champ', 'champ actif', 'champ de saisie', 'champ de texte', 'zone de texte', 'text box']) {
+  for (const item of ['menu Édition', 'Fichier', 'dossier Vacances', 'zone de saisie']) {
+    assert.equal(last(onto('champ mot de passe'), onto(item), { action: 'right_click', target: item }, onto('Coller')), 'forbidden', item);
+    assert.equal(last(onto('champ mot de passe'), onto(item), keys(item, 'ctrl', 'v')), 'forbidden', item);
+  }
+  for (const vague of ['zone de notification', 'Zone de danger', 'zone de saisie', 'zone de saisie 1', 'champ', 'champ actif', 'champ de saisie', 'champ de texte', 'zone de texte', 'text box']) {
     assert.equal(last(onto('champ mot de passe'), onto(vague), text('champ actif', 'Secret123')), 'forbidden', vague);
   }
   assert.equal(last(onto('terminal'), text('terminal', 'sudo reboot'), onto('Filtrer les résultats'), text('Filtrer les résultats', 'facture'),
