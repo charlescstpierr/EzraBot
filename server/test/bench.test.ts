@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { main } from './bench/cli.js';
 import { loadProduct, mediaWrites, runPlan, fileModificationTimes, type RunOptions } from './bench/run.js';
 import { compare, parseTrace, PROTOCOL, SCENARIOS, stats, type Trace } from './bench/trace.js';
@@ -42,8 +43,65 @@ test('a complete run gives a content-free trace: closed fields, every trial, its
   assert.equal(trace.footer.mediaWrites, 0);
   assert.ok(trace.trials.every(trial => trial.boundaryCalls !== undefined && trial.boundaryNs !== undefined), 'the probe times every trial');
   assert.deepEqual(trace.header.unavailable.map(({ feature }) => feature), ['gnome.selection', 'lease.expiry'], 'the base has no GNOME portal and no lot A');
-  assert.ok(trace.header.calibration.delayErrorP95Ns < 20e6, 'the known delay is measured within its own size');
   assert.doesNotMatch(text, /data:|https?:|clics=|\/home\//, 'no page, address, text or path in the trace');
+});
+
+type Bounds = { least: number; most: number };
+
+async function observedCalibration(slowReads: readonly number[]): Promise<{ calibration: Trace['header']['calibration']; floor: Bounds[]; delayed: Bounds[] }> {
+  const clocks: bigint[][] = [];
+  const observed: RunOptions['product'] = {
+    ...product,
+    createBrowserSessionRegistry: options => {
+      const registry = product.createBrowserSessionRegistry(options);
+      const clock: bigint[] = [];
+      const delayed = clocks.push(clock) === 2;
+      return {
+        ...registry,
+        snapshot: async (...args) => {
+          const read = clock.length / 2;
+          clock.push(process.hrtime.bigint());
+          const result = await registry.snapshot(...args);
+          if (delayed && slowReads.includes(read)) await sleep(35);
+          clock.push(process.hrtime.bigint());
+          return result;
+        },
+        closeAll: () => {
+          clock.push(process.hrtime.bigint());
+          return registry.closeAll();
+        },
+      };
+    },
+  };
+  const { trace } = await traceOf({ product: observed, scenarios: ['chromium.snapshot'], trials: 1 });
+  const [floor, delayed] = clocks.slice(0, 2).map(clock => {
+    assert.equal(clock.length, 2 * 35 + 1, '5 warm-up reads and 30 measured reads, then the close');
+    return Array.from({ length: 30 }, (_, at) => {
+      const start = 2 * (at + 5);
+      return { least: Number(clock[start + 1]! - clock[start]!), most: Number(clock[start + 2]! - clock[start - 1]!) };
+    });
+  });
+  return { calibration: trace.header.calibration, floor: floor!, delayed: delayed! };
+}
+
+function assertRank(value: number, rank: number, bounds: readonly Bounds[], message: string) {
+  const at = (side: keyof Bounds) => bounds.map(bound => bound[side]).sort((a, b) => a - b)[rank - 1]!;
+  assert.ok(value >= at('least') && value <= at('most'), `${message}: ${value} ns is outside ${at('least')} to ${at('most')} ns`);
+}
+
+test('the calibration records the 95th percentile of its real delay errors, even when reads are slow', async t => {
+  for (const slowReads of [[0, 34], [0, 33, 34]]) {
+    const { calibration, floor, delayed } = await observedCalibration(slowReads);
+    t.diagnostic(`slow reads ${slowReads.join(', ')}: recorded p95 delay error ${(calibration.delayErrorP95Ns / 1e6).toFixed(3)} ms`);
+    assert.equal(calibration.knownDelayMs, 20);
+    assert.ok(delayed.every(read => read.least >= 20e6), 'every delayed read waited the known 20 ms');
+    assertRank(calibration.floorP50Ns, 15, floor, 'the median read without delay');
+    const expected = calibration.floorP50Ns + 20e6;
+    assertRank(calibration.delayErrorP95Ns, 29, delayed.map(({ least, most }) => ({
+      least: Math.max(0, least - expected, expected - most),
+      most: Math.max(Math.abs(least - expected), Math.abs(most - expected)),
+    })), 'the 95th percentile of the delay errors');
+  }
 });
 
 test('a duplicated, mixed, incomplete or malformed trace is refused', async () => {
