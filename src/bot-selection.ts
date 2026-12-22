@@ -4,88 +4,74 @@ import type { PcView } from "../server/src/tools-protocol";
 import type { AppOutcome, CommandRunner } from "./port";
 
 type Select = CommandOf<"bot.select">;
-/**
- * The last Bot chosen on this page and not yet decided by the server.
- * - `sent`: its answer is awaited.
- * - `unanswered`: its answer is missing. The choice still shows.
- * - `overtaken`: its answer is missing and the server's Bot has changed since. Only the retry remains.
- */
-type Choice = { command: Select; state: "sent" | "unanswered" | "overtaken" };
-type Line = { wanted: Select | null; sending: boolean };
-
-/**
- * Sends one selection at a time, so an older one never reaches the server after the last one.
- * Returns the outcome of the last one, or null when the server already shows the Bot wanted.
- */
-async function sendLast(
-  line: Line,
-  runner: Pick<CommandRunner, "app">,
-): Promise<AppOutcome | null> {
-  let sent: Select | null = null;
-  let outcome: AppOutcome | null = null;
-  while (line.wanted && line.wanted !== sent) {
-    if (
-      outcome &&
-      "view" in outcome &&
-      outcome.view.activeBotId === line.wanted.botId
-    )
-      return null;
-    sent = line.wanted;
-    outcome = await runner.app(sent);
-  }
-  return outcome;
-}
+type Pending = { command: Select; state: "sending" | "unconfirmed" };
+export type SelectionOutcome = AppOutcome | { kind: "already-active" };
 
 export function useBotSelection(
   view: PcView | null,
   runner: Pick<CommandRunner, "app">,
-  onSettled: (botId: string, outcome: AppOutcome | null) => void,
+  onSettled: (command: Select, outcome: SelectionOutcome) => void,
 ) {
-  const [choice, setChoice] = useState<Choice | null>(null);
-  const line = useRef<Line>({ wanted: null, sending: false });
+  const [pending, setPending] = useState<Pending | null>(null);
+  const queue = useRef<{ latest: Select } | null>(null);
   const serverBotId = view?.activeBotId;
-  const [seenBotId, setSeenBotId] = useState(serverBotId);
-  if (seenBotId !== serverBotId) {
-    setSeenBotId(serverBotId);
-    if (choice?.state === "unanswered")
-      setChoice({ ...choice, state: "overtaken" });
+  const [previousBotId, setPreviousBotId] = useState(serverBotId);
+  if (serverBotId !== previousBotId) {
+    setPreviousBotId(serverBotId);
+    if (
+      pending?.state === "unconfirmed" &&
+      pending.command.botId !== serverBotId
+    )
+      setPending(null);
   }
 
   async function select(command: Select) {
-    const current = line.current;
-    current.wanted = command;
-    setChoice({ command, state: "sent" });
-    if (current.sending) return;
-    current.sending = true;
-    const outcome = await sendLast(current, runner);
-    current.sending = false;
-    const last = current.wanted;
-    if (!last) return;
-    setChoice(
-      outcome?.kind === "unknown"
-        ? { command: last, state: "unanswered" }
-        : null,
-    );
-    onSettled(last.botId, outcome);
+    setPending({ command, state: "sending" });
+    if (queue.current) {
+      queue.current.latest = command;
+      return;
+    }
+    const active = { latest: command };
+    queue.current = active;
+    for (;;) {
+      const sent = active.latest;
+      const outcome = await runner.app(sent);
+      if (queue.current !== active) return;
+      if (active.latest === sent) {
+        queue.current = null;
+        setPending(
+          outcome.kind === "unknown"
+            ? { command: sent, state: "unconfirmed" }
+            : null,
+        );
+        onSettled(sent, outcome);
+        return;
+      }
+      if (
+        "view" in outcome &&
+        outcome.view.activeBotId === active.latest.botId
+      ) {
+        queue.current = null;
+        setPending(null);
+        onSettled(active.latest, { kind: "already-active" });
+        return;
+      }
+    }
   }
 
-  /** Drops the choice, and any answer still to come, when the page changes space. */
-  function forget() {
-    line.current.wanted = null;
-    line.current = { wanted: null, sending: false };
-    setChoice(null);
+  function resetForSpace() {
+    queue.current = null;
+    setPending(null);
   }
 
-  const kept =
-    choice &&
-    choice.state !== "overtaken" &&
-    view?.bots.some((bot) => bot.id === choice.command.botId);
+  const displayed =
+    pending && view?.bots.some((bot) => bot.id === pending.command.botId)
+      ? pending
+      : null;
   return {
-    /** The Bot of the menu and of « Fil »: the choice awaiting its decision, else the server's. */
-    botId: kept ? choice.command.botId : serverBotId,
-    /** The selection whose answer is missing, to send again as it was. */
-    unanswered: choice && choice.state !== "sent" ? choice.command : null,
+    displayedBotId: displayed?.command.botId ?? serverBotId,
+    retryCommand: displayed?.state === "unconfirmed" ? displayed.command : null,
     select,
-    forget,
+    resetForSpace,
   };
 }

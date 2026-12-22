@@ -29,7 +29,7 @@ import {
   SquarePen,
   type LucideIcon,
 } from "lucide-react";
-import type { MessageView } from "../server/src/protocol";
+import type { CommandOf, MessageView } from "../server/src/protocol";
 import type { PcView } from "../server/src/tools-protocol";
 import type { AgentsView, MissionStatus } from "../server/src/agent-protocol";
 import { openDrafts, type KeyValueStorage } from "../server/web/drafts";
@@ -49,8 +49,8 @@ import {
   pruneReplies,
   type LiveReplies,
 } from "../server/web/live-replies";
-import type { AppOutcome, CommandRunner, Port, Route } from "./port";
-import { useBotSelection } from "./bot-selection";
+import type { CommandRunner, Port, Route } from "./port";
+import { useBotSelection, type SelectionOutcome } from "./bot-selection";
 import {
   AgentOutboxProvider,
   AgentRecovery,
@@ -301,7 +301,9 @@ function App() {
   const [view, setView] = useState<PcView | null>(null),
     [agents, setAgents] = useState<AgentsView | null>(null),
     [offline, setOffline] = useState(""),
-    [error, setError] = useState(""),
+    [error, setError] = useState<
+      string | { requestId: string; message: string }
+    >(""),
     [sidebar, setSidebar] = useState(false),
     [dialog, setDialog] = useState<Panel | null>(null),
     [touring, setTouring] = useState(false),
@@ -706,7 +708,7 @@ function App() {
     );
     setDialog(null);
     setTouring(false);
-    selection.forget();
+    selection.resetForSpace();
   }, [space, drafts]);
   useEffect(() => {
     if (!view) return;
@@ -800,12 +802,19 @@ function App() {
       if (document.activeElement !== back) menu?.focus();
     };
   }, [open]);
-  function selectionSettled(botId: string, outcome: AppOutcome | null) {
-    if (!outcome || outcome.kind === "accepted") {
+  function selectionSettled(
+    { botId, requestId }: CommandOf<"bot.select">,
+    outcome: SelectionOutcome,
+  ) {
+    if (outcome.kind === "already-active" || outcome.kind === "accepted") {
       setError("");
       return;
     }
-    setError(outcome.message);
+    setError(
+      outcome.kind === "unknown"
+        ? { requestId, message: outcome.message }
+        : outcome.message,
+    );
     if (outcome.kind === "refused" && outcome.code === "not_found")
       setRoute((shown) =>
         shown.page === "chat" && shown.botId === botId
@@ -816,18 +825,21 @@ function App() {
   function go(next: Route) {
     setRoute(next);
     show(null);
-    if (next.page === "chat" && next.botId && next.botId !== selection.botId)
+    if (
+      next.page === "chat" &&
+      next.botId &&
+      next.botId !== selection.displayedBotId
+    )
       void selection.select({
         type: "bot.select",
         requestId: uid(),
         botId: next.botId,
       });
   }
-  /** A Bot picked in the menu while its selection has no answer sends that same selection again. */
-  function pickBot(botId: string) {
+  function pickBotOrRetry(botId: string) {
     go({ page: "chat", botId });
-    if (botId === selection.botId && selection.unanswered)
-      void selection.select(selection.unanswered);
+    if (botId === selection.retryCommand?.botId)
+      void selection.select(selection.retryCommand);
   }
   const latestGo = useRef(go);
   latestGo.current = go;
@@ -866,8 +878,8 @@ function App() {
       (route.page === "chat"
         ? route.botId
         : route.page === "characters"
-          ? (route.botId ?? selection.botId)
-          : selection.botId),
+          ? (route.botId ?? selection.displayedBotId)
+          : selection.displayedBotId),
   );
   const actionable = useMemo(
     () => (view ? buildNeedsYou(view, agents).actionableCount : 0),
@@ -884,9 +896,8 @@ function App() {
     : "Préférences";
   const panelTitle =
     dialog && (touring && dialog === "settings" ? "Bienvenue" : PANEL_TITLES[dialog]);
-  /** The Bot of the menu and of « Fil »: the one of the thread shown (also beside its page), else the last one spoken to. */
   const menuBot = view?.bots.find(
-    (b) => b.id === (chatRoute ? chatRoute.botId : selection.botId),
+    (b) => b.id === (chatRoute ? chatRoute.botId : selection.displayedBotId),
   );
   const threadKey = (botId: string) =>
     view ? `mimobot:${view.spaceId}:${botId}:thread` : null;
@@ -965,7 +976,7 @@ function App() {
         port && (
           <SearchPage
             port={port}
-            homeBotId={selection.botId}
+            homeBotId={selection.displayedBotId}
             state={search}
             setState={setSearch}
           />
@@ -1007,7 +1018,7 @@ function App() {
           if (route.page !== "chat")
             setRoute({
               page: "chat",
-              botId: selection.botId ?? view.activeBotId,
+              botId: selection.displayedBotId ?? view.activeBotId,
             });
           requestAnimationFrame(() =>
             document
@@ -1020,6 +1031,13 @@ function App() {
       />
     );
   }
+  const retrySelection =
+    typeof error !== "string" &&
+    selection.retryCommand?.requestId === error.requestId
+      ? selection.retryCommand
+      : null;
+  const errorMessage =
+    typeof error === "string" ? error : retrySelection && error.message;
   const shell = (
     <div className="app">
       <aside
@@ -1066,7 +1084,7 @@ function App() {
                       key={bot.id}
                       className={current ? "current" : undefined}
                       aria-current={current ? "true" : undefined}
-                      onClick={() => pickBot(bot.id)}
+                      onClick={() => pickBotOrRetry(bot.id)}
                     >
                       <Mascot shape={bot.shape} color={bot.color} size={34} />
                       <span>{bot.name}</span>
@@ -1223,21 +1241,18 @@ function App() {
             <div id="ez-header-slot" hidden={open} />
           </div>
         </header>
-        {(error || offline) && (
+        {(errorMessage || offline) && (
           <div className="error" role="alert">
-            {error || offline}
-            {selection.unanswered && (
+            {errorMessage || offline}
+            {retrySelection && (
               <button
                 className="outline"
-                onClick={() =>
-                  selection.unanswered &&
-                  void selection.select(selection.unanswered)
-                }
+                onClick={() => void selection.select(retrySelection)}
               >
                 Réessayer la sélection
               </button>
             )}
-            {error && (
+            {errorMessage && (
               <button
                 className="icon"
                 aria-label="Fermer l’erreur"

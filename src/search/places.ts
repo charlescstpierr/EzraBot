@@ -11,7 +11,6 @@ export type Result = {
   passage?: true;
 };
 
-/** « Fil », as in the menu: the last Bot spoken to, else Mino, else the Bots page. */
 function home(view: AppView, homeBotId: string | undefined): Route {
   const bot =
     view.bots.find((b) => b.id === homeBotId) ??

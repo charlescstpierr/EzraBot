@@ -67,7 +67,6 @@ export function SearchPage({
   setState,
 }: {
   port: Port;
-  /** The Bot « Fil » opens, as in the menu. */
   homeBotId: string | undefined;
   state: SearchState;
   setState: (next: SearchState) => void;

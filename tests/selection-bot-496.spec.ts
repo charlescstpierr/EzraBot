@@ -39,8 +39,7 @@ async function activeName(request: APIRequestContext) {
   return view.bots.find((b) => b.id === view.activeBotId)?.name;
 }
 
-/** Opens the thread of `name`, the Bot selected on the server. */
-async function openOn(page: Page, name: string) {
+async function selectOnServerAndOpen(page: Page, name: string) {
   const { id } = await botNamed(page.request, name);
   await command(page.request, { type: "bot.select", botId: id });
   await page.setViewportSize({ width: 1280, height: 800 });
@@ -51,7 +50,6 @@ async function openOn(page: Page, name: string) {
   await expect(title(page)).toContainText(name);
 }
 
-/** Holds each selection the page sends until `release`, then lets `answer` settle it. */
 async function holdSelections(
   page: Page,
   answer: (route: Route, sent: Select[]) => Promise<void> = (route) =>
@@ -82,7 +80,6 @@ const bot = (page: Page, name: string) =>
 const retry = (page: Page) =>
   page.getByRole("button", { name: "Réessayer la sélection" });
 
-/** The other specs share this server: it gets its first Bot back. */
 test.afterEach(async ({ request }) => {
   const { id } = await botNamed(request, "Mino");
   await command(request, { type: "bot.select", botId: id });
@@ -100,7 +97,7 @@ for (const [from, to] of [
   test(`de ${from} à ${to}, Carnet puis Fil avant la décision gardent ${to}`, async ({
     page,
   }) => {
-    await openOn(page, from);
+    await selectOnServerAndOpen(page, from);
     const { sent, release } = await holdSelections(page);
     await bot(page, to).click();
     await expect(title(page)).toContainText(to);
@@ -127,7 +124,7 @@ for (const [from, to] of [
 test("revenir au premier Bot avant la décision le garde, sur la page et sur le serveur", async ({
   page,
 }) => {
-  await openOn(page, "Mino");
+  await selectOnServerAndOpen(page, "Mino");
   const { sent, release } = await holdSelections(page);
   await bot(page, "Nova").click();
   await expect.poll(() => sent.length).toBe(1);
@@ -140,9 +137,7 @@ test("revenir au premier Bot avant la décision le garde, sur la page et sur le 
   const mino = await botNamed(page.request, "Mino");
   const nova = await botNamed(page.request, "Nova");
   release();
-  await expect
-    .poll(() => sent.map((s) => s.botId))
-    .toEqual([nova.id, mino.id]);
+  await expect.poll(() => sent.map((s) => s.botId)).toEqual([nova.id, mino.id]);
   await expect.poll(() => activeName(page.request)).toBe("Mino");
   await expect(title(page)).toContainText("Mino");
   await entry(page, "Carnet").click();
@@ -153,7 +148,7 @@ test("revenir au premier Bot avant la décision le garde, sur la page et sur le 
 test("Nova, Mino puis Nova avant la décision n’envoient qu’une sélection", async ({
   page,
 }) => {
-  await openOn(page, "Mino");
+  await selectOnServerAndOpen(page, "Mino");
   const { sent, release } = await holdSelections(page);
   for (const name of ["Nova", "Mino", "Nova"]) {
     await bot(page, name).click();
@@ -172,7 +167,7 @@ test("Nova, Mino puis Nova avant la décision n’envoient qu’une sélection",
 test("« Fil » dans la recherche et le retour des préférences gardent le Bot en attente", async ({
   page,
 }) => {
-  await openOn(page, "Mino");
+  await selectOnServerAndOpen(page, "Mino");
   const { sent, release } = await holdSelections(page);
   await bot(page, "Nova").click();
   await expect.poll(() => sent.length).toBe(1);
@@ -199,7 +194,7 @@ test("« Fil » dans la recherche et le retour des préférences gardent le Bot 
 test("un refus rend le Bot du serveur sans quitter la page ouverte", async ({
   page,
 }) => {
-  await openOn(page, "Mino");
+  await selectOnServerAndOpen(page, "Mino");
   const { sent, release } = await holdSelections(page, async (route) =>
     route.fulfill({
       status: 409,
@@ -230,7 +225,7 @@ test("un refus rend le Bot du serveur sans quitter la page ouverte", async ({
 test("une réponse perdue garde le choix à confirmer, et la reprise renvoie la même sélection", async ({
   page,
 }) => {
-  await openOn(page, "Mino");
+  await selectOnServerAndOpen(page, "Mino");
   const { sent, release } = await holdSelections(page, (route, sent) =>
     sent.length === 1 ? route.abort() : route.continue(),
   );
@@ -257,7 +252,7 @@ test("une réponse perdue garde le choix à confirmer, et la reprise renvoie la 
 test("après une réponse perdue, choisir le Bot du serveur l’envoie, et un choix fait ailleurs l’emporte", async ({
   page,
 }) => {
-  await openOn(page, "Mino");
+  await selectOnServerAndOpen(page, "Mino");
   const { sent, release } = await holdSelections(page, (route, sent) =>
     sent.length === 2 ? route.continue() : route.abort(),
   );
@@ -285,7 +280,7 @@ test("après une réponse perdue, choisir le Bot du serveur l’envoie, et un ch
 test("une erreur fermée laisse choisir de nouveau le Bot non confirmé", async ({
   page,
 }) => {
-  await openOn(page, "Mino");
+  await selectOnServerAndOpen(page, "Mino");
   const { sent, release } = await holdSelections(page, (route, sent) =>
     sent.length === 1 ? route.abort() : route.continue(),
   );
@@ -301,7 +296,7 @@ test("une erreur fermée laisse choisir de nouveau le Bot non confirmé", async 
 test("une réponse perdue après l’enregistrement se confirme avec la même sélection", async ({
   page,
 }) => {
-  await openOn(page, "Mino");
+  await selectOnServerAndOpen(page, "Mino");
   const { sent, release } = await holdSelections(page, async (route, sent) => {
     if (sent.length > 1) return route.continue();
     await route.fetch();
@@ -326,6 +321,12 @@ test("une réponse perdue après l’enregistrement se confirme avec la même s�
   expect(sent).toHaveLength(2);
   expect(sent[1]).toEqual(sent[0]);
 });
+
+async function refreshViewWhileCommandWaits(page: Page) {
+  await page.evaluate(() =>
+    document.dispatchEvent(new Event("visibilitychange")),
+  );
+}
 
 async function createBot(page: Page) {
   const name = `Bref ${Date.now().toString(36)}`;
@@ -354,7 +355,7 @@ test("le refus d’un Bot supprimé ramène son fil au Bot du serveur", async ({
   page,
 }) => {
   const name = await createBot(page);
-  await openOn(page, "Mino");
+  await selectOnServerAndOpen(page, "Mino");
   const { sent, release } = await holdSelections(page);
   await bot(page, name).click();
   await expect.poll(() => sent.length).toBe(1);
@@ -371,17 +372,14 @@ test("un Bot supprimé avant la décision ne reste pas choisi, et son refus ne q
   page,
 }) => {
   const name = await createBot(page);
-  await openOn(page, "Mino");
+  await selectOnServerAndOpen(page, "Mino");
   const { sent, release } = await holdSelections(page);
   await bot(page, name).click();
   await expect.poll(() => sent.length).toBe(1);
   await entry(page, "Carnet").click();
   await expectMenu(page, name);
   await deleteBot(page, name);
-  // While a command waits, the page holds the server's announcements: coming back to it reads the view.
-  await page.evaluate(() =>
-    document.dispatchEvent(new Event("visibilitychange")),
-  );
+  await refreshViewWhileCommandWaits(page);
   await expect(bot(page, name)).toHaveCount(0);
   await expectMenu(page, "Mino");
   release();
@@ -396,7 +394,7 @@ test("un Bot supprimé avant la décision ne reste pas choisi, et son refus ne q
 test("après la confirmation, un choix fait ailleurs devient celui du menu et du Fil", async ({
   page,
 }) => {
-  await openOn(page, "Mino");
+  await selectOnServerAndOpen(page, "Mino");
   const answered = page.waitForResponse(
     (r) =>
       new URL(r.url()).pathname === "/api/commands" &&
@@ -415,7 +413,7 @@ test("après la confirmation, un choix fait ailleurs devient celui du menu et du
 test("choisir le Bot actif dans l’autre onglet ne renvoie pas le choix perdu", async ({
   page,
 }) => {
-  await openOn(page, "Mino");
+  await selectOnServerAndOpen(page, "Mino");
   const { sent, release } = await holdSelections(page, (route, sent) =>
     sent.length === 1 ? route.abort() : route.continue(),
   );
@@ -432,6 +430,7 @@ test("choisir le Bot actif dans l’autre onglet ne renvoie pas le choix perdu",
   await entry(page, "Carnet").click();
   await expectMenu(page, "Pixel");
   await expect(retry(page)).toHaveCount(0);
+  await expect(page.getByRole("alert")).toHaveCount(0);
   expect(await activeName(page.request)).toBe("Pixel");
   expect(sent).toHaveLength(1);
 });
