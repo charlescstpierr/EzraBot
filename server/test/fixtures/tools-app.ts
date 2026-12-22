@@ -24,7 +24,6 @@ import { untilSame } from './until-same.js';
 import { pcSession, sessionFetch as fetch } from './pc-session.js';
 
 const root = resolve(fileURLToPath(new URL('../../..', import.meta.url)));
-const fixture = fileURLToPath(new URL('./fake-app-server.js', import.meta.url));
 export const mascots = loadMascots(join(root, 'assets/mascots.json'));
 const CSRF = 'c'.repeat(64);
 export const rid = () => randomUUID();
@@ -38,7 +37,7 @@ async function freePort(): Promise<number> {
 }
 
 type Options = {
-  path?: string; scenario?: string; provider?: FakeProvider | null; mcp?: McpHub; reads?: BuiltinRead[]; policy?: AdmissionPolicy; now?: () => string;
+  path?: string; scenario?: string; slowLaunch?: true; provider?: FakeProvider | null; mcp?: McpHub; reads?: BuiltinRead[]; policy?: AdmissionPolicy; now?: () => string;
   keyManager?: ProviderKeyManager; keySource?: 'env' | 'vault' | 'session' | null;
 };
 
@@ -47,6 +46,7 @@ export async function start(options: Options = {}) {
   const path = options.path ?? join(dir, 'mino.sqlite');
   const provider = options.provider === undefined ? createFakeProvider() : options.provider;
   const store = openStore({ path, mascots, serviceTools: () => desk.hasProvider(), readTools: () => desk.readTools(), ...(options.policy ? { policy: options.policy } : {}), ...(options.now ? { now: options.now } : {}) });
+  const fixture = fileURLToPath(new URL(options.slowLaunch ? './slow-app-server.js' : './fake-app-server.js', import.meta.url));
   const engineOptions = { command: process.execPath, args: [fixture, options.scenario ?? 'tool-call'], workDir: dir, clientVersion: 'test', turnTimeoutMs: 5000, requestTimeoutMs: 2000, interruptGraceMs: 300 };
   const chat = createCodexEngine({ ...engineOptions, ...(provider || options.keyManager || options.mcp || options.reads?.length ? { dynamicTools: true as const } : {}) });
   const doc = createCodexEngine({ ...engineOptions, args: [fixture, 'deliverable'] });

@@ -158,8 +158,8 @@ test('a new version or a withdrawn right after the preparation closes the open a
   }
 });
 
-test('a new version or a withdrawn right after the approval and before the send voids the action: nothing leaves', async () => {
-  const app = await start();
+test('a new version or a withdrawn right after the approval and before the send voids the action, even when the engines launch slowly: nothing leaves', async () => {
+  const app = await start({ slowLaunch: true });
   assert(app.provider);
   try {
     const doc = await document(app);
