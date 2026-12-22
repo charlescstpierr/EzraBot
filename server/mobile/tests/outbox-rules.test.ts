@@ -328,6 +328,50 @@ test("a copy the PC refused wins over its other copies and keeps its message", a
   }
 });
 
+test("a missing refusal reason cannot erase the reason supplied by the PC", async () => {
+  const refused = entry(say, "refused");
+  const noMessage = { ...refused, message: undefined };
+  for (const queue of [[noMessage, refused], [refused, noMessage]]) {
+    const p = phone([...queue, following]);
+    const controller = await p.start();
+    await controller.refresh();
+    assert.deepEqual(p.posts, []);
+    assert.equal(controller.local.queue[0].message, "Refus du PC");
+    assert.equal(controller.local.queue[1].bytes, nextBytes);
+  }
+});
+
+test("conflicting reasons keep a single refusal without choosing a reason by queue order", async () => {
+  const a = entry(say, "refused");
+  const b = { ...a, message: "Autre motif" };
+  for (const queue of [[a, b], [b, a]]) {
+    const p = phone([...queue, following]);
+    const controller = await p.start();
+    await controller.refresh();
+    assert.deepEqual(p.posts, []);
+    assert.equal(controller.local.queue[0].state, "refused");
+    assert.match(controller.local.queue[0].message ?? "", /motifs .*diffèrent/);
+    assert.equal(controller.local.queue[1].bytes, nextBytes);
+    assert.equal(controller.local.drafts.mino?.text, "Brouillon");
+  }
+});
+
+test("a PC memory command in another key order does not erase the pairing or following command", async () => {
+  const command = { type: "memory.enable", requestId, label: "Projet", botId: "mino", acknowledged: true };
+  const bytes = JSON.stringify({ botId: "mino", ...Object.fromEntries(Object.entries(command).reverse()) });
+  await assertOnlyNextLeaves([entry(command, "queued", bytes), following], "key order");
+});
+
+for (const command of [
+  { type: "message.send_corrupt", requestId: "" },
+  { type: "memory.enable", requestId },
+  { type: "memory.enable", requestId: "bad" },
+]) {
+  test(`a malformed stored command cannot be skipped as a PC command: ${label(command)}`, async () => {
+    await assertPairingErased([entry(command), following], label(command));
+  });
+}
+
 test("copies of an approval stay one uncertain approval that waits for the person", async () => {
   const p = phone([entry(APPROVE), entry(APPROVE, "unknown")]);
   const controller = await p.start();
