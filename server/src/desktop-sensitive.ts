@@ -180,8 +180,12 @@ function placeOf(named: string, focus: Focus): Place {
 const either = ({ target, names }: Place, list: RegExp): boolean => [target, ...names].some(name => has(name, list));
 const sends = (place: string): boolean => has(place, SENDS_ON_ENTER) && !has(place, LETTER_BODY) && !has(place, SEARCH);
 const command = (line: string): boolean => line.split('\n').some(row => COMMANDS.has(row.trim().split(/\s+/)[0] ?? ''));
+/** A search or a document, then its title: « document Installation », « Rechercher dans la corbeille ». The title presses nothing. */
+const TITLED = /^(?:(?:champ|zone|barre) )?(?:de |du |d )?(?:recherche|rechercher|search|document|corps|body)\b/;
+const JOINS = words('et, and, puis, then');
+const isTitle = (name: string): boolean => TITLED.test(name) && !has(name, JOINS) && !has(name, BUTTON);
 /** What pressing whatever has the focus does: Tab may have named the button before the key is called « touche Espace ». */
-const matchingThere = ({ target, names }: Place): DesktopEffect[] => [target, ...names].flatMap(matching);
+const matchingThere = ({ target, names }: Place): DesktopEffect[] => [target, ...names].filter(name => !isTitle(name)).flatMap(matching);
 
 /** What Enter does there: nothing to ask only when the words say so. */
 function onEnter(place: Place): DesktopEffect[] {
@@ -259,7 +263,7 @@ function lineAfter(line: string, presses: readonly Press[]): string {
 /** Tab goes where the Bot says. Without a new name, it still left the place. A terminal keeps the keyboard: Tab ends a word there. */
 function afterLeaving(focus: Focus, target: string): Focus {
   if (focus.names.some(name => has(plain(name), TERMINAL))) return { ...focus, sure: false };
-  const arrived = namesPlace(target) && !focus.names.includes(target);
+  const arrived = namesPlace(target) && (focus.away === true || !focus.names.includes(target));
   return arrived ? { names: [target], line: focus.line, sure: true } : { ...focus, sure: false, away: true };
 }
 /** The keyboard does not say where it writes: a new name joins the ones known, unless the focus moved and the Bot now writes elsewhere. */

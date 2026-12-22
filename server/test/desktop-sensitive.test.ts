@@ -141,6 +141,13 @@ test('a line written in several gestures is one line, and a vague name does not 
     'a field reached with Tab and written in replaces the one before');
 });
 
+test('the title of a document or a search presses nothing; a button that names one still does', () => {
+  const enter = (target: string) => last(onto('page'), keys(target, 'tab'), keys('touche Entrée', 'enter'));
+  assert.deepEqual([enter('document Installation'), enter('Rechercher dans les éléments supprimés')], [null, null]);
+  assert.deepEqual([enter('Supprimer le document'), enter('bouton Recherche et installation'), enter('Rechercher et supprimer')], ['delete', 'install', 'delete']);
+  assert.equal(last(onto('document Installation'), { action: 'click', target: 'document Supprimer' }), 'delete', 'a click is judged on all its words');
+});
+
 test('Tab without a name leaves the place: the next name is another place, a vague one is still the last one known', () => {
   const left = [onto('champ mot de passe'), keys('touche Tab', 'tab')];
   assert.equal(last(...left, text('champ Ville', 'Québec')), null);
