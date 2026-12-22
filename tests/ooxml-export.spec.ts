@@ -578,8 +578,8 @@ const MARKDOWN = [
 ].join("\n");
 const PAGE = `<!doctype html><html><body><h1>Page seule</h1></body></html>`;
 
-const pcView = async (request: APIRequestContext): Promise<PcView> =>
-  (await request.get(`${TOOLS}/api/view`)).json();
+const pcView = async (request: APIRequestContext, timeout?: number): Promise<PcView> =>
+  (await request.get(`${TOOLS}/api/view`, { timeout })).json();
 
 async function command(request: APIRequestContext, data: object) {
   const response = await request.post(`${TOOLS}/api/commands`, {
@@ -628,8 +628,8 @@ async function botWithDocument(
     text: "Rédige la note synthétique",
     attachments: [],
   });
-  const note = async () =>
-    (await pcView(request)).works.find(
+  const note = async (timeout?: number) =>
+    (await pcView(request, timeout)).works.find(
       (work) => work.botId === botId && work.versions.length > 0,
     );
   await expectFirstVersion(note);

@@ -13,8 +13,8 @@ const HEADERS = { origin: TOOLS, "x-mino-csrf": "test-only-token" };
 const V1 = "Première version de la note synthétique.";
 const V2 = "Deuxième version de la note, modifiée par la personne.";
 
-const pcView = async (request: APIRequestContext): Promise<PcView> =>
-  (await request.get(`${TOOLS}/api/view`)).json();
+const pcView = async (request: APIRequestContext, timeout?: number): Promise<PcView> =>
+  (await request.get(`${TOOLS}/api/view`, { timeout })).json();
 
 async function command(request: APIRequestContext, data: object) {
   const response = await request.post(`${TOOLS}/api/commands`, {
@@ -41,7 +41,7 @@ async function botWithNote(request: APIRequestContext, name: string) {
     text: "Rédige la note synthétique",
     attachments: [],
   });
-  await expectFirstVersion(async () => noteOf(await pcView(request), botId));
+  await expectFirstVersion(async (timeout) => noteOf(await pcView(request, timeout), botId));
   const note = noteOf(await pcView(request), botId);
   await command(request, {
     type: "version.edit",

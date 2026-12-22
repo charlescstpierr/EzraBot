@@ -33,7 +33,7 @@ async function command(request: APIRequestContext, data: object) {
 type Work = {
   id: string;
   botId: string;
-  versions: { id: string }[];
+  versions: { id: string; createdAt: string }[];
   proposals: {
     id: string;
     action: string;
@@ -44,8 +44,8 @@ type Work = {
 };
 
 async function seed(request: APIRequestContext, name: string) {
-  const view = async () =>
-    (await request.get(`${TOOLS}/api/view`)).json() as Promise<{
+  const view = async (timeout?: number) =>
+    (await request.get(`${TOOLS}/api/view`, { timeout })).json() as Promise<{
       bots: { shape: string; color: string }[];
       works: Work[];
     }>;
@@ -64,8 +64,8 @@ async function seed(request: APIRequestContext, name: string) {
     text: "Rédige la note synthétique de Charlevoix",
     attachments: [],
   });
-  const work = async () =>
-    (await view()).works.find(
+  const work = async (timeout?: number) =>
+    (await view(timeout)).works.find(
       (w) => w.botId === botId && w.versions.length > 0,
     );
   await expectFirstVersion(work);

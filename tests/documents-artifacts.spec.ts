@@ -39,8 +39,8 @@ const RICH = [
 ].join("\n\n");
 const DRAWING = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect id="seul" width="10" height="10" fill="#c33"/></svg>`;
 
-const pcView = async (request: APIRequestContext): Promise<PcView> =>
-  (await request.get(`${TOOLS}/api/view`)).json();
+const pcView = async (request: APIRequestContext, timeout?: number): Promise<PcView> =>
+  (await request.get(`${TOOLS}/api/view`, { timeout })).json();
 
 async function command(request: APIRequestContext, data: object) {
   const response = await request.post(`${TOOLS}/api/commands`, {
@@ -71,7 +71,7 @@ async function botWithArtifacts(request: APIRequestContext, name: string) {
     text: "Rédige la note synthétique",
     attachments: [],
   });
-  await expectFirstVersion(async () => noteOf(await pcView(request), botId));
+  await expectFirstVersion(async (timeout) => noteOf(await pcView(request, timeout), botId));
   for (const body of [RICH, DRAWING]) {
     const note = noteOf(await pcView(request), botId);
     await command(request, {
