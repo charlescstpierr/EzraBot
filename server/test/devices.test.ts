@@ -18,7 +18,7 @@ import { createApiEngine } from '../src/api-engine.js';
 import { createEngineRouter, isRouter, type EngineRouter } from '../src/engine-pool.js';
 import type { Engine } from '../src/engine.js';
 import {
-  MobileSnapshotSchema, MobileReplySchema, PairGrantSchema, PairStatusSchema, phoneRoutineActions, phoneSubscriptionActions,
+  CommandSchema, MobileSnapshotSchema, MobileReplySchema, PairGrantSchema, PairStatusSchema, phoneRoutineActions, phoneSubscriptionActions,
 } from '../src/mobile-protocol.js';
 import { openStore } from '../src/store.js';
 import { createWorker } from '../src/worker.js';
@@ -528,6 +528,55 @@ test('a paired phone reads routines and can only pause or plainly resume them; e
     f.devices.revoke(f.credential.deviceId);
     assert.equal((await f.call('/m/commands', { type: 'routine.pause', requestId: 'phone-routine-pause-2', routineId }, f.auth)).status, 401);
     assert.equal(seen()?.state, 'active', 'a revoked phone paused nothing');
+  } finally { await f.close(); }
+});
+
+test('the server refuses by itself every command reserved to the PC, without any effect, and never treats another command as reserved', async () => {
+  const f = await fixture();
+  try {
+    await f.pair();
+    const say = { type: 'message.say', botId: 'nova', text: 'Bonjour', attachments: [] };
+    const send = { ...say, type: 'message.send' };
+    const schedule = { text: 'Point du matin', time: '08:30', weekdays: [1], zone: 'UTC', endsOn: '2027-01-15', cap: 5 };
+    const scope = { text: 'Trier', fields: ['title'], perDay: 5 };
+    const expected = f.store.view().bots.find(bot => bot.id === 'pixel')?.deletion;
+    const reserved = [
+      { ...say, desktopMode: true }, { ...say, dictated: true }, { ...send, source: { workId: 'w_1', versionId: 'v_1' } },
+      { type: 'bot.select', botId: 'nova' }, { type: 'storage.purge' },
+      { type: 'routine.create', botId: 'nova', ...schedule }, { type: 'routine.update', routineId: 'r_1', expectedRevision: 1, ...schedule },
+      { type: 'routine.activate', routineId: 'r_1', expectedRevision: 1 }, { type: 'routine.resume', routineId: 'r_1', confirmBlocker: 'call:res_1' }, { type: 'routine.delete', routineId: 'r_1' },
+      { type: 'checkin.activate', expectedRevision: 1 }, { type: 'checkin.resume', expectedRevision: 1 },
+      { type: 'subscription.create', botId: 'nova', accountId: 'ca_1', triggerId: 'ti_1', triggerSlug: 'GITHUB_ISSUE_ADDED_EVENT', ...scope },
+      { type: 'subscription.update', subscriptionId: 's_1', expectedRevision: 1, ...scope }, { type: 'subscription.activate', subscriptionId: 's_1', expectedRevision: 1 },
+      { type: 'subscription.resume', subscriptionId: 's_1', expectedRevision: 1 }, { type: 'subscription.revoke', subscriptionId: 's_1' },
+      { type: 'profile.update', name: 'Marin' }, { type: 'preferences.update', autoVisuals: false },
+    ];
+    const open = [
+      say, { ...say, reviewerBotId: 'atlas' }, send, { ...send, document: { reviewerBotId: null } },
+      { type: 'task.intent', taskId: 't_1', intent: { kind: 'cancel' } }, { type: 'task.continue', taskId: 't_1' }, { type: 'task.edit', taskId: 't_1', baseVersionId: null, title: 'Titre', body: 'Corps' },
+      { type: 'doc.adopt', proposalId: 'p_1', seenVersionId: null, seenRevision: 1 }, { type: 'doc.dismiss', proposalId: 'p_1' },
+      { type: 'work.cancel', workId: 'w_1' }, { type: 'work.retry', workId: 'w_1' }, { type: 'work.accept', workId: 'w_1' },
+      { type: 'version.edit', workId: 'w_1', baseVersionId: 'v_1', title: 'Titre', body: 'Corps' }, { type: 'version.restore', workId: 'w_1', versionId: 'v_1' },
+      { type: 'publication.propose', workId: 'w_1', versionId: 'v_1', destination: 'carnet' }, { type: 'publication.reject', proposalId: 'p_1' },
+      { type: 'publication.approve', proposalId: 'p_1', action: 'publish', destination: 'carnet', versionId: 'v_1', payloadSha256: 'a'.repeat(64) },
+      { type: 'bot.create', name: 'Iris', title: '', shape: 'rond', color: '#112233' }, { type: 'bot.update', botId: 'nova', title: 'Recherche' },
+      { type: 'bot.configure', botId: 'nova', model: null, effort: null, speed: 'standard' }, { type: 'bot.delete', botId: 'pixel', confirmName: 'Autre', expected },
+      { type: 'thread.create', botId: 'nova' }, { type: 'thread.rename', threadId: 'nova', title: 'Autre' }, { type: 'thread.archive', threadId: 'nova', archived: true },
+      { type: 'memory.create', botId: 'nova', text: 'Un mot' }, { type: 'memory.update', botId: 'nova', memoryId: 'm_1', text: 'Un mot' }, { type: 'memory.delete', botId: 'nova', memoryId: 'm_1' },
+      { type: 'routine.pause', routineId: 'r_1' }, { type: 'routine.resume', routineId: 'r_1' }, { type: 'checkin.pause' }, { type: 'subscription.pause', subscriptionId: 's_1' },
+    ];
+    assert.deepEqual([...new Set([...reserved, ...open].map(command => command.type))].sort(), CommandSchema.options.map(option => option.shape.type.value).sort(), 'every command type is sampled');
+    const before = f.store.view();
+    for (const [i, sample] of reserved.entries()) {
+      const command = CommandSchema.parse({ ...sample, requestId: `phone-reserved-${i}` });
+      assert.deepEqual(refusal(await f.call('/m/commands', command, f.auth)), [403, 'command_refused'], JSON.stringify(sample));
+    }
+    assert.deepEqual(f.store.view(), before, 'a refused command changes nothing');
+    for (const [i, sample] of open.entries()) {
+      const command = CommandSchema.parse({ ...sample, requestId: `phone-open-${i}` });
+      assert.notEqual((await f.call('/m/commands', command, f.auth)).status, 403, JSON.stringify(sample));
+    }
+    assert(f.store.rev > before.rev, 'the open commands reach the store');
   } finally { await f.close(); }
 });
 
