@@ -104,7 +104,7 @@ export type ExecOutcome =
   /** Codex answered with an error, or could not start: the command is not running. */
   | { kind: 'refused'; message: string }
   /** A stop was asked, Codex then answered, and every process Mino saw under it is confirmed ended. */
-  | { kind: 'cancelled' }
+  | { kind: 'cancelled'; beforeStart?: true }
   /** No answer: Mino closed its Codex connection, and the command may have kept running. */
   | { kind: 'unknown'; message: string };
 
@@ -834,9 +834,10 @@ export function createAgentEngine(options: AgentEngineOptions): AgentEngine {
       try { return await runTurn(input); } finally { busy = false; }
     },
     async exec({ cwd, argv, sandbox, signal, env, timeoutMs = AGENT_LIMITS.checkTimeoutMs }) {
+      if (signal.aborted) return { kind: 'cancelled', beforeStart: true };
       const ready = await ensure();
+      if (signal.aborted) return { kind: 'cancelled', beforeStart: true };
       if (!ready.ok) return { kind: 'refused', message: AGENT_ERRORS[ready.code] };
-      if (signal.aborted) return { kind: 'cancelled' };
       const conn = ready.connection;
       const processId = `mino_${randomUUID()}`;
       const answer = conn.request('command/exec', {

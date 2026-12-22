@@ -1,4 +1,4 @@
-import { AGENT_LIMITS, type AgentEventView, type AttemptView, type DecisionKind, type DecisionView, type MissionDetail, type MissionStatus, type MissionSummary } from '../generated/agent-protocol';
+import { AGENT_LIMITS, refusedDecisionReason, type AgentEventView, type AttemptView, type DecisionKind, type DecisionView, type MissionDetail, type MissionStatus, type MissionSummary } from '../generated/agent-protocol';
 
 export const STATUS: Record<MissionStatus, { label: string; tone: 'busy' | 'attention' | 'done' | 'quiet' }> = {
   queued: { label: 'En attente', tone: 'busy' },
@@ -74,8 +74,30 @@ export function lines(events: AgentEventView[], attemptId: string, ended: boolea
   return out;
 }
 
-export const latestWork = (m: MissionDetail) => [...m.attempts].reverse().find(a => a.kind !== 'review');
-export const latestReview = (m: MissionDetail) => { const last = m.attempts.at(-1); return last?.kind === 'review' ? last : undefined; };
+const ACTIVE: ReadonlySet<AttemptView['state']> = new Set(['queued', 'running', 'verifying', 'stopping']);
+function mayHaveActed(a: AttemptView): boolean {
+  return a.turnId !== null || a.state === 'completed' || a.state === 'interrupted';
+}
+
+function standingAttempt(attempts: AttemptView[]): AttemptView | undefined {
+  const newestFirst = [...attempts].reverse();
+  const last = newestFirst[0];
+  if (!last || ACTIVE.has(last.state)) return last;
+  const lastPossibleAction = newestFirst.find(mayHaveActed);
+  return lastPossibleAction?.state === 'interrupted' ? lastPossibleAction : last;
+}
+export const latestWork = (m: MissionDetail) => standingAttempt(m.attempts.filter(a => a.kind !== 'review'));
+export const latestReview = (m: MissionDetail) => { const shown = standingAttempt(m.attempts); return shown?.kind === 'review' ? shown : undefined; };
+export const unknownLeadTurn = (m: Pick<MissionDetail, 'attempts'>) => {
+  const shown = standingAttempt(m.attempts.filter(a => !ACTIVE.has(a.state)));
+  return shown?.state === 'interrupted' ? shown : undefined;
+};
+const unknownPart = (m: Pick<MissionDetail, 'children' | 'attempts'>): 'step' | 'lead' | 'final' => {
+  if (m.children.some(c => c.status === 'interrupted')) return 'step';
+  return standingAttempt(m.attempts)?.kind === 'final' ? 'final' : 'lead';
+};
+
+export const missingObservation = (a: AttemptView) => ACTIVE.has(a.state) ? 'Vérification en cours…' : 'Constat du dossier indisponible.';
 
 export function tokens(a: AttemptView): string {
   return a.usage ? `${a.usage.total.toLocaleString('fr-FR')} jetons` : 'Consommation non fournie';
@@ -134,7 +156,11 @@ export function leadSays(m: MissionDetail): string {
     case 'review': return m.acceptBlocked ?? (m.synthesis?.final?.checkCommand ? 'Synthèse prête. Mino a contrôlé le dossier intégré : regarde les preuves avant de valider.' : 'Synthèse prête. Aucun contrôle n’est configuré pour ce projet : aucun succès de test n’est affirmé.');
     case 'outdated': return `Tu as changé l’objectif. Cette synthèse répond à une version précédente, pas à la version ${m.goalRev}.`;
     case 'waiting': return m.waiting ?? 'J’attends ta décision.';
-    case 'interrupted': return 'Arrêté, avec une étape au résultat inconnu. Vérifie ce que Mino a constaté avant de la reprendre.';
+    case 'interrupted': return {
+      step: 'Arrêté, avec une étape au résultat inconnu. Vérifie ce que Mino a constaté avant de la reprendre.',
+      lead: 'Arrêté, avec mon dernier tour de responsable au résultat inconnu. Vérifie ce que Mino a constaté avant de me réveiller.',
+      final: 'Arrêté, avec le contrôle final de Mino au résultat inconnu. Vérifie ce que Mino a constaté avant de me réveiller.',
+    }[unknownPart(m)];
     case 'stopped': return 'Arrêté. Ce qui a été fait reste dans le dossier ; rien ne repart sans toi.';
     case 'accepted': return 'Tu as validé la synthèse et les étapes citées.';
     case 'failed': return 'Le travail a échoué.';
@@ -157,15 +183,26 @@ export function linkedMission<T extends { originMessageId: string | null; parent
 }
 
 /** The main chat always speaks as Mino, including when a lead is doing the work. */
-export function minoCoordinationSays(m: Pick<MissionDetail, 'status' | 'waiting' | 'acceptBlocked' | 'goalRev'>): string {
+export function minoCoordinationSays(m: Pick<MissionDetail, 'status' | 'waiting' | 'acceptBlocked' | 'goalRev' | 'children' | 'attempts' | 'decisions'>): string {
   switch (m.status) {
     case 'queued': return 'J’ai confié la mission. Le responsable commence dès qu’il est libre.';
     case 'running': return 'Je suis le travail du responsable et des exécutants. Je te montre leur résultat après les contrôles.';
     case 'stopping': return 'J’ai demandé l’arrêt de toute la mission. J’attends sa confirmation.';
     case 'review': return m.acceptBlocked ?? 'La synthèse est prête. Regarde les preuves et le contrôle final avant de valider.';
-    case 'waiting': return m.waiting ?? 'Le responsable attend une décision. Tu peux me donner une précision ici.';
+    case 'waiting': {
+      const decision = m.decisions.at(-1);
+      if (decision?.outcome === 'refused' && decision.attemptId === m.attempts.at(-1)?.id
+        && m.waiting === refusedDecisionReason(decision.refusal)) {
+        return 'Le résultat proposé n’est pas encore complet. Regarde les actions disponibles pour choisir la suite.';
+      }
+      return m.waiting ?? 'Le responsable attend une décision. Tu peux me donner une précision ici.';
+    }
     case 'outdated': return `Tu as changé l’objectif. La synthèse précédente ne prouve pas la version ${m.goalRev}.`;
-    case 'interrupted': return 'Une étape a un résultat inconnu. Vérifie les constats avant de reprendre.';
+    case 'interrupted': return {
+      step: 'Une étape a un résultat inconnu. Vérifie les constats avant de reprendre.',
+      lead: 'Le dernier tour du responsable a un résultat inconnu. Vérifie les constats avant de le réveiller.',
+      final: 'Mon contrôle final a un résultat inconnu. Vérifie les constats avant de réveiller le responsable.',
+    }[unknownPart(m)];
     case 'stopped': return 'Arrêt confirmé. Les fichiers déjà modifiés restent dans le dossier.';
     case 'accepted': return 'Tu as validé la synthèse et les étapes citées.';
     case 'failed': return 'La mission a échoué. Tu peux consulter les détails enregistrés.';

@@ -140,7 +140,8 @@
           "stopped",
           "interrupted",
           "waiting"
-        ]
+        ],
+        "refusedDecisionReason": "[function refusedDecisionReason/1]"
       }
     },
     "approval-policy.ts": {

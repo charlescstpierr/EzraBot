@@ -3,7 +3,8 @@ import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import type { CheckView, MissionDetail } from '../generated/agent-protocol';
 import { Button, Mascot, s } from '../ui';
 import type { MissionCommand } from './client';
-import { budgetLine, coordinationActions, decisionOutcome, decisionTitle, decisionWhy, leadSays, minoCoordinationSays, plain, STATUS } from './present';
+import { Evidence } from './Evidence';
+import { budgetLine, coordinationActions, decisionOutcome, decisionTitle, decisionWhy, leadSays, minoCoordinationSays, plain, STATUS, unknownLeadTurn } from './present';
 import type { Voice } from './Missions';
 import type { MissionFollowup } from './use-followup';
 import { T } from '../theme';
@@ -26,6 +27,7 @@ export function Coordination({ m, projectName, busy, message, act, open, back, i
   const has = (id: string) => actions.some(a => a.id === id);
   const label = (id: string) => inline && id === 'resume' ? 'Reprendre avec Mino' : actions.find(a => a.id === id)?.label ?? '';
   const children = new Map(m.children.map(c => [c.id, c]));
+  const unknown = unknownLeadTurn(m);
   return (
     <View>
       <View style={st.head}>
@@ -39,11 +41,7 @@ export function Coordination({ m, projectName, busy, message, act, open, back, i
         <Mascot shape={inline ? voice?.shape ?? 'sprout' : lead.shape} color={inline ? voice?.color ?? '#8de343' : lead.color} size={36} alive={m.status === 'running'} />
         <View style={{ flex: 1 }}>
           <Text style={st.voiceName}>{inline ? voice?.name ?? 'Mino' : `${lead.name} · responsable`}</Text>
-          <Text style={s.text}>{inline
-            ? m.status === 'waiting' && m.decisions.at(-1)?.outcome === 'refused'
-              ? 'Le résultat proposé n’est pas encore complet. Regarde les actions disponibles pour choisir la suite.'
-              : minoCoordinationSays(m)
-            : leadSays(m)}</Text>
+          <Text style={s.text}>{inline ? minoCoordinationSays(m) : leadSays(m)}</Text>
         </View>
       </View>
 
@@ -59,6 +57,11 @@ export function Coordination({ m, projectName, busy, message, act, open, back, i
         )}
         {!inline && <Text style={s.muted}>{lead.name} décide avec le dossier du projet et des règles dédiées, en lecture seule. Ses souvenirs de conversation ne lui sont pas transmis.</Text>}
       </View>
+
+      {unknown && <>
+        <Text style={[s.label, { marginTop: 14 }]}>{unknown.kind === 'final' ? 'Contrôle final de Mino au résultat inconnu' : `Tour de ${lead.name} au résultat inconnu`}</Text>
+        <Evidence attempt={unknown} compact={inline} />
+      </>}
 
       {m.live && (
         <View style={st.live}>
