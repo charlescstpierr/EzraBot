@@ -520,10 +520,11 @@ async function comparing(t: TestContext, gesture: DesktopGesture) {
     attach: (driver, revoke) => real.attach(driver, revoke), confirm: confirmation => real.confirm(confirmation),
     answer: (driver, challenge) => { time.now += time.blocked; return real.answer(driver, challenge); },
   };
-  const h = harness(t, { authority, clock, keyboardHere: () => time.focus });
+  const options: HarnessOptions = { authority, clock, keyboardHere: () => time.focus };
+  const h = harness(t, options);
   const answer = h.pilot.gesture(h.acting(), gesture);
   assert.deepEqual(h.seen.sent.map(c => c.op), ['gesture']);
-  return { h, time, authority: real, answer };
+  return { h, time, options, authority: real, answer };
 }
 const LOOKED = { ...CLICK, seen: { image: IMAGE } } as const;
 const TYPED = { kind: 'type', text: 'Montréal', seen: { image: IMAGE } } as const;
@@ -547,6 +548,11 @@ test('a helper that dies during the comparison sent nothing; after « go », nob
   after.h.send({ event: 'ready', id: 1 });
   after.h.exit();
   assert.deepEqual(await after.answer, { outcome: 'unknown', reason: 'helper_exit' });
+  const unsent = await comparing(t, LOOKED);
+  unsent.options.sendFails = true;
+  unsent.h.send({ event: 'ready', id: 1 });
+  unsent.h.exit();
+  assert.deepEqual(await unsent.answer, { outcome: 'refused', reason: 'helper_exit' }, '« go » could not be written');
 });
 
 test('a helper asks for the last word once: a second « ready » ends the session and never hides that the gesture left', async t => {

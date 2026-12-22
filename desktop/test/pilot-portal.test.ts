@@ -799,6 +799,7 @@ test('a hand that comes and goes back while no image arrives: no later image sho
 
 for (const [label, line] of [
   ['says it was made before the gesture was asked', 'old 300'], ['says in its header that it is corrupted', 'corrupted header'], ['says in its data that it is corrupted', 'corrupted chunk'],
+  ['says that it is empty', 'corrupted empty'],
 ] as const) {
   test(`an image that arrives after the gesture was asked but ${label} proves nothing: the gesture is refused`, async t => {
     if (skip) return t.skip(skip);

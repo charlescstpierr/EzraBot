@@ -142,8 +142,8 @@ type Pending = {
   refusal?: (() => string | null) | undefined;
   /** The helper asked for the last word. It asks once. */
   asked?: true;
-  /** « go » may have reached the helper: from here on, only its answer says what left. */
-  gone?: true;
+  /** « go » left for the helper: from here on, only its answer says what left. */
+  gone?: boolean;
   /** The refusal, once told to the helper: its answer then only says that nothing left. */
   denied?: string;
 };
@@ -242,12 +242,12 @@ function release(owner: Owner, current: Active, pending: Pending): void {
   const refusal = renew(owner) ?? pending.refusal();
   if (refusal === null) {
     owner.lease.depart(current.bound, () => {
-      pending.gone = true;
-      return current.helper?.send({ op: 'go', id }) === true;
+      pending.gone = current.helper?.send({ op: 'go', id }) === true;
+      return pending.gone;
     });
   }
   if (pending.gone) return;
-  pending.denied = refusal ?? owner.lease.refusal(current.bound) ?? 'stopped';
+  pending.denied = refusal ?? owner.lease.refusal(current.bound) ?? 'helper_exit';
   current.helper?.send({ op: 'drop', id });
 }
 

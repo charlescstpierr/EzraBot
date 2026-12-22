@@ -284,7 +284,8 @@ class Cursor(ctypes.Structure):
 
 
 # Set on a frame whose pixels are not to be trusted: SPA_CHUNK_FLAG_CORRUPTED and SPA_META_HEADER_FLAG_CORRUPTED.
-CHUNK_CORRUPTED, HEADER_CORRUPTED = 1 << 0, 1 << 1
+# SPA_CHUNK_FLAG_EMPTY: the frame shows nothing.
+CHUNK_CORRUPTED, CHUNK_EMPTY, HEADER_CORRUPTED = 1 << 0, 1 << 1, 1 << 1
 
 
 class Header(ctypes.Structure):
@@ -471,7 +472,8 @@ class Capture(VideoStream):
         if data is None or not data.data or self.format is None or (header and header.flags & HEADER_CORRUPTED):
             return False
         chunk, (_, width, height) = data.chunk.contents, self.format
-        return not chunk.flags & CHUNK_CORRUPTED and chunk.stride >= width * 4 and chunk.size >= chunk.stride * (height - 1) + width * 4
+        size = chunk.stride * (height - 1) + width * 4
+        return not chunk.flags & (CHUNK_CORRUPTED | CHUNK_EMPTY) and chunk.stride >= width * 4 and size <= chunk.size <= data.maxsize - chunk.offset
 
     def renew(self):
         """
@@ -488,10 +490,13 @@ class Capture(VideoStream):
         return self.locked(restart)
 
     def newer(self, than, until):
-        """When the held frame was made, once it was after `than`. None when no such frame comes before `until`, or at the end."""
+        """
+        When the held frame was made, once it was after `than`. None at the end, or when no such frame came by `until`: a thread
+        that wakes up late may find one that came after.
+        """
         with self.lock:
             self.lock.wait_for(lambda: self.closing or self.made > than, max(0.0, until - time.monotonic()))
-            return self.made if self.made > than and not self.closing else None
+            return self.made if self.made > than and self.held_at <= until and not self.closing else None
 
     def wake(self):
         with self.lock:

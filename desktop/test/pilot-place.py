@@ -14,6 +14,7 @@ import importlib.util
 import json
 import os
 import sys
+import threading
 import time
 
 from PIL import Image, ImageChops, ImageDraw, ImageFont
@@ -257,11 +258,32 @@ class Video(Fake):
         return 'BGRX', width, height, width * 4, raw[top * width * 4:bottom * width * 4], 0, time.monotonic()
 
 
+class Slow(Video):
+    """The new frame is made in time and comes after its limit, while the thread that compares sleeps past both."""
+
+    def __init__(self, image, wait, differs):
+        super().__init__(image, wait, differs)
+        self.lock, self.closing, self.made, self.held_at = threading.Condition(), False, 0.0, 0.0
+
+    def renew(self):
+        asked = time.monotonic()
+        self.made, self.held_at = asked + 0.02, asked + pilot.RENEW_S + 0.05
+        return asked
+
+    def newer(self, than, until):
+        time.sleep(self.wait)
+        return pilot.Capture.newer(self, than, until)
+
+
 def limits():
-    """One gesture on a video that shows the place again too late, and one whose image gets too old while it is compared."""
+    """
+    One gesture on a video that shows the place again too late, one whose image gets too old while it is compared, and one
+    whose new frame came too late: a hand may have come and gone before it.
+    """
     image = drawn(1, '{}')
-    for case, wait, differs, age in (('vidéo', 0.01, 2.2, 0), ('image périmée pendant la comparaison', 0.09, 0, pilot.IMAGE_MAX_S - 0.05)):
-        fake, loop, start = Video(image, wait, differs), pilot.GLib.MainLoop(), time.monotonic()
+    for case, kind, wait, differs, age in (('vidéo', Video, 0.01, 2.2, 0), ('image périmée pendant la comparaison', Video, 0.09, 0, pilot.IMAGE_MAX_S - 0.05),
+                                           ('image arrivée trop tard', Slow, pilot.RENEW_S + 0.1, 0, 0)):
+        fake, loop, start = kind(image, wait, differs), pilot.GLib.MainLoop(), time.monotonic()
         session = fake.pilot = pilot.Pilot(fake, loop)
         sent = []
         session.notify = lambda method, *_: sent.append(method)

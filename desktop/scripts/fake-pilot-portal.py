@@ -19,7 +19,7 @@ cut to 32 bits; again while the keys stay down), `confirm-release` (its keys are
 longer change its colour), `price TEXT` (a window with a button « Payer TEXT $ » in small letters at its centre), `freeze MS`
 (Mutter answers and draws nothing for this long), `lag MS` (only the video is late: no buffer is free for this long), `late MS`
 (only the video is late: the next image is made now and arrives after this long), `old MS` (each image from now on says it was
-made this long ago), `corrupted header|chunk` (each image from now on says there that its pixels are corrupted), `portal-crash` (the portal leaves the
+made this long ago), `corrupted header|chunk|empty` (each image from now on says there that its pixels are corrupted, or that it has none), `portal-crash` (the portal leaves the
 bus), `respond` (answers a held Start). It prints "ready" once every name is owned. Like the real portal, it closes the
 sessions of a client that leaves the bus.
 
@@ -199,7 +199,7 @@ class Screen(pilot.VideoStream):
         if header:
             pilot.Header.from_address(header).pts = time.monotonic_ns() - self.old_ns
             pilot.Header.from_address(header).flags = pilot.HEADER_CORRUPTED if self.corrupted == 'header' else 0
-        chunk.flags = pilot.CHUNK_CORRUPTED if self.corrupted == 'chunk' else 0
+        chunk.flags = {'chunk': pilot.CHUNK_CORRUPTED, 'empty': pilot.CHUNK_EMPTY}.get(self.corrupted, 0)
         if full and data.data and data.maxsize >= WIDTH * HEIGHT * 4:
             colour = struct.pack('<I', 0xff2e7d32 if gestures % 2 == 0 else 0xff1565c0)
             ctypes.memmove(data.data, scene or colour * (WIDTH * HEIGHT), WIDTH * HEIGHT * 4)
