@@ -31,9 +31,9 @@ const seen = {
   windows: 0, page: null as unknown, strangerHeard: -1, questions: [] as string[], hidden: [] as string[], decisions: [] as [string, boolean][],
 };
 
-async function until(test: () => boolean, ms = 10_000): Promise<void> {
+async function until(test: () => boolean | Promise<boolean>, ms = 10_000): Promise<void> {
   const deadline = Date.now() + ms;
-  while (!test() && Date.now() < deadline) await sleep(20);
+  while (!(await test()) && Date.now() < deadline) await sleep(20);
 }
 
 const read = (contents: WebContents, expression: string) => contents.executeJavaScript(expression) as Promise<unknown>;
@@ -307,10 +307,14 @@ async function run(): Promise<void> {
     await sleep(200);
     const early = seen.decisions.length;
     const focused = await read(contents, 'document.activeElement.id');
+    await read(contents, `globalThis.refuseEvents = [];
+      for (const type of ['pointerdown', 'pointerup']) document.getElementById('refuse').addEventListener(type, () => refuseEvents.push(type));`);
+    const lastClickReachedRefuse = async () => (await read(contents, "refuseEvents.includes('pointerup')")) === true;
     await click(contents, 'confirm');
     await click(contents, 'confirm');
     await click(contents, 'refuse');
-    await until(() => seen.decisions.length > 0, 2000);
+    await until(() => seen.decisions.length > 0 && lastClickReachedRefuse(), 2000);
+    const refuseEvents = await read(contents, 'refuseEvents');
     asking({ kind: 'closed', verdict: 'approved', away: false });
     await sleep(200);
     const closed = await read(contents, PAGE);
@@ -318,7 +322,7 @@ async function run(): Promise<void> {
     const contrast = await read(contents, "getComputedStyle(document.getElementById('question-gesture')).color === getComputedStyle(document.getElementById('question-summary')).color");
     widget.show(state({ view: 'panel', pilot: 'acting' }));
     await sleep(200);
-    return { card, pressed, early, focused, closed, contrast, after: await read(contents, PAGE) };
+    return { card, pressed, early, focused, refuseEvents, closed, contrast, after: await read(contents, PAGE) };
   }
 
   /**
