@@ -615,8 +615,9 @@ function Main() {
                   title="Déconnecter cet appareil"
                   onPress={() => {
                     void (async () => {
-                      if (browserAccess) await browserAccess.forget();
-                      await controller.forget(browserAccess ? 'Cet appareil est déconnecté.' : undefined);
+                      if (browserAccess) await controller.disconnectBrowser(browserAccess.forget);
+                      else await controller.forget();
+                      setError("");
                       goToChat();
                     })().catch((e: unknown) => setError(readableError(e)));
                   }}
@@ -675,11 +676,12 @@ function Pairing({
     }
   };
   const claimBrowser = async () => {
-    if (!browserAccess || busy.current) return;
+    const access = browserAccess;
+    if (!access || busy.current) return;
     busy.current = true;
     try {
-      const session = await browserAccess.claim(deviceName);
-      await controller.connectBrowser(session);
+      await controller.requestBrowserAccess(() => access.claim(deviceName));
+      report('');
       changed();
     } catch (error) { report(readableError(error)); }
     finally { busy.current = false; }

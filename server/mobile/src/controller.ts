@@ -60,7 +60,8 @@ const CachedSnapshotSchema = MobileSnapshotSchema.extend({
   apiEngine ? { ...snapshot, engine: apiEngine } : snapshot,
 );
 const CachedBot = MobileSnapshotSchema.shape.bots.element;
-const CacheWithUnreadablePin = MobileSnapshotSchema.extend({
+const CacheWithUnreadableEngine = MobileSnapshotSchema.extend({
+  engine: z.unknown(),
   bots: CachedBot.extend({ engine: CachedBot.shape.engine.catch(undefined) }).array(),
 }).transform((snapshot): MobileSnapshot => ({
   ...snapshot,
@@ -70,20 +71,29 @@ const LocalSchema = z.object({
   drafts: z.record(z.string(), DraftSchema),
   selected: z.string(),
   queue: z.array(PendingSchema),
-  snapshot: CachedSnapshotSchema.or(CacheWithUnreadablePin).nullable(),
+  snapshot: CachedSnapshotSchema.or(CacheWithUnreadableEngine).nullable(),
   lastSeen: z.number().nullable(),
 });
 type Local = z.infer<typeof LocalSchema>;
-const DraftsSchema = LocalSchema.shape.drafts;
+type HeldUntilSpaceView = Pick<Local, "drafts" | "queue">;
 const SecretSchema = z.object({
   session: z.union([DeviceSessionSchema, BrowserSessionSchema]),
   claim: PairClaimSchema.nullable(),
 });
 export type Secret = z.infer<typeof SecretSchema>;
 export type Session = Secret['session'];
+type PairingScope = Pick<Session, "spaceId" | "deviceId">;
+export const PendingEraseSchema = z.strictObject({
+  erase: BrowserSessionSchema.pick({ spaceId: true, deviceId: true }),
+});
+type Stored =
+  | { kind: "identity"; secret: Secret }
+  | { kind: "erase"; owner: PairingScope }
+  | { kind: "invalid"; owner: PairingScope | null };
+export type Erasure = { owner: PairingScope | null; instructionOnDisk: boolean };
 export type Storage = {
-  readSecret(): Promise<string | null>;
-  writeSecret(value: string | null): Promise<void>;
+  readSecret(mode?: "local"): Promise<string | null>;
+  writeSecret(value: string | null, owner?: PairingScope | null): Promise<void>;
   read(key: string): Promise<string | null>;
   write(key: string, value: string): Promise<void>;
   remove(key: string): Promise<void>;
@@ -151,24 +161,67 @@ const blank = (): Local => ({
   snapshot: null,
   lastSeen: null,
 });
-export const scope = (s: Session) => `mino:${s.spaceId}:${s.deviceId}`;
-export const draftsScope = (s: Session) => `${scope(s)}:drafts`;
-function targetsPurged(command: Command, snapshot: MobileSnapshot): boolean {
-  if ("botId" in command && snapshot.purged.botIds.includes(command.botId))
+const UNREADABLE = "Accès aux données locales impossible. Relancez l’application.";
+const INVALID = "Données locales invalides. Associez à nouveau.";
+const ERASED = "Déconnexion terminée. Associez à nouveau cet appareil.";
+const SIGNING_OUT = "Déconnexion en cours. Réessaie ensuite.";
+const REQUESTING = "Demande d’accès en cours. Réessaie ensuite.";
+const UNREACHABLE = "PC injoignable. Vérifie le réseau, puis réessaie.";
+const CACHE_ERASE_MARKER = "mino:effacement-a-terminer";
+
+export async function erasePairing(
+  cache: Pick<Storage, "write" | "remove">,
+  erasure: Erasure,
+  writeIdentity: (raw: string | null, owner: PairingScope | null) => Promise<void>,
+) {
+  const { owner } = erasure;
+  if (owner) {
+    const old = scope(owner);
+    if (!erasure.instructionOnDisk) {
+      try {
+        await writeIdentity(JSON.stringify({ erase: { spaceId: owner.spaceId, deviceId: owner.deviceId } }), owner);
+        erasure.instructionOnDisk = true;
+      } catch {
+        try {
+          await writeIdentity(null, owner);
+        } catch (error) {
+          await cache.write(old, CACHE_ERASE_MARKER).catch(() => {});
+          throw error;
+        }
+      }
+    }
+    await removePairingData(cache, owner);
+  }
+  await writeIdentity(null, owner);
+}
+
+export async function removePairingData(cache: Pick<Storage, "remove">, owner: PairingScope) {
+  const old = scope(owner);
+  await cache.remove(draftsOf(old));
+  await cache.remove(old);
+}
+
+export const scope = (s: PairingScope) => `mino:${s.spaceId}:${s.deviceId}`;
+const draftsOf = (key: string) => `${key}:drafts`;
+export const draftsScope = (s: Session) => draftsOf(scope(s));
+function targetsPurgedIds(command: Command, purged: MobileSnapshot["purged"]): boolean {
+  if ("botId" in command && purged.botIds.includes(command.botId))
     return true;
   if (
     "reviewerBotId" in command &&
     command.reviewerBotId &&
-    snapshot.purged.botIds.includes(command.reviewerBotId)
+    purged.botIds.includes(command.reviewerBotId)
   )
     return true;
   if (
     "mentions" in command &&
-    command.mentions?.some((m) => snapshot.purged.botIds.includes(m.botId))
+    command.mentions?.some((m) => purged.botIds.includes(m.botId))
   )
     return true;
-  if ("workId" in command && snapshot.purged.workIds.includes(command.workId))
-    return true;
+  return "workId" in command && purged.workIds.includes(command.workId);
+}
+function targetsPurged(command: Command, snapshot: MobileSnapshot): boolean {
+  if (targetsPurgedIds(command, snapshot.purged)) return true;
   if (
     "taskId" in command &&
     !snapshot.tasks.some((t) => t.id === command.taskId)
@@ -291,8 +344,74 @@ function storedJson(stored: Local) {
       : JSON.stringify(item),
   );
 }
+function readJson(raw: string): unknown {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+}
+function draftsRecord(raw: string | null) {
+  const record = raw === null ? undefined : readJson(raw);
+  return isRecord(record) ? record : undefined;
+}
+function restoreDrafts(mainCacheDrafts: unknown, draftsRecord: Record<string, unknown> | undefined) {
+  const fallback = isRecord(mainCacheDrafts) ? mainCacheDrafts : {};
+  const ids = Object.keys(draftsRecord ?? fallback);
+  return Object.fromEntries(
+    ids.flatMap((id) => {
+      const draft = DraftSchema.safeParse(draftsRecord?.[id]).data ?? DraftSchema.safeParse(fallback[id]).data;
+      return draft ? [[id, draft]] : [];
+    }),
+  );
+}
+type Restored =
+  | { kind: "reset"; message: string }
+  | { kind: "ready"; local: Local; dropDrafts: boolean; purgedOnDisk: string[] }
+  | { kind: "held"; held: HeldUntilSpaceView; dropDrafts: boolean };
+function restoreLocal(spaceId: string, cached: string | null, typed: string | null): Restored {
+  const main = cached === null ? blank() : readJson(cached);
+  const typedDrafts = draftsRecord(typed);
+  const dropDrafts = typed !== null && !typedDrafts;
+  const unverified = (): Restored => ({
+    kind: "held",
+    held: { drafts: restoreDrafts(undefined, typedDrafts), queue: [] },
+    dropDrafts,
+  });
+  if (!isRecord(main)) return unverified();
+  const { snapshot } = main;
+  const view = isRecord(snapshot) ? snapshot : undefined;
+  const space = snapshot === null ? spaceId : view?.spaceId;
+  if (typeof space === "string" && space !== spaceId) return { kind: "reset", message: INVALID };
+  const queue = LocalSchema.shape.queue.default([]).safeParse(main.queue);
+  if (!queue.success) return { kind: "reset", message: INVALID };
+  if (space !== spaceId) return unverified();
+  const local: Local = {
+    drafts: restoreDrafts(main.drafts, typedDrafts),
+    selected: LocalSchema.shape.selected.catch("").parse(main.selected),
+    queue: queue.data.map((p) => ({ ...p, state: p.state === "refused" ? "refused" : "unknown" })),
+    snapshot: LocalSchema.shape.snapshot.catch(null).parse(snapshot),
+    lastSeen: LocalSchema.shape.lastSeen.catch(null).parse(main.lastSeen),
+  };
+  const purged = view ? MobileSnapshotSchema.shape.purged.safeParse(view.purged).data : { botIds: [], workIds: [] };
+  if (!purged) return { kind: "held", held: { drafts: local.drafts, queue: local.queue }, dropDrafts };
+  for (const id of purged.botIds) delete local.drafts[id];
+  local.queue = local.queue.filter((p) => !targetsPurgedIds(p.command, purged));
+  const purgedOnDisk = purged.botIds.filter((id) => typedDrafts && id in typedDrafts);
+  return { kind: "ready", local, dropDrafts, purgedOnDisk };
+}
+export class InterruptedErase extends Error {}
+class HeldBySignOut extends Error {}
+class CacheAccessError extends Error {}
+function cacheFailure(cause: unknown): never {
+  throw new CacheAccessError(UNREADABLE, { cause });
+}
+type LiveSecret = Secret & { claimReceived?: true };
+type BootFailure =
+  | { kind: "secret"; transient: boolean; localOnly: boolean }
+  | { kind: "cache"; owner: PairingScope; localOnly: boolean };
 type RefreshFlight = {
-  secret: Secret;
+  secret: LiveSecret;
   controller: AbortController;
   poll: AbortController | null;
   promise: Promise<void>;
@@ -301,10 +420,16 @@ export class Controller {
   newMessageIds = new Set<string>();
   connection: Connection = { kind: "unpaired" };
   local = blank();
-  private secret: Secret | null = null;
+  private held: HeldUntilSpaceView | null = null;
+  private unsavedView = false;
+  private secret: LiveSecret | null = null;
+  private bootFailure: BootFailure | null = null;
+  private wipe: (Erasure & { message: string }) | null = null;
+  private savedDrafts = new WeakSet<Draft>();
   private listeners = new Set<() => void>();
   private writer: Promise<unknown> = Promise.resolve();
   private refreshFlight: RefreshFlight | null = null;
+  private browserTask: { kind: "claim" | "logout"; done: Promise<void> } | null = null;
   /** Memory only: the bytes never reach the local cache. */
   private photo: { sha256: string; url: string | null; abort: AbortController } | null = null;
   constructor(
@@ -325,7 +450,7 @@ export class Controller {
     const wanted = this.local.snapshot?.profile?.photo ?? null;
     if (this.photo && this.photo.sha256 === wanted?.sha256) return;
     this.dropPhoto();
-    if (!wanted || !this.secret || !this.loadPhoto) return;
+    if (!wanted || !this.secret || !this.loadPhoto || this.browserTask?.kind === "logout") return;
     const entry = { sha256: wanted.sha256, url: null as string | null, abort: new AbortController() };
     this.photo = entry;
     this.loadPhoto(this.secret.session, wanted, entry.abort.signal).then(
@@ -357,28 +482,22 @@ export class Controller {
     return next;
   }
   private async save() {
+    if (this.held) throw Error("Reconnectez-vous au PC pour vérifier les données locales.");
     if (this.secret)
       await this.storage.write(
         scope(this.secret.session),
         storedJson(forStorage(this.local)),
-      );
+      ).catch(cacheFailure);
   }
   private async saveDrafts(changedBotIds: readonly string[]) {
     if (!this.secret || !changedBotIds.length) return;
     const key = draftsScope(this.secret.session);
-    const raw = await this.storage.read(key);
-    let base: Record<string, Draft> | null = null;
-    if (raw) {
-      try {
-        base = DraftsSchema.parse(JSON.parse(raw));
-      } catch {
-        base = null;
-      }
-    }
-    const merged: Record<string, Draft> = base
+    const base = draftsRecord(await this.storage.read(key));
+    const merged: Record<string, unknown> = base
       ? { ...base }
-      : { ...this.local.drafts };
-    let dirty = base === null;
+      : { ...this.held?.drafts, ...this.local.drafts };
+    let dirty = !base;
+    const written: Draft[] = [];
     for (const id of changedBotIds) {
       const next = this.local.drafts[id];
       if (next === undefined) {
@@ -388,35 +507,72 @@ export class Controller {
         }
       } else {
         merged[id] = next;
+        written.push(next);
         dirty = true;
       }
     }
     if (dirty) await this.storage.write(key, JSON.stringify(merged));
+    for (const draft of written) this.savedDrafts.add(draft);
   }
-  private async reset(message: string) {
-    const old = this.secret;
+  private pairingToErase(): PairingScope | null {
+    if (this.secret) return this.secret.session;
+    if (this.bootFailure?.kind === "cache") return this.bootFailure.owner;
+    return this.wipe?.owner ?? null;
+  }
+  private async reset(message: string, old = this.pairingToErase(), instructionOnDisk = false) {
     this.refreshFlight?.controller.abort();
     this.dropPhoto();
     this.secret = null;
     this.newMessageIds = new Set();
     this.local = blank();
-    this.connection = { kind: "revoked", message };
+    this.held = null;
+    this.unsavedView = false;
+    this.bootFailure = null;
+    this.wipe = { owner: old, instructionOnDisk, message };
+    this.connection = { kind: "revoked", message: "Effacement en cours." };
     this.emit();
-    await this.storage.writeSecret(null);
-    if (old) {
-      await this.storage.remove(scope(old.session));
-      await this.storage.remove(draftsScope(old.session));
+    try {
+      await this.finishWipe();
+    } catch (error) {
+      this.connection = { kind: "revoked", message: UNREADABLE };
+      this.emit();
+      throw error;
     }
+  }
+  private async finishWipe() {
+    const wipe = this.wipe;
+    if (!wipe) return;
+    try {
+      await erasePairing(this.storage, wipe, (raw, owner) => this.storage.writeSecret(raw, owner));
+    } catch {
+      throw Error(UNREADABLE);
+    }
+    this.wipe = null;
+    if (this.connection.kind === "revoked" && this.connection.message !== wipe.message) {
+      this.connection = { kind: "revoked", message: wipe.message };
+      this.emit();
+    }
+  }
+  private async resetAfterRevocation(message: string) {
+    try {
+      await this.reset(message);
+    } catch {
+      this.connection = { kind: "revoked", message: `${message} L’effacement des données locales a été interrompu. Relancez l’application.` };
+      this.emit();
+    }
+  }
+  private refuseUnreadableSecret() {
+    if (this.bootFailure?.kind === "secret") throw Error(UNREADABLE);
   }
   private async fail(error: unknown) {
     if (error instanceof RemoteError && this.secret?.claim && error.status >= 400 && error.status < 500 && error.status !== 429) {
-      await this.reset(error.message); return;
+      await this.resetAfterRevocation(error.message); return;
     }
     if (
       error instanceof RemoteError &&
       (error.status === 401 || error.code === "space_mismatch")
     ) {
-      await this.reset(
+      await this.resetAfterRevocation(
         error.code === "space_mismatch"
           ? "Base PC différente. Associez à nouveau cet appareil."
           : "Association révoquée ou expirée.",
@@ -425,61 +581,135 @@ export class Controller {
     }
     this.connection = {
       kind: "offline",
-      message: error instanceof RemoteError ? error.message : "PC injoignable. Les données affichées sont anciennes.",
+      message: error instanceof RemoteError || error instanceof CacheAccessError ? error.message : "PC injoignable. Les données affichées sont anciennes.",
     };
     this.emit();
   }
-  async boot() {
+  boot() {
+    return this.serial(async () => { await this.load(); });
+  }
+  recover(purpose: "cleanup" | "access" = "cleanup") {
     return this.serial(async () => {
-      const raw = await this.storage.readSecret();
-      if (!raw) return;
-      try {
-        this.secret = SecretSchema.parse(JSON.parse(raw));
-        safeBase(this.secret.session.url, this.allowDevWeb);
-        const cached = await this.storage.read(scope(this.secret.session));
-        if (cached) {
-          this.local = LocalSchema.parse(JSON.parse(cached));
-          if (
-            this.local.snapshot &&
-            this.local.snapshot.spaceId !== this.secret.session.spaceId
-          )
-            throw Error("Cache belongs to another space");
-          this.local.queue = this.local.queue.map((p) => ({
-            ...p,
-            state: p.state === "refused" ? "refused" : "unknown",
-          }));
-        }
-        const typed = await this.storage.read(draftsScope(this.secret.session));
-        if (typed) {
-          try {
-            this.local.drafts = DraftsSchema.parse(JSON.parse(typed));
-            for (const id of this.local.snapshot?.purged.botIds ?? [])
-              delete this.local.drafts[id];
-          } catch {
-            await this.storage.remove(draftsScope(this.secret.session));
-          }
-        }
-        this.connection = this.secret.claim || 'kind' in this.secret.session
-          ? { kind: "pairing", confirmCode: "" }
-          : { kind: "offline", message: "Connexion au PC…" };
-        this.emit();
-      } catch {
-        await this.reset("Données locales invalides. Associez à nouveau.");
+      if (purpose === "cleanup") {
+        if (this.bootFailure || this.wipe) await this.load(this.bootFailure?.localOnly ? "local" : undefined);
+        return;
       }
+      if (!this.bootFailure && !this.wipe && this.connection.kind !== "revoked") return;
+      await this.finishWipe();
+      if (this.bootFailure?.localOnly) {
+        const prior = await this.readStored("local");
+        if (prior && prior.kind !== "identity") await this.resetStored(prior);
+      }
+      let result = await this.load();
+      if (result === "identityErased") result = await this.load();
+      if (result === "cacheErased") result = await this.load();
+      if (result !== "loaded" && result !== "unpaired") throw Error(INVALID);
     });
+  }
+  private async readStored(mode?: "local"): Promise<Stored | null> {
+    let raw: string | null;
+    try {
+      raw = await this.storage.readSecret(mode);
+    } catch (error) {
+      const remote = error instanceof RemoteError;
+      this.bootFailure = {
+        kind: "secret",
+        transient: remote && (error.status === 0 || error.status === 429 || error.status >= 500),
+        localOnly: mode === "local" || error instanceof InterruptedErase,
+      };
+      if (error instanceof InterruptedErase) {
+        this.connection = { kind: "revoked", message: UNREADABLE };
+        this.emit();
+        throw new InterruptedErase(UNREADABLE);
+      }
+      throw remote ? error : Error(UNREADABLE);
+    }
+    if (!raw) {
+      if (this.connection.kind === "revoked" && this.connection.message === UNREADABLE) {
+        this.connection = { kind: "revoked", message: ERASED };
+        this.emit();
+      } else if (this.connection.kind === "offline") {
+        this.connection = { kind: "unpaired" };
+        this.emit();
+      }
+      return null;
+    }
+    const value = readJson(raw);
+    const erase = PendingEraseSchema.safeParse(value);
+    if (erase.success) return { kind: "erase", owner: erase.data.erase };
+    const secret = SecretSchema.safeParse(value);
+    if (!secret.success) return { kind: "invalid", owner: null };
+    try {
+      safeBase(secret.data.session.url, this.allowDevWeb);
+    } catch {
+      return { kind: "invalid", owner: secret.data.session };
+    }
+    return { kind: "identity", secret: secret.data };
+  }
+  private resetStored(stored: Exclude<Stored, { kind: "identity" }>) {
+    return stored.kind === "erase" ? this.reset(ERASED, stored.owner, true) : this.reset(INVALID, stored.owner);
+  }
+  private async load(mode?: "local"): Promise<"unpaired" | "loaded" | "identityErased" | "cacheErased"> {
+    const localOnly = this.wipe !== null || mode === "local";
+    await this.finishWipe();
+    this.bootFailure = null;
+    const stored = await this.readStored(localOnly ? "local" : undefined);
+    if (!stored) return "unpaired";
+    if (stored.kind !== "identity") {
+      await this.resetStored(stored);
+      return "identityErased";
+    }
+    this.secret = stored.secret;
+    const { session } = this.secret;
+    let restored: Restored;
+    try {
+      const cached = await this.storage.read(scope(session));
+      restored = cached === CACHE_ERASE_MARKER
+        ? { kind: "reset", message: ERASED }
+        : restoreLocal(session.spaceId, cached, await this.storage.read(draftsScope(session)));
+      if (restored.kind !== "reset") {
+        this.local = restored.kind === "ready" ? restored.local : blank();
+        this.held = restored.kind === "held" ? restored.held : null;
+        if (restored.dropDrafts) await this.storage.remove(draftsScope(session));
+        if (restored.kind === "ready") await this.saveDrafts(restored.purgedOnDisk);
+      }
+    } catch {
+      this.bootFailure = { kind: "cache", owner: session, localOnly };
+      this.secret = null;
+      this.local = blank();
+      this.held = null;
+      throw Error(UNREADABLE);
+    }
+    if (restored.kind === "reset") {
+      await this.reset(restored.message);
+      return "cacheErased";
+    }
+    this.connection = this.secret.claim || 'kind' in session
+      ? { kind: "pairing", confirmCode: "" }
+      : { kind: "offline", message: "Connexion au PC…" };
+    this.emit();
+    return "loaded";
+  }
+  private async startPairing(secret: Secret) {
+    await this.storage.writeSecret(JSON.stringify(secret)).catch(cacheFailure);
+    this.secret = secret;
+    this.connection = { kind: "pairing", confirmCode: "" };
+    this.emit();
   }
   async pair(
     grant: PairGrant,
     device: { deviceId: string; deviceName: string; deviceToken: string },
   ) {
     return this.serial(async () => {
-      if (this.secret) await this.reset("Nouvelle association.");
+      this.refuseUnreadableSecret();
+      await this.finishWipe();
+      if (this.secret || this.bootFailure) await this.reset("Nouvelle association.");
       const claim = PairClaimSchema.parse({
         pairingId: grant.pairingId,
         secret: grant.secret,
         ...device,
       });
-      this.secret = {
+      await this.startPairing({
         session: {
           url: grant.url,
           spaceId: grant.spaceId,
@@ -487,23 +717,19 @@ export class Controller {
           token: device.deviceToken,
         },
         claim,
-      };
-      await this.storage.writeSecret(JSON.stringify(this.secret));
-      this.connection = { kind: "pairing", confirmCode: "" };
-      this.emit();
+      });
     });
   }
   async connectBrowser(session: BrowserSession) {
     return this.serial(async () => {
+      if (this.browserTask?.kind === "logout") throw Error(SIGNING_OUT);
+      if (this.bootFailure || this.wipe) throw Error(UNREADABLE);
       const parsed = BrowserSessionSchema.parse(session);
       safeBase(parsed.url);
       if (this.secret && scope(this.secret.session) !== scope(parsed))
         throw Error('Déconnecte cet appareil avant de changer de connexion.');
       this.refreshFlight?.controller.abort();
-      this.secret = { session: parsed, claim: null };
-      await this.storage.writeSecret(JSON.stringify(this.secret));
-      this.connection = { kind: 'pairing', confirmCode: '' };
-      this.emit();
+      await this.startPairing({ session: parsed, claim: null });
     });
   }
   pause() {
@@ -517,10 +743,47 @@ export class Controller {
       this.emit();
     }
   }
+  private exclusive(kind: "claim" | "logout", run: () => Promise<void>) {
+    if (this.browserTask?.kind === kind) return this.browserTask.done;
+    if (this.browserTask) return Promise.reject(Error(kind === "claim" ? SIGNING_OUT : REQUESTING));
+    const done: Promise<void> = run().finally(() => {
+      if (this.browserTask?.done === done) this.browserTask = null;
+    });
+    this.browserTask = { kind, done };
+    return done;
+  }
+  requestBrowserAccess(claim: () => Promise<BrowserSession>) {
+    return this.exclusive("claim", async () => {
+      await this.recover("access");
+      if (this.connection.kind !== "pairing" && this.connection.kind !== "online")
+        await this.connectBrowser(await claim());
+    });
+  }
+  disconnectBrowser(logout: () => Promise<void>) {
+    return this.exclusive("logout", async () => {
+      const reloadIfLogoutFails = await this.serial(async () => {
+        await this.finishWipe();
+        if (this.bootFailure?.kind !== "secret") return false;
+        const stored = await this.readStored(this.bootFailure.localOnly ? "local" : undefined);
+        this.bootFailure = stored?.kind === "identity" ? { kind: "cache", owner: stored.secret.session, localOnly: false } : null;
+        if (stored && stored.kind !== "identity") await this.resetStored(stored);
+        return stored?.kind === "identity";
+      });
+      try {
+        await logout();
+      } catch (error) {
+        if (reloadIfLogoutFails) await this.serial(() => this.load()).catch(() => {});
+        throw error instanceof RemoteError ? error : Error(UNREACHABLE);
+      }
+      await this.forget("Cet appareil est déconnecté.");
+    });
+  }
   async forget(message = "Appareil déconnecté. Révoquez aussi cet appareil sur le PC.") {
-    return this.serial(() =>
-      this.reset(message),
-    );
+    return this.serial(() => {
+      this.refuseUnreadableSecret();
+      if (this.wipe) return this.finishWipe();
+      return this.reset(message);
+    });
   }
   setDraft(botId: string, draft: Draft) {
     this.local = {
@@ -535,16 +798,35 @@ export class Controller {
     this.emit();
     return this.serial(() => this.save());
   }
+  private async persistView(snapshot: MobileSnapshot) {
+    this.unsavedView = true;
+    const writes = await Promise.allSettled([this.save(), this.saveDrafts(snapshot.purged.botIds)]);
+    for (const write of writes) if (write.status === "rejected") throw new CacheAccessError(UNREADABLE, { cause: write.reason });
+    this.unsavedView = false;
+  }
   private async apply(snapshot: MobileSnapshot) {
-    if (snapshot.spaceId !== this.secret?.session.spaceId)
+    const secret = this.secret;
+    if (!secret || snapshot.spaceId !== secret.session.spaceId)
       throw new RemoteError(409, "space_mismatch", "Base différente");
+    if (this.held) {
+      const latest = draftsRecord(await this.storage.read(draftsScope(secret.session)).catch(cacheFailure));
+      const drafts = restoreDrafts({ ...this.held.drafts, ...this.local.drafts }, latest);
+      for (const [id, draft] of Object.entries(this.local.drafts))
+        if (!this.savedDrafts.has(draft)) drafts[id] = draft;
+      this.local = {
+        ...this.local,
+        drafts,
+        queue: [...this.held.queue, ...this.local.queue],
+      };
+      this.held = null;
+    }
     const previous = this.local.snapshot;
     if (previous && snapshot.rev <= previous.rev) {
       if (snapshot.rev === previous.rev) {
         const next = refreshEngineSettings(previous, snapshot);
-        if (next !== previous) {
+        if (next !== previous || this.unsavedView) {
           this.local = { ...this.local, snapshot: next };
-          await this.save();
+          await this.persistView(snapshot);
         }
       }
       this.syncPhoto();
@@ -557,13 +839,7 @@ export class Controller {
         : [],
     );
     const drafts = { ...this.local.drafts };
-    const purgedDraftIds: string[] = [];
-    for (const id of snapshot.purged.botIds) {
-      if (id in drafts) {
-        delete drafts[id];
-        purgedDraftIds.push(id);
-      }
-    }
+    for (const id of snapshot.purged.botIds) delete drafts[id];
     this.local = {
       ...this.local,
       snapshot: previous ? share(previous, snapshot) : snapshot,
@@ -577,8 +853,7 @@ export class Controller {
         : (snapshot.bots[0]?.id ?? ""),
     };
     this.syncPhoto();
-    await this.save();
-    if (purgedDraftIds.length) await this.saveDrafts(purgedDraftIds);
+    await this.persistView(snapshot);
   }
   private current(flight: RefreshFlight) {
     return this.secret === flight.secret && !flight.controller.signal.aborted;
@@ -600,6 +875,7 @@ export class Controller {
       Promise.resolve()
         .then(() => {
           if (signal.aborted) throw new Error("Requête annulée.");
+          if (this.browserTask?.kind === "logout") throw new HeldBySignOut(SIGNING_OUT);
           return this.transport(flight.secret.session, path, body, signal);
         })
         .then(resolve, reject)
@@ -608,7 +884,19 @@ export class Controller {
   }
   async refresh(signal?: AbortSignal) {
     const flight = await this.serial(async () => {
-      if (!this.secret || signal?.aborted) return null;
+      if (this.browserTask?.kind === "logout" || signal?.aborted) return null;
+      if (this.bootFailure?.kind === "secret" && this.bootFailure.transient) {
+        try {
+          await this.load();
+        } catch (error) {
+          this.connection = this.wipe || error instanceof InterruptedErase
+            ? { kind: "revoked", message: UNREADABLE }
+            : { kind: "offline", message: error instanceof Error ? error.message : UNREACHABLE };
+          this.emit();
+          return null;
+        }
+      }
+      if (!this.secret) return null;
       if (this.refreshFlight && this.current(this.refreshFlight))
         return this.refreshFlight;
       const next: RefreshFlight = {
@@ -638,7 +926,7 @@ export class Controller {
         (secret.claim !== null || 'kind' in secret.session || this.connection.kind === "pairing"),
       );
       if (!this.current(flight)) return;
-      if (secret.claim) {
+      if (secret.claim && !secret.claimReceived) {
         const status = PairStatusSchema.parse(
           await this.request(
             flight,
@@ -653,6 +941,7 @@ export class Controller {
             status.spaceId !== secret.session.spaceId
           )
             throw new RemoteError(409, "space_mismatch", "Association différente");
+          secret.claimReceived = true;
           this.connection = { kind: "pairing", confirmCode: status.confirmCode };
           this.emit();
         });
@@ -670,7 +959,7 @@ export class Controller {
           )
             throw new RemoteError(409, "space_mismatch", "Association différente");
           if (status.state === "revoked" || status.state === "expired") {
-            await this.reset("Association révoquée ou expirée.");
+            await this.resetAfterRevocation("Association révoquée ou expirée.");
             return false;
           }
           if (status.state !== "active") {
@@ -678,8 +967,10 @@ export class Controller {
             this.emit();
             return false;
           }
-          secret.claim = null;
-          await this.storage.writeSecret(JSON.stringify(secret));
+          if (secret.claim) {
+            await this.storage.writeSecret(JSON.stringify({ session: secret.session, claim: null })).catch(cacheFailure);
+            secret.claim = null;
+          }
           return true;
         });
         if (!active) return;
@@ -690,7 +981,7 @@ export class Controller {
           const controller = new AbortController();
           const abort = () => controller.abort();
           flight.controller.signal.addEventListener("abort", abort, { once: true });
-          const waiting = this.local.queue.length === 0;
+          const waiting = this.local.queue.length === 0 && !this.unsavedView;
           if (waiting) flight.poll = controller;
           return {
             controller,
@@ -730,7 +1021,7 @@ export class Controller {
       }
     } catch (error) {
       await this.serial(async () => {
-        if (this.current(flight)) await this.fail(error);
+        if (!(error instanceof HeldBySignOut) && this.current(flight)) await this.fail(error);
       });
     }
   }
@@ -743,6 +1034,7 @@ export class Controller {
         throw Error("Le moteur de ce Bot a changé. Rouvrez ses réglages.");
       return secret;
     };
+    if (this.browserTask?.kind === "logout") throw Error(SIGNING_OUT);
     const url = `/m/catalog/pinned?botId=${encodeURIComponent(botId)}&engine=${engine}`;
     const reply = await this.transport(current().session, url, undefined, signal);
     current();
@@ -811,8 +1103,9 @@ export class Controller {
   }
   private async flush(flight: RefreshFlight) {
     while (this.current(flight)) {
+      let previous: Pending["state"] = "queued";
       const item = await this.serial(async () => {
-        if (!this.current(flight)) return null;
+        if (!this.current(flight) || this.browserTask?.kind === "logout") return null;
         const first = this.local.queue[0];
         if (
           !first ||
@@ -821,25 +1114,42 @@ export class Controller {
             first.command.type === "publication.approve")
         )
           return null;
+        previous = first.state;
         first.state = "unknown";
-        await this.save();
+        try { await this.save(); }
+        catch (error) { first.state = previous; throw error; }
         this.emit();
         return first;
       });
       if (!item || !this.current(flight)) return;
       const response = MobileReplySchema.parse(
-        await this.request(flight, "/m/commands", item.bytes),
+        await this.request(flight, "/m/commands", item.bytes).catch(async (error: unknown) => {
+          if (error instanceof HeldBySignOut)
+            await this.serial(async () => {
+              if (this.secret !== flight.secret || !this.local.queue.includes(item)) return;
+              item.state = previous;
+              try { await this.save(); }
+              catch { this.connection = { kind: "offline", message: UNREADABLE }; }
+              this.emit();
+            });
+          throw error;
+        }),
       );
       const accepted = await this.serial(async () => {
         if (!this.current(flight)) return false;
-        if (response.view) await this.apply(response.view);
+        if (response.view && response.view.spaceId !== flight.secret.session.spaceId)
+          throw new RemoteError(409, "space_mismatch", "Base différente");
         if (response.ok)
           this.local.queue = this.local.queue.filter((p) => p !== item);
         else if (this.local.queue.includes(item)) {
           item.state = "refused";
           item.message = response.message;
         }
-        await this.save();
+        if (response.view) await this.apply(response.view);
+        await this.save().catch((error: unknown) => {
+          this.unsavedView = true;
+          throw error;
+        });
         this.emit();
         return response.ok;
       });
