@@ -21,8 +21,8 @@ const approval: Command = {
   type: "publication.approve", requestId: "request-approval", proposalId: "proposal", action: "publish",
   destination: "carnet", versionId: "v", payloadSha256: "a".repeat(64),
 };
-const approvalView = () => MobileSnapshotSchema.parse({
-  ...view(),
+const approvalView = (rev = 1) => MobileSnapshotSchema.parse({
+  ...view(rev),
   works: [{
     id: "w", next: { kind: "none", reason: "Terminé" }, lastFact: { kind: "none" }, threadBotId: "bot", botId: "bot",
     taskId: null, requestMessageId: "m", state: "done", title: "A", createdAt: "", updatedAt: "", attempt: null, versions: [],
@@ -47,10 +47,10 @@ function phone(locks: Storage["locks"] = browserLocks()) {
   const values = new Map<string, string>();
   const pc = {
     online: true, paired: true, session, view: view(),
-    posts: [] as string[], effects: [] as string[],
+    posts: [] as string[], effects: [] as string[], asked: [] as string[],
     reply: async (_id: string): Promise<Reply> => "accept",
     sessionCheck: async () => {},
-    delivery: async () => {},
+    delivery: async (_path: string) => {},
   };
   const main = scope(session);
   const queue = () => {
@@ -58,12 +58,17 @@ function phone(locks: Storage["locks"] = browserLocks()) {
     const stored: { queue: { command: Command; state: string; message?: string }[] } = raw ? JSON.parse(raw) : { queue: [] };
     return stored.queue.map((p) => `${p.command.requestId.replace("request-", "")}/${p.state}`);
   };
-  const tab = () => {
-    const disk = { full: false };
+  const tab = (tabLocks = locks) => {
+    const disk = { full: false, unreadable: false, onWrite: (_key: string) => {} };
     const cache = {
-      locks,
-      read: async (key: string) => { await turn(); return values.get(key) ?? null; },
+      locks: tabLocks,
+      read: async (key: string) => {
+        await turn();
+        if (disk.unreadable) throw Error("disk unreadable");
+        return values.get(key) ?? null;
+      },
       write: async (key: string, value: string) => {
+        disk.onWrite(key);
         await turn();
         if (disk.full) throw Error("disk full");
         values.set(key, value);
@@ -80,12 +85,13 @@ function phone(locks: Storage["locks"] = browserLocks()) {
     });
     const controller = new Controller({ ...cache, readSecret: access.readSecret, writeSecret: access.writeSecret }, async (sender, path, body) => {
       await turn();
+      pc.asked.push(path);
       if (!pc.online) throw Error("offline");
       if (!pc.paired || sender.deviceId !== pc.session.deviceId) throw new RemoteError(401, "device_unauthorized", "Association révoquée.");
       if (path === "/m/pair/status") return { state: "active", spaceId: "space", deviceId: pc.session.deviceId, ...code };
       if (body === undefined) {
         const seen = pc.view;
-        await pc.delivery();
+        await pc.delivery(path);
         return seen;
       }
       const { requestId }: Command = JSON.parse(body);
@@ -412,4 +418,339 @@ test("a browser without Web Locks shows the PC but queues and sends nothing, and
   assert.deepEqual(old.sent(), []);
   assert.match(old.queue().join(), /^stored\/(queued|unknown)$/);
   assert.deepEqual(b.local.drafts.bot, draft);
+});
+
+function damage(p: ReturnType<typeof phone>, queue: Command[]) {
+  const cache = JSON.parse(p.values.get(p.main) ?? "");
+  cache.snapshot.purged = "illisible";
+  cache.queue = queue.map((command) => ({ command, bytes: JSON.stringify(command), state: "queued" }));
+  const raw = JSON.stringify(cache);
+  p.values.set(p.main, raw);
+  return raw;
+}
+
+test("an open tab does not write over a cache it cannot verify, then a full view releases the command stored there", { timeout: 5000 }, async () => {
+  const p = phone();
+  const a = await p.open();
+  const raw = damage(p, [say("from-other")]);
+  await a.select("other").catch(() => {});
+  await a.setDraft("bot", { text: "Suite", mentions: [] });
+  await assert.rejects(a.enqueue(say("early")));
+  assert.equal(p.values.get(p.main), raw);
+  p.pc.delivery = (path) => path.includes("after=") ? new Promise(() => {}) : Promise.resolve();
+  await a.refresh();
+  assert.deepEqual(p.sent(), ["from-other"]);
+  assert.deepEqual(p.queue(), []);
+  assert.equal(a.local.drafts.bot?.text, "Suite");
+  await a.enqueue(say("next"));
+  await a.refresh();
+  assert.deepEqual(p.sent(), ["from-other", "next"]);
+});
+
+test("a long poll already waiting gives way to a full view when the cache becomes unverifiable", { timeout: 5000 }, async () => {
+  const p = phone();
+  const a = await p.open();
+  const waiting = gate();
+  p.pc.delivery = (path) => {
+    if (!path.includes("after=")) return Promise.resolve();
+    waiting.open();
+    return new Promise(() => {});
+  };
+  const flight = a.refresh();
+  await waiting.opened;
+  damage(p, [say("from-other")]);
+  await a.setDraft("bot", { text: "Suite", mentions: [] });
+  await flight;
+  assert.deepEqual(p.sent(), ["from-other"]);
+});
+
+test("a tab that remembers a withdrawn command does not send it again through a truncated cache", async () => {
+  const p = phone();
+  const a = await p.open();
+  p.pc.online = false;
+  await a.refresh();
+  await a.enqueue(say("withdrawn"));
+  p.values.set(p.main, "{truncated");
+  await a.select("other").catch(() => {});
+  assert.equal(p.values.get(p.main), "{truncated");
+  p.pc.online = true;
+  await a.refresh();
+  await p.open();
+  assert.deepEqual(p.sent(), []);
+  await a.enqueue(say("next"));
+  await a.refresh();
+  assert.deepEqual(p.sent(), ["next"]);
+});
+
+test("a cache that becomes unverifiable, then an older view, cannot bring back what this tab knows as purged", async () => {
+  const p = phone();
+  await (await p.open()).setDraft("bot", { text: "Privé", mentions: [] });
+  const drafts = p.values.get(draftsScope(session)) ?? "";
+  p.pc.view = view(2, { botIds: ["bot"], workIds: [] });
+  const a = await p.open();
+  damage(p, [say("gone")]);
+  p.values.set(draftsScope(session), drafts);
+  p.pc.view = view(1);
+  await a.refresh();
+  assert.deepEqual(p.sent(), []);
+  assert.deepEqual(a.local.drafts, {});
+  p.pc.view = view(2, { botIds: ["bot"], workIds: [] });
+  await a.refresh();
+  assert.deepEqual(p.sent(), []);
+  assert.deepEqual(p.queue(), []);
+  assert.doesNotMatch(p.values.get(draftsScope(session)) ?? "", /Privé/);
+});
+
+test("a cache that becomes unverifiable cannot undo a decision the disk did not keep", async () => {
+  const p = phone();
+  const a = await p.open();
+  p.pc.reply = async () => { a.disk.full = true; return "refuse"; };
+  await a.enqueue(say("refused"));
+  await a.refresh();
+  a.disk.full = false;
+  damage(p, [say("refused")]);
+  await a.refresh();
+  assert.deepEqual(p.sent(), ["refused"]);
+  assert.deepEqual(p.queue(), ["refused/refused"]);
+});
+
+const arrivals: Record<string, (p: ReturnType<typeof phone>, tab: Controller) => Promise<unknown>> = {
+  "chooses a Bot": (_p, tab) => tab.select("bot"),
+  "receives a newer view": (p, tab) => { p.pc.view = approvalView(2); return tab.refresh(); },
+};
+for (const [name, act] of Object.entries(arrivals))
+  test(`an approval that has not left yet still leaves once from its tab after a new tab ${name}`, async () => {
+    const p = phone();
+    p.pc.view = approvalView();
+    const a = await p.open();
+    await a.enqueue(approval);
+    const b = p.tab();
+    await b.boot();
+    await act(p, b);
+    assert.deepEqual(p.sent(), []);
+    assert.deepEqual(p.queue(), ["approval/queued"]);
+    await a.refresh();
+    await b.refresh();
+    assert.deepEqual(p.sent(), ["approval"]);
+    assert.deepEqual(p.queue(), []);
+  });
+
+test("after a restart an approval that never left waits for the person in every new tab, then leaves once", async () => {
+  const p = phone();
+  p.pc.view = approvalView();
+  await (await p.open()).enqueue(approval);
+  const b = await p.open();
+  await b.select("bot");
+  const c = await p.open();
+  p.pc.view = approvalView(2);
+  await c.refresh();
+  await c.select("other");
+  await b.refresh();
+  assert.deepEqual(p.sent(), []);
+  assert.deepEqual([b, c].map((tab) => tab.local.queue[0]?.state), ["unknown", "unknown"]);
+  await b.retry(approval.requestId);
+  await c.select("another");
+  await b.refresh();
+  await c.refresh();
+  assert.deepEqual(p.sent(), ["approval"]);
+  assert.deepEqual(p.queue(), []);
+});
+
+test("a tab opened before an approval left cannot make it leave again after a lost reply", async () => {
+  const p = phone();
+  p.pc.view = approvalView();
+  const [a, idle] = [await p.open(), await p.open()];
+  await a.enqueue(approval);
+  const b = p.tab();
+  await b.boot();
+  p.pc.reply = async () => "lose";
+  await a.refresh();
+  await b.select("other");
+  assert.deepEqual(p.queue(), ["approval/unknown"]);
+  for (const tab of [idle, a, b, await p.open()]) await tab.refresh();
+  assert.deepEqual(p.sent(), ["approval"]);
+});
+
+test("an approval is refused while another tab keeps a draft, and accepted once that draft is cleared", async () => {
+  const p = phone();
+  p.pc.view = approvalView();
+  const [a, b] = [await p.open(), await p.open()];
+  await a.setDraft("bot", { text: "Attends avant de publier", mentions: [] });
+  await assert.rejects(b.enqueue(approval), /brouillon/);
+  await b.refresh();
+  assert.deepEqual(p.sent(), []);
+  await a.setDraft("bot", { text: "", mentions: [] });
+  await b.enqueue(approval);
+  await b.refresh();
+  assert.deepEqual(p.sent(), ["approval"]);
+});
+
+test("without Web Locks neither a retry nor a withdrawal changes the stored commands", async () => {
+  const p = phone();
+  const a = await p.open();
+  p.pc.reply = async () => "refuse";
+  await a.enqueue(say("stored"));
+  await a.refresh();
+  const old = phone(null);
+  for (const [key, value] of p.values) old.values.set(key, value);
+  const b = await old.open();
+  await assert.rejects(b.retry("request-stored"), /navigateur/);
+  await assert.rejects(b.discard("request-stored"), /navigateur/);
+  await b.select("other");
+  await b.refresh();
+  assert.deepEqual(old.queue(), ["stored/refused"]);
+  assert.deepEqual(b.local.queue.map((command) => command.state), ["refused"]);
+  assert.deepEqual(old.sent(), []);
+});
+
+function refusableLocks() {
+  const real = browserLocks();
+  assert.ok(real);
+  const state = { refused: false };
+  const locks: Storage["locks"] = {
+    request: (name, options, run) =>
+      state.refused ? Promise.reject(new DOMException("denied", "SecurityError")) : real.request(name, options, run),
+  };
+  return { state, locks };
+}
+
+test("a browser that refuses its locks shows why, changes and sends nothing, then resumes", async () => {
+  const { state, locks } = refusableLocks();
+  const p = phone(locks);
+  const a = await p.open();
+  await a.enqueue(say("waiting"));
+  const saved = new Map(p.values);
+  state.refused = true;
+  await a.refresh();
+  assert.equal(a.connection.kind, "offline");
+  assert.match(a.connection.kind === "offline" ? a.connection.message : "", /navigateur/);
+  await assert.rejects(a.retry("request-waiting"), /navigateur/);
+  await assert.rejects(a.discard("request-waiting"), /navigateur/);
+  await assert.rejects(a.enqueue(say("late")), /navigateur/);
+  const b = p.tab();
+  await assert.rejects(b.boot(), /navigateur/);
+  await b.refresh();
+  assert.equal(b.connection.kind, "offline");
+  assert.deepEqual(p.values, saved);
+  assert.deepEqual(p.sent(), []);
+  state.refused = false;
+  await b.refresh();
+  await a.refresh();
+  assert.deepEqual([a.connection.kind, b.connection.kind], ["online", "online"]);
+  assert.deepEqual(p.sent(), ["waiting"]);
+  assert.deepEqual(p.queue(), []);
+});
+
+test("a revocation answered while the browser refuses its locks erases the data once the locks return", async () => {
+  const { state, locks } = refusableLocks();
+  const p = phone(locks);
+  const a = await p.open();
+  p.pc.delivery = async () => {
+    state.refused = true;
+    p.pc.paired = false;
+    throw new RemoteError(401, "device_unauthorized", "Association révoquée.");
+  };
+  await a.refresh();
+  assert.equal(a.connection.kind, "offline");
+  state.refused = false;
+  await a.refresh();
+  assert.equal(a.connection.kind, "revoked");
+  assert.equal(p.values.size, 0);
+});
+
+const lostSaves = ["full disk", "unreadable disk", "refused lock"] as const;
+for (const fault of lostSaves)
+  for (const reply of ["accept", "refuse"] as const)
+    test(`a tab keeps the PC answer ${reply} and does not send again when saving it fails (${fault})`, async () => {
+      const { state, locks } = refusableLocks();
+      const p = phone(locks);
+      const a = await p.open();
+      const fail = (failing: boolean) => {
+        if (fault === "full disk") a.disk.full = failing;
+        else if (fault === "unreadable disk") a.disk.unreadable = failing;
+        else state.refused = failing;
+      };
+      p.pc.reply = async () => { fail(true); return reply; };
+      await a.enqueue(say("decided"));
+      await a.refresh();
+      assert.equal(a.connection.kind, "offline");
+      assert.deepEqual(p.queue(), ["decided/unknown"]);
+      fail(false);
+      await a.refresh();
+      const kept = reply === "refuse" ? ["decided/refused"] : [];
+      assert.deepEqual(p.queue(), kept);
+      await p.open();
+      assert.deepEqual(p.sent(), ["decided"]);
+      assert.deepEqual(p.queue(), kept);
+    });
+
+test("a retry or a withdrawal the disk could not keep changes nothing, even for a refusal only this tab knows", async () => {
+  const p = phone();
+  const a = await p.open();
+  p.pc.reply = async () => { a.disk.full = true; return "refuse"; };
+  await a.enqueue(say("refused"));
+  await a.refresh();
+  await assert.rejects(a.retry("request-refused"));
+  await assert.rejects(a.discard("request-refused"));
+  assert.deepEqual(a.local.queue.map((command) => command.state), ["refused"]);
+  a.disk.full = false;
+  await a.select("other");
+  await a.refresh();
+  assert.deepEqual(p.sent(), ["refused"]);
+  assert.deepEqual(p.queue(), ["refused/refused"]);
+});
+
+test("a pairing another tab ends while this tab starts is not loaded, and nothing is asked with it", async () => {
+  const p = phone();
+  const a = await p.open();
+  await a.enqueue(say("private"));
+  const b = p.tab();
+  let ending: Promise<void> | undefined;
+  b.disk.onWrite = (key) => { if (key === "mino-browser-identity-v1") ending ??= a.forget(); };
+  await b.boot();
+  assert.ok(ending);
+  await ending;
+  const asked = p.pc.asked.length;
+  assert.equal(b.connection.kind, "unpaired");
+  assert.deepEqual(b.local.queue, []);
+  await b.refresh();
+  assert.equal(p.pc.asked.length, asked);
+  assert.equal(p.values.size, 0);
+});
+
+test("a tab asks the PC nothing with a pairing another tab has ended", async () => {
+  const p = phone();
+  const [a, b] = [await p.open(), await p.open()];
+  await a.forget();
+  const asked = p.pc.asked.length;
+  await b.refresh();
+  assert.equal(b.connection.kind, "revoked");
+  assert.equal(p.pc.asked.length, asked);
+});
+
+test("a command queued while another tab ends its sends leaves without waiting for a later refresh", { timeout: 5000 }, async () => {
+  const locks = browserLocks();
+  assert.ok(locks);
+  const p = phone(locks);
+  const emptied = gate();
+  const release = gate();
+  const a = p.tab({
+    request: (name, options, run) => locks.request(name, options, async (lock) => {
+      const result = await run(lock);
+      if (name === "mino:send" && p.pc.posts.length === 1) { emptied.open(); await release.opened; }
+      return result;
+    }),
+  });
+  await a.boot();
+  await a.refresh();
+  const b = await p.open();
+  await a.enqueue(say("first"));
+  const flight = a.refresh();
+  await emptied.opened;
+  await b.enqueue(say("second"));
+  await b.refresh();
+  release.open();
+  await flight;
+  assert.deepEqual(p.sent(), ["first", "second"]);
+  assert.deepEqual(p.queue(), []);
 });
