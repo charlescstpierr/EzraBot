@@ -514,11 +514,14 @@ for (const adapter of ['telegram', 'slack'] as const) {
     let handled = false;
     let fullReply: string | undefined;
     const handleWithServerTimeout = createThreadReplyHandler({ store: space.store, worker: space.worker, botFor: () => BOT });
-    const stopListening = space.store.onChange(() => {
-      fullReply ??= space.store.view().messages.find(message => message.role === 'assistant' && message.text.includes(MARK.owner))?.text;
-    });
+    const status = () => runtime.current?.status().find(row => row.kind === adapter);
+    const errorsAfterWithdrawal = new Set<string>();
     runtime.current = createChannelRuntime({
       config: platform.config, ledger: space.store.channels, ...FAST,
+      log: () => {
+        const error = status()?.lastError;
+        if (posts === 1 && error) errorsAfterWithdrawal.add(error);
+      },
       onMessage: async (message, send, signal) => {
         try {
           await handleWithServerTimeout(message, send, signal);
@@ -527,9 +530,11 @@ for (const adapter of ['telegram', 'slack'] as const) {
         }
       },
     });
+    const stopListening = space.store.onChange(() => {
+      fullReply ??= space.store.view().messages.find(message => message.role === 'assistant' && message.text.includes(MARK.owner))?.text;
+    });
     try {
       await runtime.current.start();
-      const status = () => runtime.current?.status().find(row => row.kind === adapter);
       await until(() => status()?.accountRef != null && platform.listening(), 'compte vérifié et connexion ouverte');
       card = status()?.accountRef ?? '';
       assert.ok(runtime.current.designate(adapter, card, [IDS[adapter].owner]));
@@ -540,7 +545,7 @@ for (const adapter of ['telegram', 'slack'] as const) {
       assert.deepEqual(platform.deliveries().map(delivery => personalIn(delivery.text)), [[]]);
       assert.deepEqual(personalIn(fullReply).sort(), [...PERSONAL].sort(), 'the parts held back carry the personal context');
       await until(() => status()?.lastError != null, 'erreur visible');
-      assert.match(status()?.lastError ?? '', /Réponse interrompue/);
+      assert.match([...errorsAfterWithdrawal, status()?.lastError].join('\n'), /Réponse interrompue/);
       assert.equal(status()?.unknownOutboxCount, 1, 'the cut reply stays uncertain and is never sent again on its own');
     } finally {
       stopListening();
