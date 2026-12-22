@@ -565,6 +565,67 @@ test('each thing that changes a finished turn changes the version: its end, its 
   assert.equal(moved(), true, 'deletion');
 });
 
+test('a gesture that ends after its engine returned changes the version and tells the page, also when its trace is lost', async t => {
+  for (const path of [undefined, failing('WHEN NEW.receipt_id IS NOT NULL')]) {
+    const stop = new AbortController();
+    const { app, store, claim, tools } = turn(t, path ? { path } : {});
+    const bot = hand(tools, stop.signal);
+    await bot.look();
+    let release = () => {};
+    const reached = new Promise<void>(done => {
+      app.before = message => (message.type === 'desktop:pilot:gesture' ? new Promise<void>(go => { release = go; done(); }) : undefined);
+    });
+    const late = bot.act(CLICK);
+    await reached;
+    cancel(store, claim.workId);
+    stop.abort();
+    tools.ended?.();
+    assert.equal(only(store).steps[1]?.outcome, 'unknown');
+    const [version, rev] = [store.desktopTraces.version(), store.view().rev];
+    release();
+    await late;
+    assert.equal(only(store).steps[1]?.outcome, 'refused');
+    assert.notEqual(store.desktopTraces.version(), version);
+    assert.ok(store.view().rev > rev);
+    assert.equal(only(store).measures.missing, 0);
+  }
+});
+
+test('a turn out of time during a call keeps the step, its effect and the question of the person', async t => {
+  for (const late of [false, true]) {
+    const limit = new AbortController();
+    const { app, store, claim, tools } = turn(t);
+    const bot = hand(tools, limit.signal);
+    await bot.look();
+    app.left = () => limit.abort();
+    const sent = bot.act(SEND);
+    if (!late) await sent;
+    else await new Promise<void>(done => limit.signal.addEventListener('abort', () => done(), { once: true }));
+    tools.ended?.();
+    store.finishJob(claim, { kind: 'failed', code: 'timeout', message: 'Trop long.' });
+    await sent;
+    const { steps, measures } = only(store);
+    assert.deepEqual(listed(only(store)), [['look', null, 'shown'], ['click', 'send', 'done']]);
+    assert.ok(steps[1]?.ms !== null && steps[1]?.waitedMs !== null);
+    assert.deepEqual([measures.missing, measures.questions, measures.stop], [0, 1, null]);
+  }
+});
+
+test('the page hears of the end of a cancelled turn, also when that end cannot be written', async t => {
+  const path = failing('');
+  const raw = new DatabaseSync(path);
+  raw.exec(`CREATE TRIGGER fin BEFORE UPDATE OF desktop_ms ON attempts BEGIN SELECT RAISE(ABORT, 'disque plein'); END;`);
+  raw.close();
+  const { bot, store, claim, tools } = turn(t, { path });
+  await bot.look();
+  await bot.act(CLICK);
+  cancel(store, claim.workId);
+  const { rev } = store.view();
+  tools.ended?.();
+  assert.ok(store.view().rev > rev);
+  assert.equal(only(store).measures.totalMs, null);
+});
+
 test('a long history finds the receipts of a turn by its attempt', async t => {
   const { path, close } = turn(t);
   await close();

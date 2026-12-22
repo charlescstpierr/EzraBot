@@ -55,7 +55,7 @@ export type TracedStep = {
 
 /** Writes the trace of one turn. A write that fails is told to `onLost` and never thrown: a gesture never depends on its trace. */
 export type TurnTrace = {
-  /** `cut`: the turn was aborted during the call. Unless the person cancelled it, the server is closing and the duration means nothing. */
+  /** `cut`: the turn was aborted during the call. If the server is closing, no end follows, and the duration means nothing. */
   step(step: TracedStep, cut: boolean): void;
   /** The end of the turn. `closed`: its session with GNOME is no longer open. */
   end(closed: boolean): void;
@@ -185,6 +185,8 @@ export function createDesktopTraces(kit: Pick<LedgerKit, 'get' | 'all' | 'run' |
       const startedAt = performance.now();
       known.set(attemptId, 'open');
       let calls = 0;
+      /** Steps cut while the attempt still ran: out of time, or a server that stops. Only a turn that ends keeps them. */
+      const cutShort: (() => void)[] = [];
       const write = (body: () => void) => {
         try {
           body();
@@ -194,26 +196,42 @@ export function createDesktopTraces(kit: Pick<LedgerKit, 'get' | 'all' | 'run' |
           } catch { /* The gesture and its answer do not depend on the log either. */ }
         }
       };
+      const tell = () => {
+        revision += 1;
+        write(() => {
+          if (!running(attemptId)) kit.changed();
+        });
+      };
       return {
         step(step, cut) {
           const n = ++calls;
-          write(() => {
-            if (cut && running(attemptId)) return;
-            const { receiptId } = step;
+          const { receiptId } = step;
+          const keep = () => write(() => {
             run(`INSERT INTO desktop_steps(attempt_id, n, receipts, receipt_id, action, outcome, reason, effect, image, ms, waited_ms)
               SELECT ?, ?, COUNT(*), ?, ?, ?, ?, ?, ?, ?, ? FROM gesture_receipts WHERE surface = 'desktop' AND attempt_id = ?`,
             attemptId, n, receiptId, receiptId ? null : step.action, receiptId ? null : step.outcome, step.reason, step.effect, Number(step.image),
             step.ms, step.waitedMs, attemptId);
           });
+          if (known.get(attemptId) === 'ended') {
+            // Its engine did not wait for this answer, and the page may already show the turn without it.
+            keep();
+            write(() => { run('UPDATE attempts SET desktop_calls = ? WHERE id = ?', calls, attemptId); });
+            tell();
+          } else {
+            write(() => {
+              if (cut && running(attemptId)) cutShort.push(keep);
+              else keep();
+            });
+          }
         },
         end(closed) {
+          for (const keep of cutShort.splice(0)) keep();
           known.set(attemptId, 'ended');
-          revision += 1;
           write(() => {
             run('UPDATE attempts SET desktop_ms = ?, desktop_calls = ?, stop_cause = COALESCE(stop_cause, ?) WHERE id = ?',
               Math.round(performance.now() - startedAt), calls, closed ? 'closed' : null, attemptId);
-            if (!running(attemptId)) kit.changed();
           });
+          tell();
         },
       };
     },
