@@ -158,11 +158,13 @@ async function checkTelegramStatus(
     expect(Boolean(channel.reason), "empty allowlist prevents startup").toBe(
       true,
     );
-    expect(channel.accountRef === null, "no account identified").toBe(true);
   } else {
+    expect(channel.running).toBe(channel.enabled);
     expect(channel.state).toBe(channel.running ? "running" : "stopped");
     expect(channel.reason === null, "startup is allowed").toBe(true);
   }
+  if (!channel.running)
+    expect(channel.accountRef === null, "no account identified").toBe(true);
 }
 
 async function saveTelegramToken(page: Page): Promise<Locator> {
@@ -415,9 +417,10 @@ test("le retrait du jeton remplace la lecture en cours sans attendre son retour"
   await page.route(QA + "/api/channels", intercept, { times: 1 });
   const read = await submitTelegram(page, { update: true });
   const route = await pending;
-  expect(route.request() === read, "hold the first read after the update").toBe(
-    true,
-  );
+  if (route.request() !== read) {
+    await route.abort();
+    throw Error("Expected to hold the first read after the update");
+  }
   const response = await route.fetch().catch(() => null);
   if (!response) {
     await route.abort();
