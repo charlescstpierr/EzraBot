@@ -445,6 +445,9 @@ export function createCodexEngine(options: EngineOptions): Engine {
   const interruptGrace = options.interruptGraceMs ?? 5_000;
   let status: EngineStatus = { state: 'starting' };
   let connection: Connection | null = null;
+  let opening: Connection | null = null;
+  let lifetime = new AbortController();
+  let closing: Promise<void> | null = null;
   let starting: Promise<Ready> | null = null;
   let models: CatalogModel[] = [];
   let sighted: ReadonlySet<string> = new Set();
@@ -477,13 +480,14 @@ export function createCodexEngine(options: EngineOptions): Engine {
     else reportUsage(parsed.data);
   };
 
-  async function start(): Promise<Ready> {
+  async function start(signal: AbortSignal): Promise<Ready> {
     try {
       return await open();
     } catch (error) {
       if (!(error instanceof McpServersEnabled)) throw error;
       masked = error.names;
     }
+    if (signal.aborted) throw new StartFailure('codex_start_failed');
     try {
       return await open();
     } catch (error) {
@@ -493,6 +497,7 @@ export function createCodexEngine(options: EngineOptions): Engine {
 
   async function open(): Promise<Ready> {
     const conn = new Connection(options, observe, masked);
+    opening = conn;
     try {
       await conn.spawned;
       await conn.request('initialize', {
@@ -536,11 +541,14 @@ export function createCodexEngine(options: EngineOptions): Engine {
   }
 
   async function ensure(): Promise<{ ok: true; connection: Connection } | { ok: false; code: EngineErrorCode }> {
+    const { signal } = lifetime;
     if (connection?.closing) await connection.closing;
+    if (signal.aborted) return { ok: false, code: 'codex_start_failed' };
     if (connection?.alive) return { ok: true, connection };
-    starting ??= start();
+    starting ??= start(signal);
     try {
       const ready = await starting;
+      if (signal.aborted) throw new StartFailure('codex_start_failed');
       connection = ready.connection;
       models = ready.models;
       sighted = ready.sighted;
@@ -552,7 +560,15 @@ export function createCodexEngine(options: EngineOptions): Engine {
       return { ok: false, code };
     } finally {
       starting = null;
+      opening = null;
     }
+  }
+
+  async function shut(): Promise<void> {
+    lifetime.abort();
+    await (opening ?? connection)?.kill();
+    await starting?.catch(() => {});
+    connection = null;
   }
 
   async function run(input: RunInput): Promise<EngineOutcome> {
@@ -809,18 +825,20 @@ export function createCodexEngine(options: EngineOptions): Engine {
   return {
     status: () => status,
     async catalog() {
-      await ensure();
-      return status;
+      const ready = await ensure();
+      return ready.ok ? status : { state: 'unavailable', message: ENGINE_ERRORS[ready.code] };
     },
     run,
     onUsage(listener) {
       usageListeners.add(listener);
       return () => usageListeners.delete(listener);
     },
-    async close() {
-      const conn = connection;
-      await conn?.kill();
-      if (connection === conn) connection = null;
+    close() {
+      closing ??= shut().finally(() => {
+        closing = null;
+        lifetime = new AbortController();
+      });
+      return closing;
     },
   };
 }

@@ -298,6 +298,8 @@ Le résultat, l’appel suivant et la fermeture n’attendent pas la réponse au
 - Mino traite encore les compteurs d’usage qui lui parviennent après le tour. Si App Server produit de nouveaux compteurs après le désabonnement, il peut ne plus les envoyer à Mino.
 - Si le processus s’arrête, il libère les fils qu’il gardait en mémoire.
 
+Fermer un moteur Codex (chat, documents ou missions) termine aussi un App Server en cours de démarrage. Chaque fermeture attend la fin de ce processus. Un appel qui attend encore Codex, ou qui arrive pendant la fermeture, échoue et ne relance rien. Un appel fait après peut relancer Codex.
+
 ## Budgets
 
 Chaque fournisseur API a sa capacité (`openai.chat`, `anthropic.chat`, `gemini.chat`, `local.chat`, `xai.chat`, `compatible.chat`) et son budget du même nom : 200 appels par jour par défaut, réglable avec `MINO_BUDGETS`. Un appel local ne prend jamais de place dans le budget d’OpenAI. Chaque requête payante réserve sa place avant de partir. La première requête d’un tour utilise la place réservée à la prise de l’appel. Après un tour d’outils, chaque requête suivante réserve et prend une nouvelle place dans le même budget. Si le budget du jour est épuisé, le tour échoue avec la raison et la requête ne part pas. Un tour avec 5 tours d’outils prend donc 6 places. Codex et Claude Code gardent `codex.chat` : une place par tour.

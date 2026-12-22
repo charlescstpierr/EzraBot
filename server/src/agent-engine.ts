@@ -424,6 +424,9 @@ export function createAgentEngine(options: AgentEngineOptions): AgentEngine {
   const interruptGrace = options.interruptGraceMs ?? 15_000;
   let state: AgentEngineStatus = { state: 'idle' };
   let connection: Connection | null = null;
+  let opening: Connection | null = null;
+  let lifetime = new AbortController();
+  let closing: Promise<void> | null = null;
   let starting: Promise<{ connection: Connection; models: CatalogModel[] }> | null = null;
   let models: CatalogModel[] = [];
   let busy = false;
@@ -438,13 +441,14 @@ export function createAgentEngine(options: AgentEngineOptions): AgentEngine {
     return result.verdict;
   }
 
-  async function start(): Promise<{ connection: Connection; models: CatalogModel[] }> {
+  async function start(signal: AbortSignal): Promise<{ connection: Connection; models: CatalogModel[] }> {
     try {
       return await open();
     } catch (error) {
       if (!(error instanceof McpServersEnabled)) throw error;
       masked = error.names;
     }
+    if (signal.aborted) throw new StartFailure('codex_start_failed');
     try {
       return await open();
     } catch (error) {
@@ -454,6 +458,7 @@ export function createAgentEngine(options: AgentEngineOptions): AgentEngine {
 
   async function open(): Promise<{ connection: Connection; models: CatalogModel[] }> {
     const conn = new Connection(options, masked);
+    opening = conn;
     try {
       try { await conn.spawned; } catch (error) {
         const code = error !== null && typeof error === 'object' && 'code' in error ? error.code : undefined;
@@ -488,20 +493,22 @@ export function createAgentEngine(options: AgentEngineOptions): AgentEngine {
   }
 
   async function ensure(): Promise<{ ok: true; connection: Connection } | { ok: false; code: AgentErrorCode }> {
+    const { signal } = lifetime;
     if (connection?.alive) return { ok: true, connection };
     if (connection) await sweep([await connection.end()]);
+    const left = lingering.length ? (await reap([{ kind: 'seen', procs: lingering }], options.procRoot)).left : [];
+    if (signal.aborted) return { ok: false, code: 'codex_start_failed' };
+    lingering = left;
     if (lingering.length) {
-      lingering = (await reap([{ kind: 'seen', procs: lingering }], options.procRoot)).left;
-      if (lingering.length) {
-        state = { state: 'unavailable', message: AGENT_ERRORS.tools_alive };
-        return { ok: false, code: 'tools_alive' };
-      }
+      state = { state: 'unavailable', message: AGENT_ERRORS.tools_alive };
+      return { ok: false, code: 'tools_alive' };
     }
     if (connection?.alive) return { ok: true, connection };
     state = { state: 'starting' };
-    starting ??= start();
+    starting ??= start(signal);
     try {
       const ready = await starting;
+      if (signal.aborted) throw new StartFailure('codex_start_failed');
       connection = ready.connection;
       models = ready.models;
       state = { state: 'ready' };
@@ -513,7 +520,16 @@ export function createAgentEngine(options: AgentEngineOptions): AgentEngine {
       return { ok: false, code };
     } finally {
       starting = null;
+      opening = null;
     }
+  }
+
+  async function shut(): Promise<void> {
+    lifetime.abort();
+    const conn = opening ?? connection;
+    connection = null;
+    if (conn) await sweep([await conn.end()]);
+    await starting?.catch(() => {});
   }
 
   function resolveModel(model: string | null, effort: string | null): { model: string; effort: string } | null {
@@ -878,10 +894,12 @@ export function createAgentEngine(options: AgentEngineOptions): AgentEngine {
       if (!parsed.success) return lost('Codex a rendu un résultat illisible pour la commande. Mino a fermé sa connexion.');
       return { kind: 'exited', exitCode: parsed.data.exitCode, stdout: parsed.data.stdout, stderr: parsed.data.stderr };
     },
-    async close() {
-      const conn = connection;
-      connection = null;
-      if (conn) await sweep([await conn.end()]);
+    close() {
+      closing ??= shut().finally(() => {
+        closing = null;
+        lifetime = new AbortController();
+      });
+      return closing;
     },
   };
 }
