@@ -3,9 +3,10 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'n
 import { createServer, type Server } from 'node:net';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcessByStdio } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { createInterface } from 'node:readline';
+import type { Readable } from 'node:stream';
 import { BackendError, census, countActiveWork, MARKER } from '../src/backend';
 import { serverEnvironment, shouldWarnMissingEngines } from '../src/env';
 import { createSecretVault, vaultPath, type SecretVault } from '../src/secret-vault';
@@ -23,6 +24,13 @@ function killLeftovers(t: { after(fn: () => void): void }, dir: string): void {
 async function until(condition: () => boolean, ms: number): Promise<void> {
   const deadline = Date.now() + ms;
   while (!condition() && Date.now() < deadline) await new Promise(r => setTimeout(r, 50));
+}
+
+async function firstLine(host: ChildProcessByStdio<null, Readable, null>): Promise<string> {
+  for await (const line of createInterface({ input: host.stdout })) return line;
+  await until(() => host.exitCode !== null || host.signalCode !== null, 1000);
+  const end = host.signalCode ?? host.exitCode;
+  throw new Error(end === null ? 'the host closed its output without a pid and still runs' : `the host ended without a pid (${end})`);
 }
 
 async function csrf(port: number): Promise<string> {
@@ -149,8 +157,9 @@ test('the server stops itself when the desktop process is killed with SIGKILL', 
   const dir = tempDir(t);
   const port = await freePort();
   const host = spawn(process.execPath, [join(__dirname, 'host.js'), dir, String(port)], { stdio: ['ignore', 'pipe', 'inherit'] });
-  const line = await new Promise<string>(done => createInterface({ input: host.stdout! }).once('line', done));
-  const { pid } = JSON.parse(line) as { pid: number };
+  t.after(() => host.kill('SIGKILL'));
+  killLeftovers(t, dir);
+  const { pid } = JSON.parse(await firstLine(host)) as { pid: number };
   assert.deepEqual(census(dir), [pid]);
   host.kill('SIGKILL');
   const deadline = Date.now() + 20_000;
