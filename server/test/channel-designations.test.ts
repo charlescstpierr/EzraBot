@@ -511,16 +511,16 @@ for (const adapter of ['telegram', 'slack'] as const) {
     t.after(model.close);
     const space = openSpace(t, freshPath(), model);
     await personalSide(space);
-    let finished = () => {};
-    const handled = new Promise<void>(resolve => { finished = resolve; });
-    const handler = handlerOf(space);
+    let handled = false;
+    // The server's own reply delay, as in main.ts: the 8 s of `handlerOf` would also count the model's time.
+    const handler = createThreadReplyHandler({ store: space.store, worker: space.worker, botFor: () => BOT });
     runtime.current = createChannelRuntime({
       config: platform.config, ledger: space.store.channels, ...FAST,
       onMessage: async (message, send, signal) => {
         try {
           await handler(message, send, signal);
         } finally {
-          finished();
+          handled = true;
         }
       },
     });
@@ -531,9 +531,12 @@ for (const adapter of ['telegram', 'slack'] as const) {
       card = status()?.accountRef ?? '';
       assert.ok(runtime.current.designate(adapter, card, [IDS[adapter].owner]));
       platform.fire(IDS[adapter].owner, MARK.owner);
-      await handled;
+      const answer = () => space.store.view().messages.find(message => message.role === 'assistant' && message.text.includes(MARK.owner))?.text;
+      await until(() => handled || answer() !== undefined, 'réponse fabriquée', 30_000);
+      await until(() => handled, 'remise terminée', 8_000);
       assert.equal(posts, 1, 'no part leaves after the withdrawal');
       assert.deepEqual(platform.deliveries().map(delivery => personalIn(delivery.text)), [[]]);
+      assert.deepEqual(personalIn(answer()).sort(), [...PERSONAL].sort(), 'the parts held back carry the personal context');
       await until(() => status()?.lastError != null, 'erreur visible');
       assert.match(status()?.lastError ?? '', /Réponse interrompue/);
       assert.equal(status()?.unknownOutboxCount, 1, 'the cut reply stays uncertain and is never sent again on its own');
