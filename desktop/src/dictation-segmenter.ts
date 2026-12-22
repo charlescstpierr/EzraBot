@@ -33,21 +33,28 @@ export const SEGMENTER = {
 } as const;
 
 /**
- * `speech`: an onset, whose segment is not cut yet. `segment`: sound for the engine, in order; `voiceEnd` counts the
- * blocks pushed up to its last voiced one. `joinsCut`: the segment starts where the one before was cut inside speech,
- * not in a pause, so the words on both sides of that cut may be one sound heard twice.
+ * `speech`: an onset, whose segment is not cut yet. `segment`: sound for the engine, in order; `start` numbers its first
+ * block, `voiceStart` and `voiceEnd` the first and last blocks of its confirmed voice: a click in the blocks kept before an
+ * onset is no voice. `joinsCut`: the segment starts where the one before was cut inside speech, not in a pause, so the words
+ * on both sides of that cut may be one sound heard twice.
  */
-export type SegmenterEvent =
-  | { kind: 'speech' }
-  | { kind: 'segment'; pcm: Int16Array; joinsCut: boolean; voiceEnd: number };
+export type Segment = { kind: 'segment'; pcm: Int16Array; joinsCut: boolean; start: number; voiceStart: number; voiceEnd: number };
+export type SegmenterEvent = { kind: 'speech' } | Segment;
 
 export type Segmenter = {
+  /** How speech is cut from the next block on. It may change inside speech. */
+  cutting: Cutting;
   push(block: Int16Array): SegmenterEvent[];
   /** The microphone closed: what was said goes to the engine. */
   flush(): SegmenterEvent[];
   /** Speech started and its segment is not cut yet: the draft is not final. */
   readonly pending: boolean;
 };
+
+/** `fadeDb`: in speech, a block this far below the loudest one of its segment is quiet, even above the noise. */
+export type Cutting = { readonly pauseMs: number; readonly fadeDb: number };
+/** The dictation waits for the end of a sentence, and never takes a quiet voice for a pause. */
+export const DICTATION_CUT: Cutting = { pauseMs: SEGMENTER.pauseMs, fadeDb: Infinity };
 
 export function blockDb(block: Int16Array): number {
   let sum = 0;
@@ -57,7 +64,7 @@ export function blockDb(block: Int16Array): number {
 
 export const blocksOf = (ms: number) => Math.round(ms / BLOCK_MS);
 
-function joined(blocks: readonly Int16Array[]): Int16Array {
+export function joined(blocks: readonly Int16Array[]): Int16Array {
   const out = new Int16Array(blocks.reduce((total, block) => total + block.length, 0));
   let at = 0;
   for (const block of blocks) {
@@ -88,13 +95,21 @@ class EnergySegmenter implements Segmenter {
   /** Voiced blocks in a row before speech. */
   private onset = 0;
   private quiet = 0;
+  /** The first block of the onset that started this speech. */
+  private voiceFrom = 0;
   /** The last block of speech: an onset, or a voiced block that is not noise in a pause. */
   private voiceEnd = 0;
   /** Voiced blocks in a row. */
   private run = 0;
-  private blocks = 0;
   /** The last segment sent was cut inside speech: the next one starts at that cut. */
   private lastForced = false;
+
+  /** The loudest block of the segment being built. */
+  private peak = -Infinity;
+
+  private blocks = 0;
+
+  constructor(public cutting: Cutting) {}
 
   get pending(): boolean {
     return this.current !== null;
@@ -103,8 +118,10 @@ class EnergySegmenter implements Segmenter {
   push(pcm: Int16Array): SegmenterEvent[] {
     const out: SegmenterEvent[] = [];
     const db = blockDb(pcm);
-    const voiced = this.floor !== null && db > Math.max(this.floor + SEGMENTER.marginDb, SEGMENTER.minVoiceDb);
-    this.follow(db, voiced);
+    const heard = this.floor !== null && db > Math.max(this.floor + SEGMENTER.marginDb, SEGMENTER.minVoiceDb);
+    this.follow(db, heard);
+    this.peak = this.current ? Math.max(this.peak, db) : -Infinity;
+    const voiced = heard && db > this.peak - this.cutting.fadeDb;
     const block = { pcm, db, voiced, at: ++this.blocks };
     if (this.current) this.inSpeech(this.current, block, out);
     else this.beforeSpeech(block, out);
@@ -128,8 +145,12 @@ class EnergySegmenter implements Segmenter {
 
   /** Sends the segment if it holds speech. A segment that goes nowhere joins nothing. */
   private cut(part: Block[], forced: boolean, voiceEnd: number, out: SegmenterEvent[]): void {
-    const sent = part.filter(block => block.voiced).length * BLOCK_MS >= SEGMENTER.minSpeechMs;
-    if (sent) out.push({ kind: 'segment', pcm: joined(part.map(block => block.pcm)), joinsCut: this.lastForced, voiceEnd });
+    const voiced = part.filter(block => block.voiced);
+    const sent = voiced.length * BLOCK_MS >= SEGMENTER.minSpeechMs;
+    if (sent) {
+      const voiceStart = Math.max(voiced[0]!.at, this.voiceFrom);
+      out.push({ kind: 'segment', pcm: joined(part.map(block => block.pcm)), joinsCut: this.lastForced, start: part[0]!.at, voiceStart, voiceEnd });
+    }
     this.lastForced = sent && forced;
   }
 
@@ -138,6 +159,7 @@ class EnergySegmenter implements Segmenter {
     this.lead.push(block);
     if (this.onset >= SEGMENTER.onsetBlocks) {
       this.quiet = 0;
+      this.voiceFrom = block.at - this.onset + 1;
       this.voiceEnd = block.at;
       this.run = this.onset;
       this.current = this.lead.slice(-(SEGMENTER.leadBlocks + this.onset));
@@ -159,7 +181,7 @@ class EnergySegmenter implements Segmenter {
     } else {
       this.quiet++;
     }
-    if (!block.voiced && this.quiet >= blocksOf(SEGMENTER.pauseMs)) {
+    if (!block.voiced && this.quiet >= blocksOf(this.cutting.pauseMs)) {
       // The pause sends the phrase; the next one starts with its own onset and lead.
       this.cut(current, false, this.voiceEnd, out);
       this.current = null;
@@ -172,6 +194,6 @@ class EnergySegmenter implements Segmenter {
   }
 }
 
-export function createSegmenter(): Segmenter {
-  return new EnergySegmenter();
+export function createSegmenter(cutting = DICTATION_CUT): Segmenter {
+  return new EnergySegmenter(cutting);
 }

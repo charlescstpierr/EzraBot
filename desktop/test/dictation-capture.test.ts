@@ -101,6 +101,65 @@ test('the helper ends with the end of its input: closing EzraBot’s side closes
   assert.deepEqual(messages.filter(message => message.event !== 'block').map(message => message.event), ['idle', 'opened', 'closed', 'ended']);
 });
 
+test('a mark keeps its place among the blocks, even when EzraBot reads nothing for longer than the pipe holds', async t => {
+  const file = join(tempDir(t), 'long.raw');
+  writeFileSync(file, rawBytes(sound([{ silence: 20_000 }]).blocks));
+  const { file: python, args } = captureCommand(desktopDir, file);
+  const child = spawn(python, args, { stdio: ['pipe', 'pipe', 'ignore'] });
+  t.after(() => child.kill('SIGKILL'));
+  const got: string[] = [];
+  const read = createCaptureReader(({ event }) => { got.push(event); });
+  child.stdin.write('{"op":"mark"}\n{"op":"open"}\n');
+  for (let i = 0; i < 1_000 && child.stdout.readableLength === 0; i++) await sleep(10);
+  // Node holds 64 KiB of it and the pipe 64 KiB more: about four seconds of blocks.
+  await sleep(5_500);
+  child.stdin.write('{"op":"mark"}\n');
+  await sleep(100);
+  child.stdout.on('data', (chunk: Buffer) => read(chunk));
+  for (let i = 0; i < 100 && !got.includes('mark'); i++) await sleep(20);
+  const before = got.slice(0, got.indexOf('mark')).filter(event => event === 'block').length;
+  assert.equal(got.filter(event => event === 'mark').length, 1, 'no answer while the microphone is closed');
+  assert.ok(before > 260 && before < 300, `${before} blocks of 20 ms before the mark`);
+});
+
+test('a mark waits for the sound captured before it that the source gives late, on the helper’s own clock', () => {
+  const script = [
+    'import importlib.util, json',
+    `spec = importlib.util.spec_from_file_location('capture', ${JSON.stringify(join(desktopDir, 'helper/dictation-capture.py'))})`,
+    'helper = importlib.util.module_from_spec(spec)',
+    'spec.loader.exec_module(helper)',
+    'now = 0.0',
+    'helper.time.monotonic = lambda: now',
+    'blocks, marks = helper.Blocks(), []',
+    "helper.event = lambda name: marks.append(blocks.count)",
+    'helper.send = lambda kind, payload: None',
+    'def feed(at, count=1):',
+    '    global now',
+    '    for _ in range(count):',
+    '        now = at',
+    '        blocks.feed(bytes(helper.BLOCK_BYTES))',
+    '        at += 0.0001 if count > 1 else 0',
+    // A freeze from the opening on: five late blocks come before the mark, the 15 others after it.
+    'blocks.start(0.0); feed(0.4, 5); blocks.mark(); feed(now, 15); feed(0.42); frozen = marks.pop()',
+    'now = 0.0; blocks.start(0.0)',
+    'for i in range(20): feed(0.02 + i * 0.02)',
+    'now += 0.01; blocks.mark(); feed(now + 0.01)',
+    // A freeze of 300 ms. The first late block comes before the mark, the 14 others after it.
+    'end = now; feed(end + 0.3); blocks.mark(); feed(now, 14); late = blocks.count; feed(now + 0.02)',
+    // From now on the source stays 300 ms late, for longer than ten seconds.
+    'start = now + 0.3',
+    'for i in range(700): feed(start + i * 0.02)',
+    'lagging = blocks.count + 15; now += 0.001; blocks.mark()',
+    'for i in range(20): feed(now + 0.02)',
+    'print(json.dumps([marks, late, lagging, frozen]))',
+  ].join('\n');
+  const [marks, late, lagging, frozen] = JSON.parse(execFileSync('/usr/bin/python3', ['-I', '-B', '-c', script]).toString()) as [number[], ...number[]] as [number[], number, number, number];
+  assert.equal(marks[0], 21, 'on time: after the block that was being captured');
+  assert.ok(late === 36 && marks[1]! >= late && marks[1]! <= late + 1, `${marks[1]}: after the late blocks`);
+  assert.ok(marks[2]! >= lagging, `${marks[2]}: a delay that lasts is never forgotten`);
+  assert.ok(frozen >= 20 && frozen <= 21, `${frozen}: after the late blocks of the opening`);
+});
+
 test('SIGTERM ends the helper even while its output is full: the signal never waits for a write', async t => {
   const file = join(tempDir(t), 'long.raw');
   writeFileSync(file, rawBytes(sound([{ silence: 30_000 }]).blocks));
@@ -178,10 +237,12 @@ test('a block the source gives while it opens never comes before « opened »', 
     '        self.blocks.feed(bytes(helper.BLOCK_BYTES))',
     '        return True',
     '    def close(self): pass',
+    'helper.threading.Thread(target=helper.write_messages, daemon=True).start()',
     'capture = helper.Capture(Early)',
     'capture.open()',
     'capture.blocks.feed(bytes(helper.BLOCK_BYTES))',
     'capture.close()',
+    'helper.QUEUE.join()',
   ].join('\n');
   const output = execFileSync('/usr/bin/python3', ['-I', '-B', '-c', script]);
   const got: CaptureMessage[] = [];

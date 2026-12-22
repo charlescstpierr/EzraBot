@@ -15,7 +15,7 @@ const symbols = readFileSync(resolve(__dirname, '../../../server/assets/symbols.
 const face = { botName: 'Mino', botShape: 'sprout', botColor: '#8de343', threadTitle: 'Escapade à Québec' };
 const state = (patch: Partial<WidgetState> = {}): WidgetState => ({
   ...face, generation: 1, activity: 'thinking', reply: 'Vérifie d’abord l’heure du dernier retour.', share: 'idle', shareAvailable: true, view: 'bar',
-  stopping: false, held: false, dictation: dictation(), pilot: 'idle', question: null, ...patch,
+  stopping: false, held: false, dictation: dictation(), pilot: 'idle', stopShortcut: true, question: null, ...patch,
 });
 const question = (patch: Partial<QuestionView> = {}): QuestionView => ({
   id: 'q1', effect: 'send', summary: 'Envoyer le courriel « Souper de samedi » à Léa', shortcut: true, waits: false, stage: { kind: 'settling' },
@@ -23,11 +23,12 @@ const question = (patch: Partial<QuestionView> = {}): QuestionView => ({
 });
 const dictation = (patch: Partial<DictationView> = {}): DictationView => ({
   listening: false, closing: false, busy: false, pending: false, draft: '', editable: true, sending: false, canDictate: true, canMute: false, canSend: false, canClear: false, notice: '',
+  stopWords: 'off', voiceLost: '', idlePeriod: 0,
   ...patch,
 });
 
 const seen = {
-  ready: 0, failed: 0, closed: 0, drafts: [] as string[], commands: [] as WidgetCommand[], pressed: [] as (number | undefined)[], shown: [] as (string | null)[],
+  ready: 0, failed: 0, closed: 0, drafts: [] as string[], commands: [] as WidgetCommand[], idlePeriods: [] as (number | null | undefined)[], pressed: [] as (number | undefined)[], shown: [] as (string | null)[],
   windows: 0, page: null as unknown, strangerHeard: -1, questions: [] as string[], hidden: [] as string[], decisions: [] as [string, boolean][],
 };
 
@@ -56,6 +57,15 @@ const PAGE = `(() => {
     focused: document.activeElement?.id ?? null,
   };
 })()`;
+
+/** The page, with the button that closes the microphone as it is named and drawn, and the notice. */
+const MUTE_PAGE = `(() => ({ ...${PAGE}, mute: document.getElementById('mute').getAttribute('aria-label'),
+  icons: [...document.querySelectorAll('#mute svg')].map(svg => getComputedStyle(svg).display !== 'none'),
+  notice: document.getElementById('notice').textContent,
+  overlaps: [...document.querySelectorAll('.toolbar button')].filter(b => b.offsetParent !== null).filter(b => {
+    const one = b.getBoundingClientRect(), text = document.getElementById('activity').getBoundingClientRect();
+    return one.width < 40 || (text.width > 0 && one.left < text.right && text.left < one.right && one.top < text.bottom && text.top < one.bottom);
+  }).map(b => b.id) }))()`;
 
 async function key(contents: WebContents, keyCode: string, modifiers: ('control' | 'alt')[] = []): Promise<void> {
   contents.sendInputEvent({ type: 'keyDown', keyCode, modifiers });
@@ -121,7 +131,8 @@ async function run(): Promise<void> {
     icon: join(__dirname, '../assets/ezrabot.png'), symbols, face,
     events: {
       ready: () => { seen.ready++; },
-      command: (command, at, shown) => {
+      command: (command, at, shown, idlePeriod) => {
+        seen.idlePeriods.push(idlePeriod);
         seen.commands.push(command);
         seen.pressed.push(at);
         seen.shown.push(shown ?? null);
@@ -155,6 +166,7 @@ async function run(): Promise<void> {
     : scenario === 'stopping' ? { activity: 'replying' }
     : scenario === 'held' ? { view: 'panel', held: true, activity: 'idle' }
     : scenario === 'pilot' ? { view: 'icon', activity: 'idle', pilot: 'acting' }
+    : scenario === 'stop-words' ? { view: 'icon', activity: 'idle', pilot: 'acting', dictation: dictation({ stopWords: 'listening', canMute: true }) }
     : scenario === 'pilot-quit' ? { activity: 'idle', pilot: 'acting' }
     : scenario === 'listening' ? { view: 'panel', activity: 'idle', dictation: dictation({ listening: true, busy: true, editable: false, canDictate: false,
       canMute: true, canSend: true, draft: 'Bonjour Mino' }) }
@@ -170,6 +182,31 @@ async function run(): Promise<void> {
       finish: document.getElementById('mute').getAttribute('aria-label') }))()`);
     await click(contents, 'send-draft');
     await until(() => seen.commands.length > 0, 2000);
+  } else if (scenario === 'dicter') {
+    const idle = (idlePeriod: number | null) => widget.show(state({ view: 'panel', activity: 'idle', dictation: dictation({ idlePeriod }) }));
+    const press = async () => {
+      const { length } = seen.commands;
+      await click(contents, 'dictate');
+      await until(() => seen.commands.length > length, 2000);
+    };
+    idle(null);
+    await sleep(400);
+    await press();
+    idle(0);
+    await press();
+    idle(1);
+    await press();
+    // The page is busy: it hears of the click and of the next idle period at the same time, long after the click.
+    idle(null);
+    await sleep(100);
+    const [x, y] = await middle(contents, 'dictate');
+    void read(contents, '(() => { const end = performance.now() + 700; while (performance.now() < end); })()');
+    await sleep(50);
+    for (const type of ['mouseDown', 'mouseUp'] as const) contents.sendInputEvent({ type, x, y, button: 'left', clickCount: 1 });
+    idle(2);
+    await until(() => seen.commands.length > 3, 2000);
+    await sleep(400);
+    await press();
   } else if (scenario === 'draft') {
     seen.page = await typeInDraft(contents, widget);
   } else if (scenario === 'stopping' || scenario === 'pilot-quit') {
@@ -189,6 +226,19 @@ async function run(): Promise<void> {
     await click(contents, 'stop-pilot');
     await until(() => seen.commands.length > 0, 2000);
     seen.page = { icon, panel, after: await read(contents, PAGE) };
+  } else if (scenario === 'stop-words') {
+    const icon = await read(contents, MUTE_PAGE);
+    widget.show(state({ view: 'panel', activity: 'idle', pilot: 'acting', dictation: dictation({ stopWords: 'listening', canMute: true }) }));
+    await sleep(200);
+    const panel = await read(contents, MUTE_PAGE);
+    await click(contents, 'mute');
+    await until(() => seen.commands.length > 0, 2000);
+    widget.show(state({ view: 'panel', activity: 'idle', pilot: 'acting', dictation: dictation({ stopWords: 'failed', voiceLost: 'Le micro ne marche plus.' }) }));
+    await sleep(200);
+    const failed = await read(contents, MUTE_PAGE);
+    asking({ kind: 'open' }, { dictation: dictation({ stopWords: 'failed', voiceLost: 'Le micro ne marche plus.' }), stopShortcut: false });
+    await sleep(200);
+    seen.page = { icon, panel, failed, asked: await read(contents, `(() => ({ ...${PAGE}, hint: document.getElementById('question-hint').innerText, whole: ${WHOLE} }))()`) };
   } else if (scenario === 'long-title') {
     seen.page = await read(contents, `(() => {
       const activity = document.getElementById('activity');

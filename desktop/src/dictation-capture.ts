@@ -23,7 +23,7 @@ export const CAPTURE_END_REASONS = ['stopped', 'missing-dependency', 'protocol']
 export type CaptureEndReason = (typeof CAPTURE_END_REASONS)[number];
 
 export type CaptureMessage =
-  | { event: 'idle' | 'opened' | 'lost' | 'refused' }
+  | { event: 'idle' | 'opened' | 'mark' | 'lost' | 'refused' }
   | { event: 'closed'; blocks: number }
   | { event: 'ended'; reason: CaptureEndReason }
   | { event: 'block'; pcm: Int16Array };
@@ -31,6 +31,8 @@ export type CaptureMessage =
 export type Capture = {
   /** Opens the microphone. Only on the person's « Dicter ». */
   open(): void;
+  /** While open, the helper answers `mark` among the blocks: those captured before it come before it, however late they are. */
+  mark(): void;
   /** Closes the microphone: `closed` confirms it, and no block comes after. */
   close(): void;
   /** Ends the helper, and the microphone with it: SIGTERM, then SIGKILL if it still runs after a short grace. */
@@ -47,7 +49,7 @@ export function captureCommand(desktopDir: string, testSource?: string): HelperC
   return { file: PYTHON, args: ['-I', join(desktopDir, 'helper/dictation-capture.py'), ...(testSource ? ['--test-source', testSource] : [])] };
 }
 
-const SIMPLE = ['idle', 'opened', 'lost', 'refused'] as const;
+const SIMPLE = ['idle', 'opened', 'mark', 'lost', 'refused'] as const;
 
 function parseEvent(payload: Buffer): CaptureMessage | null {
   let value: unknown;
@@ -112,6 +114,7 @@ export function spawnCapture(command: HelperCommand, env: NodeJS.ProcessEnv, cal
   child.once('close', code => finish(code));
   return {
     open: () => write('open'),
+    mark: () => write('mark'),
     close: () => write('close'),
     stop() {
       if (child.stdin.writable) child.stdin.end('{"op":"stop"}\n');
