@@ -60,7 +60,7 @@ async function observedCalibration(t: TestContext, slowReads: readonly number[])
       callback.apply(this, args);
     }, ms);
   });
-  const requested: (typeof timers)[] = [];
+  const readings: { durationNs: number; requests: typeof timers }[] = [];
   const clocks: bigint[][] = [];
   const observed: RunOptions['product'] = {
     ...product,
@@ -75,9 +75,10 @@ async function observedCalibration(t: TestContext, slowReads: readonly number[])
         snapshot: async (...args) => {
           const read = clock.length / 2;
           const firstTimer = timers.length;
-          clock.push(process.hrtime.bigint());
+          const start = process.hrtime.bigint();
+          clock.push(start);
           const result = await registry.snapshot(...args);
-          if (delayed) requested.push(timers.slice(firstTimer));
+          if (delayed) readings.push({ durationNs: Number(process.hrtime.bigint() - start), requests: timers.slice(firstTimer) });
           await sleep(baselineReadMs);
           if (delayed && slowReads.includes(read)) await sleep(35);
           clock.push(process.hrtime.bigint());
@@ -92,8 +93,9 @@ async function observedCalibration(t: TestContext, slowReads: readonly number[])
   };
   const { trace } = await traceOf({ product: observed, scenarios: ['chromium.snapshot'], trials: 1 });
   spy.mock.restore();
-  assert.equal(requested.length, 35, 'all delayed reads, including warm-up');
-  for (const [first, ...remaining] of requested) {
+  assert.equal(readings.length, 35, 'all delayed reads, including warm-up');
+  for (const { durationNs, requests: [first, ...remaining] } of readings) {
+    assert.ok(durationNs >= 20e6, 'the read waited 20 ms before any delay added by the test');
     assert(first);
     assert.equal(first.ms, 20, 'the driver requests exactly the known delay');
     let previous = first;
@@ -127,7 +129,6 @@ test('the calibration records the 95th percentile of its real delay errors, even
     const { calibration, floor, delayed } = await observedCalibration(t, slowReads);
     t.diagnostic(`slow reads ${slowReads.join(', ')}: recorded p95 delay error ${(calibration.delayErrorP95Ns / 1e6).toFixed(3)} ms`);
     assert.equal(calibration.knownDelayMs, 20);
-    assert.ok(delayed.every(read => read.least >= 20e6), 'every delayed read waited the known 20 ms');
     assertRank(calibration.floorP50Ns, 15, floor, 'the median read without delay');
     const expected = calibration.floorP50Ns + 20e6;
     assertRank(calibration.delayErrorP95Ns, 29, delayed.map(({ least, most }) => ({
