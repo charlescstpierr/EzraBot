@@ -1,11 +1,11 @@
 import { z } from 'zod';
 import { BrowserSessionSchema, BrowserSessionStatusSchema } from './generated/mobile-protocol';
-import { InterruptedErase, PendingEraseSchema, RemoteError, erasePairing, removePairingData, safeBase, scope, type Erasure, type Storage } from './controller';
+import { InterruptedErase, PendingEraseSchema, RemoteError, erasePairing, removePairingData, safeBase, scope, withTabLock, type Erasure, type Storage } from './controller';
 
 const key = 'mino-browser-identity-v1';
 const identitySchema = z.strictObject({ session: BrowserSessionSchema, claim: z.null() });
 const savedSchema = z.union([identitySchema, PendingEraseSchema]);
-type Cache = Pick<Storage, 'read' | 'write' | 'remove'>;
+type Cache = Pick<Storage, 'read' | 'write' | 'remove' | 'locks'>;
 
 export function createBrowserAccess(cache: Cache, origin: string, fetcher: typeof fetch = fetch) {
   const base = safeBase(origin);
@@ -68,46 +68,56 @@ export function createBrowserAccess(cache: Cache, origin: string, fetcher: typeo
       throw new RemoteError(200, 'wrong_origin', 'La réponse appartient à un autre ordinateur.');
     return status.data;
   }
+  async function beforeCheck(mode?: 'local'): Promise<{ raw: string | null } | { prior: z.infer<typeof identitySchema> | null }> {
+    let prior = await saved();
+    if (pendingErase?.owner) {
+      if (!prior || ('session' in prior && scope(prior.session) === scope(pendingErase.owner))) {
+        await erase(pendingErase.owner);
+        return { raw: await currentIdentity(await saved()) };
+      }
+      if (storedScope(prior) !== scope(pendingErase.owner)) {
+        await removePairingData(cache, pendingErase.owner);
+        pendingErase = null;
+        return { raw: await currentIdentity(await saved()) };
+      }
+      pendingErase = null;
+    }
+    if (mode === 'local' || (prior && 'erase' in prior)) return { raw: await currentIdentity(prior) };
+    if (prior && !sameOrigin(prior.session.url)) {
+      await erase(prior.session);
+      prior = null;
+    }
+    return { prior };
+  }
   return {
     async readSecret(mode?: 'local'): Promise<string | null> {
-      let prior = await saved();
-      if (pendingErase?.owner) {
-        if (!prior || ('session' in prior && scope(prior.session) === scope(pendingErase.owner))) {
-          await erase(pendingErase.owner);
-          return currentIdentity(await saved());
-        }
-        if (storedScope(prior) !== scope(pendingErase.owner)) {
-          await removePairingData(cache, pendingErase.owner);
-          pendingErase = null;
-          return currentIdentity(await saved());
-        }
-        pendingErase = null;
-      }
-      if (mode === 'local' || (prior && 'erase' in prior)) return currentIdentity(prior);
-      if (prior && !sameOrigin(prior.session.url)) {
-        await erase(prior.session);
-        prior = null;
-      }
+      const start = mode === 'local' ? await beforeCheck(mode) : await withTabLock(cache, () => beforeCheck());
+      if ('raw' in start) return start.raw;
+      const { prior } = start;
       let value: unknown;
       try { value = await request('/m/browser/session'); }
       catch (error) {
         if (error instanceof RemoteError) throw error;
-        const now = await saved();
-        if (now || prior) return currentIdentity(now);
-        throw new RemoteError(0, 'offline', 'PC injoignable. Vérifie le réseau, puis réessaie.');
+        return withTabLock(cache, async () => {
+          const now = await saved();
+          if (now || prior) return currentIdentity(now);
+          throw new RemoteError(0, 'offline', 'PC injoignable. Vérifie le réseau, puis réessaie.');
+        });
       }
       const status = checked(value);
-      const now = await saved();
-      if (JSON.stringify(now) !== JSON.stringify(prior)) return currentIdentity(now);
-      if (prior && (status.state === 'unpaired' || scope(prior.session) !== scope(status.session))) {
-        await erase(prior.session);
-        const replacement = await saved();
-        if (replacement) return currentIdentity(replacement);
-      }
-      if (status.state === 'unpaired') return null;
-      const raw = JSON.stringify({ session: status.session, claim: null });
-      await cache.write(key, raw);
-      return raw;
+      return withTabLock(cache, async () => {
+        const now = await saved();
+        if (JSON.stringify(now) !== JSON.stringify(prior)) return currentIdentity(now);
+        if (prior && (status.state === 'unpaired' || scope(prior.session) !== scope(status.session))) {
+          await erase(prior.session);
+          const replacement = await saved();
+          if (replacement) return currentIdentity(replacement);
+        }
+        if (status.state === 'unpaired') return null;
+        const raw = JSON.stringify({ session: status.session, claim: null });
+        await cache.write(key, raw);
+        return raw;
+      });
     },
     async writeSecret(raw: string | null, owner?: Erasure['owner']) {
       if (raw === null) return writeIdentity(null, owner);

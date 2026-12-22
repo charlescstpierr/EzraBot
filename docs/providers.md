@@ -411,6 +411,26 @@ La première vue valide applique ses purges avant de rendre les éléments en at
 
 Le téléphone tente les deux sauvegardes même si l’une échoue. Si seule la vue est enregistrée, le démarrage suivant termine le nettoyage des brouillons. Si la vue manque, l’actualisation suivante la redemande sans attendre une révision plus récente. Une vue identique déjà enregistrée ne déclenche aucune écriture. Si les deux écritures échouent, les données antérieures peuvent revenir au redémarrage.
 
+### Plusieurs onglets du même navigateur
+
+Les onglets d’un même navigateur partagent l’association, la file et les brouillons. Avant chaque écriture, un onglet prend le verrou `mino:local` de [Web Locks](https://developer.mozilla.org/docs/Web/API/Web_Locks_API) et relit les données enregistrées.
+
+- La file enregistrée fait foi. Un onglet en retard garde les commandes des autres onglets. Il ne rétablit pas une commande retirée, acceptée, refusée ou purgée.
+- Si un autre onglet a mis fin à l’association, l’onglet efface ses données en mémoire. Il n’écrit et n’envoie plus rien.
+- Un second verrou, `mino:send`, réserve l’envoi à un seul onglet. Les autres onglets restent utilisables pendant une requête lente. L’onglet qui envoie prend aussi leurs nouvelles commandes, dans l’ordre de la file.
+- Après une réponse perdue, tout onglet peut renvoyer les mêmes octets avec le même identifiant. Une approbation incertaine attend un nouvel accord dans tous les onglets.
+- Une approbation qui n’est pas encore partie reste à l’onglet qui l’a reçue ou à un onglet déjà ouvert à ce moment. Un onglet ouvert ensuite l’affiche comme incertaine et ne l’envoie pas sans un nouvel accord. Il ne bloque pas l’envoi par les autres onglets. Après la fermeture de tous les onglets, elle attend donc un nouvel accord.
+- Une approbation est refusée si un autre onglet garde un brouillon enregistré.
+- Si le cache devient illisible pendant qu’un onglet est ouvert, cet onglet suit les règles du démarrage. Il ne réécrit pas le cache principal avant une vue valide du PC. Il garde les commandes encore lisibles sur le disque. Si la file elle-même est perdue, il oublie aussi sa copie, car un autre onglet a pu retirer ces commandes.
+- Si l’enregistrement d’une décision du PC échoue, l’onglet garde cette décision en mémoire et ne renvoie pas la commande. Un autre onglet, ou le même après un rechargement, ne connaît pas cette décision. Il peut renvoyer les mêmes octets, sauf pour une approbation.
+- Si l’enregistrement d’une reprise ou d’un retrait échoue, la commande garde son état précédent.
+
+Un navigateur sans Web Locks affiche les données du PC, mais il refuse les nouvelles commandes, les reprises et les retraits. Il n’envoie pas la file. Le brouillon et les commandes enregistrées restent en place, sauf si le PC a purgé leurs données. Mettez le navigateur à jour pour reprendre les envois. L’application native n’a qu’un processus et n’utilise pas ces verrous.
+
+Si le navigateur propose Web Locks mais refuse un verrou, l’onglet passe hors ligne avec ce motif. Il n’écrit et n’envoie rien. Il réessaie à chaque actualisation.
+
+Après une mise à jour, rechargez tous les onglets. Un onglet resté sur l’ancienne version n’applique pas ces règles.
+
 ### Association et déconnexion
 
 Après une panne du cache, vous pouvez effacer une association lisible ou la remplacer par QR. Si l’association elle-même est illisible, rétablissez d’abord l’accès au stockage.
@@ -431,7 +451,7 @@ Une déconnexion confirmée ou une révocation invalide l’association en mémo
 
 Au démarrage, l’instruction sert uniquement à terminer cet effacement, sans contacter le PC. Sa lecture ne redonne aucun droit. Le téléphone ne la réécrit pas. Si elle est invalide, il ne touche à aucune autre clé. Si l’adresse d’une association lisible est refusée, il retire les deux clés de cet espace sans envoyer de requête. Safari vérifie aussi l’origine hors ligne.
 
-Le navigateur relit l’identité locale après la réponse du PC et vérifie l’espace et l’appareil avant l’effacement. Si un autre onglet a déjà enregistré une autre association, il conserve celle qu’il vient de lire. Ces lectures et écritures ne constituent pas une transaction entre onglets.
+Le navigateur relit l’identité locale après la réponse du PC et vérifie l’espace et l’appareil avant l’effacement. Si un autre onglet a déjà enregistré une autre association, il conserve celle qu’il vient de lire. Avec Web Locks, il fait ces lectures et ces écritures sous le verrou `mino:local`. Au démarrage, il relit aussi l’association sous ce verrou avant de charger les données.
 
 Si l’instruction ne peut pas être écrite, le téléphone tente de retirer l’association directement. En cas d’échec, il remplace le cache principal par une marque d’effacement sans secret. Les anciennes marques restent reconnues. Tant que l’application reste ouverte, elle garde aussi l’espace et l’appareil à nettoyer. Une révocation reste affichée avec le diagnostic de stockage. La prochaine reprise, déconnexion ou association termine le nettoyage avant de continuer. La reprise vérifie sur place si une nouvelle association a été enregistrée. Elle peut ainsi terminer hors ligne. Le téléphone n’annonce la fin de l’effacement qu’après le retrait des clés.
 
