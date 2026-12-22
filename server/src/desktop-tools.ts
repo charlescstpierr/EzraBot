@@ -149,7 +149,8 @@ function read(turn: Turn, raw: unknown): Asked | ToolReply {
   }
   // One yes is worth one action: the person reads « puis Entrée », never a list of them.
   if (effects.length && gesture.kind === 'type' && gesture.text.slice(0, -1).includes('\n')) {
-    return refuse('une saisie qui demande l’accord de la personne presse Entrée une seule fois, à la fin. Fais une saisie par action.');
+    return refuse('dans ce champ, Entrée peut envoyer ou lancer quelque chose. Une saisie y presse Entrée une seule fois, à la fin. '
+      + 'Ce n’est pas un refus de la personne : pour un brouillon, tape le même texte sans retour à la ligne.');
   }
   return { args, gesture, effects };
 }

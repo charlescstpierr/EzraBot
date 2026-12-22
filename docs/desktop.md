@@ -383,7 +383,7 @@ Un appel refusé compte aussi. Le temps d'attente de la réponse de la personne 
 
 **Après un refus ou un silence**, aucun geste avec le même effet ne part jusqu'à la fin du tour, et aucune nouvelle question ne s'affiche pour lui. Si un geste a plusieurs effets, un seul effet déjà refusé suffit à le refuser. Le même geste reste refusé, même si le Bot change le nom de la cible ou l'effet. « Le même geste » veut dire : un clic à moins de 60 × 24 pixels du premier, ou les mêmes touches dans le même champ, tapées ou pressées. Une majuscule, Maj avec Espace, deux espaces, Ctrl+M ou un texte qui finit par Entrée ne font pas un geste nouveau.
 
-**Une saisie, une action.** Si une saisie demande l'accord de la personne, elle presse Entrée une seule fois au plus, à la fin. Une saisie comme « oui, Entrée, non, Entrée » est refusée. La question dit « saisie, puis Entrée ».
+**Une saisie, une action.** Si une saisie demande l'accord de la personne, elle presse Entrée une seule fois au plus, à la fin. Une saisie comme « oui, Entrée, non, Entrée » est refusée. Le Bot lit alors qu'il peut taper le même texte sans retour à la ligne : un brouillon dans « Écrire le message… » tient donc sur une ligne, car la règle ne sait pas si Entrée y envoie le message. La question dit « saisie, puis Entrée ».
 
 **Mot de passe.** Le Bot n'en tape jamais, même avec un accord. Dans un champ de mot de passe ou de code, aucune touche qui écrit, colle ou rétablit un texte ne part. Tab, Échap, les flèches, Retour arrière et Suppr restent permis. Entrée demande l'accord. Un bouton comme **Afficher le mot de passe** se presse avec un clic, après un accord : la barre d'espace y est refusée.
 

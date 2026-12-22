@@ -315,8 +315,8 @@ test('one yes is worth one Enter, at the end of the text, and the question says 
   const { app, bot } = await turn(t);
   const typed = (text: string, more = {}) => bot.act({ action: 'type', text, target: 'champ de message', effect: 'send', zone: ZONE, ...more });
   for (const text of ['oui\nnon\n', 'oui\nnon', '\n\n']) {
-    refusedWith(await typed(text), /presse Entrée une seule fois, à la fin/);
-    refusedWith(await typed(text, { effect: 'none' }), /presse Entrée une seule fois, à la fin/);
+    refusedWith(await typed(text), /presse Entrée une seule fois, à la fin.*sans retour à la ligne/);
+    refusedWith(await typed(text, { effect: 'none' }), /presse Entrée une seule fois, à la fin.*sans retour à la ligne/);
   }
   assert.deepEqual([app.questions.length, app.gestures.length], [0, 0]);
   assert.equal((await typed('oui\n')).success, true);
