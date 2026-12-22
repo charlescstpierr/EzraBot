@@ -27,6 +27,7 @@ import { ACCOUNT_A, SEND_EMAIL, createFakeProvider } from './fixtures/fake-compo
 import { UNDO_V30 } from './fixtures/undo-v30.js';
 import { UNDO_V32 } from './fixtures/undo-v32.js';
 import { UNDO_V33 } from './fixtures/undo-v33.js';
+import { UNDO_V36 } from './fixtures/undo-v36.js';
 
 const mascots = loadMascots(new URL('../../assets/mascots.json', import.meta.url));
 const rid = () => randomUUID();
@@ -397,7 +398,7 @@ test('a v29 database gains an empty desktop mode mark on every request, and the 
   store.close();
   const raw = new DatabaseSync(path);
   try {
-    assert.equal(raw.prepare('PRAGMA user_version').get()?.user_version, 35);
+    assert.equal(raw.prepare('PRAGMA user_version').get()?.user_version, 36);
     assert.deepEqual(raw.prepare('SELECT desktop_mode FROM origins').all().map(row => row.desktop_mode), [null]);
     const insert = (entry: string, mark: string) => raw.prepare(`INSERT INTO origins(message_id, bot_id, kind, occurrence, fingerprint, created_at, entry, desktop_mode)
       SELECT id, bot_id, 'human', ?, 'f', created_at, ?, ? FROM messages LIMIT 1`).run(rid(), entry, mark);
@@ -583,7 +584,7 @@ test('a v32 database keeps the dictated and typed marks of the mode and their hi
   assert.deepEqual(marks(), before, 'each mark of the mode is kept');
   const raw = new DatabaseSync(s.path, { readOnly: true });
   try {
-    assert.equal(raw.prepare('PRAGMA user_version').get()?.user_version, 35);
+    assert.equal(raw.prepare('PRAGMA user_version').get()?.user_version, 36);
     assert.deepEqual(raw.prepare('SELECT channel_conversation FROM origins').all().map(row => row.channel_conversation), [null, null]);
   } finally {
     raw.close();
@@ -647,6 +648,29 @@ test('an automatic voice turn stays out of the PC work: no browser session tool 
   }
 });
 
+test('a v35 database gains no GNOME session for its requests, and only a request of the desktop mode keeps one', () => {
+  const path = join(mkdtempSync(join(tmpdir(), 'mino-desktop-v36-')), 'mino.sqlite');
+  let store = openStore({ path, mascots });
+  ok(store.dispatch({ type: 'message.say', requestId: rid(), botId: 'pixel', text: 'Avant', attachments: [] }, { activeWorkIds: [], entry: 'pc' }));
+  store.close();
+  const old = new DatabaseSync(path);
+  old.exec(`${UNDO_V36} PRAGMA user_version = 35;`);
+  old.close();
+  store = openStore({ path, mascots });
+  store.close();
+  const raw = new DatabaseSync(path);
+  try {
+    assert.equal(raw.prepare('PRAGMA user_version').get()?.user_version, 36);
+    assert.deepEqual(raw.prepare('SELECT desktop_session FROM origins').all().map(row => row.desktop_session), [null]);
+    const insert = (mode: string | null, session: string) => raw.prepare(`INSERT INTO origins(message_id, bot_id, kind, occurrence, fingerprint, created_at, entry, desktop_mode, desktop_session)
+      SELECT id, bot_id, 'human', ?, 'f', created_at, 'pc', ?, ? FROM messages LIMIT 1`).run(rid(), mode, session);
+    assert.throws(() => insert(null, 'session-1'), /CHECK/, 'a plain request never carries a session');
+    assert.throws(() => insert('dm_x', ''), /CHECK/);
+  } finally {
+    raw.close();
+  }
+});
+
 test('a v31 database gains an empty input mark, and the mark accepts only a human request of the PC', () => {
   const path = join(mkdtempSync(join(tmpdir(), 'mino-desktop-v32-')), 'mino.sqlite');
   let store = openStore({ path, mascots });
@@ -659,7 +683,7 @@ test('a v31 database gains an empty input mark, and the mark accepts only a huma
   store.close();
   const raw = new DatabaseSync(path);
   try {
-    assert.equal(raw.prepare('PRAGMA user_version').get()?.user_version, 35);
+    assert.equal(raw.prepare('PRAGMA user_version').get()?.user_version, 36);
     assert.deepEqual(raw.prepare('SELECT input FROM origins').all().map(row => row.input), [null]);
     const insert = (kind: string, entry: string, input: string) => raw.prepare(`INSERT INTO origins(message_id, bot_id, kind, occurrence, fingerprint, created_at, entry, input)
       SELECT id, bot_id, ?, ?, 'f', created_at, ?, ? FROM messages LIMIT 1`).run(kind, rid(), entry, input);

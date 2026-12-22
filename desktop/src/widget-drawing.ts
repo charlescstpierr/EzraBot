@@ -80,8 +80,17 @@ export function widgetDetails(state: Pick<WidgetState, 'botName' | 'share' | 'he
     { label: 'Agir', value: actDetail(state.pilot, state.held) },
     { label: 'Fenêtre', value: SHARE_LABELS[state.share] },
     { label: 'Micro', value: micDetail(state.dictation) },
-    { label: 'Envois', value: `Vos messages vont à ${state.botName} quand vous les envoyez. Aucune image ni aucun son ne part.` },
+    { label: 'Envois', value: `Vos messages vont à ${state.botName} quand vous les envoyez. ${screenSent(state)}` },
   ];
+}
+
+/** The screen may go to the Bot's model (desktop_look, desktop_act) only once the person said yes in GNOME, and until the pilot stops. */
+function screenSent({ botName, pilot }: Pick<WidgetState, 'botName' | 'pilot'>): string {
+  switch (pilot) {
+    case 'consenting': return `Si vous acceptez dans GNOME, ${botName} enverra des images de votre écran à son modèle pour vous répondre. Aucun son ne part.`;
+    case 'acting': return `Pour vous répondre, ${botName} envoie des images de votre écran à son modèle. Aucun son ne part.`;
+    default: return 'Aucune image ni aucun son ne part.';
+  }
 }
 
 const SHARE_LABELS: Record<ShareKind, string> = {

@@ -5,12 +5,14 @@
   python3 -I pilot-place.py time [runs]     milliseconds the comparison takes, per screen size and kind of place
   python3 -I pilot-place.py stop [runs]     milliseconds a stop waits during the comparison of a whole 4K screen
   python3 -I pilot-place.py limits          what a gesture answers, and when, once its time or the time of its image is over
+  python3 -I pilot-place.py frames          the size of the image the Bot sees, and of the one its place is compared with
 
 Each case draws one screen twice, before and after something happens, at the scales 1, 1.5 and 2 of GNOME.
 """
 import ctypes
 import functools
 import importlib.util
+import io
 import json
 import os
 import sys
@@ -303,6 +305,19 @@ def limits():
         loop.run()
 
 
+def frames():
+    """One frame asked per screen size, as the app asks it."""
+    for size in ((800, 450), (1920, 1080), (2880, 1620), (3840, 2160), (2560, 1600), (3440, 1440), (1080, 1920)):
+        fake, said = Fake(Image.new('RGB', size, '#2b4a6f')), {}
+        session = pilot.Pilot(fake, None)
+        session.started, session.capture = True, fake
+        fake.snapshot = lambda fake=fake, size=size: ('BGRX', *size, size[0] * 4, fake.raw, 0, 0.0)
+        pilot.event = lambda name, said=said, **fields: said.update(fields)
+        pilot.send = lambda kind, payload, said=said: said.update(shown=Image.open(io.BytesIO(payload)).size)
+        session.frame(1)
+        print(json.dumps({'screen': size, 'event': [said['width'], said['height']], 'shown': said['shown'], 'compared': session.images.kept[-1][2].size}))
+
+
 def times(runs):
     """
     What the pilot does for one gesture, besides its wait. `find`: the place in the image kept, before the wait. `look`: from the
@@ -337,5 +352,7 @@ if __name__ == '__main__':
         stops(int(sys.argv[2]) if len(sys.argv) > 2 else 50)
     elif sys.argv[1:2] == ['limits']:
         limits()
+    elif sys.argv[1:2] == ['frames']:
+        frames()
     else:
         verdicts()

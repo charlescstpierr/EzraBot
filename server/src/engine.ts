@@ -7,6 +7,7 @@ import { STANDARD_SPEED } from './protocol.js';
 import type { ComposedTurn } from './context.js';
 import type { Departure } from './admission.js';
 import { childEnv } from './child-env.js';
+import { turnClock, type TurnLimits } from './turn-limits.js';
 import { McpServersEnabled, mcpMaskArgs, requireMasked } from './codex-mcp.js';
 import { census, reap, type Census, type Liveness } from './process-tree.js';
 import type { ToolImage } from './tool-image.js';
@@ -77,7 +78,16 @@ export function shownReply(reply: ToolReply, seesImages: boolean): ToolReply {
  * The only tools a turn may call. A call comes back to the server, which answers; nothing runs inside Codex.
  * `signal` aborts when the turn stops, so a read still running is cut short with it.
  */
-export type TurnTools = { specs: readonly ToolSpec[]; call(call: ToolCall, signal: AbortSignal): Promise<ToolReply> };
+export type TurnTools = {
+  specs: readonly ToolSpec[];
+  call(call: ToolCall, signal: AbortSignal): Promise<ToolReply>;
+  /** What these tools are, for an engine that groups them under a description. Absent, they are the service tools. */
+  about?: string;
+  /** The turn's own limits. Absent, the engine keeps its shared ones. */
+  limits?: TurnLimits;
+};
+
+const SERVICE_TOOLS_ABOUT = 'Outils de service d’EzraBot : les lectures autorisées répondent dans ce tour, toute autre action attend une confirmation sur le PC.';
 
 export type RunInput = {
   turn: ComposedTurn;
@@ -589,7 +599,7 @@ export function createCodexEngine(options: EngineOptions): Engine {
         ephemeral: true,
         baseInstructions: turn.baseInstructions,
         config: { mcp_servers: {}, web_search: 'disabled' },
-        ...(tools ? { dynamicTools: serviceNamespace('Outils de service d’EzraBot : les lectures autorisées répondent dans ce tour, toute autre action attend une confirmation sur le PC.', tools.specs) } : {}),
+        ...(tools ? { dynamicTools: serviceNamespace(tools.about ?? SERVICE_TOOLS_ABOUT, tools.specs) } : {}),
       }, requestTimeout));
       if (!started.success) return engineFailure('rpc_refused');
       threadId = started.data.thread.id;
@@ -676,7 +686,7 @@ export function createCodexEngine(options: EngineOptions): Engine {
       const finish = (outcome: EngineOutcome) => {
         if (settled) return;
         settled = true;
-        clearTimeout(deadline);
+        stopClock();
         if (graceTimer) clearTimeout(graceTimer);
         signal.removeEventListener('abort', onAbort);
         toolCalls.abort();
@@ -702,7 +712,7 @@ export function createCodexEngine(options: EngineOptions): Engine {
         }, interruptGrace);
       };
       const onAbort = () => stop({ kind: 'cancelled' });
-      const deadline = setTimeout(() => stop(engineFailure('timeout')), turnTimeout);
+      const stopClock = turnClock(turnTimeout, tools?.limits, () => stop(engineFailure('timeout')));
 
       const refuse = (request: ServerRequest) => {
         request.refuse();

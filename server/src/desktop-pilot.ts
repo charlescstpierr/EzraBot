@@ -6,9 +6,10 @@ import type { ReceiptEnd, ReceiptState } from './gesture-receipts.js';
 import type { Claim, Store } from './store.js';
 
 /**
- * The server's half of the GNOME desktop pilot (#392). A gesture leaves only from a turn of a request typed in the PC chat,
+ * The server's half of the GNOME desktop pilot (#392). A gesture leaves only from a turn of the desktop mode (desktop-tools.ts),
  * while the person has a GNOME session open, with its own right to act (`desktop.act`) and its receipt written `sent` in one
- * synchronous step right before the command goes to the desktop app. The answer ends the receipt; no answer leaves it
+ * synchronous step right before the command goes to the desktop app. The app then compares the screen with the gesture's image,
+ * which takes time, and asks this server for a last word: every condition is read again. The answer ends the receipt; no answer leaves it
  * `unknown`, which locks the work's gestures on the desktop until the person clears it. Nothing is ever sent again.
  *
  * A sensitive gesture goes through `confirm` first (docs/desktop.md#confirmer-un-geste-sensible): the person says yes or no in the
@@ -21,6 +22,7 @@ export const DESKTOP_SESSION_ID = 'gnome';
 export const PILOT_MESSAGES = {
   gesture: 'desktop:pilot:gesture', result: 'desktop:pilot:result', frame: 'desktop:pilot:frame', image: 'desktop:pilot:image', state: 'desktop:pilot:state',
   confirm: 'desktop:pilot:confirm', withdraw: 'desktop:pilot:withdraw', answer: 'desktop:pilot:answer',
+  ready: 'desktop:pilot:ready', leave: 'desktop:pilot:leave',
 } as const;
 /** The desktop app's pilot states, repeated from desktop/src/desktop-pilot.ts. Only `idle` means no helper can send input. */
 export const PILOT_KINDS = ['idle', 'consenting', 'acting', 'stopping'] as const;
@@ -71,7 +73,7 @@ export type DesktopGesture = z.infer<typeof DesktopGestureSchema>;
  * disguise it: U+3164 is a letter that shows nothing, U+2800 a sign that shows nothing.
  * No run of spaces could push the words out of view. The same rules hold in desktop/src/pilot-link.ts.
  */
-const readable = (text: string) => /^[^\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800]+$/u.test(text)
+export const readable = (text: string) => /^[^\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800]+$/u.test(text)
   && /[\p{L}\p{N}]/u.test(text) && text === text.trim() && !/\s\s/u.test(text);
 const ConfirmRequestSchema = z.object({
   gesture: DesktopGestureSchema, effect: z.enum(DESKTOP_EFFECTS), summary: z.string().refine(text => readable(text) && [...text].length <= 160),
@@ -103,8 +105,8 @@ export type DesktopFrame =
   }
   | { ok: false; text: string };
 
-/** `not_sent`: nothing reached the desktop app and no right to act was used. */
-export type DesktopGestureReply = { ok: boolean; receiptId: string | null; state: ReceiptState | 'not_sent'; text: string };
+/** `not_sent`: nothing reached the desktop app and no right to act was used. `reason`: the bounded code of the receipt, or null without one. */
+export type DesktopGestureReply = { ok: boolean; receiptId: string | null; state: ReceiptState | 'not_sent'; reason: string | null; text: string };
 
 /**
  * `approval` is worth one call to `approved`, within `expiresInMs`. A refusal always has a reason: a bounded code for the caller
@@ -157,6 +159,7 @@ const ImageSchema = z.discriminatedUnion('ok', [
   }).strict(),
   z.object({ type: z.literal(PILOT_MESSAGES.image), id: z.string(), ok: z.literal(false), reason: z.string().max(64) }).strict(),
 ]);
+const ReadySchema = z.object({ type: z.literal(PILOT_MESSAGES.ready), id }).strict();
 const StateSchema = z.looseObject({
   type: z.literal(PILOT_MESSAGES.state), kind: z.enum(PILOT_KINDS), instance: id.nullable(),
 });
@@ -170,7 +173,9 @@ type Said = z.infer<typeof AnswerSchema> | 'timeout' | 'link';
 type End = { state: ReceiptEnd; reason: string; text: string };
 
 const REASON = /^[a-z_]{1,32}$/;
-const NOT_SENT = (text: string): DesktopGestureReply => ({ ok: false, receiptId: null, state: 'not_sent', text: `Geste refusé : ${text} Rien n’a été fait.` });
+const NOT_SENT = (text: string): DesktopGestureReply => ({
+  ok: false, receiptId: null, state: 'not_sent', reason: null, text: `Geste refusé : ${text} Rien n’a été fait.`,
+});
 const CUT = 'Geste coupé par un arrêt : une partie a pu agir, ce qui était appuyé a été relâché. Ne le relance pas toi-même.';
 const NO_ANSWER = 'Geste sans réponse fiable du bureau. Ne le relance pas toi-même : la personne doit vérifier l’écran.';
 const LOCKED = 'un geste précédent de ce travail sur le bureau n’a pas de réponse fiable. '
@@ -178,6 +183,9 @@ const LOCKED = 'un geste précédent de ce travail sur le bureau n’a pas de r�
 const NO_RIGHT = 'ce serveur n’accorde pas le droit d’agir sur le bureau (desktop.act).';
 const NO_SESSION = 'aucune session de contrôle n’est ouverte dans GNOME.';
 const REFUSED_TEXT: Record<string, string> = {
+  no_right: NO_RIGHT,
+  turn_over: 'ce tour ne peut plus agir sur le bureau.',
+  no_word: 'la dernière vérification avant le geste n’a pas eu de réponse à temps.',
   human: 'la personne a repris la souris. Le Bot s’arrête.',
   held: 'la personne a repris la main sur le PC.',
   expired: 'le droit d’agir sur le PC a expiré.',
@@ -198,8 +206,6 @@ const STOPPED_BY_PERSON = 'la personne a arrêté le Bot.';
 const NOT_CONFIRMED_TEXT: Record<string, string> = {
   ...REFUSED_TEXT,
   invalid: 'demande de confirmation mal formée.',
-  no_right: NO_RIGHT,
-  turn_over: 'ce tour ne peut plus agir sur le bureau.',
   locked_work: LOCKED,
   refused: 'la personne a refusé ce geste. Ne le redemande pas.',
   silence: 'la personne n’a pas répondu à temps.',
@@ -233,7 +239,9 @@ function endOf(answer: Answer): End {
 }
 
 type GatewayOptions = {
-  store: Pick<Store, 'admission' | 'gestures' | 'attemptRunning' | 'holds' | 'browserTurn'>;
+  store: Pick<Store, 'admission' | 'gestures'>;
+  /** The turn runs now and answers a request of the desktop mode that is still open (`desktopTurns`). No other turn sends a gesture. */
+  turnOpen: (claim: Claim) => boolean;
   channel: PilotChannel;
   /** Hears that a desktop receipt was written or ended. */
   onReceipt?: () => void;
@@ -257,6 +265,8 @@ type Link = {
   instance: string | null;
   closed: boolean;
   answers: Map<string, (answer: Answer) => void>;
+  /** For each gesture that waits for its last word: why it may no longer leave now, or null. */
+  leaving: Map<string, () => string | null>;
   images: Map<string, (image: Image | null) => void>;
   confirmation: Confirmation;
   questions: Map<string, (said: Said) => void>;
@@ -286,8 +296,20 @@ function forgetApproval(link: Link): void {
 }
 
 /** The turn that asks may still act now. */
-function turnLive({ store }: GatewayOptions, claim: Claim, signal?: AbortSignal): boolean {
-  return !signal?.aborted && store.browserTurn(claim) && store.attemptRunning(claim.attemptId) && store.holds(claim.attemptId);
+const turnLive = ({ turnOpen }: GatewayOptions, claim: Claim, signal?: AbortSignal): boolean => !signal?.aborted && turnOpen(claim);
+
+/** Why a gesture of this turn may not leave in this GNOME session now, or null. Read before the command, and again as the last word. */
+function departureRefusal(link: Link, claim: Claim, session: string | null, signal?: AbortSignal): 'no_right' | 'no_session' | 'turn_over' | null {
+  if (!link.options.store.admission.policy().capabilities[DESKTOP_ACT]) return 'no_right';
+  if (link.closed || session === null || link.instance !== session) return 'no_session';
+  return turnLive(link.options, claim, signal) ? null : 'turn_over';
+}
+
+/** The last word on gesture `id`, given once. A gesture this server no longer waits for never leaves. */
+function lastWord(link: Link, id: string): void {
+  const refusal = link.leaving.get(id);
+  link.leaving.delete(id);
+  link.options.channel.send({ type: PILOT_MESSAGES.leave, id, refusal: refusal ? refusal() : 'turn_over' });
 }
 
 /** `approval`: the question the person said yes to, null for an ordinary gesture. The first gesture that leaves ends the approval, whatever it is. */
@@ -297,44 +319,50 @@ async function sendGesture(link: Link, claim: Claim, raw: unknown, approval: str
   const parsed = DesktopGestureSchema.safeParse(raw);
   if (!parsed.success) return NOT_SENT('geste mal formé.');
   const gesture = parsed.data;
-  if (!store.admission.policy().capabilities[DESKTOP_ACT]) return NOT_SENT(NO_RIGHT);
   const session = link.instance;
-  if (link.closed || session === null) return NOT_SENT(NO_SESSION);
+  const refusal = departureRefusal(link, claim, session, signal);
+  if (refusal !== null || session === null) return NOT_SENT(REFUSED_TEXT[refusal ?? 'no_session']!);
   const lock = store.gestures.lock('desktop', DESKTOP_SESSION_ID, claim.workId);
   if (lock === 'sent') return NOT_SENT('un geste précédent de ce travail sur le bureau n’est pas encore terminé.');
   if (lock === 'unknown') return NOT_SENT(LOCKED);
   const target = { kind: 'service', id: `desktop_${randomUUID()}`, revision: 'desktop-pilot-1' } as const;
   const reserved = store.admission.reserve({ capability: DESKTOP_ACT, source: { kind: 'human', id: claim.workId }, target });
   if (!reserved.ok) return NOT_SENT(reserved.message);
-  // The final guard: nothing waits between the checks above, this one, the receipt and the command.
-  const departure = turnLive(link.options, claim, signal) ? store.gestures.depart({
+  // Nothing waits between the checks above, the receipt and the command.
+  const departure = store.gestures.depart({
     surface: 'desktop', readId: null, reservationId: reserved.reservationId, approvalId: approval ?? session, botId: claim.botId, threadId: claim.chatThreadId,
     workId: claim.workId, attemptId: claim.attemptId, sessionId: DESKTOP_SESSION_ID, instance: session, action: gestureAction(gesture),
-  }) : null;
-  if (!departure?.ok) {
+  });
+  if (!departure.ok) {
     store.admission.settle(DESKTOP_ACT, target, 'ended');
-    return NOT_SENT(departure ? departure.reason : 'ce tour ne peut plus agir sur le bureau.');
+    return NOT_SENT(departure.reason);
   }
   link.confirmation = { state: 'free' };
   const command = { type: PILOT_MESSAGES.gesture, instance: session, gesture, ...(approval === null ? {} : { approval }) };
-  const answered = ask<Answer>(link.answers, link.answerMs, 'timeout', id => channel.send({ ...command, id }));
+  let gestureId = '';
+  const answered = ask<Answer>(link.answers, link.answerMs, 'timeout', id => {
+    gestureId = id;
+    link.leaving.set(id, () => departureRefusal(link, claim, session, signal));
+    channel.send({ ...command, id });
+  });
   link.options.onReceipt?.();
   const end = endOf(await answered);
+  link.leaving.delete(gestureId);
   store.gestures.end(departure.receiptId, end.state, end.reason);
   link.options.log?.({ event: 'desktop-gesture', action: gestureAction(gesture), state: end.state, reason: end.reason });
   link.options.onReceipt?.();
-  return { ok: end.state === 'unverified', receiptId: departure.receiptId, state: end.state, text: end.text };
+  return { ok: end.state === 'unverified', receiptId: departure.receiptId, state: end.state, reason: end.reason, text: end.text };
 }
 
 /** Why the question may not be asked now, or null. */
 function questionRefusal(link: Link, claim: Claim, signal?: AbortSignal): string | null {
   const { store } = link.options;
-  if (!store.admission.policy().capabilities[DESKTOP_ACT]) return 'no_right';
-  if (link.closed || link.instance === null) return 'no_session';
+  const refusal = departureRefusal(link, claim, link.instance, signal);
+  if (refusal === 'no_right' || refusal === 'no_session') return refusal;
   if (link.confirmation.state === 'asking') return 'confirming';
   if (link.answers.size > 0) return 'busy';
   if (store.gestures.lock('desktop', DESKTOP_SESSION_ID, claim.workId)) return 'locked_work';
-  return turnLive(link.options, claim, signal) ? null : 'turn_over';
+  return refusal;
 }
 
 /** Sends the question and waits for the person. `signal` withdraws it, and the app's answer is still awaited: its pause ends first. */
@@ -374,7 +402,7 @@ async function askPerson(link: Link, claim: Claim, raw: unknown, signal?: AbortS
     return end(notConfirmed(link.instance !== instance ? 'no_session' : 'turn_over'));
   }
   const { expiresInMs } = said;
-  link.confirmation = { state: 'approved', approval: id, gesture, instance, attemptId: claim.attemptId, expiresAt: Date.now() + expiresInMs };
+  link.confirmation = { state: 'approved', approval: id, gesture, instance, attemptId: claim.attemptId, expiresAt: performance.now() + expiresInMs };
   const text = `La personne a confirmé ce geste. Il part une seule fois, dans les ${Math.floor(expiresInMs / 1000)} secondes.`;
   return end({ ok: true, approval: id, expiresInMs, text });
 }
@@ -386,7 +414,7 @@ async function sendApproved(link: Link, claim: Claim, approval: string, signal?:
     && confirmation.instance === link.instance;
   if (!mine) return NOT_SENT(REFUSED_TEXT.approval!);
   link.confirmation = { state: 'free' };
-  const reply = Date.now() < confirmation.expiresAt
+  const reply = performance.now() < confirmation.expiresAt
     ? await sendGesture(link, claim, confirmation.gesture, approval, signal) : NOT_SENT(REFUSED_TEXT.approval!);
   if (reply.state === 'not_sent') withdraw(link, approval);
   return reply;
@@ -409,8 +437,8 @@ async function readFrame(link: Link, signal?: AbortSignal): Promise<DesktopFrame
 
 export function createDesktopPilotGateway(options: GatewayOptions): DesktopPilotGateway {
   const link: Link = {
-    options, answerMs: options.answerMs ?? PILOT_ANSWER_MS, kind: null, instance: null, closed: false, answers: new Map(), images: new Map(),
-    confirmation: { state: 'free' }, questions: new Map(),
+    options, answerMs: options.answerMs ?? PILOT_ANSWER_MS, kind: null, instance: null, closed: false, answers: new Map(), leaving: new Map(),
+    images: new Map(), confirmation: { state: 'free' }, questions: new Map(),
   };
   const listener = (raw: unknown) => {
     const state = StateSchema.safeParse(raw);
@@ -424,6 +452,11 @@ export function createDesktopPilotGateway(options: GatewayOptions): DesktopPilot
     const result = ResultSchema.safeParse(raw);
     if (result.success) {
       link.answers.get(result.data.id)?.(result.data);
+      return;
+    }
+    const ready = ReadySchema.safeParse(raw);
+    if (ready.success) {
+      lastWord(link, ready.data.id);
       return;
     }
     const said = AnswerSchema.safeParse(raw);

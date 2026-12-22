@@ -19063,6 +19063,10 @@
                 {
                   "const": 16,
                   "type": "number"
+                },
+                {
+                  "const": 17,
+                  "type": "number"
                 }
               ]
             },

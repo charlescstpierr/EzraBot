@@ -404,6 +404,7 @@ def action(_fd, _condition):
         release('org.freedesktop.portal.Desktop')
     elif words == ['respond'] and state['held']:
         state['held']()
+    log(applied=words[0] if words else '')
     return True
 
 

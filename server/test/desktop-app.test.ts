@@ -4,16 +4,29 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { DEFAULT_POLICY, withDesktopCapability } from '../src/admission.js';
-import { serveDesktopApp } from '../src/desktop-app.js';
+import { serveDesktopApp, type DesktopApp } from '../src/desktop-app.js';
 import { PILOT_MESSAGES } from '../src/desktop-pilot.js';
 import type { DispatchOutcome } from '../src/protocol.js';
-import { openStore } from '../src/store.js';
+import { openStore, type Store } from '../src/store.js';
 import { mkdtempSync } from './fixtures/temp.js';
 import { mascots } from './fixtures/tools-app.js';
 
 function sent(outcome: DispatchOutcome): string {
   if (!outcome.ok || outcome.result.kind !== 'message') throw new Error('not a message');
   return outcome.result.workId;
+}
+
+/** A running turn of the desktop mode, on Nova's default thread. */
+function desktopTurn(store: Store, app: DesktopApp) {
+  const opened = app.mode.open('nova', 'nova');
+  assert.ok(opened.ok);
+  const { ref } = opened.session;
+  const said = store.dispatch({ type: 'message.say', requestId: randomUUID(), botId: 'nova', text: 'Clique', attachments: [], desktopMode: true },
+    { activeWorkIds: [], entry: 'pc', desktopMode: app.mode.ticket(ref) });
+  assert.ok(said.ok);
+  const claim = store.claimNextJob();
+  assert.ok(claim);
+  return { ref, claim };
 }
 
 /**
@@ -61,6 +74,36 @@ test('a stop that ends the turn cancels the works of the mode’s conversation, 
   }
 });
 
+test('only a turn of the open desktop mode commands the pilot: the plain chat, and the turn of a mode that closed, send nothing', async () => {
+  const store = openStore({
+    path: join(mkdtempSync(join(tmpdir(), 'mino-desktop-app-')), 'mino.sqlite'), mascots, serviceTools: false, readTools: () => [], chatCapacity: 2,
+    policy: withDesktopCapability(DEFAULT_POLICY),
+  });
+  const app = serveDesktopApp(store, () => {}, () => ({ activeWorkIds: [], sync: () => {} }));
+  try {
+    process.emit('message', { type: PILOT_MESSAGES.state, kind: 'acting', instance: 'consentement-1' }, undefined);
+    store.dispatch({ type: 'message.send', requestId: randomUUID(), botId: 'pixel', text: 'Clique', attachments: [] }, { activeWorkIds: [], entry: 'pc' });
+    const plain = store.claimNextJob();
+    assert.ok(plain);
+    const { ref, claim } = desktopTurn(store, app);
+    const gestures: string[] = [];
+    const replies = ([['plain', plain], ['desktop', claim]] as const).map(async ([name, asked]) => {
+      gestures.push(`${name} ${(await app.pilot.gesture(asked, { kind: 'move', x: 1, y: 1 })).state}`);
+    });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.deepEqual(gestures, ['plain not_sent'], 'the gesture of the desktop turn left and waits for its answer');
+    app.mode.leave(ref);
+    assert.equal(app.tools.forClaim(claim), undefined);
+    assert.equal(app.tools.screen('dm_autre'), null);
+    app.pilot.close();
+    await Promise.all(replies);
+  } finally {
+    app.mode.end('link');
+    app.pilot.close();
+    store.close();
+  }
+});
+
 test('each desktop receipt written or ended gives a new revision, so the PC chat reads the locked gestures again (#444)', async () => {
   const store = openStore({
     path: join(mkdtempSync(join(tmpdir(), 'mino-desktop-app-')), 'mino.sqlite'), mascots, serviceTools: false, readTools: () => [],
@@ -68,9 +111,7 @@ test('each desktop receipt written or ended gives a new revision, so the PC chat
   });
   const app = serveDesktopApp(store, () => {}, () => ({ activeWorkIds: [], sync: () => {} }));
   try {
-    store.dispatch({ type: 'message.send', requestId: randomUUID(), botId: 'nova', text: 'Clique', attachments: [] }, { activeWorkIds: [], entry: 'pc' });
-    const claim = store.claimNextJob();
-    assert.ok(claim);
+    const { claim } = desktopTurn(store, app);
     process.emit('message', { type: PILOT_MESSAGES.state, kind: 'acting', instance: 'consentement-1' }, undefined);
     const before = store.rev;
     const pending = app.pilot.gesture(claim, { kind: 'move', x: 1, y: 1 });

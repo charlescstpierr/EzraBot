@@ -405,3 +405,20 @@ test('a keyboard gesture shows no « Confirmer », only the shortcut, and never 
   h.setQuestion({ ...QUESTION, id: 'q2', gesture: { kind: 'keys', keys: ['ctrl', 'enter'] } });
   assert.equal(widgetDrawing(h.shown.at(-1)!).question!.gesture, 'Touches Ctrl + Entrée');
 });
+
+test('the question says that Enter follows the text, and its title fits a password that is shown or copied', () => {
+  const h = harness();
+  h.widget.entered(session(1));
+  h.last().events.ready();
+  const drawn = (text: string) => {
+    h.setQuestion({ ...QUESTION, gesture: { kind: 'type', text }, stage: { kind: 'open' } });
+    return widgetDrawing(h.shown.at(-1)!).question!;
+  };
+  assert.deepEqual(['oui', 'oui\n', '\n', 'un\ndeux\n', '\n\n'].map(text => drawn(text).gesture), [
+    'Saisie au clavier, 3 caractères', 'Saisie au clavier, 3 caractères, puis Entrée', 'Touche Entrée', 'Saisie au clavier, 6 caractères, avec Entrée 2 fois',
+    'Touche Entrée, 2 fois',
+  ]);
+  assert.match(drawn('oui\n').announce, /puis Entrée/, 'a screen reader hears it too');
+  h.setQuestion({ ...QUESTION, effect: 'password', summary: 'Toucher à un mot de passe : clic', stage: { kind: 'open' } });
+  assert.equal(widgetDrawing(h.shown.at(-1)!).question!.title, 'Le Bot demande votre accord : Toucher à un mot de passe');
+});
