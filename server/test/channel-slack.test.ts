@@ -189,9 +189,62 @@ test('the Socket Mode lifecycle acks every envelope, filters loops and strangers
     assert.equal(mock.sockets[1]?.closeCode, 1000);
     assert.equal(mock.calls.filter((call) => call.method === 'apps.connections.open').length, 2);
     assert.deepEqual(received, [
-      { adapter: 'slack', accountId: 'equipe', updateId: 'Ev1', messageId: '1700000000.000100', chatId: CHANNEL, threadKey: null, senderId: USER, senderName: null, text: 'salut', receivedAt: NOW.toISOString(), untrusted: true },
-      { adapter: 'slack', accountId: 'equipe', updateId: 'Ev9', messageId: '1700000000.000900', chatId: CHANNEL, threadKey: '1700000000.000100', senderId: USER, senderName: null, text: 'dans le fil', receivedAt: NOW.toISOString(), untrusted: true },
+      { adapter: 'slack', accountId: 'equipe', updateId: 'Ev1', messageId: '1700000000.000100', chatId: CHANNEL, threadKey: null, senderId: USER, senderName: null, text: 'salut', receivedAt: NOW.toISOString(), conversation: 'room', untrusted: true },
+      { adapter: 'slack', accountId: 'equipe', updateId: 'Ev9', messageId: '1700000000.000900', chatId: CHANNEL, threadKey: '1700000000.000100', senderId: USER, senderName: null, text: 'dans le fil', receivedAt: NOW.toISOString(), conversation: 'room', untrusted: true },
     ]);
+  } finally {
+    controller.abort();
+    await mock.close();
+  }
+});
+
+test('only an im in a D conversation is direct; any other, odd or absent channel type is a room', async () => {
+  const events = [
+    eventsApi('e1', 'Ev1', { channel: 'D0DIRECT', channel_type: 'im' }),
+    eventsApi('e2', 'Ev2', { channel: 'C0ROOM', channel_type: 'im' }),
+    eventsApi('e3', 'Ev3', { channel: 'D0DIRECT' }),
+    eventsApi('e4', 'Ev4', { channel: 'G0GROUP', channel_type: 'mpim' }),
+    eventsApi('e5', 'Ev5', { channel: 'C0ROOM', channel_type: 'channel' }),
+  ];
+  const mock = await mockSlack(
+    { 'apps.connections.open': (_call, res) => reply(res, 200, { ok: true, url: mock.socketUrl }) },
+    (socket) => { for (const event of events) socket.sendJson(event); },
+  );
+  const controller = new AbortController();
+  const received: ChannelInboundMessage[] = [];
+  try {
+    const running = adapter(mock.api, { allowedChannelIds: [] }).connect((item) => { received.push(item); }, controller.signal);
+    await until(() => received.length === events.length, 'all delivered');
+    controller.abort();
+    await running;
+    assert.deepEqual(received.map((item) => [item.updateId, item.conversation]), [['Ev1', 'direct'], ['Ev2', 'room'], ['Ev3', 'room'], ['Ev4', 'room'], ['Ev5', 'room']]);
+  } finally {
+    controller.abort();
+    await mock.close();
+  }
+});
+
+test('an odd channel type keeps the message as a room', async () => {
+  const events = [
+    eventsApi('e1', 'Ev1', { channel: 'D0DIRECT', channel_type: null }),
+    eventsApi('e2', 'Ev2', { channel: 'D0DIRECT', channel_type: 4 }),
+    eventsApi('e3', 'Ev3', { channel: 'D0DIRECT', channel_type: { kind: 'im' } }),
+    eventsApi('e4', 'Ev4', { channel: 'D0DIRECT', channel_type: 'im'.repeat(50) }),
+    eventsApi('e5', 'Ev5', { channel: 'D0DIRECT', channel_type: 'im' }),
+  ];
+  const mock = await mockSlack(
+    { 'apps.connections.open': (_call, res) => reply(res, 200, { ok: true, url: mock.socketUrl }) },
+    (socket) => { for (const event of events) socket.sendJson(event); },
+  );
+  const controller = new AbortController();
+  const received: ChannelInboundMessage[] = [];
+  try {
+    const running = adapter(mock.api, { allowedChannelIds: [] }).connect((item) => { received.push(item); }, controller.signal);
+    await until(() => received.some((item) => item.updateId === 'Ev5'), 'the last event delivered');
+    controller.abort();
+    await running;
+    assert.deepEqual(received.map((item) => [item.updateId, item.conversation, item.text]),
+      [['Ev1', 'room', 'salut'], ['Ev2', 'room', 'salut'], ['Ev3', 'room', 'salut'], ['Ev4', 'room', 'salut'], ['Ev5', 'direct', 'salut']]);
   } finally {
     controller.abort();
     await mock.close();

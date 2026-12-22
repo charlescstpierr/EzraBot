@@ -9,7 +9,7 @@ import { census, reap, type Census, type Liveness, type Proc } from './process-t
 import { childEnv } from './child-env.js';
 import { McpServersEnabled, mcpMaskArgs, requireMasked } from './codex-mcp.js';
 import type { Departure } from './admission.js';
-import { DYNAMIC_TOOL_ITEM, SERVICE_TOOL_CONFIG_ARGS, SERVICE_TOOL_NAMESPACE, TOOL_CALL, ToolCallSchema, serviceNamespace, type ToolReply, type TurnTools } from './engine.js';
+import { EndedTurnStatusSchema, NonBlankCodexIdSchema, DYNAMIC_TOOL_ITEM, SERVICE_TOOL_CONFIG_ARGS, SERVICE_TOOL_NAMESPACE, TOOL_CALL, ToolCallSchema, TurnStartReplySchema, endedTurn, namesOtherTurn, serviceNamespace, shownReply, toolAnswer, type ToolReply, type TurnTools } from './engine.js';
 
 /**
  * Executor sessions on the official `codex app-server`.
@@ -163,19 +163,26 @@ const SandboxSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('dangerFullAccess') }),
   z.object({ type: z.literal('externalSandbox') }),
 ]);
-const ThreadIdSchema = z.string().regex(/\S/);
-const StoredThreadIdSchema = ThreadIdSchema.nullable();
+const StoredThreadIdSchema = NonBlankCodexIdSchema.nullable();
 const ThreadOpenSchema = z.object({
-  thread: z.object({ id: ThreadIdSchema }),
+  thread: z.object({ id: NonBlankCodexIdSchema }),
   model: z.string(),
   cwd: z.string(),
   approvalPolicy: z.unknown(),
   sandbox: SandboxSchema,
   reasoningEffort: z.string().nullable().optional(),
 });
-const TurnStartSchema = z.object({ turn: z.object({ id: z.string() }) });
 const Scoped = z.object({ threadId: z.string() });
-const TurnStartedSchema = z.object({ threadId: z.string(), turn: z.object({ id: z.string() }) });
+/** A request names its thread by `threadId`, or by `conversationId` in the legacy approvals. A blank one names none. */
+const NamedThreadSchema = z.object({ threadId: NonBlankCodexIdSchema });
+const LegacyApprovalSchema = z.object({ conversationId: NonBlankCodexIdSchema });
+const legacyApproval = (method: string) => method === 'execCommandApproval' || method === 'applyPatchApproval';
+const namedThread = (method: string, params: unknown): string | null => {
+  const schema = legacyApproval(method) ? LegacyApprovalSchema : NamedThreadSchema;
+  const named = schema.safeParse(params);
+  if (!named.success) return null;
+  return 'threadId' in named.data ? named.data.threadId : named.data.conversationId;
+};
 const ItemSchema = z.object({
   threadId: z.string(), turnId: z.string(),
   item: z.object({
@@ -190,7 +197,7 @@ const DeltaSchema = z.object({ threadId: z.string(), turnId: z.string(), itemId:
 const ErrorSchema = z.object({ threadId: z.string(), willRetry: z.boolean(), error: z.object({ message: z.string().optional(), codexErrorInfo: z.unknown().optional() }) });
 const CompletedSchema = z.object({
   threadId: z.string(),
-  turn: z.object({ id: z.string(), status: z.string(), error: z.object({ message: z.string().optional(), codexErrorInfo: z.unknown().optional() }).nullable().optional() }),
+  turn: z.object({ id: z.string(), status: EndedTurnStatusSchema, error: z.object({ message: z.string().optional(), codexErrorInfo: z.unknown().optional() }).nullable().optional() }),
 });
 const count = z.number().int().nonnegative();
 const UsageSchema = z.object({
@@ -310,13 +317,14 @@ class Connection {
   private serverRequest(id: number | string, method: string, params: unknown): void {
     if (method === TOOL_CALL && this.onToolCall) {
       this.onToolCall(params, reply => {
-        if (reply) this.respond(id, { contentItems: [{ type: 'inputText', text: reply.text }], success: reply.success });
+        // A mission's thread is kept, and Codex writes its tool answers in the thread's file: no image goes there.
+        if (reply) this.respond(id, toolAnswer(shownReply(reply, false)));
         else this.respondError(id, 'Mino refuse cet appel d’outil.');
       });
       return;
     }
     if (method === 'item/commandExecution/requestApproval' || method === 'item/fileChange/requestApproval') this.respond(id, { decision: 'decline' });
-    else if (method === 'execCommandApproval' || method === 'applyPatchApproval') this.respond(id, { decision: 'denied' });
+    else if (legacyApproval(method)) this.respond(id, { decision: 'denied' });
     else this.respondError(id, 'Mino refuse cette demande pour un exécutant.');
     this.onServerRequest?.(method, params);
   }
@@ -565,7 +573,7 @@ export function createAgentEngine(options: AgentEngineOptions): AgentEngine {
       let liveText = '';
       let spent: Usage = { input: 0, cachedInput: 0, output: 0, reasoningOutput: 0, total: 0 };
       let activity: string | null = 'Démarrage du tour';
-      const early: { method: string; params: unknown }[] = [];
+      const early: ({ kind: 'notification' | 'request'; method: string; params: unknown } | { kind: 'refused_tool'; params: unknown; type: string })[] = [];
       /** Tool calls that arrived before the turn id: each is answered once the turn is known, or refused when it never is. */
       const waitingCalls: ((known: boolean) => void)[] = [];
       const toolCalls = new AbortController();
@@ -589,8 +597,12 @@ export function createAgentEngine(options: AgentEngineOptions): AgentEngine {
       const finish = (outcome: AgentRunOutcome) => {
         if (phase === 'active') settle(outcome);
       };
+      let interrupted = false;
+      let earlyEventsReplayed = false;
       const interrupt = () => {
-        if (turnId) conn.request('turn/interrupt', { threadId, turnId }, requestTimeout).catch(() => {});
+        if (!earlyEventsReplayed || phase !== 'active' || interrupted) return;
+        interrupted = true;
+        conn.request('turn/interrupt', { threadId, turnId }, requestTimeout).catch(() => {});
       };
       /** The turn may be running without Mino knowing it: end the process before releasing the executor. */
       const abandon = (message: string) => {
@@ -626,7 +638,7 @@ export function createAgentEngine(options: AgentEngineOptions): AgentEngine {
         }
         if (method === 'item/agentMessage/delta') {
           const delta = DeltaSchema.safeParse(params);
-          if (delta.success && delta.data.turnId === turnId) {
+          if (delta.success && delta.data.turnId === turnId && !stopping) {
             liveText = clip(liveText + delta.data.delta, AGENT_LIMITS.eventOutputChars);
             input.onActivity(activity, liveText);
           }
@@ -634,7 +646,7 @@ export function createAgentEngine(options: AgentEngineOptions): AgentEngine {
         }
         if (method === 'item/started' || method === 'item/completed') {
           const event = ItemSchema.safeParse(params);
-          if (!event.success || event.data.turnId !== turnId) return;
+          if (!event.success || namesOtherTurn(params, turnId)) return;
           const item = event.data.item;
           const ownRead = item.type === DYNAMIC_TOOL_ITEM && item.namespace === SERVICE_TOOL_NAMESPACE && item.tool !== undefined && toolNames.has(item.tool);
           if (!ALLOWED_ITEMS.has(item.type) && !ownRead) {
@@ -642,6 +654,7 @@ export function createAgentEngine(options: AgentEngineOptions): AgentEngine {
             stop(fail('blocked_tool', true));
             return;
           }
+          if (event.data.turnId !== turnId || (stopping && item.type === 'agentMessage')) return;
           if (ownRead) {
             if (method === 'item/started') {
               activity = `Lecture : ${item.tool}`;
@@ -677,18 +690,20 @@ export function createAgentEngine(options: AgentEngineOptions): AgentEngine {
         }
         if (method === 'error') {
           const event = ErrorSchema.safeParse(params);
-          if (!event.success) return;
+          if (!event.success || namesOtherTurn(params, turnId)) return;
           input.onEvent({ kind: 'error', data: { message: clip(event.data.error.message ?? 'Erreur signalée par Codex', 1000), willRetry: event.data.willRetry } });
           if (!event.data.willRetry) lastError = turnError(event.data.error.codexErrorInfo);
           return;
         }
         if (method === 'model/rerouted') {
-          stop(fail('model_changed', true));
+          if (!namesOtherTurn(params, turnId)) stop(fail('model_changed', true));
           return;
         }
         if (method === 'turn/completed') {
+          const named = endedTurn(params);
+          if (named !== null && named !== turnId) return;
           const event = CompletedSchema.safeParse(params);
-          if (!event.success || (turnId !== null && event.data.turn.id !== turnId)) return;
+          if (!event.success || named === null) return stop(fail('turn_failed', true));
           const status = event.data.turn.status;
           if (status === 'completed' && !stopping) finish({ kind: 'completed', finalText, threadId, turnId: event.data.turn.id });
           else if (status === 'interrupted' || stopping) {
@@ -701,24 +716,45 @@ export function createAgentEngine(options: AgentEngineOptions): AgentEngine {
         }
       };
 
-      const knowTurn = (id: string) => {
-        if (phase !== 'active' || turnId !== null) return;
-        turnId = id;
-        input.onTurn(id);
-        for (const pending of early.splice(0)) handle(pending.method, pending.params);
-        for (const waiting of waitingCalls.splice(0)) waiting(true);
+      const logDeclinedApproval = (method: string, params: unknown) => {
+        if (!legacyApproval(method) && namesOtherTurn(params, turnId)) return;
+        const command = params !== null && typeof params === 'object' && 'command' in params && typeof params.command === 'string' ? clip(params.command, 500) : null;
+        const reason = params !== null && typeof params === 'object' && 'reason' in params && typeof params.reason === 'string' ? clip(params.reason, 500) : null;
+        input.onEvent({ kind: 'approval_declined', data: { method, command, reason } });
       };
 
-      /** A read of this turn runs through Mino's gate; any other call is refused and stops the turn. */
+      const blockTool = (type: string) => {
+        input.onEvent({ kind: 'blocked_tool', data: { type } });
+        stop(fail('blocked_tool', true));
+      };
+
+      const knowTurn = (id: string) => {
+        if (phase !== 'active') return;
+        turnId = id;
+        input.onTurn(id);
+        for (const pending of early.splice(0)) {
+          if (phase !== 'active') return;
+          if (pending.kind === 'refused_tool') {
+            if (!namesOtherTurn(pending.params, turnId)) blockTool(pending.type);
+          } else if (pending.kind === 'request') logDeclinedApproval(pending.method, pending.params);
+          else handle(pending.method, pending.params);
+        }
+        earlyEventsReplayed = true;
+        for (const waiting of waitingCalls.splice(0)) waiting(true);
+      };
+      const namesOtherThread = (method: string, params: unknown) => {
+        const named = namedThread(method, params);
+        return named !== null && named !== threadId;
+      };
+
       conn.onToolCall = tools ? (params, answer) => {
         const call = ToolCallSchema.safeParse(params);
-        const refuse = (type: string) => {
-          answer(null);
-          input.onEvent({ kind: 'blocked_tool', data: { type } });
-          stop(fail('blocked_tool', true));
-        };
         if (!call.success || call.data.threadId !== threadId || call.data.namespace !== SERVICE_TOOL_NAMESPACE || !toolNames.has(call.data.tool)) {
-          refuse(`${TOOL_CALL}:${call.success ? clip(call.data.tool, 80) : 'illisible'}`);
+          answer(null);
+          if (namesOtherThread(TOOL_CALL, params)) return;
+          const type = `${TOOL_CALL}:${call.success ? clip(call.data.tool, 80) : 'illisible'}`;
+          if (turnId === null) early.push({ kind: 'refused_tool', params, type });
+          else if (!namesOtherTurn(params, turnId)) blockTool(type);
           return;
         }
         const { callId, tool, arguments: args, turnId: callTurn } = call.data;
@@ -736,9 +772,9 @@ export function createAgentEngine(options: AgentEngineOptions): AgentEngine {
       } : null;
 
       conn.onServerRequest = (method, params) => {
-        const command = params !== null && typeof params === 'object' && 'command' in params && typeof params.command === 'string' ? clip(params.command, 500) : null;
-        const reason = params !== null && typeof params === 'object' && 'reason' in params && typeof params.reason === 'string' ? clip(params.reason, 500) : null;
-        input.onEvent({ kind: 'approval_declined', data: { method, command, reason } });
+        if (namesOtherThread(method, params)) return;
+        if (turnId === null) early.push({ kind: 'request', method, params });
+        else logDeclinedApproval(method, params);
       };
       conn.onExit = () => {
         state = { state: 'idle' };
@@ -747,13 +783,8 @@ export function createAgentEngine(options: AgentEngineOptions): AgentEngine {
       conn.onNotification = (method, params) => {
         const scoped = Scoped.safeParse(params);
         if (!scoped.success || scoped.data.threadId !== threadId) return;
-        if (method === 'turn/started') {
-          const ev = TurnStartedSchema.safeParse(params);
-          if (ev.success) knowTurn(ev.data.turn.id);
-          return;
-        }
         if (turnId === null) {
-          early.push({ method, params });
+          early.push({ kind: 'notification', method, params });
           return;
         }
         handle(method, params);
@@ -776,7 +807,7 @@ export function createAgentEngine(options: AgentEngineOptions): AgentEngine {
         approvalPolicy: 'never',
         ...(input.outputSchema ? { outputSchema: input.outputSchema } : {}),
       }, requestTimeout).then(result => {
-        const parsed = TurnStartSchema.safeParse(result);
+        const parsed = TurnStartReplySchema.safeParse(result);
         if (parsed.success) {
           knowTurn(parsed.data.turn.id);
           if (stopping) interrupt();

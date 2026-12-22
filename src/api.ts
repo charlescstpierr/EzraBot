@@ -553,9 +553,23 @@ export const configureChannel = (
   kind: ChannelStatus["kind"],
   change: { allowlist?: string[]; botId?: string | null },
 ) => channelsFetch(`/api/channels/${kind}/config`, change);
-/** The operator action: each send whose outcome is uncertain may be tried once more. */
-export const releaseUnknownSends = (kind: ChannelStatus["kind"]) =>
-  channelsFetch(`/api/channels/${kind}/release-unknown`, {});
+/**
+ * The operator action: each send whose outcome is uncertain may be tried once more. `accountRef` names the account the
+ * card shows; the server refuses it, and releases nothing, once the channel has another account.
+ */
+export const releaseUnknownSends = (
+  kind: ChannelStatus["kind"],
+  accountRef: string,
+) => channelsFetch(`/api/channels/${kind}/release-unknown`, { accountRef });
+/**
+ * Replaces the people whose private chats reach the personal context, on the account the card shows. An empty list
+ * removes them all. The server refuses it, and changes nothing, once the channel has another account.
+ */
+export const designateChannelSenders = (
+  kind: ChannelStatus["kind"],
+  accountRef: string,
+  senderIds: string[],
+) => channelsFetch(`/api/channels/${kind}/personal`, { accountRef, senderIds });
 /**
  * The AI providers configured on this PC. A key leaves only in the body of a save request:
  * nothing here keeps it, and no answer ever contains it.
@@ -624,6 +638,12 @@ export async function checkDecisionModel(): Promise<DecisionCheck> {
       : `Service indisponible (${response.status}).`,
   );
 }
+export class ChannelRequestRefused extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
+
 async function channelsFetch(
   url: string,
   body?: object,
@@ -643,12 +663,17 @@ async function channelsFetch(
   const data: unknown = await response.json().catch(() => null);
   const { ChannelsReplySchema } = await loadSchemas();
   const parsed = ChannelsReplySchema.safeParse(data);
-  if (parsed.success) return parsed.data.channels;
-  throw Error(
+  if (response.ok) {
+    if (parsed.success) return parsed.data.channels;
+    throw Error("Réponse inattendue du service.");
+  }
+  const message =
     isRecord(data) && typeof data.message === "string"
       ? data.message
-      : `Service indisponible (${response.status}).`,
-  );
+      : `Service indisponible (${response.status}).`;
+  if (response.status >= 500 || response.status === 408 || response.status === 429)
+    throw Error(message);
+  throw new ChannelRequestRefused(message, response.status);
 }
 const isAppCode = (code: unknown): code is RefusalCode =>
   typeof code === "string" && Object.hasOwn(appCodes, code);

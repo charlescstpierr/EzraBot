@@ -17,12 +17,12 @@ export const browserAccess = Platform.OS === 'web' && typeof location !== 'undef
   ? createBrowserAccess(cache, location.origin)
   : null;
 export const storage: Storage = {
-  readSecret: () =>
-    browserAccess ? browserAccess.readSecret() : Platform.OS === "web"
+  readSecret: (mode) =>
+    browserAccess ? browserAccess.readSecret(mode) : Platform.OS === "web"
       ? Promise.resolve(webSecret)
       : SecureStore.getItemAsync("mino-device-v1"),
-  writeSecret: async (value) => {
-    if (browserAccess) await browserAccess.writeSecret(value);
+  writeSecret: async (value, owner) => {
+    if (browserAccess) await browserAccess.writeSecret(value, owner);
     else if (Platform.OS === "web") webSecret = value;
     else if (value === null)
       await SecureStore.deleteItemAsync("mino-device-v1");

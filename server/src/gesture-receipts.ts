@@ -4,7 +4,7 @@ import { oneOf, str, strOrNull, type Row } from './sql-rows.js';
 import type { LedgerKit } from './tool-ledger.js';
 
 /**
- * Where a gesture acts. Only `browser` runs today. `desktop` waits for the GNOME desktop driver (#392), with no new migration.
+ * Where a gesture acts: the « Navigateur des Bots » or the GNOME desktop (#392). Both share this table and its lock.
  * - `browser`: `session_id` is the « Navigateur des Bots » session id; `instance`, its opening (new at each open, even under the same id).
  *   `read_id` is the `browser.read` permit of the inspection before the PC card, always set.
  * - `desktop`: `session_id` names the shared desktop, stable across GNOME portal sessions, so a lock outlives a new portal session;
@@ -104,6 +104,8 @@ export type GestureDeparture = { ok: true; receiptId: string } | { ok: false; lo
 
 /** What the PC sees of a session's receipt: no page text, address or selector. `locked`: no new gesture of its work leaves there. */
 export type ReceiptView = { id: string; surface: GestureSurface; action: string; state: ReceiptState; sentAt: string; endedAt: string | null; locked: boolean };
+/** A receipt with the work it belongs to: the PC finds its conversation from the work. */
+export type WorkReceiptView = ReceiptView & { workId: string };
 
 export type GestureReceipts = {
   /** What locks the gestures of this work on this session, or null when nothing does. */
@@ -119,6 +121,10 @@ export type GestureReceipts = {
   recover(): number;
   /** The receipt that locks this session, else the last one of this instance. */
   latest(surface: GestureSurface, sessionId: string, instance: string): ReceiptView | null;
+  /** The unknown receipts of this session that still lock their work, oldest first. */
+  locks(surface: GestureSurface, sessionId: string): WorkReceiptView[];
+  /** One receipt of this session, kept as it is after its lock is lifted. */
+  find(surface: GestureSurface, sessionId: string, receiptId: string): WorkReceiptView | null;
   /** The person checked the page on the PC: lifts the lock of one unknown receipt of this session. */
   clear(surface: GestureSurface, sessionId: string, receiptId: string): boolean;
   /** Lists the receipts of erased works in `purge_target`. */
@@ -134,10 +140,12 @@ const viewOf = (row: Row): ReceiptView => {
   };
 };
 
+const workViewOf = (row: Row): WorkReceiptView => ({ ...viewOf(row), workId: str(row, 'work_id') });
+
 export function createGestureReceipts(
-  kit: Pick<LedgerKit, 'get' | 'run' | 'transaction' | 'now' | 'newId'>, admission: Pick<Admission, 'depart' | 'settle'>,
+  kit: Pick<LedgerKit, 'get' | 'all' | 'run' | 'transaction' | 'now' | 'newId'>, admission: Pick<Admission, 'depart' | 'settle'>,
 ): GestureReceipts {
-  const { get, run, now } = kit;
+  const { get, all, run, now } = kit;
   const reservation = (id: string) => get('SELECT capability, target_kind, target_id, target_revision, state FROM reservations WHERE id = ?', id);
   const lock = (surface: GestureSurface, sessionId: string, workId: string): GestureLock | null => {
     const row = get(`SELECT state FROM gesture_receipts WHERE surface = ? AND session_id = ? AND work_id = ? AND ${LOCKING}`, surface, sessionId, workId);
@@ -186,6 +194,14 @@ export function createGestureReceipts(
       const row = get(`SELECT * FROM gesture_receipts WHERE surface = ? AND session_id = ? AND (${LOCKING} OR instance = ?)
         ORDER BY ${LOCKING} DESC, rowid DESC LIMIT 1`, surface, sessionId, instance);
       return row ? viewOf(row) : null;
+    },
+    locks(surface, sessionId) {
+      return all(`SELECT * FROM gesture_receipts WHERE surface = ? AND session_id = ? AND state = 'unknown' AND cleared_at IS NULL ORDER BY rowid`,
+        surface, sessionId).map(workViewOf);
+    },
+    find(surface, sessionId, receiptId) {
+      const row = get('SELECT * FROM gesture_receipts WHERE id = ? AND surface = ? AND session_id = ?', receiptId, surface, sessionId);
+      return row ? workViewOf(row) : null;
     },
     clear(surface, sessionId, receiptId) {
       return run(`UPDATE gesture_receipts SET cleared_at = ? WHERE id = ? AND surface = ? AND session_id = ? AND state = 'unknown' AND cleared_at IS NULL`,

@@ -4,13 +4,17 @@
  * server also asks for the newest image of the screen, which goes back once, in memory, never to a file or a log. This side
  * tells the server, unasked, the pilot's state and which session is open. The server refuses a gesture before reserving anything
  * when none is, and refuses the person's decisions on the PC while the state is not `idle`: a click may then be the Bot's.
+ * The one decision taken during a session is the person's answer to `confirm` (pilot-confirm.ts): it goes back on this channel only.
  * docs/desktop.md#agir-sur-mon-bureau
  */
-import { parseGesture, type DesktopPilot, type PilotKind, type PilotSession } from './desktop-pilot';
+import type { DesktopPilot, PilotKind, PilotSession } from './desktop-pilot';
+import { EFFECTS, type ConfirmRequest, type Effect } from './pilot-confirm';
+import { parseGesture } from './pilot-helper';
 
 /** Repeated in server/src/desktop-pilot.ts: the two packages share no module. */
 export const PILOT_MESSAGES = {
   gesture: 'desktop:pilot:gesture', result: 'desktop:pilot:result', frame: 'desktop:pilot:frame', image: 'desktop:pilot:image', state: 'desktop:pilot:state',
+  confirm: 'desktop:pilot:confirm', withdraw: 'desktop:pilot:withdraw', answer: 'desktop:pilot:answer',
 } as const;
 
 export type PilotLink = {
@@ -20,6 +24,25 @@ export type PilotLink = {
 };
 
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
+
+const SUMMARY_MAX = 160;
+/**
+ * One line the person can read, with at least one letter or digit. No control, invisible or direction-changing character could
+ * disguise it: U+3164 is a letter that shows nothing, U+2800 a sign that shows nothing.
+ * No run of spaces could push the words out of view. The same rules hold in server/src/desktop-pilot.ts.
+ */
+const readable = (text: string) => /^[^\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800]+$/u.test(text)
+  && /[\p{L}\p{N}]/u.test(text) && text === text.trim() && !/\s\s/u.test(text);
+
+type Message = Record<string, unknown>;
+
+/** A question from the server, or null. The same rules hold in the server. */
+export function parseConfirm({ id, gesture, effect, summary }: Message): ConfirmRequest | null {
+  const parsed = parseGesture(gesture);
+  if (typeof id !== 'string' || !parsed || typeof effect !== 'string' || !Object.hasOwn(EFFECTS, effect)) return null;
+  if (typeof summary !== 'string' || !readable(summary) || [...summary].length > SUMMARY_MAX) return null;
+  return { id, gesture: parsed, effect: effect as Effect, summary };
+}
 
 /** `idle` only once the helper is gone: no input can leave any more. */
 export function pilotState(kind: PilotKind, session: PilotSession | null): Record<string, unknown> {
@@ -35,33 +58,46 @@ async function serveFrame(pilot: DesktopPilot, link: PilotLink, id: string, inst
     link.send({ type: PILOT_MESSAGES.image, id, ok: false, reason: frame.ok ? 'no_session' : frame.reason });
     return;
   }
-  const { jpeg, width, height, pointer, ageMs } = frame;
+  const { image, jpeg, width, height, pointer, ageMs } = frame;
   link.send({
-    type: PILOT_MESSAGES.image, id, ok: true, jpeg: jpeg.toString('base64'), width, height,
+    type: PILOT_MESSAGES.image, id, ok: true, image, jpeg: jpeg.toString('base64'), width, height,
     logicalWidth: session.logicalWidth, logicalHeight: session.logicalHeight, pointer, ageMs,
   });
 }
 
-/** Serves the server's gestures and image requests on `link` until the returned function detaches it. */
-export function servePilotLink(pilot: DesktopPilot, link: PilotLink, log: (event: Record<string, unknown>) => void): () => void {
+async function serveGesture(pilot: DesktopPilot, link: PilotLink, id: string, message: Message, log: (event: Message) => void): Promise<void> {
+  const { instance, gesture, approval } = message;
+  const parsed = parseGesture(gesture);
+  const approved = approval === undefined || (typeof approval === 'string' && ID.test(approval));
+  if (typeof instance !== 'string' || !ID.test(instance) || !parsed || !approved) {
+    log({ event: 'pilot-gesture-refused', reason: 'invalid' });
+    link.send({ type: PILOT_MESSAGES.result, id, outcome: 'refused', reason: 'invalid' });
+    return;
+  }
+  const result = await pilot.gesture(instance, parsed, approval);
+  log({ event: 'pilot-gesture', kind: parsed.kind, outcome: result.outcome, reason: result.reason });
+  link.send({ type: PILOT_MESSAGES.result, id, ...result });
+}
+
+async function serveConfirm(pilot: DesktopPilot, link: PilotLink, id: string, message: Message): Promise<void> {
+  const { instance } = message;
+  const request = parseConfirm(message);
+  const answer = typeof instance === 'string' && ID.test(instance) && request
+    ? await pilot.confirm(instance, request) : { outcome: 'refused' as const, reason: 'invalid' };
+  link.send({ type: PILOT_MESSAGES.answer, id, ...answer });
+}
+
+/** Serves the server's gestures, questions and image requests on `link` until the returned function detaches it. */
+export function servePilotLink(pilot: DesktopPilot, link: PilotLink, log: (event: Message) => void): () => void {
   const listener = (raw: unknown) => {
     if (typeof raw !== 'object' || raw === null) return;
-    const { type, id, instance, gesture } = raw as Record<string, unknown>;
-    if ((type !== PILOT_MESSAGES.gesture && type !== PILOT_MESSAGES.frame) || typeof id !== 'string' || !ID.test(id)) return;
-    if (type === PILOT_MESSAGES.frame) {
-      void serveFrame(pilot, link, id, instance);
-      return;
-    }
-    const parsed = parseGesture(gesture);
-    if (typeof instance !== 'string' || !ID.test(instance) || !parsed) {
-      log({ event: 'pilot-gesture-refused', reason: 'invalid' });
-      link.send({ type: PILOT_MESSAGES.result, id, outcome: 'refused', reason: 'invalid' });
-      return;
-    }
-    void pilot.gesture(instance, parsed).then(result => {
-      log({ event: 'pilot-gesture', kind: parsed.kind, outcome: result.outcome, reason: result.reason });
-      link.send({ type: PILOT_MESSAGES.result, id, ...result });
-    });
+    const message = raw as Message;
+    const { type, id } = message;
+    if (typeof id !== 'string' || !ID.test(id)) return;
+    if (type === PILOT_MESSAGES.frame) void serveFrame(pilot, link, id, message.instance);
+    else if (type === PILOT_MESSAGES.gesture) void serveGesture(pilot, link, id, message, log);
+    else if (type === PILOT_MESSAGES.confirm) void serveConfirm(pilot, link, id, message);
+    else if (type === PILOT_MESSAGES.withdraw) pilot.withdraw(id);
   };
   link.on(listener);
   link.send(pilotState(pilot.kind(), pilot.session()));

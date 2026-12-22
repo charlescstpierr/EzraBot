@@ -51,8 +51,8 @@ const all = (schema: z.ZodType): Reader => ({ schema, part: 'all' });
  * `mobile/src`, a CommonJS package for their compiler: `COPIED_SOURCES` keeps the fingerprint of its source.
  */
 const PC_ADDRESS = z.url().refine(raw => {
-  const url = new URL(raw);
-  return url.protocol === 'https:' && url.pathname === '/' && !url.search && !url.hash && !url.username && !url.password;
+  const url = URL.parse(raw);
+  return url?.protocol === 'https:' && url.pathname === '/' && !url.search && !url.hash && !url.username && !url.password;
 }, 'Adresse PC invalide.');
 /** The QR of the app, as `parseGrant` in `mobile/src/controller.ts` reads it: a PC address, and not expired yet. */
 const PAIR_GRANT_READ = PairGrantSchema.extend({ url: PC_ADDRESS })
@@ -60,6 +60,7 @@ const PAIR_GRANT_READ = PairGrantSchema.extend({ url: PC_ADDRESS })
 /** A Safari session, as `checked` in `mobile/src/browser.ts` reads it: its address is a PC address. */
 const BROWSER_STATUS_READ = BrowserSessionStatusSchema
   .refine(status => status.state === 'unpaired' || PC_ADDRESS.safeParse(status.session.url).success, 'Adresse PC invalide.');
+const BROWSER_CLAIM_READ = BROWSER_STATUS_READ.refine(status => status.state !== 'unpaired');
 
 /**
  * The client definitions that this file copies: the text from `start` to the first `end` after it, in `file` (from
@@ -83,8 +84,16 @@ export const COPIED_SOURCES = [
     sha256: '1d6df2f5bbe6379ef431f1501aa4c1fb73ee5a5917fd97f6010adc2909bc649b',
   },
   {
+    copy: 'BROWSER_STATUS_READ', file: 'mobile/src/browser.ts', start: '  const sameOrigin = ', end: ';\n',
+    sha256: 'e048b6d2b53c3427365f52540b64e5eb3616e2d4f5188ed5deaa23be42da3297',
+  },
+  {
     copy: 'BROWSER_STATUS_READ', file: 'mobile/src/browser.ts', start: '  function checked(', end: '\n  }\n',
-    sha256: 'c2b927224f2161e644ef51a815f0aec09ec24c9262b2a5fdd6641bfc149f2d01',
+    sha256: 'a52a5dceb111cf8546c3f528c93bf3fad45f98e911de4e29a94c0cc61dccd3ac',
+  },
+  {
+    copy: 'BROWSER_CLAIM_READ', file: 'mobile/src/browser.ts', start: '    async claim(', end: '\n    },\n',
+    sha256: '796a179c4624c582ae91cbc403e8a0b9c12b1374df886d112e79953ecd1bae31',
   },
 ] as const;
 const TOOLS = 'catalog|available|link|connections/[^/]+/link|links/[^/]+/check|provider-key|provider-key/remove';
@@ -113,7 +122,8 @@ const READERS: readonly (readonly [RegExp, Reader])[] = [
   [/^GET \/m\/catalog\/pinned$/, all(MobileSnapshotSchema.shape.engine)],
   [/^POST \/m\/commands$/, all(MobileReplySchema)],
   [/^(POST \/m\/pair\/claim|GET \/m\/pair\/status)$/, all(PairStatusSchema)],
-  [/^(GET \/m\/browser\/session|POST \/m\/browser\/claim)$/, all(BROWSER_STATUS_READ)],
+  [/^GET \/m\/browser\/session$/, all(BROWSER_STATUS_READ)],
+  [/^POST \/m\/browser\/claim$/, all(BROWSER_CLAIM_READ)],
   [/^POST \/m\/browser-sessions\/(list|acquire|heartbeat|input|release|confirm-options|confirm)$/, all(PhoneBrowserReplySchema)],
   [/^POST \/m\/access-key\/(status|options|register)$/, all(AccessKeyReplySchema)],
 ];

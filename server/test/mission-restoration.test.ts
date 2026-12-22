@@ -13,7 +13,7 @@ import { createAgentWorker } from '../src/agent-worker.js';
 import { loadMascots } from '../src/domain.js';
 import { openMissions, type AttemptClaim, type CoordinationDeps, type Missions } from '../src/missions.js';
 import { openStore } from '../src/store.js';
-import { UNDO_V33 } from './fixtures/undo-v33.js';
+import { UNDO_V36 } from './fixtures/undo-v36.js';
 
 const mascots = loadMascots(new URL('../../assets/mascots.json', import.meta.url));
 const OBSERVED: ObservedView = { git: true, head: null, status: [], diffStat: '', at: '2026-12-21T00:00:00.000Z', error: null, changedDuringAttempt: [] };
@@ -328,7 +328,7 @@ test('a departure of an earlier version, without the link to its coordinated mis
   later.close();
   restore();
   const old = new DatabaseSync(box.chatDb);
-  old.exec(`${UNDO_V33} PRAGMA user_version = 32;`);
+  old.exec(`${UNDO_V36} PRAGMA user_version = 35;`);
   old.close();
 
   const billed = reservations(box);

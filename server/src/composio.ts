@@ -128,6 +128,10 @@ export function createComposioProvider(options: {
     }
   }
 
+  const requireRight = (canRequest?: () => boolean) => {
+    if (canRequest?.() === false) throw new ProviderError('unavailable');
+  };
+
   const pinnedSession = (toolkit: string, accountId: string, only: readonly string[] | undefined, signal: AbortSignal) =>
     sdk.sessions.create(ownerId, {
       sessionPreset: SessionPreset.DIRECT_TOOLS,
@@ -276,10 +280,11 @@ export function createComposioProvider(options: {
         return { accountId: request.id, toolkit: service.toolkit, redirectUrl: request.redirectUrl };
       }, outer);
     },
-    async account(accountId, toolkit, outer) {
+    async account(accountId, toolkit, outer, canRequest) {
       return guarded(async signal => {
         let cursor: string | undefined;
         for (let page = 0; page < MAX_PAGES; page += 1) {
+          requireRight(canRequest);
           const listed = await sdk.connectedAccounts.list({ userIds: [ownerId], toolkitSlugs: [toolkit], limit: PAGE_LIMIT, ...(cursor ? { cursor } : {}) }, { signal });
           const found = listed.items.find(item => item.id === accountId);
           if (found) {
@@ -293,30 +298,39 @@ export function createComposioProvider(options: {
         return null;
       }, outer);
     },
-    async toolsFor(toolkit, accountId, only, outer) {
-      return guarded(async signal => rawTools((await pinnedSession(toolkit, accountId, only, signal)).sessionId, signal), outer);
+    async toolsFor(toolkit, accountId, only, outer, canRequest) {
+      return guarded(async signal => {
+        requireRight(canRequest);
+        const { sessionId } = await pinnedSession(toolkit, accountId, only, signal);
+        requireRight(canRequest);
+        return rawTools(sessionId, signal);
+      }, outer);
     },
     async send(pin, args, options) {
-      if (options?.signal?.aborted) return { kind: 'not_sent', reason: 'session' };
+      const unsent = { kind: 'not_sent', reason: 'session' } as const;
+      const guardedStep = <T>(timeout: number, step: (signal: AbortSignal) => Promise<T>) =>
+        within(timeout, async signal => signal.aborted || options?.canSend?.() === false ? null : step(signal), options?.signal);
       let session: SessionPort;
       let tools: RawToolFacts[];
       try {
-        const opened = await within(readTimeout, signal => pinnedSession(pin.toolkit, pin.accountId, [pin.toolSlug], signal), options?.signal);
+        const opened = await guardedStep(readTimeout, signal => pinnedSession(pin.toolkit, pin.accountId, [pin.toolSlug], signal));
+        if (!opened) return unsent;
         session = opened;
-        tools = await within(readTimeout, signal => rawTools(opened.sessionId, signal), options?.signal);
+        const listed = await guardedStep(readTimeout, signal => rawTools(opened.sessionId, signal));
+        if (!listed) return unsent;
+        tools = listed;
       } catch {
-        return { kind: 'not_sent', reason: 'session' };
+        return unsent;
       }
-      if (options?.signal?.aborted) return { kind: 'not_sent', reason: 'session' };
       // The check reads the session that will execute, because execute takes no version.
       const tool = tools.find(candidate => candidate.slug === pin.toolSlug);
       if (!tool || tool.toolkit !== pin.toolkit) return { kind: 'not_sent', reason: 'tool_absent' };
       if (!tool.version) return { kind: 'not_sent', reason: 'version_missing' };
       if (tool.version !== pin.version || schemaSha256(tool.inputSchema) !== pin.schemaSha256) return { kind: 'not_sent', reason: 'schema_changed' };
       if (options?.requireReadOnly && classifyToolAction(tool.slug, tool.description, tool.tags) !== 'read') return { kind: 'not_sent', reason: 'schema_changed' };
-      if (options?.signal?.aborted) return { kind: 'not_sent', reason: 'session' };
       try {
-        const result = await within(executeTimeout, signal => session.execute(pin.toolSlug, args, { account: pin.accountId }, { signal }), options?.signal);
+        const result = await guardedStep(executeTimeout, signal => session.execute(pin.toolSlug, args, { account: pin.accountId }, { signal }));
+        if (!result) return unsent;
         return { kind: result.resultType, data: result.data, error: result.error, logId: result.logId };
       } catch (error) {
         if (error instanceof ComposioToolInputRequiredError) return { kind: 'input_required' };

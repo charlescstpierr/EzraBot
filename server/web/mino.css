@@ -158,6 +158,7 @@ body{background:var(--background)}
 .chat .messages,.chat.has-conversation .messages,.chat.has-conversation .messages.picker-open{flex:1;height:0;min-height:0;padding:12px 4px 24px;scrollbar-color:#e8e8e8 transparent}
 .thread-date{font:10px var(--font-sans);letter-spacing:.02em;color:#999;margin:4px 0 28px}
 .chat .user-message{width:fit-content;max-width:83%;margin:0 0 28px auto;padding:12px 17px;border-radius:21px 21px 5px 21px;font-size:14px;line-height:1.65;background:var(--secondary)}
+.chat .message-source{display:block;font-size:12px;font-weight:550;margin-bottom:3px;overflow-wrap:anywhere}
 .chat .assistant-message{font-size:14px;line-height:1.8;padding:0;margin-bottom:28px}
 .chat .assistant-message+.user-message{margin-top:0}
 .chat .assistant-message>.md{padding:0;border-radius:0;background:transparent;line-height:1.8}

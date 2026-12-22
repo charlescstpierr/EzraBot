@@ -59,6 +59,7 @@ kbd { font: inherit; font-weight: 600; color: var(--text); }
 Arrêter</button></header>
 <main><p id="consent">Dans la fenêtre de GNOME, choisissez un écran et autorisez le contrôle. Sans votre accord, le Bot ne fait aucun geste.</p>
 <p id="move" hidden>Bougez la souris pour reprendre la main : le Bot s’arrête aussitôt.</p>
+<p id="asking" hidden>Le Bot attend votre réponse dans le widget et ne fait aucun geste. Pendant ce temps, votre souris n’arrête pas le Bot.</p>
 <p id="shortcut" hidden><kbd>Ctrl+Alt+B</kbd> arrête aussi le Bot, dans toutes les applications.</p>
 <p id="no-shortcut" hidden>GNOME n’a pas accepté le raccourci d’arrêt : utilisez la souris, ce bouton ou l’indicateur de GNOME.</p>
 <p>L’indicateur de GNOME, en haut de l’écran, arrête aussi le contrôle.</p></main>
@@ -114,6 +115,9 @@ export function openPilotIndicator(icon: string, events: IndicatorEvents): Pilot
   return {
     acting(current: PilotSession) {
       if (live()) contents.send(VIEW_CHANNEL, { kind: 'acting', shortcut: current.shortcut });
+    },
+    asking(on) {
+      if (live()) contents.send(VIEW_CHANNEL, { kind: 'asking', on });
     },
     close() {
       if (closing) return;

@@ -10,7 +10,7 @@ export type Rect = Size & { x: number; y: number };
 export type ThreadScope = { botId: string; threadId: string };
 export function browserThreads(bots: Pick<MobileBot, 'id' | 'name' | 'threads'>[]) {
   return bots.flatMap(bot => (bot.threads ?? [])
-    .filter(thread => !thread.archivedAt && thread.botId === bot.id)
+    .filter(thread => !thread.archivedAt && !thread.room && thread.botId === bot.id)
     .map(thread => ({ botId: bot.id, threadId: thread.id, label: thread.isDefault ? bot.name : `${bot.name} · ${thread.title}` })));
 }
 

@@ -1,5 +1,6 @@
 import { mkdtempSync } from './fixtures/temp.js';
 import assert from 'node:assert/strict';
+import { askFromRoom } from './fixtures/channel-fakes.js';
 import { UNDO_V19 } from './fixtures/undo-v19.js';
 import { UNDO_V22 } from './fixtures/undo-v22.js';
 import { tmpdir } from 'node:os';
@@ -169,7 +170,7 @@ test('a database at version 14 migrates to the current version and keeps its rig
     }
     const db = new DatabaseSync(path, { readOnly: true });
     try {
-      assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 33);
+      assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 36);
     } finally {
       db.close();
     }
@@ -476,6 +477,17 @@ test('a rule created in the same millisecond as a proposal does not cover it; th
   }
 });
 
+test('une règle personnelle de lecture ne peut pas cibler un salon', async () => {
+  const app = await start();
+  try {
+    await app.connect('nova', ['GMAIL_FETCH_EMAILS']);
+    const threadId = askFromRoom(app.store, 'nova');
+    const rule = (id: string) => app.pinnedRule('GMAIL_FETCH_EMAILS', 'nova', id);
+    assert.equal((await app.post('/api/tools/rules', await rule(threadId))).status, 404);
+    assert.equal((await app.post('/api/tools/rules', await rule('nova'))).status, 200);
+  } finally { await app.stop(); }
+});
+
 test('rule, what-if and audit routes are PC-only and refuse what is not a pinned read, a bad scope or a bad limit', async () => {
   const app = await start();
   try {
@@ -576,7 +588,7 @@ test('a v21 database archives every rule as legacy, keeps each audit row and lin
   }
   const db = new DatabaseSync(path, { readOnly: true });
   try {
-    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 33);
+    assert.equal(db.prepare('PRAGMA user_version').get()?.user_version, 36);
     assert.deepEqual(plain(db.prepare('SELECT rowid, id, toolkit, tool_slug, bot_id, legacy_scope AS scope, after_proposal_seq, created_at FROM tool_approval_rules ORDER BY rowid').all()),
       rulesBefore.map(({ revoked_at: _r, ...rule }) => rule), 'ids, rowids and timestamps are kept');
     const auditAfter = plain(db.prepare('SELECT rowid, * FROM tool_audit_log ORDER BY rowid').all());

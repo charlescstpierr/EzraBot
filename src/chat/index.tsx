@@ -12,7 +12,7 @@ import {
 } from "react";
 import { CalendarClock, Info, Square, Volume2, Zap } from "lucide-react";
 import { LIMITS } from "../../server/src/constants";
-import type { BotView, MessageView, WorkView } from "../../server/src/protocol";
+import type { BotView, MessageView, ThreadView, WorkView } from "../../server/src/protocol";
 import type { DraftBook } from "../../server/web/drafts";
 import { profilePhotoUrl } from "../api";
 import type { ReplyPartial } from "../../server/src/live-protocol";
@@ -94,6 +94,20 @@ const TRIGGERS: Record<"routine" | "event" | "voice" | "checkin", string> = {
   voice: "Voix",
   checkin: "Bilan",
 };
+const CHANNEL_THREADS = {
+  room: {
+    author: "Salon",
+    source: "d’un salon Telegram ou Slack",
+    target: "le salon",
+  },
+  private: {
+    author: "Conversation privée",
+    source: "d’une conversation privée Telegram ou Slack",
+    target: "cette conversation",
+  },
+} as const;
+const channelThreadKind = (thread: ThreadView | undefined) =>
+  thread?.privateChat ? "private" : "room";
 const TIME = new Intl.DateTimeFormat("fr-CA", {
   hour: "2-digit",
   minute: "2-digit",
@@ -265,7 +279,7 @@ type MessageRowProps = {
   authorName: string | undefined;
   authorShape: BotView["shape"] | undefined;
   authorColor: string | undefined;
-  profileName: string | null;
+  requestAuthor: string | null;
   eventSubSlug: string | undefined;
   eventSubAlias: string | undefined;
   /** When the routine that sent this request runs, while it exists. */
@@ -290,7 +304,7 @@ const MessageRow = memo(
     authorName,
     authorShape,
     authorColor,
-    profileName,
+    requestAuthor,
     eventSubSlug,
     eventSubAlias,
     routineSlot,
@@ -374,7 +388,7 @@ const MessageRow = memo(
           <strong className={m.role === "assistant" ? "ez-chat-sr" : undefined}>
             {m.role === "assistant"
               ? (authorName ?? "Bot supprimé")
-              : (automatic ?? profileName ?? "Vous")}
+              : (automatic ?? requestAuthor ?? "Vous")}
           </strong>
           {m.role === "user" && meta}
         </div>
@@ -478,7 +492,7 @@ const MessageRow = memo(
       prev.authorName === next.authorName &&
       prev.authorShape === next.authorShape &&
       prev.authorColor === next.authorColor &&
-      prev.profileName === next.profileName &&
+      prev.requestAuthor === next.requestAuthor &&
       prev.eventSubSlug === next.eventSubSlug &&
       prev.eventSubAlias === next.eventSubAlias &&
       prev.routineSlot === next.routineSlot &&
@@ -547,6 +561,8 @@ function Thread({
 }: Props & { threadId: string; pickThread(id: string): void }) {
   const bot = port.view.bots.find((b) => b.id === botId);
   const thread = bot?.threads.find((t) => t.id === threadId);
+  const room = thread?.room === true;
+  const channel = CHANNEL_THREADS[channelThreadKind(thread)];
   const draftId = draftIdOf(port.view.spaceId, botId, threadId);
   /** Shows an error in the composer of this thread shown now. */
   const report = useCallback(
@@ -773,7 +789,7 @@ function Thread({
       for (const id of scope.authorizedMessageIds) ids.add(id);
     return ids;
   }, [port.view.memory.scopes, botId, proposalIds]);
-  const profileName = port.view.profile.name;
+  const requestAuthor = room ? channel.author : port.view.profile.name;
   const rows = useMemo(
     () =>
       visibleMessages.map((m) => {
@@ -789,7 +805,7 @@ function Thread({
             authorName={author?.name}
             authorShape={author?.shape}
             authorColor={author?.color}
-            profileName={m.role === "user" ? profileName : null}
+            requestAuthor={m.role === "user" ? requestAuthor : null}
             eventSubSlug={eventSub?.triggerSlug}
             eventSubAlias={eventSub?.account?.alias}
             routineSlot={
@@ -808,7 +824,7 @@ function Thread({
                 : Boolean(port.view.memory.recalls[m.id])
             }
             theme={theme}
-            photo={m.role === "user" ? photo : null}
+            photo={m.role === "user" && !room ? photo : null}
             focused={focused === m.id}
             speaking={speech.speakingId === m.id}
             listening={m.role === "assistant" ? dictation.listening : false}
@@ -821,7 +837,8 @@ function Thread({
       botsById,
       subscriptionsById,
       routineSlots,
-      profileName,
+      requestAuthor,
+      room,
       port.go,
       port.view.memory.recalls,
       slots,
@@ -934,8 +951,8 @@ function Thread({
           selected={thread}
           select={pickThread}
           fail={report}
-          teach={messages.length ? () => setTeaching(true) : undefined}
-          actions={<DesktopModeButton mode={desktop} />}
+          teach={messages.length && !room ? () => setTeaching(true) : undefined}
+          actions={room ? undefined : <DesktopModeButton mode={desktop} />}
         />
       )}
       {teaching && thread && (
@@ -1067,7 +1084,7 @@ function Thread({
             </div>
           );
         })}
-        {browser && (
+        {browser && !room && (
           <div ref={browserBox} className="ez-chat-browser">
             {browser({ botId, threadId })}
           </div>
@@ -1093,22 +1110,36 @@ function Thread({
         </button>
       )}
       </div>
-      <DesktopModeStatus mode={desktop} />
-      <ChatComposer
-        port={port}
-        bot={bot}
-        botId={botId}
-        threadId={threadId}
-        thread={thread}
-        source={source}
-        desktopMode={desktop.ref}
-        drafts={drafts}
-        book={book}
-        pickThread={pickThread}
-        attach={attach}
-        dictation={dictation}
-        speech={speech}
-      />
+      {room ? (
+        <div className="ez-chat-compose-area">
+          <p className="ez-chat-room" role="status">
+            Lecture seule : ce fil reçoit les messages {channel.source} et les
+            réponses de {bot.name}. Rien ne part d’ici vers {channel.target}.{" "}
+            <button type="button" onClick={() => pickThread(botId)}>
+              Ouvrir le fil principal
+            </button>
+          </p>
+        </div>
+      ) : (
+        <>
+          <DesktopModeStatus mode={desktop} />
+          <ChatComposer
+            port={port}
+            bot={bot}
+            botId={botId}
+            threadId={threadId}
+            thread={thread}
+            source={source}
+            desktopMode={desktop.ref}
+            drafts={drafts}
+            book={book}
+            pickThread={pickThread}
+            attach={attach}
+            dictation={dictation}
+            speech={speech}
+          />
+        </>
+      )}
     </section>
   );
 }

@@ -383,7 +383,7 @@ test('a last lead question at the shared limit names the budget as well', () => 
   } finally { r.close(); r.b.cleanup(); }
 });
 
-test('a current step cancelled after a final check is not from a past goal', () => {
+for (const action of ['review', 'continue']) test(`a queued ${action} cancelled after a final check offers only available actions`, () => {
   const r = registry();
   try {
     const missionId = r.coordinated();
@@ -394,11 +394,19 @@ test('a current step cancelled after a final check is not from a past goal', () 
     const final = r.claim();
     r.turn(final, null, '');
     assert.equal(r.missions.detail(missionId)?.can.accept, final.attemptId);
-    assert.ok(r.say({ type: 'mission.review', missionId: map.missionId }).ok);
+    const step = { missionId: map.missionId };
+    assert.ok(r.say(action === 'review' ? { type: 'mission.review', ...step } : { type: 'mission.continue', ...step, note: 'Suite' }).ok);
     assert.ok(r.say({ type: 'mission.stop', missionId: map.missionId }).ok);
     const root = r.missions.detail(missionId);
     assert.equal(root?.can.accept, null);
-    assert.doesNotMatch(root?.waiting ?? '', /ancienne étape/);
+    const waiting = root?.waiting ?? '';
+    assert.doesNotMatch(waiting, /ancienne étape/);
+    assert.match(waiting, /réveillez le responsable/i);
+    assert.equal(root?.can.resume, true);
+    const resume = action === 'continue';
+    assert.equal(r.missions.detail(map.missionId)?.can.resume, resume);
+    assert.equal(/reprenez-la/i.test(waiting), resume);
+    assert.ok(r.say({ type: 'mission.resume', missionId: resume ? map.missionId : missionId }).ok);
   } finally { r.close(); r.b.cleanup(); }
 });
 

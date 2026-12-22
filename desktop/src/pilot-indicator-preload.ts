@@ -7,17 +7,21 @@ const VIEW_CHANNEL = 'pilot:view';
 const READY_CHANNEL = 'pilot:ready';
 const STOP_CHANNEL = 'pilot:stop';
 
-type View = { kind: 'acting'; shortcut: boolean };
+type View = { kind: 'acting'; shortcut: boolean } | { kind: 'asking'; on: boolean };
 
 document.addEventListener('DOMContentLoaded', () => {
   const stop = document.getElementById('stop');
-  const [title, status, consent, move, shortcut, noShortcut] = ['title', 'status', 'consent', 'move', 'shortcut', 'no-shortcut']
+  const [title, status, consent, move, asking, shortcut, noShortcut] = ['title', 'status', 'consent', 'move', 'asking', 'shortcut', 'no-shortcut']
     .map(id => document.getElementById(id));
-  if (!(stop instanceof HTMLButtonElement) || !title || !status || !consent || !move || !shortcut || !noShortcut) return;
+  if (!(stop instanceof HTMLButtonElement) || !title || !status || !consent || !move || !asking || !shortcut || !noShortcut) return;
   stop.addEventListener('click', event => { if (event.isTrusted) ipcRenderer.send(STOP_CHANNEL); });
   stop.focus();
   ipcRenderer.on(VIEW_CHANNEL, (_event, view: View) => {
-    if (view.kind !== 'acting') return;
+    if (view.kind === 'asking') {
+      asking.hidden = !view.on;
+      move.hidden = view.on;
+      return;
+    }
     document.body.classList.add('acting');
     title.textContent = 'Le Bot agit sur votre bureau';
     status.textContent = 'Contrôle accordé dans GNOME';
