@@ -8,6 +8,7 @@ import {
   PairClaimSchema,
   PairGrantSchema,
   PairStatusSchema,
+  phoneRefusal,
   type Command,
   type BrowserSession,
   type MobileEngine,
@@ -30,27 +31,24 @@ const DraftSchema = z.object({
   ),
 });
 export type Draft = z.infer<typeof DraftSchema>;
-const PendingSchema = z
-  .object({
-    bytes: z.string(),
-    command: CommandSchema,
-    state: z.enum(["queued", "unknown", "refused"]),
-    message: z.string().optional(),
-  })
-  .superRefine((value, ctx) => {
-    try {
-      const decoded = CommandSchema.parse(JSON.parse(value.bytes));
-      if (
-        JSON.stringify(decoded) !== JSON.stringify(value.command) ||
-        decoded.type === "bot.select" ||
-        decoded.type === "storage.purge"
-      )
-        throw Error("invalid outbox");
-    } catch {
-      ctx.addIssue({ code: "custom", message: "Commande locale corrompue." });
-    }
-  });
+const PendingSchema = z.object({
+  bytes: z.string(),
+  command: CommandSchema,
+  state: z.enum(["queued", "unknown", "refused"]),
+  message: z.string().optional(),
+});
 export type Pending = z.infer<typeof PendingSchema>;
+const contractTypes = new Set<string>(CommandSchema.options.map((option) => option.shape.type.value));
+const StoredCommandSchema = CommandSchema.or(
+  z.looseObject({ type: z.string().refine((type) => !contractTypes.has(type)), requestId: z.string() }),
+);
+const StoredQueueSchema = PendingSchema.extend({ command: StoredCommandSchema })
+  .refine(({ bytes, command }) => {
+    const decoded = StoredCommandSchema.safeParse(readJson(bytes));
+    return decoded.success && JSON.stringify(decoded.data) === JSON.stringify(command);
+  }, "Commande locale corrompue.")
+  .array()
+  .default([]);
 const CachedSnapshotSchema = MobileSnapshotSchema.extend({
   apiEngine: MobileSnapshotSchema.shape.engine
     .refine((engine) => engine.state === "ready" && engine.account === "api")
@@ -205,38 +203,29 @@ export const scope = (s: PairingScope) => `mino:${s.spaceId}:${s.deviceId}`;
 const draftsOf = (key: string) => `${key}:drafts`;
 export const draftsScope = (s: Session) => draftsOf(scope(s));
 function targetsPurgedIds(command: Command, purged: MobileSnapshot["purged"]): boolean {
-  if ("botId" in command && purged.botIds.includes(command.botId))
-    return true;
-  if (
-    "reviewerBotId" in command &&
-    command.reviewerBotId &&
-    purged.botIds.includes(command.reviewerBotId)
-  )
-    return true;
-  if (
-    "mentions" in command &&
-    command.mentions?.some((m) => purged.botIds.includes(m.botId))
-  )
-    return true;
-  return "workId" in command && purged.workIds.includes(command.workId);
+  const botIds = [
+    "botId" in command && command.botId,
+    "threadId" in command && command.threadId,
+    "reviewerBotId" in command && command.reviewerBotId,
+    "document" in command && command.document?.reviewerBotId,
+    ...("mentions" in command ? (command.mentions ?? []).map((m) => m.botId) : []),
+  ];
+  return (
+    botIds.some((id) => id && purged.botIds.includes(id)) ||
+    ("workId" in command && purged.workIds.includes(command.workId))
+  );
 }
 function targetsPurged(command: Command, snapshot: MobileSnapshot): boolean {
   if (targetsPurgedIds(command, snapshot.purged)) return true;
-  if (
-    "taskId" in command &&
-    !snapshot.tasks.some((t) => t.id === command.taskId)
-  )
-    return true;
-  if (
-    "proposalId" in command &&
-    !snapshot.works.some((w) =>
-      w.proposals.some((p) => p.id === command.proposalId),
-    ) &&
-    !snapshot.tasks.some((t) =>
-      t.proposals.some((p) => p.id === command.proposalId),
-    )
-  )
-    return true;
+  const { bots, tasks, works, routines, events } = snapshot;
+  const missing = (id: string | undefined, rows: readonly { id: string }[] | undefined) =>
+    id !== undefined && rows !== undefined && !rows.some((row) => row.id === id);
+  if ("taskId" in command) return missing(command.taskId, tasks);
+  if ("proposalId" in command) return missing(command.proposalId, [...works, ...tasks].flatMap((owner): { id: string }[] => owner.proposals));
+  if ("routineId" in command) return missing(command.routineId, routines);
+  if ("subscriptionId" in command) return missing(command.subscriptionId, events?.subscriptions);
+  if ("threadId" in command)
+    return bots.every((bot) => bot.threads) && missing(command.threadId, bots.flatMap((bot) => bot.threads ?? []));
   return false;
 }
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -365,6 +354,19 @@ function restoreDrafts(mainCacheDrafts: unknown, draftsRecord: Record<string, un
     }),
   );
 }
+function restoreQueue(stored: z.infer<typeof StoredQueueSchema>): Pending[] | null {
+  const copies = new Map<string, (typeof stored)[number]>();
+  for (const p of stored) {
+    const kept = copies.get(p.command.requestId);
+    if (kept && kept.bytes !== p.bytes) return null;
+    if (!kept || (p.state === "refused" && kept.state !== "refused")) copies.set(p.command.requestId, p);
+  }
+  return [...copies.values()].flatMap((p) => {
+    const command = CommandSchema.safeParse(p.command).data;
+    if (!command || phoneRefusal(command) !== null) return [];
+    return [{ ...p, command, state: p.state === "refused" ? "refused" : "unknown" }];
+  });
+}
 type Restored =
   | { kind: "reset"; message: string }
   | { kind: "ready"; local: Local; dropDrafts: boolean; purgedOnDisk: string[] }
@@ -383,20 +385,22 @@ function restoreLocal(spaceId: string, cached: string | null, typed: string | nu
   const view = isRecord(snapshot) ? snapshot : undefined;
   const space = snapshot === null ? spaceId : view?.spaceId;
   if (typeof space === "string" && space !== spaceId) return { kind: "reset", message: INVALID };
-  const queue = LocalSchema.shape.queue.default([]).safeParse(main.queue);
-  if (!queue.success) return { kind: "reset", message: INVALID };
+  const stored = StoredQueueSchema.safeParse(main.queue);
+  const queue = stored.success ? restoreQueue(stored.data) : null;
+  if (!queue) return { kind: "reset", message: INVALID };
   if (space !== spaceId) return unverified();
   const local: Local = {
     drafts: restoreDrafts(main.drafts, typedDrafts),
     selected: LocalSchema.shape.selected.catch("").parse(main.selected),
-    queue: queue.data.map((p) => ({ ...p, state: p.state === "refused" ? "refused" : "unknown" })),
+    queue,
     snapshot: LocalSchema.shape.snapshot.catch(null).parse(snapshot),
     lastSeen: LocalSchema.shape.lastSeen.catch(null).parse(main.lastSeen),
   };
   const purged = view ? MobileSnapshotSchema.shape.purged.safeParse(view.purged).data : { botIds: [], workIds: [] };
   if (!purged) return { kind: "held", held: { drafts: local.drafts, queue: local.queue }, dropDrafts };
   for (const id of purged.botIds) delete local.drafts[id];
-  local.queue = local.queue.filter((p) => !targetsPurgedIds(p.command, purged));
+  const readable = local.snapshot;
+  local.queue = queue.filter((p) => !(readable ? targetsPurged(p.command, readable) : targetsPurgedIds(p.command, purged)));
   const purgedOnDisk = purged.botIds.filter((id) => typedDrafts && id in typedDrafts);
   return { kind: "ready", local, dropDrafts, purgedOnDisk };
 }
@@ -1045,8 +1049,10 @@ export class Controller {
       if (!this.secret || this.secret.claim || this.connection.kind === 'pairing')
         throw Error("Associez cet appareil avant l’envoi.");
       CommandSchema.parse(command);
-      if (command.type === "bot.select" || command.type === "storage.purge" || command.type === "profile.update")
-        throw Error("Commande réservée au PC.");
+      const refused = phoneRefusal(command);
+      if (refused !== null) throw Error(refused);
+      if (this.local.snapshot && targetsPurged(command, this.local.snapshot))
+        throw Error("Cette commande vise des données effacées.");
       if (
         this.local.queue.some((p) => p.command.requestId === command.requestId)
       )

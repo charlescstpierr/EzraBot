@@ -18,7 +18,7 @@ import { createApiEngine } from '../src/api-engine.js';
 import { createEngineRouter, isRouter, type EngineRouter } from '../src/engine-pool.js';
 import type { Engine } from '../src/engine.js';
 import {
-  CommandSchema, MobileSnapshotSchema, MobileReplySchema, PairGrantSchema, PairStatusSchema, phoneRoutineActions, phoneSubscriptionActions,
+  CommandSchema, MobileSnapshotSchema, MobileReplySchema, PairGrantSchema, PairStatusSchema, phoneRefusal, phoneRoutineActions, phoneSubscriptionActions,
 } from '../src/mobile-protocol.js';
 import { openStore } from '../src/store.js';
 import { createWorker } from '../src/worker.js';
@@ -569,11 +569,13 @@ test('the server refuses by itself every command reserved to the PC, without any
     const before = f.store.view();
     for (const [i, sample] of reserved.entries()) {
       const command = CommandSchema.parse({ ...sample, requestId: `phone-reserved-${i}` });
-      assert.deepEqual(refusal(await f.call('/m/commands', command, f.auth)), [403, 'command_refused'], JSON.stringify(sample));
+      const reply = await f.call('/m/commands', command, f.auth);
+      assert.deepEqual([reply.status, reply.body], [403, { ok: false, code: 'command_refused', message: phoneRefusal(command) }], JSON.stringify(sample));
     }
     assert.deepEqual(f.store.view(), before, 'a refused command changes nothing');
     for (const [i, sample] of open.entries()) {
       const command = CommandSchema.parse({ ...sample, requestId: `phone-open-${i}` });
+      assert.equal(phoneRefusal(command), null, JSON.stringify(sample));
       assert.notEqual((await f.call('/m/commands', command, f.auth)).status, 403, JSON.stringify(sample));
     }
     assert(f.store.rev > before.rev, 'the open commands reach the store');

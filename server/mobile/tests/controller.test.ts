@@ -7,7 +7,7 @@ import {
   type Storage,
   type Transport,
 } from "../src/controller";
-import { MobileSnapshotSchema } from "../src/generated/mobile-protocol";
+import { MobileSnapshotSchema, type MobileSnapshot } from "../src/generated/mobile-protocol";
 import { editDraft, insertMention } from "../src/mentions";
 const deviceId = "b52c7d8e-9641-4fc0-9b49-c90301c7c653";
 const session = {
@@ -168,8 +168,7 @@ test("purged bot commands and drafts are removed before replay", async () => {
   assert.equal(c.local.queue.length, 0);
   assert.equal(c.local.drafts.bot, undefined);
 });
-test("approval with unknown response is surfaced and never automatically retried", async () => {
-  const f = fixture();
+function withOpenProposal(base: MobileSnapshot) {
   const proposal = {
     id: "proposal",
     versionId: "v",
@@ -181,8 +180,8 @@ test("approval with unknown response is surfaced and never automatically retried
     title: "A",
     body: "B",
   };
-  const snapshot = MobileSnapshotSchema.parse({
-    ...f.snapshot,
+  return MobileSnapshotSchema.parse({
+    ...base,
     works: [
       {
         id: "w",
@@ -201,6 +200,10 @@ test("approval with unknown response is surfaced and never automatically retried
       },
     ],
   });
+}
+test("approval with unknown response is surfaced and never automatically retried", async () => {
+  const f = fixture();
+  const snapshot = withOpenProposal(f.snapshot);
   let posts = 0;
   const c = new Controller(f.storage, async (_s, _p, body) => {
     if (!body) return snapshot;
@@ -2078,11 +2081,12 @@ for (const client of ["QR", "browser"]) test(`a failed first ${client} pairing w
 
 test("an approval is still queued if its pre-send write fails before any POST", async () => {
   const f = fixture();
+  const snapshot = withOpenProposal(f.snapshot);
   const sent: string[] = [];
   const phone = new Controller(f.storage, async (_s, _path, body) => {
-    if (!body) return f.snapshot;
+    if (!body) return snapshot;
     sent.push(body);
-    return { ok: false, code: "stale_base", message: "La version a changé.", view: f.snapshot };
+    return { ok: false, code: "stale_base", message: "La version a changé.", view: snapshot };
   });
   await phone.boot();
   await phone.refresh();

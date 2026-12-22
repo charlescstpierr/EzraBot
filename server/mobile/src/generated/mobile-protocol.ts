@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { BROWSER_KEYS, BROWSER_VIEWPORT } from './browser-session-protocol.js';
-import { WorkNextSchema, WorkFactSchema, CommandResultSchema, CommandSchema, DeletionCountsSchema, CHECKIN_DELIVERIES, CHECKIN_OUTCOMES, CHECKIN_STATES, ENGINE_ACCOUNTS, ENGINE_KINDS, EVENT_REFUSALS, RoutineRepeatSchema, MentionSpanSchema, IMAGE_MEDIA_TYPES, RICH_MEDIA_TYPES, ROUTINE_STATES, SUBSCRIPTION_STATES, TASK_STATUSES, WORK_STATES } from './protocol.js';
+import { WorkNextSchema, WorkFactSchema, CommandResultSchema, CommandSchema, DeletionCountsSchema, CHECKIN_DELIVERIES, CHECKIN_OUTCOMES, CHECKIN_STATES, ENGINE_ACCOUNTS, ENGINE_KINDS, EVENT_REFUSALS, RoutineRepeatSchema, MentionSpanSchema, IMAGE_MEDIA_TYPES, RICH_MEDIA_TYPES, ROUTINE_STATES, SUBSCRIPTION_STATES, TASK_STATUSES, WORK_STATES, type Command } from './protocol.js';
 
 const id = z.string();
 const choice = z.object({ model: id.nullable(), effort: id.nullable(), speed: id });
@@ -209,3 +209,63 @@ export type PhoneBrowserReply = z.infer<typeof PhoneBrowserReplySchema>;
 export { BROWSER_KEYS, BROWSER_VIEWPORT };
 export { CommandSchema };
 export type { Command } from './protocol.js';
+/** Why a phone may not send this command, or null when it may. The outbox and `/m/commands` share this rule, and each new command type must appear here. */
+export function phoneRefusal(command: Command): string | null {
+  switch (command.type) {
+    case 'profile.update':
+      return 'Le profil se modifie sur l’ordinateur.';
+    case 'preferences.update':
+      return 'Les préférences se modifient sur l’ordinateur.';
+    case 'storage.purge':
+    case 'bot.select':
+      return 'Cette commande se fait sur l’ordinateur.';
+    case 'message.say':
+      return command.desktopMode || command.dictated ? 'Le mode bureau s’utilise sur l’ordinateur.' : null;
+    case 'message.send':
+      return command.source ? 'Une action depuis une version de document se prépare sur l’ordinateur.' : null;
+    case 'routine.create':
+    case 'routine.update':
+    case 'routine.activate':
+    case 'routine.delete':
+      return 'Une routine se crée, se modifie, s’active et se supprime sur l’ordinateur. Le téléphone peut la mettre en pause ou la reprendre.';
+    case 'routine.resume':
+      return command.confirmBlocker === undefined ? null : 'Un effet incertain se vérifie sur l’ordinateur avant de reprendre cette routine.';
+    case 'subscription.create':
+    case 'subscription.update':
+    case 'subscription.activate':
+    case 'subscription.resume':
+    case 'subscription.revoke':
+      return 'Un abonnement à des événements se crée, se modifie, s’active, reprend et se révoque sur l’ordinateur. '
+        + 'Le téléphone peut seulement le mettre en pause.';
+    case 'checkin.activate':
+    case 'checkin.resume':
+      return 'Les bilans de Mino s’activent, reprennent et se confirment sur l’ordinateur. Le téléphone peut seulement les mettre en pause.';
+    case 'task.intent':
+    case 'task.continue':
+    case 'task.edit':
+    case 'doc.adopt':
+    case 'doc.dismiss':
+    case 'work.cancel':
+    case 'work.retry':
+    case 'work.accept':
+    case 'version.edit':
+    case 'version.restore':
+    case 'publication.propose':
+    case 'publication.approve':
+    case 'publication.reject':
+    case 'bot.create':
+    case 'bot.update':
+    case 'bot.delete':
+    case 'bot.configure':
+    case 'thread.create':
+    case 'thread.rename':
+    case 'thread.archive':
+    case 'memory.create':
+    case 'memory.update':
+    case 'memory.delete':
+    case 'routine.pause':
+    case 'subscription.pause':
+    case 'checkin.pause':
+      return null;
+  }
+}

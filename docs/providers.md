@@ -393,12 +393,17 @@ Le PC reste la référence pour les droits et les purges. Le téléphone vérifi
 
 | État local au démarrage | Ce que fait le téléphone |
 |---|---|
-| Autre espace ou commande altérée | Il retire l’association et ses données, même si d’autres champs sont illisibles. Un ancien cache sans champ `queue` a une file vide. |
+| Autre espace, commande altérée ou même identifiant avec deux contenus | Il retire l’association et ses données, même si d’autres champs sont illisibles. Un ancien cache sans champ `queue` a une file vide. |
+| Commande intacte réservée au PC, mémoire Honcho comprise | Il retire cette commande seule. Les autres commandes et les brouillons restent. |
+| Commande qui vise des données effacées | Il retire cette commande seule, même si la référence est un relecteur, une mention, un fil, une routine ou un abonnement. |
+| Copies identiques d’une commande | Il garde une seule copie, à la place de la première. Si le PC a refusé une des copies, ce refus l’emporte. |
 | Compte moteur ou épinglage illisible | Il garde la conversation, les brouillons et la file. Il masque le catalogue de remplacement jusqu’à la prochaine vue valide, même à la même révision. Une réponse réseau avec un moteur inconnu le laisse hors ligne, sans envoi. |
 | Vue mal formée, espace et purges lisibles | Il ignore la vue, applique les purges reconnues et récupère les autres brouillons et commandes vérifiées. |
 | Même espace, purges illisibles | Il garde les brouillons et la file en attente. Il ne réécrit pas le cache principal et n’accepte aucune nouvelle commande avant une vue valide du même espace. |
 | Espace illisible, cache vide (`""` ou `{}`) ou JSON invalide | Il garde l’association. Seuls les brouillons de la clé séparée attendent la vue du PC. Aucune commande de ce cache ne part. |
 | Clé principale absente | Il lit la clé des brouillons comme avant la première vue. Il ne peut pas distinguer cette situation d’une suppression de la clé principale. |
+
+La saisie et le démarrage suivent la même règle. `phoneRefusal`, dans `server/src/mobile-protocol.ts`, dit quelles commandes un téléphone peut envoyer. Le serveur applique cette règle à chaque demande, même si le téléphone ne l’a pas fait.
 
 La première vue valide applique ses purges avant de rendre les éléments en attente. Le téléphone relit la clé des brouillons. Si elle est valide, une suppression y fait foi et la dernière écriture réussie l’emporte. Une entrée abîmée reprend sa dernière copie valide si elle existe. Une saisie en cours dans cet onglet reste affichée.
 
