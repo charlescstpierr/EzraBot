@@ -496,15 +496,16 @@ test('after the answer, the watch starts again only once the pointer rests, from
   await played(desktop!.act('human 100 40'));
   await sleep(60);
   const id = pilot.resume();
-  for (let x = 110; x < 190; x += 10) {
+  for (let x = 110; x < 180; x += 10) {
     await played(desktop!.act(`human ${x} 40`));
     await sleep(120);
   }
-  const lastMove = now();
+  const lastMove = (await played(desktop!.act('human 180 40'))).t;
+  await sleep(120);
   assert.equal(pilot.messages.some(m => m.event === 'armed'), false, 'about a second after the answer, the pointer still moves');
   assert.equal((await pilot.gesture({ kind: 'move', x: 5, y: 5 })).outcome, 'refused', 'the watch is off: nothing leaves');
   await pilot.next('armed', m => m.id === id);
-  assert.ok(now() - lastMove >= 0.5, 'the pointer rested first');
+  assert.ok(now() - lastMove >= 0.7, 'the pointer rested first');
   assert.deepEqual((await pilot.frame()).pointer, { x: 180, y: 40 });
   assert.equal((await pilot.gesture({ kind: 'click', x: 200, y: 60, button: 'left', count: 1 })).outcome, 'done');
   await sleep(150);
