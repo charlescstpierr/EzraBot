@@ -90,7 +90,10 @@ function assertRank(value: number, rank: number, bounds: readonly Bounds[], mess
 }
 
 test('the calibration records the 95th percentile of its real delay errors, even when reads are slow', async t => {
-  for (const slowReads of [[0, 34], [0, 33, 34]]) {
+  const lastWarmup = 4;
+  const firstSample = 5;
+  const lastSample = 34;
+  for (const slowReads of [[lastWarmup, firstSample], [lastWarmup, firstSample, lastSample]]) {
     const { calibration, floor, delayed } = await observedCalibration(slowReads);
     t.diagnostic(`slow reads ${slowReads.join(', ')}: recorded p95 delay error ${(calibration.delayErrorP95Ns / 1e6).toFixed(3)} ms`);
     assert.equal(calibration.knownDelayMs, 20);
