@@ -6,6 +6,7 @@
  */
 import type { DesktopPilot } from './desktop-pilot';
 import type { Dictation } from './dictation';
+import { NOTICES } from './dictation-notices';
 import type { StopKind } from './driver-lease';
 import { commandAllowed, WIDGET_COMMANDS, type Activity, type WidgetCommand, type WidgetFace, type WidgetState, type WidgetView } from './widget-drawing';
 import type { ShareKind } from './window-share';
@@ -113,9 +114,9 @@ export type WidgetWindowEvents = {
   ready(): void;
   /**
    * `at`: when the person pressed, in wall-clock milliseconds, as the page saw it. `shown`: with « Envoyer », the draft
-   * the page showed.
+   * the page showed. `idlePeriod`: the pilot's idle period in which the page saw the press (DictationView).
    */
-  command(command: WidgetCommand, at?: number, shown?: string): void;
+  command(command: WidgetCommand, at?: number, shown?: string, idlePeriod?: number | null): void;
   failed(): void;
   /** The person closed the window by other means than the stop button, such as Alt+F4. */
   closed(): void;
@@ -159,7 +160,7 @@ export type ModeWidgetDeps = {
   /** The dictation of the open mode. `mute` reaches it through `stop`. */
   dictation: Pick<Dictation, 'view' | 'dictate' | 'edit' | 'clear' | 'send'>;
   /** The desktop pilot: the widget shows its session, ends it and answers its question, never starts one. */
-  pilot: Pick<DesktopPilot, 'kind' | 'stop' | 'question'>;
+  pilot: Pick<DesktopPilot, 'kind' | 'session' | 'stop' | 'question'>;
   log(event: Record<string, unknown>): void;
   readyMs?: number;
   /** Runs the window's creation later, so the answer to the page goes first. Default: `setImmediate`. */
@@ -173,6 +174,8 @@ export type ModeWidget = {
   /** The window share, the desktop pilot or its question changed. */
   toolsChanged(): void;
   dictationChanged(): void;
+  /** The person said to stop: the turn, the drivers and the pilot's session end, the mode stays. `at`: wall-clock milliseconds. */
+  interrupt(at: number): void;
   /** Shows the open widget again at the corner. False when no mode is open. */
   reveal(): boolean;
   /** Stops the mode as the red button does, from the menu. False when no widget is open. */
@@ -182,10 +185,15 @@ export type ModeWidget = {
 
 export const WIDGET_READY_MS = 5_000;
 
+type ToolsState = Pick<WidgetState, 'share' | 'pilot' | 'stopShortcut' | 'question'>;
+function toolsState({ share, pilot }: ModeWidgetDeps): ToolsState {
+  return { share: share.kind(), pilot: pilot.kind(), stopShortcut: pilot.session()?.shortcut === true, question: pilot.question.view() };
+}
+
 function firstState(face: WidgetFace, generation: number, deps: ModeWidgetDeps): WidgetState {
   return {
-    ...face, generation, activity: 'idle', reply: '', share: deps.share.kind(), shareAvailable: deps.shareAvailable(), view: 'bar',
-    stopping: false, held: false, dictation: deps.dictation.view(), pilot: deps.pilot.kind(), question: deps.pilot.question.view(),
+    ...face, generation, activity: 'idle', reply: '', shareAvailable: deps.shareAvailable(), view: 'bar',
+    stopping: false, held: false, dictation: deps.dictation.view(), ...toolsState(deps),
   };
 }
 
@@ -193,7 +201,8 @@ function firstState(face: WidgetFace, generation: number, deps: ModeWidgetDeps):
 const STOPS = { stop: 'quit', interrupt: 'interrupt', takeover: 'takeover', mute: 'mute' } as const satisfies Partial<Record<WidgetCommand, StopKind>>;
 
 /** Runs one command. Returns the view it asks for, or null when it acts elsewhere. */
-function act(command: WidgetCommand, deps: ModeWidgetDeps, stopped: (kind: StopKind) => void, shown: string | null): WidgetView | null {
+function act(command: WidgetCommand, deps: ModeWidgetDeps, stopped: (kind: StopKind) => void,
+  press: { shown: string | null; idlePeriod: number | null }): WidgetView | null {
   switch (command) {
     case 'stop':
     case 'interrupt':
@@ -202,11 +211,11 @@ function act(command: WidgetCommand, deps: ModeWidgetDeps, stopped: (kind: StopK
       stopped(STOPS[command]);
       return null;
     case 'dictate':
-      deps.dictation.dictate();
+      deps.dictation.dictate(press.idlePeriod);
       // The draft and the microphone's state show in the panel.
       return 'panel';
     case 'send-draft':
-      deps.dictation.send(shown);
+      deps.dictation.send(press.shown);
       return null;
     case 'clear-draft':
       deps.dictation.clear();
@@ -295,10 +304,10 @@ function windowEvents(deps: ModeWidgetDeps, control: WidgetControl, stopNow: (ki
       deps.log({ event: 'widget-shown', generation });
       control.update({});
     },
-    command: (command, at, shown) => {
+    command: (command, at, shown, idlePeriod) => {
       const open = mine();
       if (!open?.ready || !commandAllowed(open.state, command)) return;
-      const view = act(command, deps, kind => stopNow(kind, at), shown ?? null);
+      const view = act(command, deps, kind => stopNow(kind, at), { shown: shown ?? null, idlePeriod: idlePeriod ?? null });
       if (command === 'restore') control.update({ held: false });
       if (view) control.update({ view });
     },
@@ -365,8 +374,16 @@ export function createModeWidget(deps: ModeWidgetDeps): ModeWidget {
       if (!current || report?.generation !== current.state.generation) return;
       if (report.activity !== current.state.activity || report.reply !== current.state.reply) update({ activity: report.activity, reply: report.reply });
     },
-    toolsChanged: () => update({ share: deps.share.kind(), pilot: deps.pilot.kind(), question: deps.pilot.question.view() }),
-    dictationChanged: () => update({ dictation: deps.dictation.view() }),
+    toolsChanged: () => update(toolsState(deps)),
+    dictationChanged() {
+      const dictation = deps.dictation.view();
+      const shown = current?.state.dictation;
+      const failed = dictation.stopWords === 'failed' && shown?.stopWords !== 'failed';
+      const late = dictation.notice === NOTICES.late && shown?.notice !== NOTICES.late;
+      // The reason shows in the panel only.
+      update({ dictation, ...(failed || late ? { view: 'panel' } : {}) });
+    },
+    interrupt: at => stopNow('interrupt', at),
     reveal() {
       if (!current) return false;
       if (current.state.view === 'icon') update({ view: 'bar' });

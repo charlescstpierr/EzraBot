@@ -634,7 +634,7 @@ test('an event request is never searched in Honcho nor exported, and the person�
     const workId = admitted(app.store, { data: { title: 'Préférences du matin' } });
     app.worker.kick();
     await app.until(v => v.works.find(w => w.id === workId)?.state === 'done', 'the event request is answered');
-    assert.match(app.turn().input, /événement de service/);
+    assert.match(app.turn(workId).input, /événement de service/);
     await app.quiet();
     await app.synced();
     assert.equal(searches(), searched, 'no search for the event request');

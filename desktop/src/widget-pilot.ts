@@ -86,11 +86,12 @@ function hintOf(view: QuestionView): string {
   return view.shortcut ? `${CONFIRM_KEYS} confirme aussi. Sans réponse, le geste est refusé.` : 'Sans réponse, le geste est refusé.';
 }
 
-export function questionDrawing(view: QuestionView | null): QuestionDrawing | null {
+/** `voice`: why the person's voice no longer stops the Bot, or an empty text. */
+export function questionDrawing(view: QuestionView | null, voice: string): QuestionDrawing | null {
   if (!view) return null;
   const title = `Le Bot demande votre accord : ${EFFECTS[view.effect]}`;
   const gesture = gestureLabel(view.gesture);
-  const hint = hintOf(view);
+  const hint = [voice, hintOf(view)].filter(Boolean).join(' ');
   const answerable = view.stage.kind !== 'closed';
   return {
     id: view.id, title, summary: view.summary, gesture, hint,

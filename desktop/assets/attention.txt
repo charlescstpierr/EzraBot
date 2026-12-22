@@ -1,0 +1,12 @@
+Son « Attention, » (resources/app/assets/attention.s16)
+
+Ce son vient d'une voix de synthèse, pas d'un enregistrement. Le programme Piper a dit « Attention, » en français avec
+la voix « fr_FR-siwis-medium » (https://huggingface.co/rhasspy/piper-voices), vitesse 0,9. EzraBot a ensuite converti
+le son en 16 kHz mono 16 bits, retiré les silences du bord, réglé le niveau, puis ajouté 50 ms de souffle faible avant
+et 150 ms après.
+
+La voix a été entraînée sur « The SIWIS French Speech Synthesis Database », de Pierre-Edouard Honnet,
+Alexandros Lazaridis, Philip N. Garner et Junichi Yamagishi, University of Edinburgh, 2017 :
+https://datashare.ed.ac.uk/handle/10283/2353
+Licence de ce corpus : Creative Commons Attribution 4.0 International (CC BY 4.0),
+https://creativecommons.org/licenses/by/4.0/

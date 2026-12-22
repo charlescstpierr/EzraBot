@@ -6,7 +6,8 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { engineCommand, startEngine, type EngineCommand } from '../src/dictation-engine';
 import { createSegmenter, type SegmenterEvent } from '../src/dictation-segmenter';
 import { stitch, withoutFillers } from '../src/dictation-text';
-import { createDictation, DICTATION_LIMITS, NOTICES, type DictatedSend, type DictationDeps } from '../src/dictation';
+import { DICTATION_LIMITS, NOTICES } from '../src/dictation-notices';
+import { createDictation, type DictatedSend, type DictationDeps } from '../src/dictation';
 import { micDetail } from '../src/widget-dictation';
 import { fakeMic, fakeRuntime, sound, type Part } from './dictation-audio';
 import { tempDir } from './support';
@@ -94,6 +95,8 @@ function harness(t: TestContext, options: { consent?: boolean; engine?: Record<s
     startCapture: fake.start,
     send: send => { sends.push(send); return true; },
     returnDraft: (place, text, requestId) => returned.push([place.botId, place.threadId, text, requestId]),
+    stopLead: new Int16Array(0),
+    stopOrder: () => {},
     onChange: () => {},
     log: event => logs.push(event),
   };
@@ -200,7 +203,9 @@ test('voice without words, as a quiet reader the engine cannot follow, keeps the
   h.fake.feed(sound([{ silence: 5_700 }]).blocks);
   assert.equal(h.dictation.view().listening, true);
   h.fake.feed(sound([{ silence: 200 }]).blocks);
-  assert.deepEqual([h.dictation.view().listening, h.dictation.view().notice], [false, NOTICES.nothing], 'six seconds after the last voice, no words');
+  assert.equal(h.dictation.view().listening, false, 'six seconds after the last voice');
+  await h.final();
+  assert.equal(h.dictation.view().notice, NOTICES.nothing);
   await h.settled();
 });
 

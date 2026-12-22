@@ -275,9 +275,25 @@ test("si le flux se coupe avant la fin, la bulle « écrit… » part dès que l
   mkdirSync(EVIDENCE, { recursive: true });
   const name = `Coupure ${Date.now().toString(36)}`;
   const botId = await character(request, name);
+  const selected = await request.post(`${BASE}/api/commands`, {
+    headers: HEADERS,
+    data: { type: "bot.select", requestId: crypto.randomUUID(), botId },
+  });
+  expect(selected.status()).toBe(200);
   const sent = await send(request, botId, `réponse lente pour ${name}`);
   expect(sent.status()).toBe(200);
-  const workId = (await sent.json()).result.workId as string;
+  const {
+    result: { workId },
+    view: writing,
+  } = (await sent.json()) as { result: { workId: string }; view: PcView };
+  expect(writing.activeBotId).toBe(botId);
+  expect(writing.works.find((work) => work.id === workId)?.attempt?.state).toBe(
+    "running",
+  );
+  let bubbleSeen = false;
+  await page.route("**/api/view", (route) =>
+    bubbleSeen ? route.continue() : route.fulfill({ json: writing }),
+  );
   await page.route("**/api/stream", (route) =>
     route.fulfill(
       cutStream([
@@ -300,6 +316,7 @@ test("si le flux se coupe avant la fin, la bulle « écrit… » part dès que l
   await expect(live).toContainText("écrit…");
   await expect(live).toContainText("Début écrit avant la coupure.");
   await page.screenshot({ path: `${EVIDENCE}/6-coupure-pendant.png` });
+  bubbleSeen = true;
 
   const saved = page
     .locator(".ez-chat-assistant:not(.ez-chat-live)")
@@ -307,5 +324,9 @@ test("si le flux se coupe avant la fin, la bulle « écrit… » part dès que l
   await expect(saved).toBeVisible({ timeout: 15_000 });
   expect(await live.count(), "the bubble leaves with the saved reply").toBe(0);
   await expect(page.getByText("écrit…")).toHaveCount(0);
+  await expect(saved).toHaveCount(1);
+  await expect(saved).toContainText(
+    `réponse lente pour ${name} ». ${Array.from({ length: 8 }, (_, i) => `Phrase ${i + 1} écrite pas à pas.`).join(" ")}`,
+  );
   await page.screenshot({ path: `${EVIDENCE}/7-coupure-apres.png` });
 });

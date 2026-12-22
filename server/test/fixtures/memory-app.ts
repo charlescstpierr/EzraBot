@@ -77,7 +77,7 @@ export async function startMemory(options: Options) {
     ...(options.events ? { events: options.events } : {}),
     ...(options.chatCapacity ? { chatCapacity: options.chatCapacity } : {}),
   });
-  const engineOptions = { command: process.execPath, workDir: dir, clientVersion: 'test', turnTimeoutMs: 5000, requestTimeoutMs: 2000, interruptGraceMs: 300 };
+  const engineOptions = { command: process.execPath, workDir: dir, clientVersion: 'test', turnTimeoutMs: 5000, interruptGraceMs: 300 };
   const chat = createCodexEngine({ ...engineOptions, args: [fixture, options.scenario ?? 'reply'], ...(options.provider ? { dynamicTools: true as const } : {}) });
   const doc = createCodexEngine({ ...engineOptions, args: [fixture, 'deliverable'] });
   const logs: MemoryEvent[] = [];
@@ -144,14 +144,16 @@ export async function startMemory(options: Options) {
     assert.equal(response.status, 200, JSON.stringify(body));
     return body.result?.workId ?? '';
   };
-  /** Sends one request and waits for the end of its work. */
-  const ask = async (text: string, botId = BOT) => {
-    const workId = await say(text, botId);
-    const done = await until(v => ['done', 'review', 'failed', 'cancelled'].includes(v.works.find(w => w.id === workId)?.state ?? ''), `the work of « ${text} » ends`);
+  const answer = async (workId: string) => {
+    const done = await until(v => ['done', 'review', 'failed', 'cancelled'].includes(v.works.find(w => w.id === workId)?.state ?? ''), `the work ${workId} ends`);
     const work = done.works.find(w => w.id === workId);
     assert(work);
-    return { work, reply: done.messages.find(m => m.workId === workId && m.role === 'assistant') ?? null };
+    assert.equal(work.state, 'done', `the work ${workId} got no answer: ${work.attempt?.error ?? 'no error recorded'}`);
+    const reply = done.messages.find(m => m.workId === workId && m.role === 'assistant');
+    assert(reply, 'the completed request has no reply');
+    return { work, reply };
   };
+  const ask = async (text: string, botId = BOT) => answer(await say(text, botId));
   /** Waits until every source of a character has its remote copy read again. */
   const synced = (botId = BOT) => until(v => {
     const scope = scopeOf(v, botId);
@@ -172,12 +174,30 @@ export async function startMemory(options: Options) {
     store.close();
   };
   return {
-    base, dir, path, store, desk, actions, worker, chat, logs, post, view, memoryAsStore, until, scopeOf, memory, accepted, enable, say, ask,
+    base, dir, path, store, desk, actions, worker, chat, logs, post, view, memoryAsStore, until, scopeOf, memory, accepted, enable, say, ask, answer,
     synced, quiet, stop,
-    /** The exact text of the last turn the fake App Server received. */
-    turn(): { base: string; input: string } {
-      const recorded = JSON.parse(readFileSync(probe, 'utf8')) as { thread: { baseInstructions: string }; turn: { input: { text: string }[] } };
-      return { base: recorded.thread.baseInstructions, input: recorded.turn.input[0]?.text ?? '' };
+    /**
+     * The exact text the fake App Server received for the last attempt of this work. The probe keeps one turn only:
+     * a missing one, or one left by another attempt, fails the test instead of passing for this turn.
+     */
+    turn(workId: string): { input: string; prompt: string } {
+      const attempt = store.diagnostics().attempts.filter(a => a.workId === workId).at(-1);
+      assert(attempt?.threadId, `the work ${workId} opened no engine thread: ${attempt?.errorCode ?? 'no error recorded'}`);
+      assert(existsSync(probe), 'the fake App Server received no turn');
+      const recorded = JSON.parse(readFileSync(probe, 'utf8')) as {
+        thread: { baseInstructions: string };
+        turn: { threadId: string; input: { type: string; text: string }[] };
+        turnId: string;
+      };
+      assert.equal(recorded.turn.threadId, attempt.threadId, 'the recorded turn belongs to another attempt');
+      assert(attempt.turnId, 'the attempt has no confirmed turn');
+      assert.equal(recorded.turnId, attempt.turnId, 'the recorded input belongs to another turn');
+      const base = recorded.thread.baseInstructions;
+      assert(base.trim(), 'empty base instructions');
+      const parts = recorded.turn.input;
+      assert(parts.length && parts.every(part => part.type === 'text' && part.text.trim()), 'empty input or unexpected part');
+      const input = parts.map(part => part.text).join('\n');
+      return { input, prompt: [base, input].join('\n') };
     },
     /** How many turns the fake App Server was asked to start. */
     turnsStarted: () => existsSync(rpc) ? readFileSync(rpc, 'utf8').split('\n').filter(line => line === 'turn/start').length : 0,

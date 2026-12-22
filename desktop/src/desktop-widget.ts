@@ -70,6 +70,7 @@ export function createModeAndWidget(options: {
       share: { kind: () => tools()?.share.kind() ?? 'idle', start: () => tools()?.share.start(), stop: reason => tools()?.share.stop(reason) },
       pilot: {
         kind: () => tools()?.pilot.kind() ?? 'idle',
+        session: () => tools()?.pilot.session() ?? null,
         stop: reason => tools()?.pilot.stop(reason),
         question: {
           view: () => tools()?.pilot.question.view() ?? null,

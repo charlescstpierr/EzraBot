@@ -5,6 +5,7 @@
  */
 import type { PilotKind } from './desktop-pilot';
 import type { DictationView } from './dictation';
+import { otherStops } from './dictation-notices';
 import type { QuestionView } from './pilot-confirm';
 import { DICTATION_COMMANDS, dictationAllowed, draftDrawing, isDictationCommand, micDetail, type DraftDrawing } from './widget-dictation';
 import { actDetail, pilotStoppable, questionDrawing, type QuestionDrawing } from './widget-pilot';
@@ -45,6 +46,8 @@ export type WidgetState = WidgetFace & {
   dictation: DictationView;
   /** The desktop pilot's session (desktop-pilot.ts), as main holds it. */
   pilot: PilotKind;
+  /** GNOME gave the session its stop shortcut, Ctrl+Alt+B. */
+  stopShortcut: boolean;
   /** The pilot's question to the person, while it waits for the answer or for the mouse to rest after it. */
   question: QuestionView | null;
 };
@@ -122,8 +125,17 @@ export type WidgetDrawing = {
 /** What the widget says before the activity: a stop in progress, the hand the person holds, a question, then the pause until their mouse rests. */
 export const STOP_LABELS = { stopping: 'Arrêt demandé', held: 'Vous avez la main', asking: 'Attend votre accord', paused: 'En pause' } as const;
 
+/** Said after the activity: the microphone is open though no dictation runs, or the person's voice no longer stops the Bot. */
+const STOP_WORDS_LABELS: Readonly<Record<DictationView['stopWords'], string>> = {
+  off: '', next: '', listening: ' · Micro ouvert', failed: ' · Voix en panne',
+};
+
 function statusOf(state: WidgetState): string {
   if (state.stopping) return STOP_LABELS.stopping;
+  return activityLabel(state) + STOP_WORDS_LABELS[state.dictation.stopWords];
+}
+
+function activityLabel(state: WidgetState): string {
   if (state.held) return STOP_LABELS.held;
   if (state.question) return state.question.stage.kind === 'closed' ? STOP_LABELS.paused : STOP_LABELS.asking;
   return ACTIVITY_LABELS[activityOf(state)];
@@ -135,7 +147,13 @@ function activityOf(state: WidgetState): Activity {
   return state.pilot === 'acting' ? 'acting' : state.activity;
 }
 
+/** Why the voice no longer stops the Bot, and what still does. A question hides the draft and its notice: it says it then. */
+function voiceFailure({ dictation, question, stopShortcut }: WidgetState): string {
+  return dictation.voiceLost && `${dictation.voiceLost} ${otherStops({ asking: question !== null, shortcut: stopShortcut })}`;
+}
+
 export function widgetDrawing(state: WidgetState): WidgetDrawing {
+  const voice = voiceFailure(state);
   return {
     view: state.view,
     botName: state.botName,
@@ -152,7 +170,7 @@ export function widgetDrawing(state: WidgetState): WidgetDrawing {
     stopPilot: commandAllowed(state, 'stop-pilot'),
     stopping: state.stopping,
     stoppingLabel: STOP_LABELS.stopping,
-    draft: draftDrawing(state.dictation),
-    question: questionDrawing(state.question),
+    draft: draftDrawing(state.dictation, voice),
+    question: questionDrawing(state.question, voice),
   };
 }

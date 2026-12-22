@@ -7,56 +7,23 @@
  * Nothing leaves by voice alone. The microphone opens on « Dicter » only. A pause sends the phrase to the engine and
  * the microphone stays open: the draft is final whenever no speech is pending, and « Envoyer » sends it then, closing
  * the microphone first. The microphone closes by itself only after a long silence that follows words.
+ *
+ * While the Bot acts on the desktop, each phrase is also judged as an order to stop (stop-ear.ts). If the person pressed
+ * « Dicter » while the pilot was idle, the microphone then stays open without a dictation. By voice, the person can stop the
+ * Bot, never confirm a gesture.
  */
 import { randomUUID } from 'node:crypto';
 import type { Capture, CaptureMessage } from './dictation-capture';
-import { EngineError, type Engine, type EngineCommand, type EngineFailure } from './dictation-engine';
-import { blocksOf, createSegmenter, type Segmenter, type SegmenterEvent } from './dictation-segmenter';
+import type { Engine, EngineCommand, EngineFailure } from './dictation-engine';
+import { Microphone, type MicFailure } from './dictation-mic';
+import { DICTATION_LIMITS, DRAFT_MAX, NOTICES, nothingHeard, VOICE_STOP_LOST } from './dictation-notices';
+import { blocksOf } from './dictation-segmenter';
 import { stitch } from './dictation-text';
-
-export const DRAFT_MAX = 20_000;
-/** Fixed limits of one dictation, chosen before any measure and never tuned on the evaluation clips. */
-export const DICTATION_LIMITS = {
-  /** No block from the helper this long after it opened: no microphone answers. */
-  firstBlockMs: 1_500,
-  /** No « opened » this long after « Dicter »: the helper already waits, loaded, so PipeWire is stuck. */
-  openMs: 3_000,
-  /** The whole listening time. */
-  listenMs: 60_000,
-  /** The page's answer to « Envoyer ». */
-  sendMs: 20_000,
-  /** Silence this long, and no words yet: the microphone closes. A breath is voice, but no word. */
-  noSpeechMs: 6_000,
-  /**
-   * Silence, once words were heard, that closes the microphone. Someone who dictates stops to think, says « euh », looks for
-   * a word: such pauses inside one message often pass one second and seldom three. The cost is not even. A microphone
-   * closed too early loses what the person says next, into a closed microphone; one closed late only listens on while
-   * « Écoute… » shows, and the draft is final, ready for « Envoyer », without waiting for it. So the top of the range.
-   */
-  closeMs: 3_000,
-  /**
-   * The helper’s confirmation of a close, at most. Measured with the test source, it comes in 19 ms at the p95 and
-   * under 30 ms at most: 500 ms is far beyond a working helper, and short enough that « Fermeture du micro… » barely shows
-   * before a stuck helper is killed.
-   */
-  closeConfirmMs: 500,
-} as const;
-
-export const NOTICES = {
-  consent: 'La dictée locale est coupée. Activez-la dans Préférences → Ordinateur → Application de bureau, ou écrivez ici au clavier.',
-  absent: 'Le moteur de dictée de Baruch est introuvable sur ce PC. Écrivez ici au clavier.',
-  'not-ready': 'Le moteur de dictée de Baruch ne démarre pas. Écrivez ici au clavier.',
-  stopped: 'Le moteur de dictée ne répond plus. Le texte déjà transcrit reste ; continuez ici au clavier.',
-  refused: 'Le micro n’a pas pu s’ouvrir. Écrivez ici au clavier.',
-  silent: 'Aucun micro ne répond. Vérifiez le micro, ou écrivez ici au clavier.',
-  lost: 'Le micro s’est coupé pendant la dictée. Le texte déjà transcrit reste ; continuez ici au clavier.',
-  'missing-dependency': 'GStreamer ou PipeWire manque sur ce PC : la dictée est indisponible. Écrivez ici au clavier.',
-  nothing: 'Aucune parole entendue. Le micro est coupé.',
-  limit: 'Dictée arrêtée après une minute. Relisez le texte, ou dictez la suite.',
-  changed: 'Du texte arrive encore dans le brouillon : rien n’est parti. Relisez-le, puis appuyez de nouveau sur Envoyer.',
-  window: 'La fenêtre d’EzraBot est fermée : le message n’est pas parti.',
-  unknown: 'Résultat inconnu. Regardez le fil avant d’envoyer de nouveau.',
-} as const;
+import { WarmEngine } from './dictation-warm';
+import type { PilotKind } from './desktop-pilot';
+import { StopEar, type Dictated } from './stop-ear';
+import { nextConsent, type ConsentEvent, type VoiceConsent } from './voice-consent';
+import { VoiceReadings } from './voice-readings';
 
 /** What the widget shows of the dictation, and the buttons it allows. */
 export type DictationView = {
@@ -76,6 +43,12 @@ export type DictationView = {
   canSend: boolean;
   canClear: boolean;
   notice: string;
+  /** `listening`: the microphone is open for the stop words only. `failed`: it should be, and cannot. `next`: closed, it opens once the Bot acts. */
+  stopWords: 'off' | 'listening' | 'failed' | 'next';
+  /** The number of the pilot's idle period, or null while it runs. The page gives back with « Dicter » the one the press was made in. */
+  idlePeriod: number | null;
+  /** Why the person's voice no longer stops the Bot, while `stopWords` is `failed`. */
+  voiceLost: string;
 };
 
 export type DictatedSend = { generation: number; requestId: string; text: string };
@@ -95,6 +68,10 @@ export type DictationDeps = {
    * was handed to the page under it, and the page keeps the text only if that send left nothing.
    */
   returnDraft(place: { botId: string; threadId: string }, text: string, requestId: string | null): void;
+  /** « Attention, » in French, placed before a phrase judged as a stop order (stop-ear.ts). */
+  stopLead: Int16Array;
+  /** The person said to stop. `at`: the end of their word, in `now()` time. */
+  stopOrder(at: number): void;
   onChange(): void;
   log(event: Record<string, unknown>): void;
   now?: () => number;
@@ -105,7 +82,10 @@ export type Dictation = {
   modeOpened(place: ModePlace): void;
   modeEnded(generation: number): void;
   consentChanged(): void;
-  dictate(): void;
+  /** The desktop pilot changed, whether or not a mode is open: the next one starts with what the pilot does then. */
+  pilotIs(kind: PilotKind): void;
+  /** `idlePeriod`: the view's, when the page saw the press. Without it, the press may be the Bot's. */
+  dictate(idlePeriod?: number | null): void;
   /**
    * Closes the microphone now: `mute`, or a `quit` of the stop contract. `at` is the stop's request, in `now()` time:
    * the log keeps the delay to the helper's confirmation.
@@ -118,66 +98,101 @@ export type Dictation = {
   sent(result: DictatedResult): void;
 };
 
-type Mic = 'closed' | 'opening' | 'open' | 'closing';
-type EngineState = { kind: 'off' } | { kind: 'starting' | 'ready'; engine: Engine } | { kind: 'failed'; reason: EngineFailure };
 type Draft = { text: string; requestId: string | null; sending: ReturnType<typeof setTimeout> | null };
 type Timer = ReturnType<typeof setTimeout>;
 
-/** One desktop-mode session: its draft, and the segments its engine still transcribes. */
+/** One desktop-mode session and its draft. The words still on their way keep it until they are read. */
 type Session = {
   place: ModePlace;
   draft: Draft;
   /** The draft before this dictation, and this dictation's text stitched segment by segment. */
   spoken: { before: string; text: string };
-  pending: number;
-  /** The mode ended: once the last segment is transcribed, the draft goes back to the thread and the engine stops. */
-  ended: { engine: Engine | null } | null;
   notice: string;
 };
 
-/**
- * One open microphone: its sound, and the stop that closes it. `voiceAt`: the block at the end of the last voice sent
- * to the engine, 0 before any. `spoke`: the engine heard words in it.
- */
-type Listening = {
-  segmenter: Segmenter; accepting: boolean; blocks: number; voiceAt: number; spoke: boolean; cutAt: number | null; reason: string; timers: Timer[];
-};
+/** One dictation. `lasting`: « Dicter » was pressed while the pilot was idle, so the person pressed it, not the Bot. */
+type Dictating = Dictated & { lasting: boolean; limit: Timer | null };
 
+/** Blocks captured just before « Dicter » may still be on their way inside the sound server when the helper marks it. */
+const MARK_GUARD_BLOCKS = 2;
+const pilotRuns = (kind: PilotKind) => kind === 'consenting' || kind === 'acting';
 const EMPTY: Draft = { text: '', requestId: null, sending: null };
-const live = (engine: EngineState): engine is Extract<EngineState, { engine: Engine }> => engine.kind === 'starting' || engine.kind === 'ready';
 
 class DictationController implements Dictation {
   private session: Session | null = null;
-  private engine: EngineState = { kind: 'off' };
-  private capture: Capture | null = null;
-  private mic: Mic = 'closed';
-  private listening: Listening | null = null;
+  private readonly engine: WarmEngine;
+  private readonly mic: Microphone;
+  /** Hears one opening of the microphone, for the engine that ran when it was asked for. */
+  private ear: StopEar | null = null;
+  /** What this mode still has to hear from its latest engine. */
+  private readings: VoiceReadings | null = null;
+  private dictating: Dictating | null = null;
+  /** The microphone closes after a dictation: the draft stays read-only until the helper confirms. */
+  private ending = false;
+  private consent: VoiceConsent = 'none';
+  private voiceLost = '';
+  private pilot: PilotKind = 'idle';
+  /** The pilot's session that acts now. A word begun during another one stops nothing. */
+  private acting: object | null = null;
+  private idlePeriods = 0;
+  /** The dictations whose first block the helper has not marked yet, in order. */
+  private unmarked: Dictating[] = [];
   private readonly now: () => number;
 
   constructor(private readonly deps: DictationDeps) {
     this.now = deps.now ?? (() => performance.now());
+    this.engine = new WarmEngine({
+      engineCommand: () => deps.engineCommand(), startEngine: (command, onExit) => deps.startEngine(command, onExit),
+      log: event => deps.log(event), now: this.now,
+    }, reason => this.engineFailed(reason));
+    this.mic = new Microphone({ startCapture: callbacks => deps.startCapture(callbacks), log: event => deps.log(event), now: this.now }, {
+      opened: () => this.opened(),
+      sound: pcm => this.sound(pcm),
+      marked: () => this.marked(),
+      closing: () => this.ear?.flush(),
+      closed: () => this.closed(),
+      failed: (reason: MicFailure) => this.fail(reason),
+    });
   }
 
   view(): DictationView {
     const s = this.session;
-    const busy = this.mic !== 'closed' || (s?.pending ?? 0) > 0;
+    const mic = this.mic.state;
+    const stopWords = this.stopWords();
     const pending = this.speechPending();
+    const busy = this.dictating !== null || (mic === 'closing' && this.ending) || pending;
     const draft = s?.draft ?? EMPTY;
     const editable = !busy && draft.sending === null && s !== null;
-    const notice = s?.notice ?? '';
+    const notice = s?.notice === NOTICES.nothing ? nothingHeard(mic) : s?.notice ?? '';
     return {
-      listening: this.mic === 'open', closing: this.mic === 'closing', busy, pending, draft: draft.text, editable, sending: draft.sending !== null,
-      canDictate: s !== null && this.mic === 'closed' && draft.sending === null,
-      canMute: this.mic === 'opening' || this.mic === 'open',
+      listening: mic === 'open' && this.dictating !== null, closing: mic === 'closing', busy, pending,
+      draft: draft.text, editable, sending: draft.sending !== null,
+      canDictate: s !== null && this.dictating === null && mic !== 'closing' && draft.sending === null,
+      canMute: mic === 'opening' || mic === 'open' || this.mayOpen(),
       canSend: s !== null && !pending && draft.sending === null && draft.text.trim() !== '',
       canClear: editable && (draft.text !== '' || notice !== ''),
-      notice,
+      notice, stopWords, idlePeriod: this.idlePeriod(), voiceLost: stopWords === 'failed' ? this.voiceLost : '',
     };
+  }
+
+  private stopWords(): DictationView['stopWords'] {
+    if (this.consent === 'lost') return 'failed';
+    if (this.mic.state === 'open') return this.dictating ? 'off' : 'listening';
+    return this.mic.state === 'closed' && this.mayOpen() ? 'next' : 'off';
+  }
+
+  private idlePeriod(): number | null {
+    return this.pilot === 'idle' ? this.idlePeriods : null;
+  }
+
+  /** The microphone opens without another « Dicter »: the Bot acts, or acts as soon as GNOME says yes. */
+  private mayOpen(): boolean {
+    return this.consent === 'given' && (this.pilot === 'consenting' || this.pilot === 'acting');
   }
 
   modeOpened(place: ModePlace): void {
     if (this.session) this.modeEnded(this.session.place.generation);
-    this.session = { place, draft: EMPTY, spoken: { before: '', text: '' }, pending: 0, ended: null, notice: '' };
+    this.session = { place, draft: EMPTY, spoken: { before: '', text: '' }, notice: '' };
     if (this.deps.consent()) this.warm();
     this.deps.onChange();
   }
@@ -185,12 +200,18 @@ class DictationController implements Dictation {
   modeEnded(generation: number): void {
     const s = this.session;
     if (s?.place.generation !== generation) return;
+    this.cut('quit');
     this.session = null;
-    this.closeMic('quit');
-    this.stopCapture();
-    s.ended = { engine: live(this.engine) ? this.engine.engine : null };
-    this.engine = { kind: 'off' };
-    this.finish(s);
+    this.mic.stop();
+    const engine = this.engine.release();
+    const { readings } = this;
+    this.readings = null;
+    const finish = () => {
+      engine?.close();
+      this.finish(s);
+    };
+    if (readings) readings.whenEmpty(finish);
+    else finish();
     this.deps.onChange();
   }
 
@@ -198,35 +219,51 @@ class DictationController implements Dictation {
     if (!this.session) return;
     if (this.deps.consent()) this.warm();
     else {
-      this.closeMic('consent');
-      this.stopCapture();
-      this.stopEngine();
-      this.session.pending = 0;
+      this.consentOn('setting-off');
+      this.endDictation();
+      this.settle('consent');
+      this.mic.stop();
+      this.readings?.drop();
+      this.engine.stop();
     }
     this.deps.onChange();
   }
 
-  dictate(): void {
+  pilotIs(kind: PilotKind): void {
+    const ended = pilotRuns(this.pilot) && !pilotRuns(kind);
+    if (kind === 'idle' && this.pilot !== 'idle') this.idlePeriods++;
+    this.pilot = kind;
+    if ((kind === 'acting') !== (this.acting !== null)) this.acting = kind === 'acting' ? {} : null;
+    if (ended) this.consentOn('pilot-ended');
+    if (this.acting || ended) this.settle('pilot-ended');
+    this.deps.onChange();
+  }
+
+  dictate(idlePeriod: number | null = null): void {
     const s = this.session;
-    if (!s || this.mic !== 'closed' || s.draft.sending !== null) return;
+    if (!s || !this.view().canDictate) return;
     if (!this.deps.consent()) return this.say(NOTICES.consent);
-    if (this.engine.kind === 'failed') this.engine = { kind: 'off' };
-    const failure = this.startEngine();
-    if (failure) return this.say(NOTICES[failure]);
-    this.startCapture();
     s.notice = '';
     s.spoken = { before: s.draft.text.trimEnd(), text: '' };
-    this.mic = 'opening';
-    const open: Listening = { segmenter: createSegmenter(), accepting: true, blocks: 0, voiceAt: 0, spoke: false, cutAt: null, reason: '', timers: [] };
-    this.listening = open;
-    const stuck = () => { if (this.listening === open && this.mic === 'opening') this.stopWith(NOTICES.silent, 'silent'); };
-    open.timers.push(setTimeout(stuck, DICTATION_LIMITS.openMs));
-    this.capture?.open();
+    // The Bot can click this button too (#443): pressed while the pilot runs, it opens a dictation and nothing that lasts.
+    // Its click may arrive once the pilot is idle: what the page saw at the press decides.
+    const lasting = idlePeriod !== null && idlePeriod === this.idlePeriod();
+    if (this.mic.state === 'closed') this.dictating = { from: 1, voiceAt: 0, spoke: false, lasting, limit: null };
+    else {
+      this.dictating = { from: Infinity, voiceAt: this.ear?.blocks ?? 0, spoke: false, lasting, limit: null };
+      this.unmarked.push(this.dictating);
+      this.mic.mark();
+    }
+    this.ear?.dictate(this.dictating);
+    if (this.mic.state === 'open') this.dictationOpened(this.dictating);
+    else this.settle('dictate');
     this.deps.onChange();
   }
 
   cut(kind: 'mute' | 'quit', at?: number): void {
-    this.closeMic(kind, at);
+    this.consentOn('cut');
+    this.endDictation();
+    this.settle(kind, at);
     this.deps.onChange();
   }
 
@@ -252,7 +289,8 @@ class DictationController implements Dictation {
     // Only what the person saw leaves, and only a final draft: text that came after their view, or speech still on its
     // way, sends nothing and shows the draft again. The button's state is not trusted.
     if (this.speechPending() || shown !== s.draft.text) return this.say(NOTICES.changed);
-    this.closeMic('send');
+    this.endDictation();
+    this.settle('send');
     const requestId = s.draft.requestId ?? randomUUID();
     const { generation } = s.place;
     const timer = setTimeout(() => this.sent({ generation, requestId, outcome: 'unknown', message: NOTICES.unknown }), DICTATION_LIMITS.sendMs);
@@ -284,9 +322,72 @@ class DictationController implements Dictation {
     this.deps.onChange();
   }
 
-  /** Speech heard that is not in the draft yet. */
+  /** Speech of a dictation that is not in the draft yet. */
   private speechPending(): boolean {
-    return (this.listening?.accepting === true && this.listening.segmenter.pending) || (this.session?.pending ?? 0) > 0;
+    return this.ear?.dictated === true || this.readings?.dictated === true;
+  }
+
+  private consentOn(event: ConsentEvent): void {
+    this.consent = nextConsent(this.consent, event, {
+      dictating: this.dictating !== null, lasting: this.dictating?.lasting === true, acting: this.acting !== null,
+    });
+  }
+
+  /**
+   * The one place that opens the microphone or closes it on purpose: it is open while the person dictates, and while the
+   * Bot acts and the consent stands. A microphone that is closing opens again, if it must, once it is closed.
+   */
+  private settle(reason: string, at?: number): void {
+    const s = this.session;
+    if (!s || (!this.dictating && !(this.acting && this.consent === 'given'))) return this.mic.close(reason, at);
+    this.ending = false;
+    if (this.mic.state !== 'closed') return;
+    const engine = this.engine.start();
+    if (!engine) return this.fail('absent');
+    this.ear = this.earOf(engine, s);
+    this.unmarked = [];
+    this.mic.open();
+  }
+
+  /** What an opening of the microphone hears goes to this engine and this mode, whatever comes after them. */
+  private earOf(engine: Engine, s: Session): StopEar {
+    if (this.readings?.engine !== engine) {
+      this.readings = new VoiceReadings(engine, {
+        acts: session => session === this.acting,
+        late: () => {
+          this.deps.stopOrder(this.now());
+          this.say(NOTICES.late);
+        },
+        failed: (failed, error) => this.engine.failed(failed, error),
+        changed: () => this.deps.onChange(),
+      });
+    }
+    return new StopEar({
+      readings: this.readings, lead: this.deps.stopLead, now: this.now,
+      acting: () => this.acting,
+      dictating: () => this.dictating,
+      order: (session, at) => { if (session === this.acting) this.deps.stopOrder(at); },
+      words: (text, joinsCut) => this.addToDraft(s, text, joinsCut),
+      changed: () => this.deps.onChange(),
+    });
+  }
+
+  /** The dictation ends; a phrase it began still belongs to it. `settle` then says whether the microphone stays open. */
+  private endDictation(): void {
+    const { dictating } = this;
+    if (!dictating) return;
+    if (dictating.limit) clearTimeout(dictating.limit);
+    this.dictating = null;
+    this.ending = true;
+  }
+
+  /** The engine or the microphone failed. While the Bot acts, the person learns that their voice no longer stops it. */
+  private fail(reason: MicFailure | EngineFailure): void {
+    const dictated = this.dictating !== null || this.speechPending();
+    this.consentOn('failed');
+    this.endDictation();
+    this.voiceLost = VOICE_STOP_LOST[reason];
+    this.say(this.consent === 'lost' && !dictated ? '' : NOTICES[reason]);
   }
 
   private say(text: string): void {
@@ -296,195 +397,80 @@ class DictationController implements Dictation {
 
   /** The consent is on and the mode is open: the engine loads and the helper waits, microphone closed. */
   private warm(): void {
-    this.startEngine();
-    this.startCapture();
+    this.engine.start();
+    this.mic.prepare();
   }
 
-  /** Starts the engine unless it runs. Returns why it cannot, at once: only a missing engine is known before it starts. */
-  private startEngine(): EngineFailure | null {
-    if (live(this.engine)) return null;
-    const command = this.deps.engineCommand();
-    if (!command) {
-      this.engine = { kind: 'failed', reason: 'absent' };
-      return 'absent';
-    }
-    const started = this.now();
-    const running = this.deps.startEngine(command, () => this.engineFailed(running, new EngineError('stopped')));
-    this.engine = { kind: 'starting', engine: running };
-    running.ready.then(() => {
-      if (this.engine.kind !== 'starting' || this.engine.engine !== running) return;
-      this.engine = { kind: 'ready', engine: running };
-      this.deps.log({ event: 'dictation-engine-ready', coldMs: Math.round(this.now() - started) });
-    }, (error: unknown) => this.engineFailed(running, error));
-    return null;
-  }
-
-  private stopEngine(): void {
-    if (live(this.engine)) this.engine.engine.close();
-    this.engine = { kind: 'off' };
-  }
-
-  private engineFailed(which: Engine, error: unknown): void {
-    if (!live(this.engine) || this.engine.engine !== which) return;
-    const reason = error instanceof EngineError ? error.reason : 'stopped';
-    this.engine = { kind: 'failed', reason };
-    this.deps.log({ event: 'dictation-engine-failed', reason });
-    if (this.mic !== 'closed' || (this.session?.pending ?? 0) > 0) {
-      this.closeMic('engine');
-      this.say(NOTICES[reason]);
+  private engineFailed(reason: EngineFailure): void {
+    if (this.mic.state !== 'closed' || this.speechPending()) {
+      this.mic.close('engine');
+      this.fail(reason);
     }
     this.deps.onChange();
-  }
-
-  private startCapture(): void {
-    if (this.capture) return;
-    const own: { capture: Capture | null } = { capture: null };
-    own.capture = this.deps.startCapture({
-      onMessage: message => { if (this.capture === own.capture) this.heard(message); },
-      onExit: () => {
-        if (this.capture !== own.capture) return;
-        this.capture = null;
-        if (this.mic === 'closed') return;
-        // Gone while it was asked to close: the microphone is closed. Gone otherwise: it went away.
-        const lost = this.mic !== 'closing';
-        this.micClosed('lost');
-        if (lost) this.say(NOTICES.lost);
-      },
-    });
-    this.capture = own.capture;
-  }
-
-  private stopCapture(): void {
-    this.capture?.stop();
-    this.capture = null;
-    if (this.mic !== 'closed') this.micClosed('stopped');
-  }
-
-  /** Stops using the microphone at once: a block that comes later is dropped. What was said still goes to the engine. */
-  private closeMic(reason: string, at?: number): void {
-    const open = this.listening;
-    if (!open?.accepting) return;
-    open.accepting = false;
-    open.cutAt = at ?? this.now();
-    open.reason = reason;
-    for (const timer of open.timers) clearTimeout(timer);
-    this.mic = 'closing';
-    this.capture?.close();
-    this.handle(open.segmenter.flush(), open);
-    const capture = this.capture;
-    if (!capture) return this.micClosed(reason);
-    // A helper that never confirms is killed: the end of its process closes the microphone, and its exit ends the closing.
-    open.timers.push(setTimeout(() => {
-      if (this.listening !== open || this.capture !== capture) return;
-      this.deps.log({ event: 'dictation-close-unconfirmed' });
-      capture.kill();
-    }, DICTATION_LIMITS.closeConfirmMs));
-  }
-
-  private micClosed(reason: string): void {
-    const open = this.listening;
-    this.listening = null;
-    this.mic = 'closed';
-    if (open) {
-      for (const timer of open.timers) clearTimeout(timer);
-      if (open.accepting) this.handle(open.segmenter.flush(), open);
-      const cutMs = open.cutAt === null ? null : Math.round((this.now() - open.cutAt) * 10) / 10;
-      this.deps.log({ event: 'dictation-closed', reason: open.cutAt === null ? reason : open.reason, blocks: open.blocks, cutMs });
-    }
-    this.deps.onChange();
-  }
-
-  private heard(message: CaptureMessage): void {
-    switch (message.event) {
-      case 'opened': return this.opened();
-      case 'block': return this.block(message.pcm);
-      case 'lost':
-        this.closeMic('lost');
-        return this.say(NOTICES.lost);
-      case 'refused':
-        this.micClosed('refused');
-        return this.say(NOTICES.refused);
-      case 'closed': return this.micClosed('closed');
-      case 'ended':
-        if (message.reason === 'missing-dependency') this.say(NOTICES['missing-dependency']);
-        return;
-      case 'idle': return;
-    }
   }
 
   private opened(): void {
-    const open = this.listening;
-    if (this.mic !== 'opening' || !open) return;
-    this.mic = 'open';
-    open.timers.push(
-      setTimeout(() => { if (open.blocks === 0) this.stopWith(NOTICES.silent, 'silent'); }, DICTATION_LIMITS.firstBlockMs),
-      setTimeout(() => this.stopWith(NOTICES.limit, 'limit'), DICTATION_LIMITS.listenMs),
-    );
-    this.deps.log({ event: 'dictation-opened' });
+    if (this.dictating) this.dictationOpened(this.dictating);
+    else this.deps.log({ event: 'stop-words-opened' });
     this.deps.onChange();
   }
 
-  private stopWith(notice: string, reason: string): void {
-    this.closeMic(reason);
-    this.say(notice);
+  private marked(): void {
+    const dictating = this.unmarked.shift();
+    if (!dictating || !this.ear) return;
+    dictating.from = this.ear.blocks + 1 + MARK_GUARD_BLOCKS;
+    dictating.voiceAt = this.ear.blocks;
   }
 
-  private block(pcm: Int16Array): void {
-    const open = this.listening;
-    if (!open?.accepting || this.mic !== 'open') return;
-    open.blocks++;
-    this.handle(open.segmenter.push(pcm), open);
-    this.closeWhenQuiet(open);
+  private dictationOpened(dictating: Dictating): void {
+    this.consentOn('dictated');
+    dictating.limit = setTimeout(() => {
+      this.endDictation();
+      this.settle('limit');
+      this.say(NOTICES.limit);
+    }, DICTATION_LIMITS.listenMs);
+    this.deps.log({ event: 'dictation-opened' });
+  }
+
+  private closed(): void {
+    this.endDictation();
+    this.ear?.flush();
+    this.ear = null;
+    this.ending = false;
+    this.settle('closed');
+    this.deps.onChange();
+  }
+
+  private sound(pcm: Int16Array): void {
+    this.ear?.push(pcm);
+    const { dictating } = this;
+    if (dictating) this.endWhenQuiet(dictating);
   }
 
   /**
-   * The microphone closes by itself only after a silence, with nothing pending: `closeMs` once words were heard,
+   * The dictation ends by itself only after a silence, with nothing pending: `closeMs` once words were heard,
    * `noSpeechMs` before. Silence counts from the last voice, or from the opening. A breath before the first phrase is
    * voice without words: the longer wait still holds. Noise too short to start speech is silence.
    */
-  private closeWhenQuiet(open: Listening): void {
-    if (!open.accepting || this.speechPending()) return;
-    const silence = open.blocks - open.voiceAt;
-    if (open.spoke && silence >= blocksOf(DICTATION_LIMITS.closeMs)) this.closeMic('quiet');
-    else if (!open.spoke && silence >= blocksOf(DICTATION_LIMITS.noSpeechMs)) {
-      this.closeMic('nothing');
-      this.say(NOTICES.nothing);
-    }
+  private endWhenQuiet(dictating: Dictating): void {
+    if (!this.ear || this.speechPending()) return;
+    const silence = this.ear.blocks - dictating.voiceAt;
+    if (silence < blocksOf(dictating.spoke ? DICTATION_LIMITS.closeMs : DICTATION_LIMITS.noSpeechMs)) return;
+    this.endDictation();
+    this.settle(dictating.spoke ? 'quiet' : 'nothing');
+    if (dictating.spoke) this.deps.onChange();
+    else this.say(NOTICES.nothing);
   }
 
-  private handle(events: SegmenterEvent[], open: Listening): void {
-    for (const event of events) {
-      if (event.kind !== 'segment') continue;
-      open.voiceAt = Math.max(open.voiceAt, event.voiceEnd);
-      this.transcribe(event.pcm, event.joinsCut, () => { open.spoke = true; });
-    }
-    if (events.length) this.deps.onChange();
+  private addToDraft(s: Session, text: string, joinsCut: boolean): void {
+    s.spoken.text = stitch(s.spoken.text, text, joinsCut);
+    const { before, text: said } = s.spoken;
+    const joined = before && said ? `${before} ${said}` : before + said;
+    if (joined !== s.draft.text) s.draft = { text: joined.slice(0, DRAFT_MAX), requestId: null, sending: null };
   }
 
-  /** `heard`: the engine found words in the segment, hesitations included. */
-  private transcribe(pcm: Int16Array, joinsCut: boolean, heard: () => void): void {
-    const s = this.session;
-    if (!s || !live(this.engine)) return;
-    const running = this.engine.engine;
-    s.pending++;
-    running.transcribe(pcm).then(text => {
-      if (text.trim()) heard();
-      s.spoken.text = stitch(s.spoken.text, text, joinsCut);
-      const { before, text: said } = s.spoken;
-      const joined = before && said ? `${before} ${said}` : before + said;
-      if (joined !== s.draft.text) s.draft = { text: joined.slice(0, DRAFT_MAX), requestId: null, sending: null };
-    }, (error: unknown) => this.engineFailed(running, error)).finally(() => {
-      s.pending = Math.max(0, s.pending - 1);
-      if (s.ended) this.finish(s);
-      this.deps.onChange();
-    });
-  }
-
-  /** A mode that ended: once its last segment is transcribed, its draft goes back to its thread and its engine stops. */
+  /** A mode that ended, once its last words are read: its draft goes back to its thread. */
   private finish(s: Session): void {
-    if (!s.ended || s.pending > 0) return;
-    s.ended.engine?.close();
-    s.ended.engine = null;
     if (s.draft.sending !== null) clearTimeout(s.draft.sending);
     // Always returned, with the requestId of a send the page may hold: the page may never have taken it (a reload, a crash,
     // another thread). The page keeps the text only if that send left nothing, so it never shows twice.

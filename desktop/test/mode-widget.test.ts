@@ -12,6 +12,7 @@ import type { ShareKind } from '../src/window-share';
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 const CLOSED: DictationView = {
   listening: false, closing: false, busy: false, pending: false, draft: '', editable: true, sending: false, canDictate: true, canMute: false, canSend: false, canClear: false, notice: '',
+  stopWords: 'off', voiceLost: '', idlePeriod: 0,
 };
 const session = (generation: number, face: Record<string, unknown> = {}) => ({
   generation, botName: 'Mino', botShape: 'sprout', botColor: '#8de343', threadTitle: 'Escapade à Québec', ...face,
@@ -48,7 +49,7 @@ function harness(options: { shareAvailable?: boolean; readyMs?: number; defer?: 
       dictate: () => calls.push('dictate'), send: shown => calls.push(`send:${shown}`), clear: () => calls.push('clear'), edit: text => calls.push(`edit:${text}`),
     },
     pilot: {
-      kind: () => 'idle', stop: reason => calls.push(`pilot-stop:${reason}`),
+      kind: () => 'idle', session: () => null, stop: reason => calls.push(`pilot-stop:${reason}`),
       question: { view: () => question, shown: id => calls.push(`shown:${id}`), hidden: id => calls.push(`hidden:${id}`), decide: (id, confirm) => calls.push(`decide:${id}:${confirm}`) },
     },
     log: event => logged.push(event),
@@ -78,7 +79,7 @@ test('the widget opens with the session’s Bot and thread, shows once its page 
   assert.deepEqual(h.shown[0], {
     botName: 'Mino', botShape: 'sprout', botColor: '#8de343', threadTitle: 'Escapade à Québec',
     generation: 3, activity: 'idle', reply: '', share: 'idle', shareAvailable: true, view: 'bar', stopping: false, held: false, dictation: CLOSED,
-    pilot: 'idle', question: null,
+    pilot: 'idle', stopShortcut: false, question: null,
   });
   h.widget.ended(2);
   assert.equal(h.last().closed, false, 'the end of another generation leaves it open');
@@ -234,7 +235,7 @@ test('a widget window that cannot open fails the widget and ends the mode, with 
     leave: generation => left.push(generation),
     openThread: () => undefined,
     dictation: { view: () => CLOSED, dictate: () => undefined, send: () => undefined, clear: () => undefined, edit: () => undefined },
-    pilot: { kind: () => 'idle', stop: () => undefined, question: { view: () => null, shown: () => undefined, hidden: () => undefined, decide: () => undefined } },
+    pilot: { kind: () => 'idle', session: () => null, stop: () => undefined, question: { view: () => null, shown: () => undefined, hidden: () => undefined, decide: () => undefined } },
     log: event => logged.push(event),
     readyMs: 60_000,
     defer: run => run(),
@@ -305,8 +306,10 @@ test('the dictation’s buttons act only when its state shows them, and « Dicte
   h.widget.entered(session(1));
   h.last().events.ready();
   h.last().events.draft('avant le premier état');
-  for (const command of ['mute', 'send-draft', 'clear-draft'] as const) h.last().events.command(command);
+  for (const command of ['send-draft', 'clear-draft'] as const) h.last().events.command(command);
   assert.deepEqual([h.calls, h.stops.length], [['edit:avant le premier état'], 0], 'hidden buttons do nothing; the draft field is the keyboard');
+  h.last().events.command('mute');
+  assert.deepEqual(h.stops.map(stop => stop.kind), ['mute'], 'a mute is never refused: the press may race the microphone’s own close');
   h.last().events.command('dictate');
   assert.deepEqual([h.calls.at(-1), h.widget.state()?.view], ['dictate', 'panel']);
   h.setDictation({ listening: true, busy: true, canDictate: false, canMute: true, editable: false });

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import {
   cornerOf, fitOnScreen, isWidgetCommand, pressedAt, resized, type Rect, type WidgetWindow, type WidgetWindowEvents,
 } from './mode-widget';
-import { DRAFT_MAX } from './dictation';
+import { DRAFT_MAX } from './dictation-notices';
 import { draftInput } from './widget-dictation';
 import { widgetDrawing, type WidgetFace, type WidgetState } from './widget-drawing';
 import { lockSession } from './window';
@@ -46,6 +46,7 @@ const GIVE_BACK_ICON = ICON('<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5
 const MIC_PATH = '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/>';
 const MIC_ICON = ICON(MIC_PATH, 1.9);
 const DONE_ICON = ICON('<path d="M5 12.5l4.5 4.5L19 7.5"/>', 2.25);
+const MIC_OFF_ICON = ICON(`${MIC_PATH}<path d="M4 4l16 16"/>`, 1.9);
 /** Ctrl with these keys edits the draft, as in any text field. */
 const EDIT_KEYS = ['a', 'c', 'v', 'x', 'z', 'y', 'backspace', 'delete', 'arrowleft', 'arrowright', 'arrowup', 'arrowdown', 'home', 'end', 'enter'];
 
@@ -106,6 +107,11 @@ button:focus-visible { outline: 3px solid var(--ring); outline-offset: 2px; }
 .stop:hover { background: var(--danger-surface); color: var(--danger-text); }
 #share-stop, #stop-pilot { color: var(--danger); }
 #mute { background: var(--primary); color: var(--on-primary); }
+#mute[data-ends="dictation"] svg:last-child, #mute[data-ends="listening"] svg:first-child { display: none; }
+/* One more button and a longer status than the narrow toolbar holds: the name and the status take their own line. */
+#widget:is([data-view="panel"], [data-asking]):not([data-stop-words="off"]) .toolbar { flex-wrap: wrap; justify-content: flex-end; }
+#widget:is([data-view="panel"], [data-asking]):not([data-stop-words="off"]) .copy { order: 1; flex-basis: 100%; }
+#widget:is([data-view="panel"], [data-asking]):not([data-stop-words="off"]) .face { margin-right: auto; }
 #widget[data-view="icon"] .copy, #widget[data-view="icon"] #more, #widget[data-view="icon"] #interrupt, #widget[data-view="icon"] #dictate { display: none; }
 #widget:not([data-view="panel"]):not([data-asking]) #panel { display: none; }
 /* While a question waits, the panel keeps only « Reprendre la main », and a summary too long for the screen scrolls. */
@@ -156,7 +162,7 @@ function page(face: string, color: string): string {
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
 <title>EzraBot — Mode bureau</title><style>
 ${STYLE}</style></head><body>
-<div id="widget" data-view="bar" data-activity="idle">
+<div id="widget" data-view="bar" data-activity="idle" data-stop-words="off">
 <div class="toolbar">
 <button id="face" class="face" type="button"><svg viewBox="0 0 100 90" aria-hidden="true" style="--bot-color:${color}">${face}</svg></button>
 <div class="copy"><strong id="name"></strong><span id="status" class="status"><span id="thread"></span><span id="activity"></span></span></div>
@@ -165,7 +171,7 @@ ${STYLE}</style></head><body>
 hidden>${SHARE_STOP_ICON}</button>
 <button id="interrupt" class="control" type="button" aria-label="Interrompre la réponse" title="Interrompre la réponse" hidden>${INTERRUPT_ICON}</button>
 <button id="dictate" class="control" type="button" aria-label="Dicter" title="Dicter" hidden>${MIC_ICON}</button>
-<button id="mute" class="control" type="button" aria-label="Terminer la dictée" title="Terminer la dictée" hidden>${DONE_ICON}</button>
+<button id="mute" class="control" type="button" hidden>${DONE_ICON}${MIC_OFF_ICON}</button>
 <button id="more" class="control" type="button" aria-controls="panel">${CHEVRON}</button>
 <button id="stop" class="control stop" type="button" aria-label="Arrêter le mode bureau" title="Arrêter le mode bureau">${STOP_ICON}</button>
 </div>
@@ -258,8 +264,9 @@ function servePage(window: BrowserWindow, live: () => boolean, events: WidgetWin
   };
   const listeners: [string, (event: IpcMainEvent, ...args: unknown[]) => void][] = [
     [READY_CHANNEL, event => { if (fromWidget(event)) events.ready(); }],
-    [COMMAND_CHANNEL, (event, command, at, shown) => {
-      if (fromWidget(event) && isWidgetCommand(command)) events.command(command, pressedNow(at), draftInput(shown, DRAFT_MAX) ?? undefined);
+    [COMMAND_CHANNEL, (event, command, at, shown, idlePeriod) => {
+      if (!fromWidget(event) || !isWidgetCommand(command)) return;
+      events.command(command, pressedNow(at), draftInput(shown, DRAFT_MAX) ?? undefined, typeof idlePeriod === 'number' ? idlePeriod : null);
     }],
     [SIZE_CHANNEL, (event, width, height) => {
       const size = fromWidget(event) ? sizeOf(width, height) : null;
