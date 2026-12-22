@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import type { ReadableStreamDefaultReader } from 'node:stream/web';
 import { test } from 'node:test';
 import { sse, startFakeProvider, type Scripted } from './fixtures/fake-provider.js';
 
@@ -16,27 +17,41 @@ for (const { kind, script, expected } of answers) {
     const exchange = async (question: number) => {
       const response = await ask(fake.baseUrl, question);
       assert.deepEqual([response.status, await response.text()], expected);
+      return response.headers.get('connection');
     };
 
     // fetch may open a second connection for the second request: after two, any connection it kept is idle.
-    await exchange(1);
-    await exchange(2);
+    const first = await exchange(1);
+    const second = await exchange(2);
     const third = exchange(3);
     fake.closeIdleConnections();
-    await third;
+    assert.deepEqual([first, second, await third], ['close', 'close', 'close']);
     assert.deepEqual(fake.requests.map(request => request.body), [{ question: 1 }, { question: 2 }, { question: 3 }]);
   });
 }
 
 test('une réponse coupée en cours de flux reste une erreur, pas une fin normale', async () => {
   const fake = await startFakeProvider([{ events: [sse('début')], hang: true }]);
-  let response: Response;
+  const chunks: Uint8Array[] = [];
+  let reader: ReadableStreamDefaultReader<Uint8Array>;
   try {
-    response = await ask(fake.baseUrl, 1);
+    const response = await ask(fake.baseUrl, 1);
     assert.equal(response.status, 200);
+    assert.ok(response.body);
+    reader = response.body.getReader();
+    const first = await reader.read();
+    assert.ok(first.value?.byteLength);
+    chunks.push(first.value);
   } finally {
     await fake.close();
   }
-  await assert.rejects(response.text(), TypeError);
+  await assert.rejects(async () => {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return;
+      chunks.push(value);
+    }
+  }, TypeError);
+  assert.equal(Buffer.concat(chunks).toString(), 'data: début\n\n');
   assert.equal(fake.requests.length, 1);
 });
