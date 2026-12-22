@@ -2,8 +2,8 @@
 import type { ActArgs, Shown } from './desktop-act.js';
 import type { DesktopEffect, DesktopGesture } from './desktop-pilot.js';
 import {
-  focusAfter, judge, NOWHERE, pressesOf, sameName,
-  isWritten, namesPlace, writesText, type Focus, type JudgedAct, type Judgement,
+  focusAfter, isCalledField, judge, namesPlace, NOWHERE, pressesOf, sameName, sameWords,
+  writesText, type Focus, type JudgedAct, type Judgement,
 } from './desktop-sensitive.js';
 
 /**
@@ -18,10 +18,12 @@ export type Agreement = {
   /** Where the last click landed: a new name for the same field does not make it another one. */
   at: Place;
   marks: Mark[];
+  /** The places where the Bot wrote: they are fields, and not buttons. */
+  written: string[];
   /** What the person refused, or left without an answer. */
   refused: Set<DesktopEffect>;
 };
-export const newAgreement = (): Agreement => ({ focus: NOWHERE, at: null, marks: [], refused: new Set() });
+export const newAgreement = (): Agreement => ({ focus: NOWHERE, at: null, marks: [], written: [], refused: new Set() });
 
 const NEAR = { x: 60, y: 24 } as const;
 /** Two places a person would call the same, in pixels of the shown image. */
@@ -41,10 +43,11 @@ function again(before: readonly string[], next: readonly string[]): boolean {
 }
 /** « lien » alone names no place to compare, but said twice it is the same one. */
 const samePlace = (mark: Mark, { focus, at }: Agreement, last: Shown): boolean => near(mark.at, at, last)
-  || mark.names.some(name => focus.names.some(now => name === now || sameName(name, now)));
+  || mark.names.some(name => focus.names.some(now => sameWords(name, now) || sameName(name, now)));
 /** Nobody knows where the keys go, then or now: a sign such as « # » is not the same press inside a longer text, for a field. */
 const samePressesNowhere = (before: readonly string[], next: readonly string[]): boolean => again(before, next)
   && (before.length === next.length || before.includes('enter') || before.includes('space'));
+const writesLetters = (gesture: DesktopGesture): boolean => gesture.kind === 'type' && gesture.text.trim() !== '';
 /** The click, Enter or Espace that presses a button. */
 function pressesButton(gesture: DesktopGesture): boolean {
   if (gesture.kind === 'click') return gesture.button === 'left';
@@ -53,15 +56,18 @@ function pressesButton(gesture: DesktopGesture): boolean {
   return presses.includes('enter') || (presses.length > 0 && presses.every(press => press === 'space'));
 }
 /** The same button by its name, the one said now or the one the keyboard is on, whatever presses it. A field is not a button. */
-function sameButton(mark: Mark, args: ActArgs, gesture: DesktopGesture, { focus }: Agreement): boolean {
-  if (!pressesButton(mark.gesture) || !pressesButton(gesture)) return false;
+function sameButton(mark: Mark, args: ActArgs, gesture: DesktopGesture, { focus, written }: Agreement): boolean {
   const byKey = mark.gesture.kind !== 'click';
+  if (!pressesButton(mark.gesture) || writesLetters(mark.gesture)) return false;
+  // What was clicked is a button: any space there presses it.
+  if (!pressesButton(gesture) && (byKey || !pressed(gesture).includes('space'))) return false;
   const said = mark.gesture.kind === 'keys' ? { target: mark.target, keys: mark.gesture.keys } : { target: mark.target };
-  const first = byKey ? [...(namesPlace(said) ? [mark.target] : []), ...mark.names].filter(name => !isWritten(name)) : [mark.target];
+  const isField = (name: string): boolean => isCalledField(name) || written.some(each => sameWords(each, name));
+  const first = byKey ? [...(namesPlace(said) ? [mark.target] : []), ...mark.names].filter(name => !isField(name)) : [mark.target];
   const next = [args.target, ...(gesture.kind === 'click' ? [] : focus.names)];
   // Two clicks on « lien » may be two links. A click and a key on it are not told apart.
   const bare = byKey || gesture.kind !== 'click';
-  return first.some(a => next.some(b => (bare && a === b) || sameName(a, b)));
+  return first.some(a => next.some(b => (bare && sameWords(a, b)) || sameName(a, b)));
 }
 /** The same gesture again: a click close to the first one, or the same keys going down in the same field, typed or pressed. */
 function same(mark: Mark, gesture: DesktopGesture, agreement: Agreement, last: Shown): boolean {
@@ -107,6 +113,7 @@ export function agreed(agreement: Agreement, args: ActArgs, gesture: DesktopGest
 export function left(agreement: Agreement, args: ActArgs, gesture: DesktopGesture): void {
   const before = agreement.focus.names;
   agreement.focus = focusAfter(agreement.focus, judged(args, gesture));
+  if (writesLetters(gesture)) agreement.written.push(...agreement.focus.names);
   // Tab went to another place than the one clicked.
   if (gesture.kind === 'keys' && before.length > 0 && !before.some(name => agreement.focus.names.includes(name))) agreement.at = null;
   if (gesture.kind === 'click') agreement.at = { x: gesture.x, y: gesture.y };

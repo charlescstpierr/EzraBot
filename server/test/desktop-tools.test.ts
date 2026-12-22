@@ -311,7 +311,8 @@ test('a refused button stays refused, whatever presses it: a click, Enter or Esp
 
 test('a refused checkbox stays refused; the name of a key says nothing of the next place it goes to', async t => {
   const space = { action: 'keys', keys: ['space'], target: 'touche espace' };
-  for (const target of ['case Renouvellement automatique', 'checkbox Auto-renew', 'Document public', 'Rendre mon courriel public', 'lien', 'case']) {
+  for (const target of ['case Renouvellement automatique', 'checkbox Auto-renew', 'Document public', 'Rendre mon courriel public', 'Document visible par tous', 'Lock document',
+    'Courriel visible par tous', 'lien', 'case']) {
     for (const [first, next] of [[{ ...CLICK, target }, space], [space, { ...CLICK, target }]]) {
       const { app, bot } = await turn(t);
       app.person = 'refused';
@@ -341,6 +342,7 @@ test('after a refused Enter, the Bot may still write a sentence without Enter, a
     const { app, bot } = await turn(t);
     app.person = 'refused';
     await bot.act({ ...CLICK, target });
+    await bot.act({ action: 'type', text: 'Bonjour', target });
     refusedWith(await bot.act({ action: 'keys', keys: ['enter'], target, effect: 'send', zone: ZONE }), /Geste non confirmé/);
     assert.equal((await bot.act({ action: 'type', text: 'Bonjour à toi', target })).success, true, target);
     assert.equal((await bot.act({ ...CLICK, x: 750, target })).success, true, target);

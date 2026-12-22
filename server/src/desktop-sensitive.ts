@@ -274,37 +274,53 @@ const leaves = (press: Press): boolean => press.includes('tab') || (press.length
 const EDITOR = words('document*, editeur*, editor*, paragraph*, corps, body, brouillon*, draft*');
 
 const PASTE = words('coller, paste');
-/** A click there gives the keyboard to that place, and not back to the one before. */
-const FIELD = words(`champ, champs, field, zone de texte, text box, barre d adresse, address bar, search box, nom, prenom, name, identifiant, username,
-  utilisateur, cellule, cell, case, checkbox, note, notes, adresse, address, courriel, email, ville, city, code postal, telephone, phone, description,
-  number, motif`);
-/** What a menu or a toolbar does, and not a field: « Copier l’adresse du lien », « Match case ». */
-const DOES = words(`copy, cut, match, select, find, open, save, show, insert, undo, redo, view, new, go, reply, send, delete, clear,
+const FIELD = words(`champ, champs, field, zone de texte, zone de saisie, text box, barre d adresse, barre de recherche, address bar, search box, nom, prenom,
+  name, identifiant, username, utilisateur, cellule, cell, case, checkbox, note, notes, adresse, address, courriel, email, ville, city, code postal,
+  telephone, phone,
+  numero, number, description, motif, titre du, titre de`);
+/** What a menu or a toolbar does: « Copier l’adresse du lien », « Match case ». */
+const DOES = words(`copy, cut, match, select, find, open, save, show, insert, undo, redo, view, go, reply, send, delete, clear, attach, export, print, edit,
+  add, pin, quote, translate, transfer, archive, format, close, hide, download, upload, import, reorder, sort, group, deliver, answer, duplicate, lock,
+  make, ship, bill, use, leave, mute, unlink, keep, change, update, remove, rename, move, share, sync, verify, reset, set, manage, block, call, forward,
   copier, couper, ajouter, inserer, modifier, supprimer, effacer, afficher, masquer, ouvrir, partager, envoyer, transferer, enregistrer, renommer, changer,
   deplacer, selectionner, traduire, repondre, reduire, mettre, rendre, joindre, prendre, reprendre, atteindre, citer, inscrire`);
-/** Any other French verb, seen by what follows it: « Exporter la note », and not « Server address ». */
+/** Any other French verb, seen by the little word after it: « Fermer le terminal », and not « Server address ». */
 const VERB = /(?:er|ir|re)$/;
-const ARTICLE = words(`l, la, le, les, un, une, des, ce, cet, cette, ces, mon, ma, mes, ton, ta, tes, son, sa, ses, notre, nos, votre, vos, tout, tous, toute,
-  toutes`);
-/** What invites to write in a field, and nouns that end as a verb does. */
-const NO_VERB = words(`saisir, entrer, ecrire, rediger, taper, remplir, filtrer, chercher, rechercher, barre, titre, fenetre, membre, nombre, dossier,
-  fichier, courrier`);
+const AFTER_VERB = words(`l, la, le, les, un, une, des, ce, cet, cette, ces, mon, ma, mes, ton, ta, tes, son, sa, ses, notre, nos, votre, vos, tout, tous,
+  toute, toutes, a, au, aux, par, en, sur, vers, dans`);
+/** What invites to write in a field. */
+const INVITES = words('saisir, entrer, ecrire, rediger, taper, remplir, chercher, rechercher, filtrer, enter, type, write');
+const PLACES = [FIELD, SEARCH, TERMINAL, PASSWORD, CARD, EDITOR, LETTER_BODY, SENDS_ON_ENTER];
+/** What a menu or a toolbar does with a place, which is not that place. « Choisir un mot de passe » is one: in doubt, a secret is kept. */
 const does = (place: string): boolean => {
   const [first = '', second = ''] = place.split(' ');
-  return has(first, DOES) || (VERB.test(first) && has(second, ARTICLE) && !has(first, NO_VERB));
+  if (has(first, DOES)) return true;
+  return VERB.test(first) && has(second, AFTER_VERB) && !has(first, INVITES) && !has(place, PASSWORD) && !has(place, CARD);
 };
-/** A place that may have the keyboard. */
-const isField = (target: string): boolean => {
+/** A place that may have the keyboard: a menu clicked next does not make the server forget it. */
+const mayHoldKeys = (target: string): boolean => {
   const place = plain(target);
-  if (has(place, BUTTON) || has(place, PASTE)) return false;
-  return [FIELD, SEARCH, TERMINAL, PASSWORD, CARD, EDITOR, LETTER_BODY].some(list => has(place, list)) || sends(place);
+  return !has(place, BUTTON) && !has(place, PASTE) && !does(place) && PLACES.some(list => has(place, list));
 };
-const takesFocus = (target: string): boolean => isField(target) && !does(plain(target));
-
-/** What is on or off, and not written: « Document public ». */
-const TICKED = words('case, checkbox, public, publics, publique, publiques, prive*, private, partage, partages, partagee, partagees, shared');
-/** A field to write in: Enter there acts on its text, and a click only puts the keyboard there. */
-export const isWritten = (target: string): boolean => takesFocus(target) && !has(plain(target), TICKED);
+const BEFORE_NAME = words(`le, la, l, votre, vos, mon, ma, nouveau, nouvel, nouvelle, ancien, ancienne, premier, premiere, dernier, derniere, the, your, my,
+  new`);
+const ENGLISH_FIELD = words('name, username, address, email, password, passcode, number, phone, city, field, box, body');
+/** On or off, or a state: « Document visible par tous ». */
+const STATE = words(`visible*, accessible*, public, publics, publique, publiques, prive*, private, partage, partages, partagee, partagees, shared, ouvert*,
+  definitif*, par`);
+/**
+ * A click there surely gives the keyboard to that place. The name says so by its first word in French, by its last one in English. For any
+ * other name the field before may still have the keyboard: a question too many costs less than a secret in the wrong place.
+ */
+function takesFocus(target: string): boolean {
+  if (!mayHoldKeys(target)) return false;
+  const said = plain(target).split(' ');
+  const place = said.slice(said.findIndex(word => !has(word, BEFORE_NAME))).join(' ');
+  if (has(place, STATE)) return false;
+  return [...PLACES, INVITES].some(list => place.search(list) === 0) || has(place.split(' ').at(-1) ?? '', ENGLISH_FIELD);
+}
+/** A field by its own name, whatever is in it. Any other place is one once the Bot wrote there: a switch says « Document » too. */
+export const isCalledField = (target: string): boolean => /^(?:champ|zone|barre|field) /.test(plain(target));
 
 /** The line the Bot wrote, once these keys went down. */
 function lineAfter(line: string, presses: readonly Press[]): string {
@@ -344,7 +360,7 @@ function afterClick(focus: Focus, target: string): Focus {
   // « Coller » writes in the field and gives it back.
   if (has(plain(target), PASTE)) return { ...focus, sure: false };
   if (takesFocus(target)) return { names: [target], line: '', sure: true };
-  const behind = [...focus.names, ...(focus.behind ?? [])].filter(isField);
+  const behind = [...focus.names, ...(focus.behind ?? [])].filter(mayHoldKeys);
   return { names: [target], line: focus.line, sure: true, ...(behind.length ? { behind } : {}) };
 }
 /** What the server knows of the focus once this gesture left. */
@@ -424,6 +440,7 @@ export function judge(act: JudgedAct, focus: Focus = NOWHERE): Judgement {
 }
 /** Whether two targets have the same words, but for what they say they are: « bouton », « case ». */
 const KIND = words('bouton, button, case, checkbox, lien, link, onglet, icone, icon, interrupteur, option, le, la, les, the');
+export const sameWords = (a: string, b: string): boolean => plain(a) === plain(b);
 export const sameName = (a: string, b: string): boolean => {
   const [first, second] = [a, b].map(name => plain(name).replace(KIND, ' ').replace(/ +/g, ' ').trim());
   return first !== '' && first === second;
