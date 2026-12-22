@@ -457,8 +457,10 @@ function startTurn(params: Record<string, unknown>) {
         return complete(threadId, turnId, 'completed');
       case 'stream':
         return streamed(threadId, turnId, STREAMED, 12, 25, () => complete(threadId, turnId, 'completed'));
-      case 'stream-gated':
-        return streamed(threadId, turnId, STREAMED, 12, 25, () => complete(threadId, turnId, 'completed'), () => existsSync(process.env.MINO_TEST_GATE ?? ''));
+      case 'stream-gated': {
+        const [endGate] = args;
+        return streamed(threadId, turnId, STREAMED, 12, 25, () => complete(threadId, turnId, 'completed'), () => existsSync(endGate ?? ''));
+      }
       case 'stream-cut':
         return streamed(threadId, turnId, STREAMED.slice(0, 80) + '"}', 6, 10, () => complete(threadId, turnId, 'completed'));
       case 'gated': {

@@ -238,11 +238,18 @@ test('over HTTP: cancelling a task stops its physical call, and deletion waits f
 
 test('with the real adapter, official deltas become persisted states, and a cut answer stays partial and unvalidated', async () => {
   const fixture = fileURLToPath(new URL('./fixtures/fake-app-server.js', import.meta.url));
-  const endGate = join(mkdtempSync(join(tmpdir(), 'mino-gate-')), 'open');
-  process.env.MINO_TEST_GATE = endGate;
   for (const scenario of ['stream-gated', 'stream-cut'] as const) {
+    const endGate = scenario === 'stream-gated' ? join(mkdtempSync(join(tmpdir(), 'mino-gate-')), 'open') : null;
     const store = openStore({ path: join(mkdtempSync(join(tmpdir(), 'mino-real-')), 'mino.sqlite'), mascots: loadMascots(join(root, 'assets/mascots.json')) });
-    const engineFor = () => createCodexEngine({ command: process.execPath, args: [fixture, scenario], workDir: mkdtempSync(join(tmpdir(), 'mino-cwd-')), clientVersion: 'test', requestTimeoutMs: 2000, turnTimeoutMs: 10_000, interruptGraceMs: 300 });
+    const engineFor = () => createCodexEngine({
+      command: process.execPath,
+      args: endGate ? [fixture, scenario, endGate] : [fixture, scenario],
+      workDir: mkdtempSync(join(tmpdir(), 'mino-cwd-')),
+      clientVersion: 'test',
+      requestTimeoutMs: 2000,
+      interruptGraceMs: 300,
+      ...(endGate ? { turnTimeoutMs: 10_000 } : {}),
+    });
     const engines = { chat: engineFor(), doc: engineFor() };
     const worker = createWorker({ store, engines, progressIntervalMs: 10 });
     try {
@@ -253,8 +260,8 @@ test('with the real adapter, official deltas become persisted states, and a cut 
       const unsubscribe = store.onChange(() => {
         const body = store.view().tasks.find(t => t.id === taskId)?.progress?.body;
         if (!body) return;
+        if (endGate && bodies.size === 0) writeFileSync(endGate, '');
         bodies.add(body);
-        writeFileSync(endGate, '');
       });
       worker.kick();
       await worker.idle();
