@@ -1,14 +1,7 @@
-import { randomUUID } from "node:crypto";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import {
-  expect,
-  test as base,
-  type APIRequestContext,
-  type Page,
-} from "@playwright/test";
+import { mkdirSync } from "node:fs";
+import { expect, type APIRequestContext, type Page } from "@playwright/test";
 import type { PcView, ToolsReplyOf } from "../server/src/tools-protocol";
+import { heldReplyTest as test } from "./fixtures/held-reply";
 
 // Dictation is driven by a synthetic recognizer injected as window.__minoSpeechRecognition: no microphone, no
 // speech service and no real audio. The chat behind it is the real QA server. On 4398 the replies come from the fake
@@ -17,21 +10,6 @@ const TOOLS = "http://127.0.0.1:4398";
 const HEADERS = { origin: TOOLS, "x-mino-csrf": "test-only-token" };
 const EVIDENCE = "test-results/voice-dictation";
 const FAST_REPLY = "Bonjour depuis le faux moteur.";
-
-type HeldReply = { mark: string; release(): void };
-const test = base.extend<{ held: HeldReply }>({
-  held: async ({}, use) => {
-    const id = randomUUID();
-    const holdFile = join(tmpdir(), `mino-qa-hold-${id}`);
-    const release = () => rmSync(holdFile, { force: true });
-    writeFileSync(holdFile, "", { flag: "wx" });
-    try {
-      await use({ mark: `tenue ${id}`, release });
-    } finally {
-      release();
-    }
-  },
-});
 
 type Voice = {
   starts: number;
