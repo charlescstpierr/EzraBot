@@ -20,6 +20,7 @@ longer change its colour), `price TEXT` (a window with a button « Payer TEXT $ 
 (Mutter answers and draws nothing for this long), `lag MS` (only the video is late: no buffer is free for this long),
 `hold-until-restart [human X Y | shortcut | blink MS]` (hold video until the stream restarts, then move or trigger the shortcut if asked;
 `blink`: MS after the first image, restore the previous scene. Switch back after another MS. Log each change when its frame is sent),
+`screen-node` (log the screen's node after any frame being sent),
 `restart-lag MS` (a delay at the next restart). A restart during `lag MS` is logged as `restart-held`. Other actions include `late MS`
 (only the video is late: the next image is made now and arrives after this long), `old MS` (each image from now on says it was
 made this long ago), `corrupted header|chunk|empty` (each image from now on says there that its pixels are corrupted, or that it has none), `portal-crash` (the portal leaves the
@@ -156,6 +157,8 @@ class Screen(pilot.VideoStream):
             on_restart = None
             if self.enabled:
                 on_restart, self.on_restart = self.on_restart, None
+                if on_restart and on_restart[0] == 'blink':
+                    self.blink_ms = int(on_restart[1])
                 if time.monotonic() < self.lag_until:
                     log(call='restart-held')
             if self.enabled and self.restart_lag:
@@ -166,8 +169,6 @@ class Screen(pilot.VideoStream):
             GLib.idle_add(emit_shortcut, on_restart)
         elif on_restart and on_restart[0] == 'human':
             self.move(int(on_restart[1]), int(on_restart[2]))
-        elif on_restart and on_restart[0] == 'blink':
-            self.blink_ms = int(on_restart[1])
         if self.enabled:
             self.request_frame()
         elif self.frame_pending:
@@ -288,7 +289,7 @@ class Screen(pilot.VideoStream):
         offered = time.monotonic()
         queued = pilot.PW.pw_stream_queue_buffer(self.stream, buffer)
         self.frame_pending = False
-        if queued >= 0 and has_pixels:
+        if queued >= 0 and has_pixels and not self.corrupted:
             if blink:
                 log(call='blink', t=offered)
             if delay:
@@ -492,6 +493,9 @@ def action(_fd, _condition):
         with screen.lock:
             log(action=words, t=started)
             time.sleep(int(words[1]) / 1000)
+        return True
+    elif words == ['screen-node']:
+        log(action=words, args=[screen.node()])
         return True
     elif words == ['lock']:
         bus.emit_signal(None, '/org/gnome/ScreenSaver', 'org.gnome.ScreenSaver', 'ActiveChanged', GLib.Variant('(b)', (True,)))

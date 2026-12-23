@@ -869,11 +869,6 @@ test('a text cursor that blinks as GNOME’s does only delays a click in its fie
   const click: DesktopGesture = { kind: 'click', x: 240, y: 200, button: 'left', count: 1, seen: { image } };
   assert.deepEqual(verdict(await pilot.gesture(click)), { outcome: 'done', reason: 'sent' }, 'the text cursor is shown');
   const sent = notifies(desktop!.calls());
-  assert.deepEqual(sent.map(c => [c.call, c.args]), [
-    ['RemoteDesktop.NotifyPointerMotionAbsolute', [sent[0]?.args?.[0], click.x, click.y]],
-    ['RemoteDesktop.NotifyPointerButton', [BTN_LEFT, 1]],
-    ['RemoteDesktop.NotifyPointerButton', [BTN_LEFT, 0]],
-  ]);
   await played(show(OPEN));
   assert.deepEqual(verdict(await pilot.gesture(click)), REFUSED, 'the text cursor does not come back');
   assert.deepEqual(notifies(desktop!.calls()), sent);
@@ -882,6 +877,13 @@ test('a text cursor that blinks as GNOME’s does only delays a click in its fie
   assert.deepEqual(verdict(await pilot.gesture(click)), { outcome: 'done', reason: 'sent' }, 'the text cursor comes back');
   pilot.closeInput();
   assert.equal(await ended(pilot), 'stopped');
+  // Reading the node takes the PipeWire loop lock. Both frame and input logs are now complete.
+  const node = (await played(desktop!.act('screen-node'))).args?.[0];
+  assert.deepEqual(sent.map(c => [c.call, c.args]), [
+    ['RemoteDesktop.NotifyPointerMotionAbsolute', [node, click.x, click.y]],
+    ['RemoteDesktop.NotifyPointerButton', [BTN_LEFT, 1]],
+    ['RemoteDesktop.NotifyPointerButton', [BTN_LEFT, 0]],
+  ]);
   const calls = desktop!.calls();
   const [back, hidden] = calls.filter(c => c.call === 'blink');
   assert.ok(back, 'the portal sent the image with the text cursor back');
