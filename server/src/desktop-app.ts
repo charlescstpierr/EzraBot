@@ -4,7 +4,7 @@ import { createDesktopModeRegistry, serveDesktopModeIpc, type DesktopModeChannel
 import { createDesktopPilotGateway, type DesktopPilotGateway } from './desktop-pilot.js';
 import { serveDesktopStops, type DesktopStops } from './desktop-stop.js';
 import { createDesktopTools, type DesktopTools } from './desktop-tools.js';
-import { STOP_EFFECTS, type StopKind } from './driver-lease.js';
+import { STOP_EFFECTS, type StopCause, type StopKind } from './driver-lease.js';
 import type { Claim, Store } from './store.js';
 import type { Worker } from './worker.js';
 
@@ -44,13 +44,13 @@ export function serveDesktopApp(store: Store, log: (event: Record<string, unknow
     mode.end('link');
     pilot.close();
   });
-  const endTurn = (kind: StopKind, ref: string | null) => {
+  const endTurn = (kind: StopKind, ref: string | null, cause?: StopCause) => {
     const ticket = STOP_EFFECTS[kind].turn && ref ? mode.ticket(ref, { renew: false }) : null;
     if (ticket?.state !== 'live') return;
     const current = worker();
     const works = store.liveWorks(ticket.botId, ticket.threadId);
     for (const workId of works) {
-      store.dispatch({ type: 'work.cancel', requestId: randomUUID(), workId }, { activeWorkIds: current.activeWorkIds, entry: 'pc', stop: kind });
+      store.dispatch({ type: 'work.cancel', requestId: randomUUID(), workId }, { activeWorkIds: current.activeWorkIds, entry: 'pc', stop: cause ?? kind });
     }
     current.sync();
     log({ event: 'desktop-stop', kind, cancelled: works.length });

@@ -7,7 +7,7 @@
 import type { DesktopPilot } from './desktop-pilot';
 import type { Dictation } from './dictation';
 import { NOTICES } from './dictation-notices';
-import type { StopKind } from './driver-lease';
+import type { StopCause, StopKind } from './driver-lease';
 import { commandAllowed, WIDGET_COMMANDS, type Activity, type WidgetCommand, type WidgetFace, type WidgetState, type WidgetView } from './widget-drawing';
 import type { ShareKind } from './window-share';
 
@@ -147,9 +147,9 @@ export type ModeWidgetDeps = {
   open(face: WidgetFace, events: WidgetWindowEvents): WidgetWindow;
   /**
    * Revokes every driver now (desktop-stop.ts) and resolves once each one confirmed or surely expired.
-   * `requestedAt`: the person's input, in wall-clock milliseconds.
+   * `requestedAt`: the person's input, in wall-clock milliseconds. `cause`: absent when nothing says who asked.
    */
-  stop(kind: StopKind, requestedAt?: number): Promise<unknown>;
+  stop(kind: StopKind, requestedAt?: number, cause?: StopCause): Promise<unknown>;
   /** The person gives the hand back. */
   restore(): void;
   share: { kind(): ShareKind; start(): void; stop(reason: 'user'): void };
@@ -174,8 +174,8 @@ export type ModeWidget = {
   /** The window share, the desktop pilot or its question changed. */
   toolsChanged(): void;
   dictationChanged(): void;
-  /** The person said to stop: the turn, the drivers and the pilot's session end, the mode stays. `at`: wall-clock milliseconds. */
-  interrupt(at: number): void;
+  /** The dictation stops the Bot: the turn, the drivers and the pilot's session end, the mode stays. `at`: wall-clock milliseconds. */
+  interrupt(at: number, cause: StopCause): void;
   /** Shows the open widget again at the corner. False when no mode is open. */
   reveal(): boolean;
   /** Stops the mode as the red button does, from the menu. False when no widget is open. */
@@ -267,21 +267,21 @@ type WidgetControl = {
  * The right closes now, « Arrêt demandé » shows now, and stays until every driver confirmed or surely expired.
  * A quit then ends the mode; a takeover leaves the hand to the person. Only the latest stop ends « Arrêt demandé ».
  */
-function stopper(deps: ModeWidgetDeps, control: WidgetControl): (kind: StopKind, at?: number) => void {
+function stopper(deps: ModeWidgetDeps, control: WidgetControl): (kind: StopKind, cause: StopCause, at?: number) => void {
   let stops = 0;
-  return (kind, at) => {
+  return (kind, cause, at) => {
     const open = control.current();
     if (!open) return;
     // A mute closes the microphone and reaches no driver: nothing to wait for, no « Arrêt demandé ».
     if (kind === 'mute') {
-      void deps.stop(kind, at);
+      void deps.stop(kind, at, cause);
       return;
     }
     const { generation } = open.state;
     const mine = ++stops;
     if (kind === 'quit') deps.log({ event: 'widget-ended', generation, reason: 'stop' });
     control.update({ stopping: true, ...(kind === 'takeover' ? { held: true } : {}) });
-    void deps.stop(kind, at).then(() => {
+    void deps.stop(kind, at, cause).then(() => {
       if (control.current()?.state.generation !== generation) return;
       if (kind === 'quit') deps.leave(generation);
       else if (mine === stops) control.update({ stopping: false });
@@ -289,7 +289,7 @@ function stopper(deps: ModeWidgetDeps, control: WidgetControl): (kind: StopKind,
   };
 }
 
-function windowEvents(deps: ModeWidgetDeps, control: WidgetControl, stopNow: (kind: StopKind, at?: number) => void,
+function windowEvents(deps: ModeWidgetDeps, control: WidgetControl, stopNow: (kind: StopKind, cause: StopCause, at?: number) => void,
   generation: number): WidgetWindowEvents {
   const mine = () => {
     const open = control.current();
@@ -307,7 +307,7 @@ function windowEvents(deps: ModeWidgetDeps, control: WidgetControl, stopNow: (ki
     command: (command, at, shown, idlePeriod) => {
       const open = mine();
       if (!open?.ready || !commandAllowed(open.state, command)) return;
-      const view = act(command, deps, kind => stopNow(kind, at), { shown: shown ?? null, idlePeriod: idlePeriod ?? null });
+      const view = act(command, deps, kind => stopNow(kind, 'user', at), { shown: shown ?? null, idlePeriod: idlePeriod ?? null });
       if (command === 'restore') control.update({ held: false });
       if (view) control.update({ view });
     },
@@ -383,7 +383,7 @@ export function createModeWidget(deps: ModeWidgetDeps): ModeWidget {
       // The reason shows in the panel only.
       update({ dictation, ...(failed || late ? { view: 'panel' } : {}) });
     },
-    interrupt: at => stopNow('interrupt', at),
+    interrupt: (at, cause) => stopNow('interrupt', cause, at),
     reveal() {
       if (!current) return false;
       if (current.state.view === 'icon') update({ view: 'bar' });
@@ -392,7 +392,7 @@ export function createModeWidget(deps: ModeWidgetDeps): ModeWidget {
     },
     quit() {
       if (!current) return false;
-      stopNow('quit');
+      stopNow('quit', 'user');
       return true;
     },
     state: () => current?.state ?? null,

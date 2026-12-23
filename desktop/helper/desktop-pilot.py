@@ -76,6 +76,8 @@ CONFIRM_SHORTCUT = 'confirm'
 CONFIRM_TRIGGER = 'CTRL+ALT+O'
 # The Bot never presses these with Ctrl and Alt: only the person confirms or stops.
 PERSON_KEYS = ('o', 'b')
+# Ends by the person's own act. The gesture they cut says so: "ended" comes only once the sessions are closed.
+PERSON_ENDS = ('human', 'shortcut')
 CALL_TIMEOUT_MS = 5000
 FIRST_FRAME_S = 5
 JPEG_QUALITY = 70
@@ -1297,7 +1299,8 @@ class Pilot:
             self.release_all()
             current, self.current = self.current, None
             if current is not None:
-                event('done', id=current['id'], outcome='cut' if current['next'] else 'refused', reason='human' if reason == 'human' else 'stopped')
+                event('done', id=current['id'], outcome='cut' if current['next'] else 'refused',
+                      reason=reason if reason in PERSON_ENDS else 'stopped')
             self.images.clear()
             if self.capture is not None:
                 self.capture.wake()

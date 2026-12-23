@@ -3,13 +3,14 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import type { BrowserWindow, IpcMainInvokeEvent } from 'electron';
 import { serveModeWindow } from '../src/desktop-mode';
-import { createDesktopPilot, type IndicatorEvents } from '../src/desktop-pilot';
+import { createDesktopPilot, type DesktopPilotDeps, type IndicatorEvents } from '../src/desktop-pilot';
 import type { PilotStop } from '../src/pilot-stop';
 import { BROWSER_DRIVER, type StopMessage } from '../src/desktop-stop';
-import { createDriverLease, type StopAuthority } from '../src/driver-lease';
+import { createDriverLease, STOP_KINDS, type StopAuthority } from '../src/driver-lease';
 import { createModeStops } from '../src/mode-stops';
 import { widgetDrawing, type WidgetCommand, type WidgetState, type WidgetWindowEvents } from '../src/mode-widget';
-import type { PilotCommand, PilotHelperCallbacks } from '../src/pilot-helper';
+import type { PilotCommand, PilotHelperCallbacks, PilotHelperMessage } from '../src/pilot-helper';
+import { holdServerLink } from '../src/pilot-link';
 import { fakeMic } from './dictation-audio';
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -19,11 +20,21 @@ export async function until(check: () => boolean, ms = 2_000) {
 }
 export const REF = (n: number) => String(n).padStart(43, 'r');
 
-type Sent = { type: string; kind?: string; ref?: string };
+type Sent = { type: string; kind?: string; ref?: string; cause?: unknown; generation?: number; epoch?: number };
+
+const isCount = (value: unknown) => Number.isSafeInteger(value) && (value as number) >= 0;
+const STOP_FIELDS: Record<string, (value: unknown) => boolean> = {
+  type: value => value === 'desktop:stop', kind: value => (STOP_KINDS as readonly unknown[]).includes(value), generation: isCount, epoch: isCount,
+  granted: value => typeof value === 'boolean', ref: value => value === undefined || (typeof value === 'string' && /^[A-Za-z0-9_-]{43}$/.test(value)),
+};
+/** The strict schema of a server that knows no cause (server/src/desktop-stop.ts before #547): one field more, and it drops the whole stop. */
+export const oldServerReads = (message: Record<string, unknown>) =>
+  Object.keys(message).every(key => Object.hasOwn(STOP_FIELDS, key)) && Object.entries(STOP_FIELDS).every(([key, valid]) => valid(message[key]));
 
 /**
  * The server's end of the private channel: it opens one mode per request, ends one when the test says so, and holds the
- * Chromium driver's lease as server/src/desktop-stop.ts does. Each message goes back on a later turn, like IPC.
+ * Chromium driver's lease as server/src/desktop-stop.ts does, with the schema of an old server. Each message goes back on a later
+ * turn, like IPC.
  */
 function fakeServer() {
   const toApp = new EventEmitter();
@@ -43,7 +54,7 @@ function fakeServer() {
       }
       const stop = message as unknown as StopMessage;
       if (stop.type === 'desktop:lease:answer') setImmediate(() => lease.answer(stop));
-      if (stop.type === 'desktop:stop') setImmediate(() => toApp.emit('message', { type: 'desktop:stop:done', ...lease.revoke(stop), driver: BROWSER_DRIVER }));
+      if (stop.type === 'desktop:stop' && oldServerReads(message)) setImmediate(() => toApp.emit('message', { type: 'desktop:stop:done', ...lease.revoke(stop), driver: BROWSER_DRIVER }));
       return true;
     },
     on: (_event: 'message', listener: (raw: unknown) => void) => { toApp.on('message', listener); },
@@ -70,7 +81,7 @@ function fakeServer() {
  * « Agir sur mon bureau » on the app's stop point, as desktop-pilot-app.ts wires it, with a fake « Le Bot agit » window
  * and a fake helper. The helper exits on the turn after it is told to stop, so « Arrêt… » shows before « Fermé ».
  */
-function desktopPilot(authority: StopAuthority, onChange: () => void, shortcut: boolean) {
+function desktopPilot(authority: StopAuthority, { onChange, onQuestion }: Pick<DesktopPilotDeps, 'onChange' | 'onQuestion'>, shortcut: boolean) {
   const seen = { sent: [] as PilotCommand[], ended: [] as PilotStop[], indicators: 0, stops: 0, asking: [] as boolean[] };
   let helper: PilotHelperCallbacks | null = null;
   let indicator: IndicatorEvents | null = null;
@@ -98,7 +109,7 @@ function desktopPilot(authority: StopAuthority, onChange: () => void, shortcut: 
     },
     onChange,
     onEnded: reason => seen.ended.push(reason),
-    onQuestion: onChange,
+    onQuestion,
     keyboardHere: () => false,
     log: () => {},
   });
@@ -110,6 +121,7 @@ function desktopPilot(authority: StopAuthority, onChange: () => void, shortcut: 
       indicator?.ready();
       helper?.onMessage({ event: 'consenting' });
     },
+    says: (message: PilotHelperMessage) => helper?.onMessage(message),
     /** The helper made the last gesture it was sent. */
     done() {
       const last = seen.sent.at(-1);
@@ -188,7 +200,11 @@ export function app({ shortcut = true } = {}) {
     onEnded: () => {},
   });
   mode.attach(server.link);
-  const desk = desktopPilot(stops.authority, () => widget.toolsChanged(), shortcut);
+  const desk = desktopPilot(stops.authority, {
+    onChange: (...change) => { widget.toolsChanged(); pilotLink.changed(...change); }, onQuestion: () => widget.toolsChanged(),
+  }, shortcut);
+  const pilotLink = holdServerLink(() => desk.pilot, () => {});
+  pilotLink.attach({ send: message => { server.sent.push(message as Sent); }, on: () => {}, off: () => {} });
   const power = new EventEmitter();
   const contents = new EventEmitter();
   const handlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();

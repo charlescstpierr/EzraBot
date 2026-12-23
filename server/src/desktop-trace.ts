@@ -57,8 +57,8 @@ export type TracedStep = {
 export type TurnTrace = {
   /** `cut`: the turn was aborted during the call. If the server is closing, no end follows, and the duration means nothing. */
   step(step: TracedStep, cut: boolean): void;
-  /** The end of the turn. `closed`: its session with GNOME is no longer open. */
-  end(closed: boolean): void;
+  /** The end of the turn. `cause`: the code of what ended its session with GNOME, or null while that session is open. */
+  end(cause: string | null): void;
 };
 
 export type DesktopTraces = {
@@ -224,12 +224,12 @@ export function createDesktopTraces(kit: Pick<LedgerKit, 'get' | 'all' | 'run' |
             });
           }
         },
-        end(closed) {
+        end(cause) {
           for (const keep of cutShort.splice(0)) keep();
           known.set(attemptId, 'ended');
           write(() => {
-            run('UPDATE attempts SET desktop_ms = ?, desktop_calls = ?, stop_cause = COALESCE(stop_cause, ?) WHERE id = ?',
-              Math.round(performance.now() - startedAt), calls, closed ? 'closed' : null, attemptId);
+            run('UPDATE attempts SET desktop_ms = ?, desktop_calls = ?, stop_cause = COALESCE(?, stop_cause, ?) WHERE id = ?',
+              Math.round(performance.now() - startedAt), calls, cause !== null && byPerson(cause) ? cause : null, cause, attemptId);
           });
           tell();
         },

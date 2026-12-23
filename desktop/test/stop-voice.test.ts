@@ -75,7 +75,7 @@ test('a waiting question: « oui, confirmer » does nothing, « arrête » refus
   await say(a, 'Oui, confirmer.');
   assert.equal(a.drawing().question?.ready, true, 'the voice never confirms');
   await say(a, 'Arrête !');
-  assert.deepEqual(await answer, { outcome: 'refused', reason: 'interrupt' });
+  assert.deepEqual(await answer, { outcome: 'refused', reason: 'voice' });
   assert.equal((await a.desk.pilot.gesture(instance, SEND, 'q1')).outcome, 'refused');
   assert.deepEqual(gesturesOf(a), []);
 });

@@ -407,7 +407,7 @@ for (const [label, stop, reason] of [
     if (skip) return t.skip(skip);
     const { pilot, typing, stoppedAt } = await cutTyping(stop);
     const done = await pilot.next('done', m => m.id === typing);
-    assert.deepEqual([done.outcome, done.reason], ['cut', 'stopped']);
+    assert.deepEqual([done.outcome, done.reason], ['cut', reason === 'shortcut' ? 'shortcut' : 'stopped']);
     assert.equal(await ended(pilot), reason);
     assertCut(desktop!.calls(), stoppedAt, pilot.endedAt()!, 0.05, reason !== 'portal-closed');
   });
@@ -928,13 +928,13 @@ test('GNOME stuck since before the gesture: its silence is not taken for a scree
 
 for (const [label, onRestart, reason, end] of [
   ['a hand on the mouse as the stream restarts', 'human 10 10', 'human', 'human'],
-  ['the stop shortcut as the stream restarts', 'shortcut', 'stopped', 'shortcut'],
+  ['the stop shortcut as the stream restarts', 'shortcut', 'shortcut', 'shortcut'],
   ['the Arrêter button right after a gesture request', null, 'stopped', 'stopped'],
 ] as const) {
   test(`${label}: the gesture is refused as ${reason}, and nothing leaves`, async t => {
     if (skip) return t.skip(skip);
     const { pilot, image } = await looking();
-    if (reason === 'stopped') await delayVideo(5000);
+    if (reason !== 'human') await delayVideo(5000);
     if (onRestart) await holdUntilRestart(onRestart);
     const id = pilot.launch({ ...SEND, seen: { image } });
     if (!onRestart) pilot.write('{"op":"stop"}');

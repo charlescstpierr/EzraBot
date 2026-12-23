@@ -16,7 +16,7 @@ export type PilotEndReason = (typeof PILOT_END_REASONS)[number];
 /** `done`: every event of the gesture left. `refused`: none left. `cut`: a stop came in the middle, what was pressed was released. */
 export const GESTURE_OUTCOMES = ['done', 'refused', 'cut'] as const;
 export type GestureOutcome = (typeof GESTURE_OUTCOMES)[number];
-export const GESTURE_REASONS = ['sent', 'busy', 'no_frame', 'changed', 'human', 'stopped'] as const;
+export const GESTURE_REASONS = ['sent', 'busy', 'no_frame', 'changed', 'human', 'shortcut', 'stopped'] as const;
 export type GestureReason = (typeof GESTURE_REASONS)[number];
 
 export type Point = { x: number; y: number };

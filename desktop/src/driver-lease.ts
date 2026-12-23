@@ -14,6 +14,12 @@ export const LEASE_MS = 500;
 /** The four stops a person can ask for. Each one names what it ends. No stop waits for a model. */
 export const STOP_KINDS = ['mute', 'interrupt', 'takeover', 'quit'] as const;
 export type StopKind = (typeof STOP_KINDS)[number];
+/**
+ * Who asked for a stop, when it is known: a button or a key of EzraBot, the person's voice, or the dictation that could not exclude an
+ * order. It only informs: the stop does the same without it, and is then never said to be the person's.
+ */
+export const STOP_CAUSES = ['user', 'voice', 'caution'] as const;
+export type StopCause = (typeof STOP_CAUSES)[number];
 
 export type StopEffects = {
   /** The microphone closes. */
@@ -43,7 +49,7 @@ export type Grant = { generation: number; epoch: number; granted: boolean };
 /** A driver asks for a renewal with a nonce it never sent before. */
 export type Challenge = { nonce: string; generation: number };
 export type Answer = Grant & { nonce: string };
-export type Revocation = Grant & { kind: StopKind };
+export type Revocation = Grant & { kind: StopKind; cause?: StopCause | undefined };
 /** A driver says it applied a revocation. `lastDepartureAt` is its last input that left, in wall-clock milliseconds. */
 export type Confirmation = { driver: string; generation: number; at: number; lastDepartureAt: number | null };
 
@@ -174,7 +180,7 @@ export type StopAuthority = {
   /** The answer to a challenge. A driver that is not attached gets no right. */
   answer(driver: string, challenge: Challenge): Answer;
   /** Closes the local right first, then tells each driver. `mute` touches no lease and returns null. */
-  stop(kind: StopKind, requestedAt?: number): StopRecord | null;
+  stop(kind: StopKind, requestedAt?: number, cause?: StopCause): StopRecord | null;
   /** The person gives the hand back: a new generation, with the same epoch, so an old task authorization stays ended. */
   restore(): Grant | null;
   confirm(confirmation: Confirmation): void;
@@ -261,14 +267,14 @@ export function createStopAuthority(options: { clock?: Clock; timer?: Timer } = 
       if (grant.granted) lastGranted.set(driver, clock.now());
       return { ...grant, nonce: challenge.nonce };
     },
-    stop(kind, requestedAt) {
+    stop(kind, requestedAt, cause) {
       if (!STOP_EFFECTS[kind].drivers) return null;
       grant = nextGrant(grant, kind);
       const revokedAt = clock.wall();
       current?.cancel();
       const { record, expiresAt } = openStop(kind, grant, { requestedAt: requestedAt ?? revokedAt, revokedAt }, lastGranted, drivers.keys());
       current = { record, expiresAt, cancel: () => {} };
-      const revocation: Revocation = { ...grant, kind };
+      const revocation: Revocation = { ...grant, kind, ...(cause ? { cause } : {}) };
       for (const revoke of [...drivers.values()]) revoke(revocation);
       settle();
       return record;

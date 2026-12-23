@@ -231,9 +231,9 @@ test('« Confirmer » in the widget lets the asked gesture leave once; the « Le
 
 test('every stop of the person answers the question with its reason and lets no gesture leave', async () => {
   const stops: [string, string, (a: ReturnType<typeof app>) => void][] = [
-    ['the red square', 'quit', a => a.windows.at(-1)!.events.command('stop')],
+    ['the red square', 'user', a => a.windows.at(-1)!.events.command('stop')],
     ['« Interrompre la réponse »', 'interrupt', a => { void a.stops.stop('interrupt'); }],
-    ['« Reprendre la main »', 'takeover', a => a.windows.at(-1)!.events.command('takeover')],
+    ['« Reprendre la main »', 'user', a => a.windows.at(-1)!.events.command('takeover')],
     ['« Arrêter le Bot »', 'user', a => a.windows.at(-1)!.events.command('stop-pilot')],
     ['the widget closed', 'quit', a => a.windows.at(-1)!.events.closed()],
     ['the widget crashed', 'quit', a => a.windows.at(-1)!.events.failed()],

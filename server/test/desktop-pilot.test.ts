@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { DEFAULT_POLICY, DESKTOP_ACT, withDesktopCapability } from '../src/admission.js';
 import type { AdmissionPolicy } from '../src/admission-protocol.js';
 import { createDesktopPilotGateway, PILOT_MESSAGES, type DesktopConfirmation } from '../src/desktop-pilot.js';
@@ -139,6 +141,8 @@ test('a cut, a refused, a lost or an unanswered gesture each end their receipt a
   for (const [label, act, state, reason] of [
     ['cut by a stop', (s: ReturnType<typeof setup>) => s.answer('cut', 'stopped'), 'unknown', 'cut'],
     ['cut by the person’s mouse', (s: ReturnType<typeof setup>) => s.answer('cut', 'human'), 'unknown', 'human'],
+    ['cut by the person’s shortcut', (s: ReturnType<typeof setup>) => s.answer('cut', 'shortcut'), 'unknown', 'shortcut'],
+    ['refused by the person’s shortcut', (s: ReturnType<typeof setup>) => s.answer('refused', 'shortcut'), 'refused', 'shortcut'],
     ['helper died', (s: ReturnType<typeof setup>) => s.answer('unknown', 'helper_exit'), 'unknown', 'helper_exit'],
     ['link lost', (s: ReturnType<typeof setup>) => s.gateway.close(), 'unknown', 'link'],
     ['no answer', () => undefined, 'unknown', 'timeout'],
@@ -161,6 +165,24 @@ test('a cut, a refused, a lost or an unanswered gesture each end their receipt a
     assert.deepEqual(receiptsOf(s).map(r => [r.state, r.reason]), [[state, reason]], label);
     assert.equal(s.sent.filter(m => m.type === PILOT_MESSAGES.gesture).length, 1, `${label}: never sent again`);
   }
+});
+
+test('a server that sees many GNOME sessions stop keeps nothing of them', t => {
+  setFlagsFromString('--expose-gc');
+  const gc = runInNewContext('gc') as () => void;
+  const s = setup(t);
+  const sessions = (count: number) => {
+    for (let n = 0; n < count; n++) {
+      s.open(`consentement-${randomUUID()}`);
+      s.hear({ type: PILOT_MESSAGES.state, kind: 'stopping', instance: null, cause: 'shortcut' });
+    }
+    s.logs.length = 0;
+    gc();
+    return process.memoryUsage().heapUsed;
+  };
+  const before = sessions(1_000);
+  const grown = sessions(50_000) - before;
+  assert.ok(grown < 1_000_000, `${grown} bytes for 50 000 sessions`);
 });
 
 test('a refused gesture leaves the work free to go on', async t => {

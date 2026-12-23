@@ -20,7 +20,7 @@ type Authority = Pick<StopAuthority, 'attach' | 'answer' | 'confirm'>;
 type HarnessOptions = {
   unsupported?: PilotStop; spawnThrows?: boolean; indicatorThrows?: boolean; sendFails?: boolean; sendThrows?: boolean; authority?: Authority; clock?: Clock;
   /** Also hears each change, as the app's link to the server does. */
-  onChange?: (kind: PilotKind, session: PilotSession | null) => void;
+  onChange?: (kind: PilotKind, session: PilotSession | null, cause: string | null) => void;
   keyboardHere?: () => boolean;
 };
 
@@ -62,7 +62,7 @@ function harness(t: TestContext, options: HarnessOptions = {}) {
         kill: () => { seen.kills++; },
       };
     },
-    onChange: (kind, session) => { seen.kinds.push(kind); seen.sessions.push(session); options.onChange?.(kind, session); },
+    onChange: (kind, session, cause) => { seen.kinds.push(kind); seen.sessions.push(session); options.onChange?.(kind, session, cause); },
     onEnded: reason => seen.ended.push(reason),
     onQuestion: () => {},
     keyboardHere: options.keyboardHere ?? (() => false),
@@ -360,7 +360,7 @@ test('the server hears each state of the pilot, the consent included, and idle o
 // The app's own wiring (desktop-pilot-app.ts): the server must hear every state on the link it holds, and only on that one.
 test('the app tells the server the pilot’s state at once on each new link, then each change, and nothing once the link is gone', async t => {
   let server: ServerLink | null = null;
-  const h = harness(t, { onChange: (kind, session) => server?.changed(kind, session) });
+  const h = harness(t, { onChange: (...change) => server?.changed(...change) });
   server = holdServerLink(() => h.pilot, () => undefined);
   const first: Record<string, unknown>[] = [];
   const second: Record<string, unknown>[] = [];

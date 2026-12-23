@@ -1,7 +1,7 @@
 import { BrowserWindow, dialog, powerMonitor, type MenuItemConstructorOptions } from 'electron';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { createDesktopPilot, type DesktopPilot, type PilotKind, type PilotSession } from './desktop-pilot';
+import { createDesktopPilot, type DesktopPilot, type DesktopPilotDeps, type PilotKind } from './desktop-pilot';
 import { createDesktopShare } from './desktop-share';
 import type { StopAuthority } from './driver-lease';
 import { spawnPilotHelper } from './pilot-helper';
@@ -46,7 +46,7 @@ export function pilotMenuItems(kind: PilotKind, pilot: Pick<DesktopPilot, 'start
   ];
 }
 
-function createDesktopPilotApp(options: DesktopToolsOptions, onChange: (kind: PilotKind, session: PilotSession | null) => void): DesktopPilot {
+function createDesktopPilotApp(options: DesktopToolsOptions, onChange: DesktopPilotDeps['onChange']): DesktopPilot {
   const pilot = createDesktopPilot({
     authority: options.authority,
     unsupported: () => {
@@ -72,9 +72,9 @@ function createDesktopPilotApp(options: DesktopToolsOptions, onChange: (kind: Pi
 export function createDesktopTools(options: DesktopToolsOptions): DesktopTools {
   const share = createDesktopShare(options);
   const server = holdServerLink(() => tools.pilot, options.log);
-  const pilot = createDesktopPilotApp(options, (kind, session) => {
+  const pilot = createDesktopPilotApp(options, (...change) => {
     options.onChange();
-    server.changed(kind, session);
+    server.changed(...change);
   });
   const tools: DesktopTools = {
     share, pilot,
