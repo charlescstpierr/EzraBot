@@ -28,8 +28,6 @@ export function desk(name: string, width: number, height: number): Buffer {
 /** The image the desktop app gives after `n` gestures. Its name follows its state, so a scripted model can say it in advance. */
 export const imageOf = (n: number) => `ecran-${String(n).padStart(10, '0')}`;
 
-/** How the person answers a question. `silence` and `refused` are the desktop app's own codes. */
-export type Person = 'yes' | 'refused' | 'silence' | 'not_shown' | 'no_shortcut';
 type Message = Record<string, unknown>;
 
 /**
@@ -39,11 +37,13 @@ type Message = Record<string, unknown>;
 export function fakeDesktopApp(full = { width: 1920, height: 1080 }, shown = { width: 1365, height: 768 }) {
   let hear: (message: Message) => void = () => {};
   const app = {
-    screen: 0, instance: 'session-gnome-1' as string | null, person: 'yes' as Person,
+    screen: 0, instance: 'session-gnome-1' as string | null,
+    /** The end of a question: `yes`, or the desktop app's own code of a refusal. */
+    person: 'yes',
     /** The next gesture finds another screen than its image. */
     changed: false,
     /** What a gesture answers: `sent`, or the code of a refusal or of an answer that never came. */
-    outcome: 'done' as 'done' | 'refused' | 'unknown', reason: 'sent',
+    outcome: 'done' as 'done' | 'refused' | 'cut' | 'unknown', reason: 'sent',
     frameOk: true, frames: 0, gestures: [] as Message[], questions: [] as Message[],
     /** Runs while the app compares the screen with the image of a gesture, before it asks the server for its last word. */
     comparing: (): void | Promise<void> => {},
@@ -111,11 +111,11 @@ export function fakeDesktopApp(full = { width: 1920, height: 1080 }, shown = { w
 
 /** The transport of the synthetic events. */
 const EVENTS = 'composio';
-type RigOptions = { policy?: AdmissionPolicy; full?: { width: number; height: number }; shown?: { width: number; height: number }; settle?: { everyMs: number; maxMs: number } };
+type RigOptions = { policy?: AdmissionPolicy; full?: { width: number; height: number }; shown?: { width: number; height: number }; settle?: { everyMs: number; maxMs: number }; path?: string; onTraceLost?: () => void };
 
 /** A real store, mode registry, gateway, tools and desk, wired as desktop-app.ts and main.ts do, before the fake desktop app. */
 export function rig(t: TestContext, options: RigOptions = {}) {
-  const path = join(mkdtempSync(join(tmpdir(), 'ezra-desktop-tools-')), 'mino.sqlite');
+  const path = options.path ?? join(mkdtempSync(join(tmpdir(), 'ezra-desktop-tools-')), 'mino.sqlite');
   const app = fakeDesktopApp(options.full, options.shown);
   const steps: DesktopStep[] = [];
   const logs: Message[] = [];
@@ -129,14 +129,18 @@ export function rig(t: TestContext, options: RigOptions = {}) {
   const turnOpen = desktopTurns(store, mode);
   const log = (event: Message) => { logs.push(event); };
   const pilot = createDesktopPilotGateway({ store, turnOpen, log, channel: app.channel });
-  tools = createDesktopTools({ store, pilot, turnOpen, mode: () => mode.live(), onStep: step => steps.push(step), settle: options.settle ?? { everyMs: 1, maxMs: 30 } });
+  tools = createDesktopTools({ store, pilot, turnOpen, mode: () => mode.live(), onStep: step => steps.push(step),
+    onTraceLost: options.onTraceLost ?? (() => log({ event: 'desktop-trace-lost' })), settle: options.settle ?? { everyMs: 1, maxMs: 30 } });
   const actions = createActionDesk({ store, provider: null, port: 9, wake: () => {}, desktop: tools });
-  t.after(async () => {
+  let closing: Promise<void> | null = null;
+  /** The end of this server. A test that reads the database again closes it first. */
+  const close = () => closing ??= (async () => {
     mode.end('link');
     pilot.close();
     await actions.close();
     store.close();
-  });
+  })();
+  t.after(close);
   app.open('session-gnome-1');
 
   const openMode = (threadId = 'nova', botId = 'nova'): string => {
@@ -175,7 +179,7 @@ export function rig(t: TestContext, options: RigOptions = {}) {
     say(...message);
     return next();
   };
-  return { path, store, mode, pilot, app, steps, logs, tools, actions, openMode, say, next, claim, event };
+  return { path, store, mode, pilot, app, steps, logs, tools, actions, close, openMode, say, next, claim, event };
 }
 
 const NEVER = new AbortController().signal;

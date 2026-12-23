@@ -28,7 +28,7 @@ export type ReceiptEnd = Exclude<ReceiptState, 'sent'>;
 
 const sqlList = (values: readonly string[]) => values.map(value => `'${value}'`).join(',');
 /** A bounded code: lowercase letters and `_` only. No text, address or selector of a page fits in it. */
-const code = (column: string, min: number, max: number) => `length(${column}) BETWEEN ${min} AND ${max} AND NOT ${column} GLOB '*[^a-z_]*'`;
+export const code = (column: string, min: number, max: number) => `length(${column}) BETWEEN ${min} AND ${max} AND NOT ${column} GLOB '*[^a-z_]*'`;
 const LOCKING = `(state = 'sent' OR (state = 'unknown' AND cleared_at IS NULL))`;
 const LOCK_REASONS: Record<GestureLock, string> = {
   sent: 'Un geste précédent de ce travail dans cette session n’est pas encore terminé.',

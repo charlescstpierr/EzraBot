@@ -1561,3 +1561,28 @@
   margin: 8px 0 0;
   color: var(--ez-danger-foreground);
 }
+
+/* What the Bot did on the desktop in one turn, under its reply (docs/desktop.md#trace-des-gestes). */
+.ez-fold.ez-desktop-trace {
+  margin: 4px 0;
+  font-size: var(--ez-text-footnote);
+}
+.ez-fold.ez-desktop-trace > summary {
+  font-weight: inherit;
+}
+.ez-desktop-trace > summary > svg {
+  flex: none;
+}
+.ez-desktop-trace > ol {
+  margin: 0;
+  padding: 0 0 0 30px;
+}
+.ez-desktop-trace > ol > li {
+  padding: 3px 0;
+}
+.ez-desktop-trace > small {
+  display: block;
+  padding: 6px 4px 8px;
+  font-size: inherit;
+  color: var(--ez-muted-foreground);
+}

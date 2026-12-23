@@ -13,6 +13,7 @@ import {
 import { CalendarClock, Info, Square, Volume2, Zap } from "lucide-react";
 import { LIMITS } from "../../server/src/constants";
 import type { BotView, MessageView, ThreadView, WorkView } from "../../server/src/protocol";
+import type { DesktopTurnTrace } from "../../server/src/desktop-trace-protocol";
 import type { DraftBook } from "../../server/web/drafts";
 import { profilePhotoUrl } from "../api";
 import type { ReplyPartial } from "../../server/src/live-protocol";
@@ -39,6 +40,7 @@ import {
 import { useWidgetDrafts } from "./widget-drafts";
 import { SkillDraftModal } from "./skill-draft-modal";
 import { MessageFiles } from "./files";
+import { DesktopTrace, useDesktopTraces } from "./desktop-trace";
 import { NonTaskWorkControls, answeringInChat } from "../documents/work";
 import {
   ChatComposer,
@@ -290,6 +292,7 @@ type MessageRowProps = {
   hasMission: boolean;
   hasTools: boolean;
   hasMemory: boolean;
+  desktopTurns: readonly DesktopTurnTrace[] | undefined;
   theme: ThemeMode;
   photo: string | null;
   focused: boolean;
@@ -314,6 +317,7 @@ const MessageRow = memo(
     hasMission,
     hasTools,
     hasMemory,
+    desktopTurns,
     theme,
     photo,
     focused,
@@ -461,6 +465,9 @@ const MessageRow = memo(
           {hasTask && slots.task(m)}
           {hasMission && slots.mission(m)}
           {hasMemory && slots.memory(m)}
+          {desktopTurns?.map((turn) => (
+            <DesktopTrace key={turn.attemptId} turn={turn} />
+          ))}
           {m.role === "assistant" && (
             <div className="ez-chat-author">{meta}</div>
           )}
@@ -489,6 +496,7 @@ const MessageRow = memo(
       prev.hasMission === next.hasMission &&
       prev.hasTools === next.hasTools &&
       prev.hasMemory === next.hasMemory &&
+      prev.desktopTurns === next.desktopTurns &&
       prev.authorName === next.authorName &&
       prev.authorShape === next.authorShape &&
       prev.authorColor === next.authorColor &&
@@ -789,6 +797,7 @@ function Thread({
       for (const id of scope.authorizedMessageIds) ids.add(id);
     return ids;
   }, [port.view.memory.scopes, botId, proposalIds]);
+  const desktopTraces = useDesktopTraces(botId, threadId, port.view.rev);
   const requestAuthor = room ? channel.author : port.view.profile.name;
   const rows = useMemo(
     () =>
@@ -823,6 +832,7 @@ function Thread({
                 ? userIdsWithMemoryTrace.has(m.id)
                 : Boolean(port.view.memory.recalls[m.id])
             }
+            desktopTurns={desktopTraces.get(m.id)}
             theme={theme}
             photo={m.role === "user" && !room ? photo : null}
             focused={focused === m.id}
@@ -845,6 +855,7 @@ function Thread({
       taskMessageIds,
       toolMessageIds,
       userIdsWithMemoryTrace,
+      desktopTraces,
       theme,
       photo,
       focused,
@@ -890,6 +901,10 @@ function Thread({
       largeText,
     ],
   );
+  // Before a scroll event that comes late can read the new lines as the person moving up.
+  useLayoutEffect(() => {
+    if (desktopTraces.size) pinBottom(1e9);
+  }, [desktopTraces, pinBottom]);
   const browserBox = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const box = browserBox.current;

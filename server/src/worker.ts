@@ -152,6 +152,7 @@ export function createWorker(options: {
       const outcome = ran.kind === 'succeeded' && !departed ? engineFailure('admission_refused', 'Le moteur a répondu sans prendre son permis de départ. Mino n’a rien enregistré.') : ran;
       flush();
       active.delete(claim.attemptId);
+      if (!stopping) offered?.ended?.();
       const recorded = stopping ? null : store.finishJob(claim, outcome);
       live?.endReply(replySource(claim));
       if (recorded) log({ event: 'job.finished', lane: name, workId: claim.workId, attempt: claim.n, outcome: outcome.kind, recorded: recorded.kind === 'recorded' });

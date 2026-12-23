@@ -108,7 +108,9 @@ import { CHANNEL_DELIVERIES_MIGRATION, CHANNEL_DESIGNATIONS_TABLE, CHANNEL_MIGRA
 import { EVENT_MIGRATION, EVENT_POLL_MIGRATION, EVENT_READ_TOOLS, EVENT_ROTATION_MIGRATION, EventCommandSchema, createEvents, type PollCommit, type PolledPage, type ReceiveOutcome } from './events.js';
 import type { VerifiedDelivery } from './event-ingress.js';
 import type { DesktopModeTicket, LiveConversation } from './desktop-mode.js';
+import type { StopKind } from './driver-lease.js';
 import { GESTURE_RECEIPTS_MIGRATION, createGestureReceipts, type GestureReceipts } from './gesture-receipts.js';
+import { DESKTOP_TRACE_MIGRATION, DESKTOP_TRACE_PURGE_ORDER, createDesktopTraces, type DesktopTraces } from './desktop-trace.js';
 
 export type Claim = {
   channelDesignationId?: string;
@@ -178,6 +180,8 @@ export type DispatchContext = {
   entry?: RequestEntry;
   /** For `message.say` with `desktopMode`: what the server's registry says of that reference for this route. Absent: closed. */
   desktopMode?: DesktopModeTicket;
+  /** For `work.cancel`: the stop of the desktop app that ends this work. Absent: the person cancelled it in a thread. */
+  stop?: StopKind;
 };
 
 export type Store = {
@@ -194,6 +198,8 @@ export type Store = {
   readonly admission: Admission;
   /** One receipt per gesture that left a Bot for a page, with its read, approval, departure and result. */
   readonly gestures: GestureReceipts;
+  /** What each turn did on the desktop, in codes and durations. */
+  readonly desktopTraces: DesktopTraces;
   /** The Honcho project of each character: consent, sources, mapping and one row per request, in this same database. */
   readonly memory: MemoryLedger;
   /** One append-only row per request a provider billed, with its tokens and its cost when both are known. */
@@ -1003,6 +1009,7 @@ CREATE TRIGGER works_admitted BEFORE INSERT ON works
   { sql: CHANNEL_DELIVERIES_MIGRATION },
   { sql: DESKTOP_SESSION_MIGRATION },
   { sql: MISSION_FOLDER_MIGRATION },
+  { sql: DESKTOP_TRACE_MIGRATION },
 ];
 export const SQLITE_COMPANIONS = ['', '-wal', '-shm', '-journal'] as const;
 export const managedBackupPaths = (path: string): string[] =>
@@ -1010,6 +1017,7 @@ export const managedBackupPaths = (path: string): string[] =>
 
 /** The rows erased with a bot, in an order that never leaves a dangling reference between statements. */
 const PURGE_ORDER = [
+  ...DESKTOP_TRACE_PURGE_ORDER,
   ['gesture_receipts', 'id'],
   ...USAGE_PURGE_ORDER,
   ...ROUTINE_PURGE_ORDER,
@@ -1292,6 +1300,7 @@ export function openStore(options: StoreOptions): Store {
     (budget, utcDay) => (budget in RATES ? usageLedger.usdMicrosOnUtcDay(budget as PricedEngineKind, utcDay) : null),
   );
   const gestures = createGestureReceipts({ get, all, run, transaction, now, newId }, admission);
+  const desktopTraces = createDesktopTraces({ get, all, run, changed });
   const channels = createChannelLedger({ get, all, run, now, transaction });
   const engineSettings = options.engines ?? { default: 'codex', configured: ['codex'], tools: ['codex'] };
   const listOf = (list: readonly EngineKind[] | (() => readonly EngineKind[])) => (typeof list === 'function' ? list() : list);
@@ -1676,7 +1685,8 @@ export function openStore(options: StoreOptions): Store {
           if (task.cancelled_at === null) cancelTask(task);
           return { kind: 'work', workId: command.workId, state: workState(requireWork(command.workId)) };
         }
-        run(`UPDATE attempts SET state = 'cancelled', finished_at = ? WHERE work_id = ? AND state = 'running'`, now(), command.workId);
+        run(`UPDATE attempts SET state = 'cancelled', finished_at = ?, stop_cause = ? WHERE work_id = ? AND state = 'running'`,
+          now(), context.stop ?? 'thread', command.workId);
         const reported = tools.cancelReport(command.workId);
         if (reported) return { kind: 'work', workId: command.workId, state: reported };
         setWorkState(work, 'cancelled');
@@ -2128,6 +2138,7 @@ export function openStore(options: StoreOptions): Store {
     tools.markPurge(botId, targetsOf('works'));
     replyReuse.markPurge(targetsOf('attempts'));
     gestures.markPurge(targetsOf('works'));
+    desktopTraces.markPurge(targetsOf('attempts'));
     memory.markPurge(botId, targetsOf('attempts'));
     usageLedger.markPurge(targetsOf('attempts'));
     routines.markPurge(botId);
@@ -2914,17 +2925,20 @@ export function openStore(options: StoreOptions): Store {
 
   function observeUsage({ threadId, turnId, usage }: UsageObservation): void {
     const snapshot = JSON.stringify({ ...usage, receivedAt: now() });
-    const updated = run(
+    const updated = all(
       `UPDATE attempts SET usage = ?
        WHERE thread_id = ? AND turn_id = ?
-         AND (usage IS NULL OR json_extract(usage, '$.total.total') <= ?)`,
+         AND (usage IS NULL OR json_extract(usage, '$.total.total') <= ?) RETURNING id`,
       snapshot, threadId, turnId, usage.total.total,
     );
-    if (updated > 0) changed();
+    for (const attempt of updated) desktopTraces.moved(str(attempt, 'id'));
+    if (updated.length > 0) changed();
   }
 
   function recordBilled(claim: Claim, request: BilledRequest): void {
-    if (transaction(() => usageLedger.record(claim.attemptId, request))) changed();
+    if (!transaction(() => usageLedger.record(claim.attemptId, request))) return;
+    desktopTraces.moved(claim.attemptId);
+    changed();
   }
 
   function finishJob(claim: Claim, outcome: EngineOutcome): FinishResult {
@@ -2940,6 +2954,7 @@ export function openStore(options: StoreOptions): Store {
       tools.syncDrafts();
       return finished;
     });
+    desktopTraces.moved(claim.attemptId);
     if (result.kind === 'recorded') changed();
     return result;
   }
@@ -3563,6 +3578,7 @@ export function openStore(options: StoreOptions): Store {
     },
     admission,
     gestures,
+    desktopTraces,
     memory,
     usageLedger,
     channels,

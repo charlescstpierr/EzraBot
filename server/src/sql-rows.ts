@@ -20,6 +20,10 @@ export function int(row: Row, key: string): number {
   throw new Error(`Colonne ${key} inattendue`);
 }
 
+export function intOrNull(row: Row, key: string): number | null {
+  return row[key] === null ? null : int(row, key);
+}
+
 export function oneOf<T extends string>(row: Row, key: string, values: readonly T[]): T {
   const value = str(row, key);
   const found = values.find(candidate => candidate === value);

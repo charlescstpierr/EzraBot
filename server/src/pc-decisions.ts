@@ -93,7 +93,7 @@ export const OPEN_ROUTES: readonly RegExp[] = [
   /^\/api\/providers\/config\/(?:decision\/check|refresh)$/, /^\/api\/integrations\/config\/podman\/check$/, /^\/api\/desktop\/logs\/open$/,
   // Reads, and the sign-in of this browser.
   /^\/api\/(?:view|stream|catalog|diagnostics|export|session|channels|devices|memory\/provenance)$/,
-  /^\/api\/desktop\/gestures$/,
+  /^\/api\/desktop\/(?:gestures|trace)$/,
   /^\/api\/skills(?:\/(?!approve$|revoke$|drafts)[^/]+)?$/,
   /^\/api\/agents\/(?:catalog|view|missions\/[^/]+)$/,
   /^\/api\/tools\/(?:audit|available|callback|catalog)$/, /^\/api\/providers\/oauth\/xai\/status$/,

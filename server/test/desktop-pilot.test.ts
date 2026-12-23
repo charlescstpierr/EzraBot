@@ -137,7 +137,8 @@ test('nothing is reserved or sent without the right, without an open GNOME sessi
 
 test('a cut, a refused, a lost or an unanswered gesture each end their receipt as such, and the unknown ones lock the work', async t => {
   for (const [label, act, state, reason] of [
-    ['cut by a stop', (s: ReturnType<typeof setup>) => s.answer('cut', 'human'), 'unknown', 'cut'],
+    ['cut by a stop', (s: ReturnType<typeof setup>) => s.answer('cut', 'stopped'), 'unknown', 'cut'],
+    ['cut by the person’s mouse', (s: ReturnType<typeof setup>) => s.answer('cut', 'human'), 'unknown', 'human'],
     ['helper died', (s: ReturnType<typeof setup>) => s.answer('unknown', 'helper_exit'), 'unknown', 'helper_exit'],
     ['link lost', (s: ReturnType<typeof setup>) => s.gateway.close(), 'unknown', 'link'],
     ['no answer', () => undefined, 'unknown', 'timeout'],
