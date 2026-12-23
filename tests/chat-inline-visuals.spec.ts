@@ -16,6 +16,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { contrastRatio } from "../src/theme/contrast";
 import type { EngineOutcome } from "../server/src/domain";
 import { loadMascots } from "../server/src/domain";
+import { INLINE_VISUAL_LIMITS } from "../server/src/inline-visuals";
 import type { Engine, RunInput } from "../server/src/engine";
 import { createAgentRoutes } from "../server/src/agent-http";
 import { createBrowserSessionRegistry } from "../server/src/browser-session";
@@ -395,6 +396,122 @@ async function settledAtDrawnHeight(frame: Locator) {
   await expect
     .poll(() => frame.evaluate((el) => el.getBoundingClientRect().height))
     .toBe(drawnHeight);
+}
+
+type Capture = { origin: string; format: string; data: string };
+type ChartCanvas = HTMLCanvasElement & { __rendered?: Set<string> };
+type CapturePage = typeof window & {
+  __captures: WeakMap<MessageEventSource, Capture>;
+};
+
+/** Keep the image each frame sent. Closing the dialog creates a new inline frame at the same address. */
+const recordCaptures = () => {
+  if (window !== window.top) {
+    // Chart.js redraws on resize. Record what was actually on screen at each size.
+    window.addEventListener("load", () => {
+      const chart = document.querySelector<ChartCanvas>("canvas#ventes");
+      if (!chart) return;
+      const rendered = new Set<string>();
+      chart.__rendered = rendered;
+      new ResizeObserver(() =>
+        rendered.add(chart.toDataURL("image/png")),
+      ).observe(chart);
+    });
+    return;
+  }
+  const captures = new WeakMap<MessageEventSource, Capture>();
+  (window as CapturePage).__captures = captures;
+  window.addEventListener("message", ({ origin, source, data }) => {
+    if (source && data?.type === "ezrabot:visual-snapshot")
+      captures.set(source, { origin, format: data.format, data: data.data });
+  });
+};
+
+async function captureFrom(frame: Locator, format: string) {
+  const capture = () =>
+    frame.evaluate((el: HTMLIFrameElement) =>
+      (window as CapturePage).__captures.get(el.contentWindow!),
+    );
+  let received: Capture | undefined;
+  await expect
+    .poll(
+      async () => {
+        received = await capture();
+        return received?.format;
+      },
+      { timeout: 20_000 },
+    )
+    .toBe(format);
+  const { origin, data } = received!;
+  expect(origin).toBe("null");
+  expect(typeof data).toBe("string");
+  expect(data.length).toBeGreaterThan(0);
+  expect(data.length).toBeLessThanOrEqual(
+    format === "svg"
+      ? INLINE_VISUAL_LIMITS.svgSnapshotMaxBytes
+      : INLINE_VISUAL_LIMITS.pngSnapshotMaxBytes,
+  );
+  return data;
+}
+
+/** Compare the labels and the paths of the drawing, leaving out styling filtered for the static file. */
+const drawing = (svg: Locator) =>
+  svg.evaluate((root) => {
+    const nodes = Array.from(
+      root.querySelectorAll("g, text, tspan, path, rect, polygon"),
+    );
+    const attributes =
+      "transform x y dx dy width height points d marker-end".split(" ");
+    return {
+      labels: Array.from(
+        root.querySelectorAll("text"),
+        (text) => text.textContent,
+      ),
+      viewBox: root.getAttribute("viewBox"),
+      geometry: nodes.map((node) => [
+        node.localName,
+        nodes.indexOf(node.parentElement!),
+        ...attributes.map((name) => node.getAttribute(name)),
+      ]),
+    };
+  });
+
+async function checkChart(image: Locator, frame: Locator, capture: string) {
+  expect(
+    (await image.getAttribute("src")) === capture,
+    "the file embeds the captured PNG",
+  ).toBe(true);
+  const { width, height, painted } = await image.evaluate(
+    async (img: HTMLImageElement) => {
+      await img.decode();
+      const canvas = document.createElement("canvas");
+      canvas.width = img.naturalWidth;
+      canvas.height = img.naturalHeight;
+      const ctx = canvas.getContext("2d")!;
+      ctx.drawImage(img, 0, 0);
+      const pixels = new Uint32Array(
+        ctx.getImageData(0, 0, canvas.width, canvas.height).data.buffer,
+      );
+      let count = 0;
+      for (const pixel of pixels) if (pixel !== pixels[0]) count++;
+      return { width: canvas.width, height: canvas.height, painted: count };
+    },
+  );
+  expect(painted, "pixels different from the background").toBeGreaterThan(1000);
+  const matches = await frame
+    .contentFrame()
+    .locator("canvas#ventes")
+    .evaluate(
+      (canvas: ChartCanvas, expected) =>
+        canvas.width === expected.width && canvas.height === expected.height
+          ? canvas.toDataURL("image/png") === expected.capture
+          : canvas.__rendered?.has(expected.capture),
+      { width, height, capture },
+    );
+  expect(
+    matches,
+    "the file shows the chart as drawn at the captured size",
+  ).toBe(true);
 }
 
 const HEIGHTS_KEY = "ezrabot.visualHeights";
@@ -777,6 +894,9 @@ test("Agrandir et Télécharger HTML : la fenêtre se ferme à Échap, l’expor
   page,
   lab,
 }, testInfo) => {
+  await page.addInitScript(recordCaptures);
+  const downloads: string[] = [];
+  page.on("download", (file) => downloads.push(file.suggestedFilename()));
   const message = await seedReply(lab, page);
   const diagramCard = card(page, 0);
   await expect(
@@ -831,20 +951,16 @@ test("Agrandir et Télécharger HTML : la fenêtre se ferme à Échap, l’expor
     await file.saveAs(path);
     return { path, html: readFileSync(path, "utf8") };
   };
-  await expect
-    .poll(async () => (await download(0)).html.includes("<svg"))
-    .toBe(true);
   await expect(
     inlineFrame(page, 1).contentFrame().locator("canvas"),
   ).toBeVisible({ timeout: 20_000 });
-  await expect
-    .poll(async () =>
-      (await download(1)).html.includes('<img src="data:image/png;base64,'),
-    )
-    .toBe(true);
-
-  for (const index of [0, 1]) {
+  for (const [index, format] of ["svg", "png"].entries()) {
+    const frame = inlineFrame(page, index);
+    const capture = await captureFrom(frame, format);
     const { path, html } = await download(index);
+    expect(html).toContain(
+      index === 0 ? "<svg" : '<img src="data:image/png;base64,',
+    );
     expect(html).toContain('<meta http-equiv="Content-Security-Policy"');
     expect(html).toContain("script-src 'none'");
     expect(html.toLowerCase()).not.toContain("<script");
@@ -859,9 +975,31 @@ test("Agrandir et Télécharger HTML : la fenêtre se ferme à Échap, l’expor
     exported.on("request", (request) => requests.push(request.url()));
     const url = pathToFileURL(path).href;
     await exported.goto(url);
-    await expect(
-      exported.locator(index === 0 ? "body svg" : "body figure img"),
-    ).toBeVisible();
+    const image = exported.locator(
+      index === 0 ? "body svg" : "body figure img",
+    );
+    await expect(image).toBeVisible();
+    if (index === 0) {
+      const live = frame.contentFrame().locator("#root svg");
+      expect(
+        (await live.evaluate((el) => el.outerHTML)) === capture,
+        "the current frame sent this diagram",
+      ).toBe(true);
+      const saved = await drawing(image);
+      expect(saved).toEqual(await drawing(live));
+      expect(saved.labels).toEqual(
+        expect.arrayContaining([
+          "Demande",
+          "Visuel ?",
+          "Oui",
+          "Non",
+          "Rendu isolé",
+          "Markdown",
+        ]),
+      );
+    } else {
+      await checkChart(image, frame, capture);
+    }
     const inert = await exported.evaluate(() => ({
       scripts: document.scripts.length,
       handlers: [...document.querySelectorAll("*")].some((el) =>
@@ -896,6 +1034,10 @@ test("Agrandir et Télécharger HTML : la fenêtre se ferme à Échap, l’expor
     ).toEqual([]);
     await exported.close();
   }
+  expect(downloads).toEqual([
+    "visuel-parcours-d-une-demande-1.html",
+    "visuel-ventes-du-trimestre-2.html",
+  ]);
 });
 
 test("pendant l’écriture, un bloc ouvert reste une bannière, puis le cadre isolé remplace la bannière", async ({
