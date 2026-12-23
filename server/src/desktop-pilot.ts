@@ -2,7 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { DESKTOP_ACT } from './admission.js';
-import type { DesktopReason } from './desktop-reasons.js';
+import { isReason, type DesktopReason } from './desktop-reasons.js';
 import type { ReceiptEnd, ReceiptState } from './gesture-receipts.js';
 import type { Claim, Store } from './store.js';
 
@@ -121,8 +121,8 @@ export type DesktopConfirmation =
 export type DesktopPilotGateway = {
   /** The GNOME session the person approved, or null. */
   instance(): string | null;
-  /** The code of what stopped this GNOME session, or null when the desktop app did not say. */
-  stoppedBy(instance: string): string | null;
+  /** Of the last GNOME session: its `cause` is filled when it stops, if the app says why. A turn keeps that of its own session. */
+  sessionEnd(): { readonly cause: string | null };
   /**
    * The pilot may send real input to this desktop: GNOME's consent pending, gestures possible, or a stop not finished. A click
    * on the PC may then be the Bot's, so the person's decisions wait (pc-decisions.ts). True until the desktop app first says,
@@ -168,7 +168,7 @@ const ImageSchema = z.discriminatedUnion('ok', [
 const ReadySchema = z.object({ type: z.literal(PILOT_MESSAGES.ready), id }).strict();
 const StateSchema = z.looseObject({
   type: z.literal(PILOT_MESSAGES.state), kind: z.enum(PILOT_KINDS), instance: id.nullable(),
-  cause: z.string().regex(/^[a-z_]{1,16}$/).optional().catch(undefined),
+  cause: z.string().max(16).refine(isReason).optional().catch(undefined), // 16: the size of `attempts.stop_cause`.
 });
 
 type Result = z.infer<typeof ResultSchema>;
@@ -189,6 +189,7 @@ const LOCKED = 'un geste précédent de ce travail sur le bureau n’a pas de r�
   + 'La personne doit vérifier l’écran, puis débloquer les gestes sur le PC.';
 const NO_RIGHT = 'ce serveur n’accorde pas le droit d’agir sur le bureau (desktop.act).';
 const NO_SESSION = 'aucune session de contrôle n’est ouverte dans GNOME.';
+const STOPPED_BY_PERSON = 'la personne a arrêté le Bot.';
 const REFUSED_TEXT: Record<string, string> = {
   no_right: NO_RIGHT,
   turn_over: 'ce tour ne peut plus agir sur le bureau.',
@@ -197,7 +198,7 @@ const REFUSED_TEXT: Record<string, string> = {
   held: 'la personne a repris la main sur le PC.',
   expired: 'le droit d’agir sur le PC a expiré.',
   stopped: 'le contrôle du bureau s’est arrêté.',
-  busy: 'un autre geste est en cours.',
+  busy: 'un autre geste est en cours.', shortcut: STOPPED_BY_PERSON,
   no_session: NO_SESSION,
   no_frame: 'aucune image récente de l’écran.',
   changed: 'l’écran n’est plus celui de l’image qui a servi à choisir ce geste. Regarde une nouvelle image, puis choisis de nouveau.',
@@ -208,7 +209,6 @@ const REFUSED_TEXT: Record<string, string> = {
   focus: 'une fenêtre d’EzraBot a le clavier. Le texte n’irait pas dans la fenêtre visée.',
   reserved: 'ces touches confirment un geste ou arrêtent le Bot. Seule la personne les presse.',
 } satisfies Partial<Record<DesktopReason, string>>;
-const STOPPED_BY_PERSON = 'la personne a arrêté le Bot.';
 /** Why a question ended without a yes. The other codes are ends of the session (desktop/src/desktop-pilot.ts). */
 const NOT_CONFIRMED_TEXT: Record<string, string> = {
   ...REFUSED_TEXT,
@@ -222,8 +222,7 @@ const NOT_CONFIRMED_TEXT: Record<string, string> = {
   locked: 'l’écran est verrouillé.',
   timeout: 'l’application PC n’a pas répondu.',
   link: 'l’application PC ne répond plus.',
-  user: STOPPED_BY_PERSON, shortcut: STOPPED_BY_PERSON, voice: STOPPED_BY_PERSON,
-  quit: 'le mode bureau s’est fermé.',
+  user: STOPPED_BY_PERSON, voice: STOPPED_BY_PERSON, quit: 'le mode bureau s’est fermé.',
 } satisfies Partial<Record<DesktopReason, string>>;
 const notConfirmed = (code: string): Extract<DesktopConfirmation, { ok: false }> => {
   const reason = REASON.test(code) ? code : 'stopped';
@@ -240,7 +239,7 @@ function endOf(answer: Answer): End {
       return { state: 'refused', reason, text: `Geste refusé : ${REFUSED_TEXT[reason] ?? 'le bureau ne l’a pas fait.'} Rien n’a été fait.` };
     }
     case 'cut':
-      return { state: 'unknown', reason: answer.reason === 'human' ? 'human' : 'cut', text: CUT };
+      return { state: 'unknown', reason: answer.reason === 'human' || answer.reason === 'shortcut' ? answer.reason : 'cut', text: CUT };
     case 'unknown':
       return { state: 'unknown', reason: 'helper_exit', text: NO_ANSWER };
   }
@@ -264,14 +263,14 @@ type Confirmation =
   | { state: 'asking' }
   | { state: 'approved'; approval: string; gesture: DesktopGesture; instance: string; attemptId: string; expiresAt: number };
 
-/** What the gateway's calls share. `stops`: what stopped each GNOME session. The answers still awaited are by request id. */
+/** What the gateway's calls share. `end`: that of the last GNOME session. The answers still awaited are by request id. */
 type Link = {
   options: GatewayOptions;
   answerMs: number;
   /** Null until the desktop app's first state. */
   kind: PilotKind | null;
   instance: string | null;
-  stops: Map<string, string>;
+  end: { cause: string | null };
   closed: boolean;
   answers: Map<string, (answer: Answer) => void>;
   /** For each gesture that waits for its last word: why it may no longer leave now, or null. */
@@ -446,15 +445,16 @@ async function readFrame(link: Link, signal?: AbortSignal): Promise<DesktopFrame
 
 export function createDesktopPilotGateway(options: GatewayOptions): DesktopPilotGateway {
   const link: Link = {
-    options, answerMs: options.answerMs ?? PILOT_ANSWER_MS, kind: null, instance: null, stops: new Map(), closed: false, answers: new Map(), leaving: new Map(),
-    images: new Map(), confirmation: { state: 'free' }, questions: new Map(),
+    options, answerMs: options.answerMs ?? PILOT_ANSWER_MS, kind: null, instance: null, end: { cause: null }, closed: false, answers: new Map(),
+    leaving: new Map(), images: new Map(), confirmation: { state: 'free' }, questions: new Map(),
   };
   const listener = (raw: unknown) => {
     const state = StateSchema.safeParse(raw);
     if (state.success) {
-      if (link.instance !== null && state.data.instance === null && state.data.cause) link.stops.set(link.instance, state.data.cause);
-      link.kind = state.data.kind;
-      link.instance = state.data.instance;
+      const { kind, instance, cause } = state.data;
+      if (link.instance !== null && instance === null) link.end.cause = cause ?? null;
+      if (instance !== null && instance !== link.instance) link.end = { cause: null };
+      [link.kind, link.instance] = [kind, instance];
       forgetApproval(link);
       options.log?.({ event: 'desktop-pilot-session', kind: link.kind, open: link.instance !== null });
       return;
@@ -480,7 +480,7 @@ export function createDesktopPilotGateway(options: GatewayOptions): DesktopPilot
   options.channel.on(listener);
   return {
     instance: () => link.instance,
-    stoppedBy: instance => link.stops.get(instance) ?? null,
+    sessionEnd: () => link.end,
     busy: () => link.kind !== 'idle',
     gesture: (claim, raw, signal) => sendGesture(link, claim, raw, null, signal),
     confirm: (claim, raw, signal) => askPerson(link, claim, raw, signal),

@@ -20,7 +20,10 @@ const isTime = (value: unknown): value is number => typeof value === 'number' &&
 /** What the main process sends the server about the Chromium driver's lease. */
 export type StopMessage =
   | ({ type: 'desktop:lease:answer'; driver: typeof BROWSER_DRIVER } & Answer)
-  | ({ type: 'desktop:stop'; ref?: string } & Revocation);
+  /** Who asked for the stop that comes right after, which `generation` and `epoch` name. */
+  | { type: 'desktop:stop:cause'; generation: number; epoch: number; cause: StopCause }
+  /** Never with one more field, such as the cause: the strict schema of an older server would drop the whole stop. */
+  | ({ type: 'desktop:stop'; ref?: string } & Omit<Revocation, 'cause'>);
 
 /** The private channel to the server, as the stops use it. */
 export type StopLink = Pick<ModeLink, 'connected' | 'on' | 'off'> & { send(message: StopMessage): boolean };
@@ -102,7 +105,9 @@ export function createDesktopStops(options: { log(event: Record<string, unknown>
         return;
       }
       next.on('message', onMessage);
-      detach = authority.attach(BROWSER_DRIVER, revocation => {
+      detach = authority.attach(BROWSER_DRIVER, ({ cause, ...revocation }) => {
+        const { generation, epoch } = revocation;
+        if (cause) send(next, { type: 'desktop:stop:cause', generation, epoch, cause });
         send(next, { type: 'desktop:stop', ...revocation, ...(scope ? { ref: scope } : {}) });
       });
     },

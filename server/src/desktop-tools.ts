@@ -34,7 +34,7 @@ export type DesktopStep = {
 
 type Desk = {
   store: Pick<Store, 'admission' | 'desktopTraces'>;
-  pilot: Pick<DesktopPilotGateway, 'instance' | 'stoppedBy' | 'gesture' | 'confirm' | 'approved' | 'frame'>;
+  pilot: Pick<DesktopPilotGateway, 'instance' | 'sessionEnd' | 'gesture' | 'confirm' | 'approved' | 'frame'>;
   /** The desktop mode open now, or null. */
   mode: () => string | null;
   /** The turn runs, and answers a request of the desktop mode that is still open. */
@@ -289,13 +289,14 @@ export function createDesktopTools(desk: Desk): DesktopTools {
       if (claim.desktop === undefined) return undefined;
       const held = { desk, claim, instance: claim.desktop };
       if (closed(held, new AbortController().signal)) return undefined;
+      const session = desk.pilot.sessionEnd();
       const turn: Turn = {
         ...held, acts: 0, looks: 0, waitedMs: 0, waitingSince: null, running: false, last: null, agreement: newAgreement(),
         trace: desk.store.desktopTraces.turn(claim.attemptId, () => desk.onTraceLost?.()), noted: null, asked: false,
       };
       return {
         specs: [LOOK_SPEC, ACT_SPEC], about: DESKTOP_ABOUT, call: (asked, signal) => call(turn, asked, signal),
-        ended: () => turn.trace.end(desk.pilot.instance() === turn.instance ? null : desk.pilot.stoppedBy(turn.instance) ?? 'closed'),
+        ended: () => turn.trace.end(desk.pilot.instance() === turn.instance ? null : session.cause ?? 'closed'),
         limits: {
           rounds: DESKTOP_LIMITS.acts + DESKTOP_LIMITS.looks, ms: DESKTOP_LIMITS.ms,
           waitedMs: () => turn.waitedMs + (turn.waitingSince === null ? 0 : performance.now() - turn.waitingSince),

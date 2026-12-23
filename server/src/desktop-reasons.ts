@@ -37,6 +37,7 @@ export const DESKTOP_REASONS = {
 } as const satisfies Record<string, ReasonMeaning>;
 export type DesktopReason = keyof typeof DESKTOP_REASONS;
 
+export const isReason = (code: string): code is DesktopReason => Object.hasOwn(DESKTOP_REASONS, code);
 /** A code this server does not know is a failure, never an act of the person. */
-export const meaningOf = (reason: string): ReasonMeaning => (Object.hasOwn(DESKTOP_REASONS, reason) ? DESKTOP_REASONS[reason as DesktopReason] : FAILED);
+export const meaningOf = (reason: string): ReasonMeaning => (isReason(reason) ? DESKTOP_REASONS[reason] : FAILED);
 export const byPerson = (reason: string): boolean => meaningOf(reason).outcome === 'stopped';

@@ -16,13 +16,14 @@ const StopMessage = z.discriminatedUnion('type', [
     type: z.literal('desktop:lease:answer'), driver: z.literal(BROWSER_DRIVER), nonce: z.uuid(),
     generation: Generation, epoch: Generation, granted: z.boolean(),
   }),
-  z.strictObject({
+  z.strictObject({ type: z.literal('desktop:stop:cause'), generation: Generation, epoch: Generation, cause: z.enum(STOP_CAUSES) }),
+  // Not strict: a field this server does not know never holds back a stop.
+  z.object({
     type: z.literal('desktop:stop'), kind: z.enum(STOP_KINDS), generation: Generation, epoch: Generation, granted: z.boolean(),
     ref: z.string().regex(DESKTOP_MODE_REF).optional(),
-    // Only informs: one this server cannot read never holds back the stop.
-    cause: z.enum(STOP_CAUSES).optional().catch(undefined),
   }),
 ]);
+const STOP_MESSAGES: readonly unknown[] = StopMessage.options.map(({ shape }) => shape.type.value);
 
 export type DesktopStopOut =
   | { type: 'desktop:lease:challenge'; driver: typeof BROWSER_DRIVER; nonce: string; generation: number }
@@ -94,9 +95,13 @@ export function serveDesktopStops(channel: DesktopStopChannel, options: {
     for (const waiter of [...waiters]) waiter();
   };
 
+  /** The cause said last, for the stop that comes right after it. */
+  let told: { generation: number; epoch: number; cause: StopCause } | null = null;
+  const causeOf = (stop: { generation: number; epoch: number }) => (told?.generation === stop.generation && told.epoch === stop.epoch ? told.cause : undefined);
+
   channel.on('message', raw => {
     const type = typeof raw === 'object' && raw !== null ? (raw as { type?: unknown }).type : undefined;
-    if (type !== 'desktop:lease:answer' && type !== 'desktop:stop') return;
+    if (!STOP_MESSAGES.includes(type)) return;
     const parsed = StopMessage.safeParse(raw);
     if (!parsed.success) return;
     const message = parsed.data;
@@ -105,10 +110,16 @@ export function serveDesktopStops(channel: DesktopStopChannel, options: {
       wake();
       return;
     }
+    if (message.type === 'desktop:stop:cause') {
+      told = message;
+      return;
+    }
     const done = lease.revoke(message);
     channel.send({ type: 'desktop:stop:done', ...done, driver: BROWSER_DRIVER });
     wake();
-    options.onStop(message.kind, message.ref ?? null, message.cause);
+    const cause = causeOf(message);
+    told = null;
+    options.onStop(message.kind, message.ref ?? null, cause);
   });
 
   return {
