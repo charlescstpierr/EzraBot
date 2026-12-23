@@ -4,8 +4,9 @@ import {
   test,
   type APIRequestContext,
   type Page,
+  type Request,
 } from "@playwright/test";
-import type { Command } from "../server/src/protocol";
+import type { Command, CommandResult } from "../server/src/protocol";
 import type { PcView, ToolsReplyOf } from "../server/src/tools-protocol";
 import { chooseBotSettings } from "./fixtures/bot-page";
 
@@ -517,13 +518,35 @@ test("un envoi vers les services garde sa commande exacte après un rechargement
   });
   await expect(services).toBeChecked();
 
-  const commands: Command[] = [];
+  const commands: Request[] = [];
   let pass = false;
   await page.route("**/api/commands", async (route) => {
-    commands.push(route.request().postDataJSON());
+    commands.push(route.request());
     if (pass) await route.continue();
     else await route.abort();
   });
+  const accepted = async (sent: Request | undefined) => {
+    const response = await sent?.response();
+    expect(response?.status()).toBe(200);
+    const reply = await response?.json();
+    expect(reply).toMatchObject({
+      ok: true,
+      replayed: false,
+      result: { kind: "message" },
+      view: { works: expect.any(Array), tasks: expect.any(Array) },
+    });
+    const view: PcView = reply.view;
+    const result: Extract<CommandResult, { kind: "message" }> = reply.result;
+    expect(view.works.find((work) => work.id === result.workId)).toMatchObject({
+      requestMessageId: result.messageId,
+      taskId: result.taskId ?? null,
+      threadBotId: "atlas",
+      botId: "atlas",
+      threadId: "atlas",
+    });
+    return { result, view };
+  };
+
   await input.fill("  Envoie le rappel de demain  ");
   await page.getByRole("button", { name: "Envoyer le message" }).click();
   await expect(page.getByRole("alert")).toBeVisible();
@@ -532,31 +555,64 @@ test("un envoi vers les services garde sa commande exacte après un rechargement
   await page.reload();
   await expect(input).toHaveValue("Brouillon plus récent");
   await expect(page.getByText("Un envoi attend sa confirmation")).toBeVisible();
+  await expect(services).toBeDisabled();
   pass = true;
   await page.getByRole("button", { name: "Envoyer le message" }).click();
   await expect.poll(() => commands.length).toBe(2);
-  expect(commands[0]?.type).toBe("message.send");
-  expect(commands[0]).toMatchObject({ text: "Envoie le rappel de demain" });
-  expect(commands[0]).not.toHaveProperty("document");
-  expect(commands[1]).toEqual(commands[0]);
+  const first = commands[0]?.postDataJSON();
+  expect(first).toMatchObject({
+    type: "message.send",
+    botId: "atlas",
+    text: "Envoie le rappel de demain",
+  });
+  expect(first).not.toHaveProperty("document");
+  expect(commands[1]?.postDataJSON()).toEqual(first);
+  const resumed = await accepted(commands[1]);
+  expect(resumed.result.taskId).toBeUndefined();
   await expect(fact(page, "Objet")).toHaveText(
     "ObjetEnvoie le rappel de demain",
   );
   await expect(input).toHaveValue("Brouillon plus récent");
 
   await services.uncheck();
-  await input.fill("Rédige un document de bilan");
+  const goal = "Rédige un document de bilan";
+  await input.fill(goal);
   await page.getByRole("button", { name: "Envoyer le message" }).click();
   await expect.poll(() => commands.length).toBe(3);
-  expect(commands[2]?.type).toBe("message.say");
-  await expect
-    .poll(async () => (await pcView(request)).tasks.length)
-    .toBeGreaterThan(0);
-  const view = await pcView(request);
-  expect(view.tasks.at(-1)?.threadBotId).toBe("atlas");
-  expect(
-    view.tools.proposals.filter((proposal) => proposal.botId === "atlas"),
-  ).toHaveLength(1);
+  expect(commands[2]?.postDataJSON()).toMatchObject({
+    type: "message.say",
+    botId: "atlas",
+    text: goal,
+  });
+  const { result, view: receipt } = await accepted(commands[2]);
+  await expect(input).toHaveValue("");
+  const task = {
+    id: result.taskId,
+    requestMessageId: result.messageId,
+    authorWorkId: result.workId,
+    authorBotId: "atlas",
+    threadBotId: "atlas",
+    threadId: "atlas",
+    goal,
+  };
+
+  // Read the store on a connection independent of the idle setup request.
+  const response = await page.request.get(`${TOOLS}/api/view`);
+  expect(response.status()).toBe(200);
+  const view: PcView = await response.json();
+  for (const current of [receipt, view]) {
+    expect(current.tasks.at(-1)).toMatchObject(task);
+    expect(
+      current.tools.proposals.filter((proposal) => proposal.botId === "atlas"),
+    ).toMatchObject([
+      {
+        workId: resumed.result.workId,
+        threadId: "atlas",
+        toolSlug: "GMAIL_SEND_EMAIL",
+      },
+    ]);
+  }
+  expect(commands).toHaveLength(3);
 });
 
 test("un outil sans phrase connue garde son nom exact et montre chaque paramètre tel quel", async ({
