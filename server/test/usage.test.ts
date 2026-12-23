@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { writeFileSync } from 'node:fs';
 import { OUTPUT_SCHEMA } from '../src/context.js';
 import { loadMascots, type EngineOutcome, type UsageObservation } from '../src/domain.js';
 import { createCodexEngine, type Engine } from '../src/engine.js';
@@ -15,25 +16,28 @@ import { createWorker } from '../src/worker.js';
 const fixture = fileURLToPath(new URL('./fixtures/fake-app-server.js', import.meta.url));
 const mascots = loadMascots(new URL('../../assets/mascots.json', import.meta.url));
 
-function engineFor(scenario: string): Engine {
+function engineFor(scenario: string, ...args: string[]): Engine {
   return createCodexEngine({
-    command: process.execPath, args: [fixture, scenario], workDir: mkdtempSync(join(tmpdir(), 'mino-usage-')),
+    command: process.execPath, args: [fixture, scenario, ...args], workDir: mkdtempSync(join(tmpdir(), 'mino-usage-')),
     clientVersion: 'test', turnTimeoutMs: 5000, requestTimeoutMs: 2000, interruptGraceMs: 500,
   });
 }
+
+/** Real time for the polling, even while a test holds the server's clock still. */
+const realTimeout = setTimeout;
 
 async function eventually<T>(read: () => T | null | undefined, label: string): Promise<T> {
   for (let i = 0; i < 300; i += 1) {
     const value = read();
     if (value !== null && value !== undefined) return value;
-    await new Promise(resolve => setTimeout(resolve, 10));
+    await new Promise(resolve => realTimeout(resolve, 10));
   }
   throw new Error(`never happened: ${label}`);
 }
 
-function app(scenario: string): { store: Store; stop: () => Promise<void>; send: (text: string, document?: boolean) => string; cancel: (workId: string) => void } {
+function app(scenario: string, ...args: string[]): { store: Store; stop: () => Promise<void>; send: (text: string, document?: boolean) => string; cancel: (workId: string) => void } {
   const store = openStore({ path: join(mkdtempSync(join(tmpdir(), 'mino-usage-')), 'mino.sqlite'), mascots });
-  const engine = engineFor(scenario);
+  const engine = engineFor(scenario, ...args);
   const worker = createWorker({ store, engines: { chat: engine, doc: engine } });
   return {
     store,
@@ -106,23 +110,45 @@ test('the engine reports parsed usage for its thread before it starts the turn, 
   }
 });
 
-test('usage sent after turn/completed still reaches the finished attempt, with no wait inside the call', async () => {
+test('usage sent after turn/completed still reaches the finished attempt, with no wait inside the call', async t => {
   for (const scenario of ['usage-after', 'one-read:usage-after']) {
-    const mino = app(scenario);
+    const usageGate = join(mkdtempSync(join(tmpdir(), 'mino-gate-')), 'open');
+    const mino = app(scenario, usageGate);
+    // The answer must reach the store without a usage notification or a timeout to release it.
+    t.mock.timers.enable({ apis: ['setTimeout'] });
     try {
       const workId = mino.send('Bonjour');
       const done = await eventually(() => {
         const view = mino.store.view();
-        return view.works.find(w => w.id === workId && w.state === 'done') ? view : null;
+        return view.works.some(w => w.id === workId && w.state === 'done') ? view : null;
       }, `${scenario} reply recorded`);
-      assert.equal(attempt(done, workId)?.usage, null, `${scenario}: the reply is recorded before the late usage arrives`);
+      const before = attempt(done, workId);
+      assert(before?.threadId && before.turnId);
+      assert.equal(before.state, 'succeeded');
+      assert.equal(before.usage, null, `${scenario}: the reply is recorded before the late usage arrives`);
+      const answers = (view: StoreView) => view.messages.filter(m => m.role === 'assistant' && m.workId === workId);
+      const recorded = answers(done);
+      assert.equal(recorded.length, 1);
+      const [reply] = recorded;
+      assert(reply);
+      assert.equal(reply.text, 'Bonjour depuis le faux moteur.');
+      assert.deepEqual([reply.stamp?.threadId, reply.stamp?.turnId], [before.threadId, before.turnId]);
+
+      writeFileSync(usageGate, '');
       const usage = await eventually(() => attempt(mino.store.view(), workId)?.usage, `${scenario} late usage`);
-      assert.deepEqual([usage.total.input, usage.total.cachedInput, usage.total.output, usage.total.reasoningOutput, usage.total.total], [2000, 1000, 200, 100, 2200], scenario);
+      assert.deepEqual(usage.total, { input: 2000, cachedInput: 1000, cacheWriteInput: 0, output: 200, reasoningOutput: 100, total: 2200 }, scenario);
+      assert.deepEqual(usage.last, { input: 600, cachedInput: 300, cacheWriteInput: 0, output: 60, reasoningOutput: 30, total: 660 }, scenario);
+      assert.equal(usage.modelContextWindow, 258400, scenario);
       const view = mino.store.view();
-      const stamp = view.messages.find(m => m.role === 'assistant')?.stamp;
-      assert.deepEqual([attempt(view, workId)?.state, attempt(view, workId)?.threadId], ['succeeded', stamp?.threadId], scenario);
+      assert.equal(view.works.find(w => w.id === workId)?.state, 'done', scenario);
+      assert.deepEqual(attempt(view, workId), { ...before, usage }, scenario);
+      assert.deepEqual(answers(view), recorded, scenario);
     } finally {
-      await mino.stop();
+      const stopped = mino.stop();
+      writeFileSync(usageGate, '');
+      t.mock.timers.runAll();
+      t.mock.timers.reset();
+      await stopped;
     }
   }
 });

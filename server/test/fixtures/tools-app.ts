@@ -24,7 +24,6 @@ import { untilSame } from './until-same.js';
 import { pcSession, sessionFetch as fetch } from './pc-session.js';
 
 const root = resolve(fileURLToPath(new URL('../../..', import.meta.url)));
-const fixture = fileURLToPath(new URL('./fake-app-server.js', import.meta.url));
 export const mascots = loadMascots(join(root, 'assets/mascots.json'));
 const CSRF = 'c'.repeat(64);
 export const rid = () => randomUUID();
@@ -38,7 +37,7 @@ async function freePort(): Promise<number> {
 }
 
 type Options = {
-  path?: string; scenario?: string; provider?: FakeProvider | null; mcp?: McpHub; reads?: BuiltinRead[]; policy?: AdmissionPolicy; now?: () => string;
+  path?: string; scenario?: string; slowLaunch?: true; provider?: FakeProvider | null; mcp?: McpHub; reads?: BuiltinRead[]; policy?: AdmissionPolicy; now?: () => string;
   keyManager?: ProviderKeyManager; keySource?: 'env' | 'vault' | 'session' | null;
 };
 
@@ -47,7 +46,8 @@ export async function start(options: Options = {}) {
   const path = options.path ?? join(dir, 'mino.sqlite');
   const provider = options.provider === undefined ? createFakeProvider() : options.provider;
   const store = openStore({ path, mascots, serviceTools: () => desk.hasProvider(), readTools: () => desk.readTools(), ...(options.policy ? { policy: options.policy } : {}), ...(options.now ? { now: options.now } : {}) });
-  const engineOptions = { command: process.execPath, args: [fixture, options.scenario ?? 'tool-call'], workDir: dir, clientVersion: 'test', turnTimeoutMs: 5000, requestTimeoutMs: 2000, interruptGraceMs: 300 };
+  const fixture = fileURLToPath(new URL(options.slowLaunch ? './slow-app-server.js' : './fake-app-server.js', import.meta.url));
+  const engineOptions = { command: process.execPath, args: [fixture, options.scenario ?? 'tool-call'], workDir: dir, clientVersion: 'test', turnTimeoutMs: 5000, interruptGraceMs: 300 };
   const chat = createCodexEngine({ ...engineOptions, ...(provider || options.keyManager || options.mcp || options.reads?.length ? { dynamicTools: true as const } : {}) });
   const doc = createCodexEngine({ ...engineOptions, args: [fixture, 'deliverable'] });
   const port = await freePort();
@@ -86,6 +86,11 @@ export async function start(options: Options = {}) {
       await new Promise(r => setTimeout(r, 10));
     }
     throw new Error(`condition never met: ${what}`);
+  };
+  /** Waits for both engines to launch, so that the next `until` measures the work alone. Without it, an engine launches at its first turn. */
+  const launched = async () => {
+    const engines = await Promise.all([chat.catalog(), doc.catalog()]);
+    assert.deepEqual(engines.map(engine => engine.state), ['ready', 'ready'], 'both engines launch');
   };
   const tools = async <K extends ToolsReply['kind']>(kind: K, response: Response): Promise<ToolsReplyOf<K>> => {
     const { ok, ...reply } = z.looseObject({ ok: z.boolean() }).parse(await response.json());
@@ -134,7 +139,7 @@ export async function start(options: Options = {}) {
     store.close();
   };
   return {
-    base, path, store, provider, desk, worker, logs, httpLogs, post, read, view, toolsAsDesk, until, tools, command, say, connect, proposal,
+    base, path, store, provider, desk, worker, logs, httpLogs, post, read, view, toolsAsDesk, until, launched, tools, command, say, connect, proposal,
     pinnedRule, approve, stop,
   };
 }
