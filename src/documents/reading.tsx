@@ -1,5 +1,11 @@
 import { useState } from "react";
-import type { CommandResult, ProposalView } from "../../server/src/protocol";
+import {
+  CARNET_DESTINATION,
+  type Command,
+  type CommandResult,
+  type ProposalView,
+} from "../../server/src/protocol";
+import { uid } from "../api";
 
 const DECISIONS: Record<Exclude<ProposalView["state"], "stale">, string> = {
   open: "En attente de votre décision",
@@ -25,18 +31,45 @@ const AFTER: Record<Exclude<ProposalView["state"], "open">, string> = {
   stale: " · rien n’a été publié.",
 };
 
-/** Follow the exact id acknowledged by the server, even if another proposal arrived in the meantime. */
+/**
+ * Follow the exact id acknowledged by the server, even if another proposal arrived in the meantime.
+ * Only the last preparation may move the reading, unless the person opened a proposal since.
+ */
 export function useReading(proposals: readonly ProposalView[]) {
   const open = proposals.find((proposal) => proposal.state === "open");
-  const [readingId, setReadingId] = useState(open?.id ?? null);
+  const [{ readingId }, setReading] = useState<{
+    readingId: string | null;
+    awaitedRequestId: string | null;
+  }>({ readingId: open?.id ?? null, awaitedRequestId: null });
   const reading = proposals.find(({ id }) => id === readingId);
   return {
     open,
     reading,
     next: open === reading ? undefined : open,
-    readOpen: () => open && setReadingId(open.id),
-    readPrepared: ({ result }: { result: CommandResult }) => {
-      if (result.kind === "proposal") setReadingId(result.proposalId);
+    readOpen: () =>
+      open && setReading({ readingId: open.id, awaitedRequestId: null }),
+    prepare: (workId: string, versionId: string): Command => {
+      const requestId = uid();
+      setReading((seen) => ({ ...seen, awaitedRequestId: requestId }));
+      return {
+        type: "publication.propose",
+        requestId,
+        workId,
+        versionId,
+        destination: CARNET_DESTINATION,
+      };
+    },
+    readPrepared: (
+      { result }: { result: CommandResult },
+      { requestId }: Command,
+    ) => {
+      if (result.kind !== "proposal") return;
+      const { proposalId } = result;
+      setReading((seen) =>
+        seen.awaitedRequestId === requestId
+          ? { readingId: proposalId, awaitedRequestId: null }
+          : seen,
+      );
     },
   };
 }

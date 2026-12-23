@@ -7,11 +7,13 @@ export type Failure =
   | { kind: "rejected"; status: number; message: string }
   | { kind: "unknown"; message: string };
 
+type CommandSource = Command | (() => Command);
+
 export type Sender = {
   sending: boolean;
   pendingUnknownCommand: Command | null;
   failure: Failure | null;
-  send(command: Command): void;
+  send(command: CommandSource): void;
   retry(): void;
 };
 
@@ -42,8 +44,9 @@ export function useSender(
     failure: Failure | null;
   }>({ sending: false, pendingUnknownCommand: null, failure: null });
 
-  async function post(command: Command) {
+  async function post(source: CommandSource) {
     if (busy.current) return;
+    const command = typeof source === "function" ? source() : source;
     busy.current = true;
     setState({
       sending: true,
@@ -118,10 +121,13 @@ export function CommandButton({
   primary?: boolean;
   disabled?: boolean;
   title?: string;
-  onAccepted?: (outcome: Extract<AppOutcome, { kind: "accepted" }>) => void;
+  onAccepted?: (
+    outcome: Extract<AppOutcome, { kind: "accepted" }>,
+    command: Command,
+  ) => void;
 }) {
-  const sender = useSender(run, (_command, outcome) => {
-    if (outcome.kind === "accepted") onAccepted?.(outcome);
+  const sender = useSender(run, (command, outcome) => {
+    if (outcome.kind === "accepted") onAccepted?.(outcome, command);
   });
   return (
     <>
@@ -132,7 +138,7 @@ export function CommandButton({
           disabled || sender.sending || sender.pendingUnknownCommand !== null
         }
         title={title}
-        onClick={() => sender.send(make())}
+        onClick={() => sender.send(make)}
       >
         {children}
       </button>
