@@ -292,3 +292,36 @@ test('a gesture refused in its final guard after the lease held is no departure:
     await s.close();
   }
 });
+
+test('a cause explains only the one stop it names, right after it; whatever comes as a cause, each stop revokes, confirms and ends the turn', () => {
+  const said = (generation: number, epoch: number, cause: unknown) => ({ type: 'desktop:stop:cause', generation, epoch, cause });
+  const stop = (generation: number, more: object = {}) => ({ type: 'desktop:stop', kind: 'quit', generation, epoch: 2, granted: true, ref: REF, ...more });
+  for (const [label, messages, expected] of [
+    ['an old app, which says no cause', [stop(2)], [undefined]],
+    ['the cause of this stop', [said(2, 2, 'user'), stop(2)], ['user']],
+    ['a cause said twice: the last one', [said(2, 2, 'user'), said(2, 2, 'caution'), stop(2)], ['caution']],
+    ['the next stop has its own', [said(2, 2, 'user'), stop(2), stop(3)], ['user', undefined]],
+    ['the same stop, sent again', [said(2, 2, 'user'), stop(2), stop(2)], ['user', undefined]],
+    ['a cause whose stop never came', [said(2, 2, 'user'), stop(3)], [undefined]],
+    ['a cause of a stop to come', [said(3, 2, 'user'), stop(2), stop(3)], [undefined, undefined]],
+    ['another epoch', [said(2, 1, 'user'), stop(2)], [undefined]],
+    ['a cause that comes after', [stop(2), said(2, 2, 'user')], [undefined]],
+    ['a cause alone', [said(2, 2, 'user')], []],
+    ['an unknown code', [said(2, 2, 'code_de_demain'), stop(2)], [undefined]],
+    ['a text', [said(2, 2, 'Arrête tout'), stop(2)], [undefined]],
+    ['a cause with more fields', [{ ...said(2, 2, 'user'), text: 'x' }, stop(2)], [undefined]],
+    ['a field this server does not know in the stop', [stop(2, { cause: 'user' })], [undefined]],
+  ] as const) {
+    const channel = new EventEmitter();
+    const order: string[] = [];
+    const causes: unknown[] = [];
+    const stops = serveDesktopStops({
+      send: message => { order.push(message.type); return true; }, on: (_event, listener) => { channel.on('message', listener); },
+    }, { onStop: (_kind, _ref, cause) => { order.push('turn'); causes.push(cause); } });
+    stops.lease.onRevoked(() => order.push('revoked'));
+    for (const message of messages) channel.emit('message', message);
+    assert.deepEqual(causes, expected, label);
+    assert.deepEqual(order.slice(0, 3), expected.length ? ['revoked', 'desktop:stop:done', 'turn'] : [], label);
+    assert.equal(stops.lease.generation(), expected.length ? messages.reduce((last, { type, generation }) => (type === 'desktop:stop' ? Math.max(last, generation) : last), 0) : 0, label);
+  }
+});

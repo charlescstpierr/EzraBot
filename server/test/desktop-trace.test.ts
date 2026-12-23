@@ -173,7 +173,8 @@ test('a stop of the desktop app is the person’s only when it says so: without 
     const tools = r.actions.forClaim(claim);
     assert.ok(tools);
     await hand(tools).look();
-    process.emit('message', { type: 'desktop:stop', kind, generation: 1, epoch: 1, granted: true, ref, ...(cause === undefined ? {} : { cause }) }, undefined);
+    if (cause !== undefined) process.emit('message', { type: 'desktop:stop:cause', generation: 1, epoch: 1, cause }, undefined);
+    process.emit('message', { type: 'desktop:stop', kind, generation: 1, epoch: 1, granted: true, ref }, undefined);
     assert.equal(r.store.view().works.find(({ id }) => id === claim.workId)?.state, 'cancelled', `${label} still stops the turn`);
     assert.equal(server.stops.lease.generation(), 1, `${label} still revokes the lease`);
     await hand(tools).act(CLICK);
@@ -193,7 +194,7 @@ test('a session with GNOME that stops between two gestures says why: the person�
   for (const [cause, stop, stopCause] of [
     ['shortcut', 'person', 'shortcut'], ['user', 'person', 'user'], ['human', 'person', 'human'], ['voice', 'person', 'voice'],
     ['caution', 'closed', 'caution'], ['quit', 'closed', 'quit'], ['locked', 'closed', 'locked'], ['suspend', 'closed', 'suspend'], ['server_lost', 'closed', 'server_lost'],
-    ['helper_exit', 'closed', 'helper_exit'], ['indicator_closed', 'closed', 'indicator_closed'], ['code_de_demain', 'closed', 'code_de_demain'],
+    ['helper_exit', 'closed', 'helper_exit'], ['indicator_closed', 'closed', 'indicator_closed'], ['code_de_demain', 'closed', 'closed'], ['bonjour_maman', 'closed', 'closed'], ['constructor', 'closed', 'closed'],
     [undefined, 'closed', 'closed'], ['Arrête tout', 'closed', 'closed'], [42, 'closed', 'closed'], ['un_code_trop_long_pour_la_base', 'closed', 'closed'],
   ] as const) {
     const { app, bot, store, end } = turn(t);
@@ -205,6 +206,44 @@ test('a session with GNOME that stops between two gestures says why: the person�
     const { measures } = only(store);
     assert.deepEqual([measures.stop, measures.stopCause, measures.totalMs !== null, app.gestures.length], [stop, stopCause, true, 1], String(cause));
   }
+});
+
+test('Ctrl+Alt+B that cuts a gesture is the person’s in its turn, even when the session ends too late to say so, or by a lock in between', async t => {
+  const type = { action: 'type', text: 'Factures', target: 'champ Nom' };
+  for (const [outcome, step] of [['cut', 'unknown'], ['refused', 'stopped']] as const) {
+    for (const [label, then] of [
+      ['heard after the end of the turn', (r: ReturnType<typeof turn>) => { r.end(); r.app.stopped('shortcut'); }],
+      ['a lock in between', (r: ReturnType<typeof turn>) => { r.app.stopped('locked'); r.end(); }],
+    ] as const) {
+      const r = turn(t);
+      await r.bot.look();
+      Object.assign(r.app, { outcome, reason: 'shortcut' });
+      const reply = await r.bot.act(type);
+      assert.match(reply.text, outcome === 'cut' ? /une partie a pu agir/ : /la personne a arrêté le Bot/);
+      then(r);
+      const { measures } = only(r.store);
+      assert.deepEqual([listed(only(r.store))?.at(-1), measures.stop, measures.stopCause], [['type', null, step], 'person', 'shortcut'], `${outcome}, ${label}`);
+    }
+  }
+});
+
+test('a stop that comes after the end of a turn is never this turn’s; a turn still open finds the cause of its own session, however many came since', async t => {
+  const ended = turn(t);
+  await ended.bot.look();
+  await ended.bot.act(CLICK);
+  ended.end();
+  ended.app.stopped('shortcut');
+  assert.deepEqual([only(ended.store).measures.stop, only(ended.store).measures.stopCause], [null, null]);
+
+  const open = turn(t);
+  await open.bot.look();
+  open.app.stopped('shortcut');
+  for (let n = 0; n < 1_000; n++) {
+    open.app.open(`session-gnome-${n + 2}`);
+    open.app.stopped('helper_exit');
+  }
+  open.end();
+  assert.deepEqual([only(open.store).measures.stop, only(open.store).measures.stopCause], ['person', 'shortcut']);
 });
 
 test('the person’s stop stays theirs when the mode then closes, or when another session opens and fails before the turn ends', async t => {

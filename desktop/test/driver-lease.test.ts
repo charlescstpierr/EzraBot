@@ -25,7 +25,7 @@ function serverSide() {
       sent.push(message);
       setImmediate(() => {
         if (message.type === 'desktop:lease:answer') lease.answer(message);
-        else toApp.emit('message', { type: 'desktop:stop:done', ...lease.revoke(message), driver: BROWSER_DRIVER });
+        else if (message.type === 'desktop:stop') toApp.emit('message', { type: 'desktop:stop:done', ...lease.revoke(message), driver: BROWSER_DRIVER });
       });
       return true;
     },
@@ -59,6 +59,33 @@ test('the main process answers the server\'s challenges, revokes it on a stop wi
   assert.ok(settled, 'the timeline is logged');
   assert.deepEqual(Object.keys(settled).sort(), ['drivers', 'event', 'generation', 'kind', 'revokeMs', 'settleMs']);
   assert.equal(JSON.stringify(logged).includes('r'.repeat(43)), false, 'the log never keeps the mode\'s reference');
+});
+
+test('the cause goes in its own message, right before a stop whose bytes never change; when it cannot leave, the stop still does', async () => {
+  const ref = 'r'.repeat(43);
+  const bytes = JSON.stringify({ type: 'desktop:stop', generation: 2, epoch: 1, granted: true, kind: 'interrupt', ref });
+  for (const [label, cause, refuse, expected] of [
+    ['no cause', undefined, null, [bytes]],
+    ['a cause', 'user', null, [JSON.stringify({ type: 'desktop:stop:cause', generation: 2, epoch: 1, cause: 'user' }), bytes]],
+    ['a cause the channel refuses', 'user', () => false, [bytes]],
+    ['a cause that makes the channel throw', 'user', () => { throw new Error('canal'); }, [bytes]],
+  ] as const) {
+    const stops = createDesktopStops({ log: () => {} });
+    const sent: string[] = [];
+    const granted: number[] = [];
+    stops.attach({
+      on: () => {}, off: () => {},
+      send(message: { type: string }) {
+        granted.push(stops.authority.grant().generation);
+        if (message.type === 'desktop:stop:cause' && refuse) return refuse();
+        sent.push(JSON.stringify(message));
+        return true;
+      },
+    });
+    void stops.stop('interrupt', { ref, cause });
+    assert.deepEqual(sent, expected, label);
+    assert.ok(granted.every(generation => generation === 2), `${label}: the local right is closed before anything is sent`);
+  }
 });
 
 test('a server that no longer answers: the stop still settles once its last renewal surely ran out, within 500 ms', async () => {

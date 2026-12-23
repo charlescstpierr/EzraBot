@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { sound } from './dictation-audio';
-import { app, asking, gesturesOf, press, SEND, until } from './mode-app';
+import { app, asking, gesturesOf, oldServerReads, press, SEND, until } from './mode-app';
 
 type App = ReturnType<typeof app>;
 type Stop = { name: string; stop(a: App): void | Promise<void>; told: [kind: string, cause?: string] | null; session: string };
@@ -38,10 +38,16 @@ const STOPS: Stop[] = [
   { name: 'the app closes', stop: a => { void a.desk.pilot.dispose(); }, told: null, session: 'quit' },
 ];
 
-/** What the server heard after `from`: the stop of the contract, then why the session with GNOME ended. */
+/** What the server heard after `from`: each stop of the contract with the cause said right before it, then why the session with GNOME ended. */
 function heard(a: App, from: number) {
   const sent = a.server.sent.slice(from);
-  const stops = sent.filter(message => message.type === 'desktop:stop').map(({ kind, cause }) => (cause === undefined ? [kind] : [kind, cause]));
+  const stops = sent.flatMap((message, at) => {
+    if (message.type !== 'desktop:stop') return [];
+    assert.ok(oldServerReads(message), 'an old server reads the stop');
+    const said = sent[at - 1];
+    return [said?.type === 'desktop:stop:cause' && said.generation === message.generation && said.epoch === message.epoch ? [message.kind, said.cause] : [message.kind]];
+  });
+  assert.equal(sent.filter(message => message.type === 'desktop:stop:cause').length, stops.filter(stop => stop.length === 2).length, 'no cause without its stop');
   const ends = sent.filter(message => message.type === 'desktop:pilot:state' && message.kind === 'stopping').map(({ cause }) => cause);
   return { stops, ends };
 }
@@ -64,6 +70,21 @@ for (const { name, stop, told, session } of STOPS) {
     }
   });
 }
+
+test('an old server, which knows no cause, still revokes the Chromium driver at each stop of the person: no gesture leaves after it', async () => {
+  for (const { name, stop, told } of STOPS.filter(({ told: heardAs }) => heardAs?.length === 2)) {
+    const a = app();
+    await acts(a);
+    assert.equal(await a.server.renew(), null, 'the Chromium driver may act');
+    const bound = a.server.lease.generation();
+    assert.equal(a.server.lease.depart(bound), true);
+    await stop(a);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(a.server.lease.refusal(bound), 'stopped', `${name} (${told?.join()})`);
+    assert.equal(a.server.lease.depart(bound), false, name);
+    a.widget.quit();
+  }
+});
 
 async function acts(a: App) {
   await a.enter();
