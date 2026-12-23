@@ -18,7 +18,9 @@ cut to 32 bits; again while the keys stay down), `confirm-release` (its keys are
 `lock`, `scene X,Y,WIDTH,HEIGHT,RRGGBB…` (what the screen shows from now on, rectangles from back to front; clicks no
 longer change its colour), `price TEXT` (a window with a button « Payer TEXT $ » in small letters at its centre), `freeze MS`
 (Mutter answers and draws nothing for this long), `lag MS` (only the video is late: no buffer is free for this long),
-`hold-until-restart [human X Y | shortcut]` (hold video until the stream restarts, then move or trigger the shortcut if asked),
+`hold-until-restart [human X Y | shortcut | blink MS]` (hold video until the stream restarts, then move or trigger the shortcut if asked;
+`blink`: MS after the first image, restore the previous scene. Switch back after another MS. Log each change when its frame is sent),
+`screen-node` (log the screen's node after any frame being sent),
 `restart-lag MS` (a delay at the next restart). A restart during `lag MS` is logged as `restart-held`. Other actions include `late MS`
 (only the video is late: the next image is made now and arrives after this long), `old MS` (each image from now on says it was
 made this long ago), `corrupted header|chunk|empty` (each image from now on says there that its pixels are corrupted, or that it has none), `portal-crash` (the portal leaves the
@@ -112,6 +114,9 @@ class Screen(pilot.VideoStream):
         self.cursor = (WIDTH // 2, HEIGHT // 2)
         self.gestures = 0
         self.scene = None
+        self.scene_before = None
+        self.blink_ms = 0
+        self.blink_frame = False
         self.enabled = False
         self.on_restart = None
         self.restart_lag = 0.0
@@ -152,6 +157,8 @@ class Screen(pilot.VideoStream):
             on_restart = None
             if self.enabled:
                 on_restart, self.on_restart = self.on_restart, None
+                if on_restart and on_restart[0] == 'blink':
+                    self.blink_ms = int(on_restart[1])
                 if time.monotonic() < self.lag_until:
                     log(call='restart-held')
             if self.enabled and self.restart_lag:
@@ -202,8 +209,16 @@ class Screen(pilot.VideoStream):
 
     def draw(self, scene):
         with self.lock:
-            self.scene = scene.tobytes('raw', 'BGRX')
+            self.scene_before, self.scene = self.scene, scene.tobytes('raw', 'BGRX')
             self.content_dirty = True
+
+    def blink(self, next_ms):
+        with self.lock:
+            self.scene_before, self.scene = self.scene, self.scene_before
+            self.content_dirty = True
+            self.blink_frame = True
+            self.blink_ms = next_ms
+        return False
 
     def clock(self):
         if self.enabled and not self.frame_pending:
@@ -244,6 +259,8 @@ class Screen(pilot.VideoStream):
         with self.lock:
             full, cursor, gestures, scene = self.content_dirty, self.cursor, self.gestures, self.scene
             self.content_dirty = self.cursor_dirty = False
+            blink, self.blink_frame = self.blink_frame, False
+            delay, self.blink_ms = self.blink_ms, 0
             late, self.late = self.late, 0.0
             captured_ns = time.monotonic_ns()
             self.next_frame = captured_ns / 1e9 + 1 / pilot.MAX_FPS
@@ -255,7 +272,8 @@ class Screen(pilot.VideoStream):
             pilot.Header.from_address(header).pts = captured_ns - self.old_ns
             pilot.Header.from_address(header).flags = pilot.HEADER_CORRUPTED if self.corrupted == 'header' else 0
         chunk.flags = {'chunk': pilot.CHUNK_CORRUPTED, 'empty': pilot.CHUNK_EMPTY}.get(self.corrupted, 0)
-        if full and data.data and data.maxsize >= WIDTH * HEIGHT * 4:
+        has_pixels = full and data.data and data.maxsize >= WIDTH * HEIGHT * 4
+        if has_pixels:
             colour = struct.pack('<I', 0xff2e7d32 if gestures % 2 == 0 else 0xff1565c0)
             ctypes.memmove(data.data, scene or colour * (WIDTH * HEIGHT), WIDTH * HEIGHT * 4)
             chunk.offset, chunk.size, chunk.stride = 0, WIDTH * HEIGHT * 4, WIDTH * 4
@@ -268,8 +286,14 @@ class Screen(pilot.VideoStream):
             target.id, target.flags, target.x, target.y, target.hotspot_x, target.hotspot_y, target.bitmap_offset = (
                 (0, 0, 0, 0, 0, 0, 0) if cursor is None else (1, 0, *cursor, 0, 0, 0))
         time.sleep(late)
-        pilot.PW.pw_stream_queue_buffer(self.stream, buffer)
+        offered = time.monotonic()
+        queued = pilot.PW.pw_stream_queue_buffer(self.stream, buffer)
         self.frame_pending = False
+        if queued >= 0 and has_pixels and not self.corrupted:
+            if blink:
+                log(call='blink', t=offered)
+            if delay:
+                GLib.timeout_add(delay, self.blink, 0 if blink else delay)
 
     def node(self):
         return self.locked(lambda: pilot.PW.pw_stream_get_node_id(self.stream))
@@ -469,6 +493,9 @@ def action(_fd, _condition):
         with screen.lock:
             log(action=words, t=started)
             time.sleep(int(words[1]) / 1000)
+        return True
+    elif words == ['screen-node']:
+        log(action=words, args=[screen.node()])
         return True
     elif words == ['lock']:
         bus.emit_signal(None, '/org/gnome/ScreenSaver', 'org.gnome.ScreenSaver', 'ActiveChanged', GLib.Variant('(b)', (True,)))

@@ -863,21 +863,33 @@ for (const [label, line] of [
 test('a text cursor that blinks as GNOME’s does only delays a click in its field, for one period at most', async t => {
   if (skip) return t.skip(skip);
   const { pilot } = await looking();
-  let on = true;
   const withoutCaret = await pilot.frame();
   await played(show([...OPEN, CARET]));
   const { image } = await readUntil(pilot.frame, frame => !frame.jpeg.equals(withoutCaret.jpeg));
-  const blinking = setInterval(() => { on = !on; show(on ? [...OPEN, CARET] : OPEN); }, 600);
-  try {
-    for (const wait of [100, 650]) {
-      await sleep(wait);
-      assert.deepEqual(verdict(await pilot.gesture({ kind: 'click', x: 240, y: 200, button: 'left', count: 1, seen: { image } })), { outcome: 'done', reason: 'sent' });
-    }
-  } finally {
-    clearInterval(blinking);
-  }
+  const click: DesktopGesture = { kind: 'click', x: 240, y: 200, button: 'left', count: 1, seen: { image } };
+  assert.deepEqual(verdict(await pilot.gesture(click)), { outcome: 'done', reason: 'sent' }, 'the text cursor is shown');
+  const sent = notifies(desktop!.calls());
+  await played(show(OPEN));
+  assert.deepEqual(verdict(await pilot.gesture(click)), REFUSED, 'the text cursor does not come back');
+  assert.deepEqual(notifies(desktop!.calls()), sent);
+  // Start the 600 ms without the caret on the frame requested by the click, even if the test runs late.
+  await holdUntilRestart('blink 600');
+  assert.deepEqual(verdict(await pilot.gesture(click)), { outcome: 'done', reason: 'sent' }, 'the text cursor comes back');
   pilot.closeInput();
   assert.equal(await ended(pilot), 'stopped');
+  // Reading the node takes the PipeWire loop lock. Both frame and input logs are now complete.
+  const node = (await played(desktop!.act('screen-node'))).args?.[0];
+  assert.deepEqual(sent.map(c => [c.call, c.args]), [
+    ['RemoteDesktop.NotifyPointerMotionAbsolute', [node, click.x, click.y]],
+    ['RemoteDesktop.NotifyPointerButton', [BTN_LEFT, 1]],
+    ['RemoteDesktop.NotifyPointerButton', [BTN_LEFT, 0]],
+  ]);
+  const calls = desktop!.calls();
+  const [back, hidden] = calls.filter(c => c.call === 'blink');
+  assert.ok(back, 'the portal sent the image with the text cursor back');
+  const later = notifies(calls).slice(sent.length);
+  assert.deepEqual(later.filter(c => c.t <= back.t || (hidden && c.t >= hidden.t)), [], 'the click leaves while the text cursor is back');
+  assert.deepEqual(later.map(c => [c.call, c.args]), sent.map(c => [c.call, c.args]), 'the same click, once');
 });
 
 test('a gesture whose place is unchanged waits for EzraBot’s last word: without it, or after « drop », nothing leaves', async t => {
